@@ -1,14 +1,14 @@
 # SlurbOS desktop applications and resource management
 
-These are design decisions for the future SlurbOS desktop. The [kernel MVP](../kernel/roadmap.md) still ends at an interactive shell. Sections marked **Proposed** describe choices that need review or measurements. The [desktop roadmap](roadmap.md) gives the delivery order and acceptance tests.
+The [kernel MVP](../kernel/MVP.md) boots to a text shell. This document describes the planned desktop. Sections marked **Proposed** cover choices that still need review or measurements. The [desktop roadmap](roadmap.md) lists dependencies and acceptance tests.
 
 ## Installing an application
 
 An application can be a single executable or a directory containing its executable, private libraries, plug-ins and resources. Copy the directory to install, move it to relocate, replace the program files to update, and delete it to uninstall. Two versions can run from separate directories. A store or repository can assist with these actions. Launch must also work offline without a package manager, installation script or central registration.
 
 ```text
-/Applications/Sketch/
-    Sketch
+/Applications/DrawingApp/
+    DrawingApp
     Libraries/
     Plugins/
     Resources/
@@ -23,7 +23,7 @@ These are example locations. A user can launch an application anywhere execution
 
 Ship ordinary dependencies with the application by default. Use explicit, versioned shared dependencies for exceptionally large packages. The OS provides its platform interfaces and drivers. A shared package upgrade must allow older versions to coexist.
 
-**Proposed default when the origin is unspecified.** A deployed executable can run without a separate `App.toml`. The [source build manifest](../language/docs/specification.md#package-and-compiler-tools) and [binary import contracts](../language/docs/compiler.md#dynamic-libraries) serve different purposes. Keep the required contracts in the executable and allow the build to record a provider origin there.
+**Proposed library search order.** An installed application can run without a separate `App.toml`. The [source manifest](../language/docs/specification.md#package-and-compiler-tools) tells the compiler what to build. The executable carries the [import contracts](../language/docs/compiler.md#dynamic-libraries) the loader needs and can also specify where to find each library.
 
 | Import | Resolution |
 | --- | --- |
@@ -42,24 +42,24 @@ The [application permission model](permissions.md) ties grants to the local inst
 
 ### Configuration and personal files
 
-**Decision.** Each version has its own settings, saved data and cache for each user. Installing a new version alongside an old one or replacing the executable in place never gives the new version the old version's writable state. A matching binary interface says nothing about how either version interprets saved files. For example, a database migration could make the database unreadable by the previous version even if every exported function stayed the same.
+Each release has separate settings, saved data and caches for each user. This applies to both side-by-side installations and in-place updates. Two releases can have identical binary interfaces and incompatible file formats. For example, a database migration could leave the previous release unable to read its own data.
 
 Per-user state belongs under that user's home. Programs can ship read-only defaults in `Resources/`. Applications must work without writing to their installed code directories. The following layout, migration and removal behavior are **proposed**.
 
 ```text
-/Applications/Sketch/Resources/Defaults.toml
-/Users/Ana/AppData/<installation-id>/<release-id>/Settings/
-/Users/Ana/AppData/<installation-id>/<release-id>/Data/
-/Users/Ana/AppData/<installation-id>/<release-id>/Cache/
+/Applications/DrawingApp/Resources/Defaults.toml
+/Users/<username>/AppData/<installation-id>/<release-id>/Settings/
+/Users/<username>/AppData/<installation-id>/<release-id>/Data/
+/Users/<username>/AppData/<installation-id>/<release-id>/Cache/
 ```
 
-The desktop assigns local identifiers to installations and their releases. A declared version string alone cannot select an existing data directory. Changing the release within an installation keeps the association used for grants separate from the choice of writable private state.
+The desktop assigns local identifiers to each installation and release. A version string alone cannot select an existing data directory. After an approved update, the installation can keep its permissions while the new release starts with its own private state.
 
 On first launch, start with defaults. A user may choose to import previous settings and saves. Give the new version a consistent copy of the selected data to validate and migrate in a temporary directory. Publish the result only on success. Never import the cache. A failed or interrupted import leaves both versions' existing state intact. Rolling back opens the previous version's own data, without changes made in the newer version. Documents the user opens explicitly are outside this isolation guarantee.
 
 Expose **Open My Data** and **Make Portable** in the file manager. Keep ordinary directory operations literal. Copying the program copies the program files. Deleting it preserves personal files. The user can separately clear their own saved state. A directory name or version string alone cannot authorize access to existing data.
 
-For a portable copy, export the selected user's settings and saves to a real `Data/<release-id>/` beside a `Program/` directory. Replacing `Program/` selects the corresponding version's data and follows the same import rules. A copy of the portable directory includes the exported data, and deleting it removes that local copy. Exclude credentials, OS permissions and disposable caches from the export. A portable copy on shared media can expose its contents to other readers. Make that clear before export. It must never create write access to protected program files.
+For a portable copy, export the selected user's settings and saves to `Data/<release-id>/` alongside the `Program/` directory. Replacing `Program/` selects the corresponding version's data and follows the same import rules. A copy of the portable directory includes the exported data, and deleting it removes that local copy. Exclude credentials, OS permissions and disposable caches from the export. Before exporting to shared media, warn the user that others may be able to read the data. The export must preserve write protection on program files.
 
 ### Conditional storage optimization
 
@@ -79,7 +79,7 @@ Keep the optimization optional until tests show useful net savings with negligib
 | Operation budgets | Allow a large operation to request capacity up front and handle refusal. Charge allocations against it exactly once, release unused capacity on drop, and keep surviving allocations charged. Physical residency and contiguous storage require separate guarantees. |
 | Diagnostics | Show resident use, reclaimable cache, commitments, swap, compression savings and time stalled on memory. Avoid double-counting shared pages. |
 
-Ordinary Slurb allocation failure retains the [panic rule](../language/docs/language.md). The budget API and discardable cache API are future library work. No new fallible syntax is required for ordinary allocations.
+An ordinary allocation failure triggers a [panic](../language/docs/language.md#nullable-values-and-results). The planned budget and discardable cache APIs let applications manage memory pressure without changing the language's allocation syntax.
 
 **Proposed pressure response.** Track both capacity and time lost to reclaim. First discard unused clean pages and voluntary caches. Ask large consumers to shrink, schedule dirty writeback and limit new background work. Compress or evict cold pages if the measured cost is reasonable. If commitments cannot be covered, refuse new reservations that require backing and identify the requesting operation. Keep enough resources for the user to inspect the problem, save other work or stop a process. Exercise recovery when storage is full or swap cannot grow.
 

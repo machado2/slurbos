@@ -1,6 +1,6 @@
 # Slurb 0.1 examples
 
-The [edition specification](specification.md) defines the language and standard library. These examples include application-defined types and functions, and intentionally rejected lines are labeled. Statements shown outside a function stand for excerpts of a function body.
+These examples illustrate the [Slurb 0.1 specification](specification.md). They use application-defined types and functions. Statements outside functions are excerpts, and comments identify lines the compiler must reject. Decision IDs refer to the [design rationale](design-rationale.md). The [MVP compiler](../../kernel/MVP.md#compiler-and-static-link) supports only a subset of the features shown here.
 
 ## Async calls, tasks, and callbacks
 
@@ -75,7 +75,7 @@ void InstallCallback()
 
 `OnNativeConfigRequest` can suspend. A Slurb caller can use it directly and inherit that effect. The `sync` conversion supplies a function pointer that a synchronous native API can invoke. The foreign entry point drives the callback on the invoking thread until it can return the integer.
 
-For a Windows example, suppose a Slurb task calls `EnumWindows` and intends to signal an application event as soon as enumeration finishes. Windows calls back for each window and needs the callback's return value to decide whether to continue. The following pseudocode omits the native parameter types. [Win32 EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows)
+In this example, `Scan` calls [`EnumWindows`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows) and signals an event when enumeration finishes. The API calls `OnWindow` for each window and uses its return value to decide whether to continue. The pseudocode omits the native parameter types.
 
 ```slurb
 void Scan()
@@ -91,9 +91,9 @@ int OnWindow(Window window, NativeInt context)
 }
 ```
 
-Assume the event starts unsignaled and only this invocation of `Scan` can signal it. At the first window, the same thread has entered `Scan`, then `EnumWindows`, then `OnWindow`. The callback suspends waiting for the signal. Windows needs its return value before enumeration can finish, and `Scan` can signal the event only after Windows returns. The circular wait prevents progress.
+Suppose only `Scan` can signal `ScanFinished` and the event starts unsignaled. The first call to `OnWindow` deadlocks. It waits for the event, but `Scan` can signal it only after `EnumWindows` returns. Enumeration cannot finish until `OnWindow` returns.
 
-If `OnWindow` reads a file instead, the OS can complete the read while Windows waits for the callback. Slurb resumes the callback on the invoking thread. The same applies if the callback starts a local reader and explicitly waits for it. A second window scan queued independently on that thread stays queued. Waiting inside the callback for a signal produced solely by that second scan would deadlock.
+A file read inside `OnWindow` can complete because the operating system can service it independently. Slurb resumes the callback on the invoking thread. The callback can also start a local reader and wait for it. An unrelated scan queued on the same worker stays queued, so waiting for a signal from that scan would deadlock.
 
 ### Borrowing, scheduling, and cancellation (A5–A10)
 
@@ -389,7 +389,7 @@ let lookup = try FindUser(id);
 | D8–D10 | A class declaring `Equatable` can use field-wise equality. `Sort<T>(ref Vector<T> items) where T : Comparable` uses shared generic code. `enum Token { Number(int value), End }` is a tagged union. |
 | D11–D13 | `foreach (item in values)` infers read-only borrowing, exclusive borrowing or consumption from how the body uses the item. For `"é"`, a UTF-8 byte count is two and a scalar count is one. Separate APIs can express those counts. See [integer overflow](#integer-overflow-d13) for arithmetic examples. |
 | D14–D16 | Lazy iterator methods express transformations. `typeOf<T>()` gives the concrete type identity even in shared generic code. A library can expose an ordinary subscription handle. |
-| D17–D18 | Each manifest target selects its sources explicitly. If a selected provider exposes a different used contract, the linker rejects the mismatch. |
+| D17–D18 | Each manifest target selects its sources explicitly. The linker rejects a provider that fails to satisfy an imported contract. |
 
 ### Reading a UTF-8 file (D12)
 
@@ -459,9 +459,9 @@ client.o: incompatible import Profiles.Load
   rebuild client.o against the selected provider
 ```
 
-A separate change can make `Load` suspend by adding `File.ReadText(...)` in its implementation. A caller previously compiled for a synchronous provider also needs a compatible suspension and call contract. The initial driver binds the system link to the exact provider inputs it validated. If `Profiles` is distributed as a dynamic library, the loader also checks the actual library at runtime. Substituting `profile-v2.so` for a client that expects v1's layout fails validation before that provider is used.
+Adding `File.ReadText(...)` to `Load` can change its suspension effect. A caller compiled for a synchronous `Load` must be rebuilt if the new implementation can suspend. The build driver passes the exact objects it validated to the system linker. For a dynamic library, the loader checks the provider again at runtime. A substitution such as `profile-v2.so` fails before initialization if the client expects the v1 layout.
 
-A library can add an unrelated function and still serve an old caller whose used signatures match. The changed by-value layout above is rejected even if the source signature still reads `Profile Load(int id)`. Executables retain the contracts and descriptors needed for dynamic loading and generic code. Additional private debug data is optional.
+A library can add an unrelated function without breaking existing clients that still have compatible imports. The changed by-value layout above is rejected even if the source signature still reads `Profile Load(int id)`. Executables retain the contracts and descriptors needed for dynamic loading and generic code. Additional private debug data is optional.
 
 ### First programs, bootstrapping, and tooling (E3–E9, E11)
 
@@ -472,4 +472,4 @@ Stage 1 + Slurb compiler source -> Stage 2
 Stage 2 + Slurb compiler source -> Stage 3
 ```
 
-The file-copy program in the [edition specification](specification.md#a-complete-program) is a first executable acceptance case. A two-file concurrent reader covers scheduling and joins. An assembly callback fixture checks native interop in both directions. Run `slurb check`, `slurb build` and `slurb test` from a package directory. A standalone `.slurb` file can be checked or built directly.
+The [file-copy program](specification.md#a-complete-program) tests basic execution. A two-file reader tests concurrent scheduling and joins. An assembly callback fixture checks native interop in both directions. The [full compiler interface](specification.md#package-and-compiler-tools) defines `slurb check`, `slurb build` and `slurb test` for package directories. It also supports checking and building a standalone `.slurb` file.

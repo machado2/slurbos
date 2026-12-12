@@ -1,12 +1,12 @@
 # SlurbOS kernel architecture
 
-SlurbOS targets a personal desktop. Ordinary operations should work offline, give predictable feedback and recover from a failed application. Users should be able to see why a program is stuck, what it can access and how to stop it. The [kernel roadmap](roadmap.md) defines the release gates. The [desktop design](../desktop/design.md) covers application distribution, data and resource policy.
+SlurbOS is designed for everyday desktop use. Users should be able to work offline, find out why an application has stopped responding, inspect its permissions and stop it without losing the rest of the session. The [kernel roadmap](roadmap.md) defines the release criteria. The [desktop design](../desktop/design.md) covers application distribution, data and resource management.
 
-## What the first release commits to
+## Kernel MVP
 
-K00–K04 use a single synchronous Slurb core, a trusted shell and a separately compiled Hello program. Each build links one adapter. Linux and Windows run it as an ordinary process. Both virtual machines boot the same UEFI image. Assembly handles entry and low-level operations until the freestanding compiler can express them. The shell never delegates commands to the host.
+K00–K04 use a single synchronous Slurb core, a trusted shell and a separately compiled Hello program. Each target links one platform adapter. On Linux and Windows the kernel runs as a native process. Both virtual machines boot the same UEFI image. Assembly handles entry and low-level operations until the freestanding compiler can express them. The shell never delegates commands to the host.
 
-This test arrangement stays useful after boot. A new device interface should come with a controllable implementation for the host harness and a native implementation where the guest needs it. Run the same core logic and contract cases in both. Keep boot, privileged instructions, interrupt delivery, device timing and real isolation as separate guest checks.
+For each new device interface, provide a controllable implementation for hosted tests and a hardware implementation for the guest. Exercise the same core logic and interface contracts on both. Verify boot, privileged instructions, interrupt delivery, device timing and isolation separately in the guest.
 
 ## Proposed boundaries after the MVP
 
@@ -19,7 +19,7 @@ Start with a modular kernel. Keep the interfaces explicit even when a call is di
 | Network services, additional drivers and filesystem providers | Decide per component | Measure request latency, throughput and restart behavior. A bad driver must not silently compromise other processes. |
 | Desktop, file picker, program discovery, preferences and application management | User processes | Preserve a small interface for resource grants and keep desktop directory conventions out of kernel code. |
 
-Slurb's ownership checks help trusted code manage resources. The kernel still validates untrusted memory ranges, lengths, rights and object lifetimes. A typed interface cannot authorize an operation. An isolated driver also needs control over the memory its device can access. Where DMA cannot be confined, record that device as trusted and restrict the isolation claim accordingly.
+The planned ownership checker will help trusted code manage resources. The kernel must independently validate memory ranges, lengths, permissions and object lifetimes for every untrusted caller. An isolated driver also needs control over the memory its device can access. Where DMA cannot be confined, record that device as trusted and restrict the isolation claim accordingly.
 
 ### K05–K08 · Memory, time, storage and processes
 
@@ -45,7 +45,7 @@ Use request identifiers to correlate completions and reject late replies from an
 
 ### K10 · Scheduling and diagnosis
 
-The scheduler chooses runnable OS threads. A Slurb executor runs coroutine state machines on those threads. Thread affinity in the [language contract](../language/docs/specification.md) allows the scheduler to move a thread between CPUs. A continuation must still resume on the same thread. Plain synchronous threads retain a path without an executor.
+The scheduler chooses runnable OS threads. A Slurb executor runs coroutine state machines on those threads. Thread affinity in the [language contract](../language/docs/specification.md) allows the scheduler to move a thread between CPUs. A continuation must still resume on the same thread. A synchronous thread can run without an executor.
 
 Track which operation a thread or task is waiting for, including a timer, lock, service reply, device completion or child. Retain a bounded chain of request identifiers across services. Show an example such as “Save is waiting for storage, which is waiting for free space” with the relevant process, queue age and resource counters. Keep user data out of these records by default. Restrict inspection across applications and measure trace overhead with tracing disabled and enabled.
 

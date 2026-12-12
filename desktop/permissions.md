@@ -1,6 +1,6 @@
 # SlurbOS application permissions
 
-This is the design for isolated applications after [K08](../kernel/roadmap.md#after-the-mvp). The MVP shell and its linked Hello program share a trusted address space. They cannot enforce these rules. The [desktop milestones](roadmap.md) define the first tests.
+The permission model assumes isolated processes, planned for [K08](../kernel/roadmap.md#after-the-mvp). The MVP shell and its linked Hello module share one trusted address space. The [desktop roadmap](roadmap.md) describes how to test isolation once the kernel can enforce it.
 
 ## Decisions
 
@@ -12,11 +12,11 @@ This is the design for isolated applications after [K08](../kernel/roadmap.md#af
 
 ## Example session
 
-Ana copies Sketch into an applications folder and starts it offline. Sketch can load its protected program files, create a window and use its own private state. It cannot enumerate Ana's home directory. Ana selects `drawing.sketch` in the system file picker. Sketch receives access to that file. Selecting a file in `Pictures/` leaves its siblings private.
+A user copies `DrawingApp` into an applications folder and starts it offline. The application can load its protected program files, open a window and use its private state. It cannot list the user's home directory. When the user selects `Pictures/drawing.png` in the system file picker, the application gains access to that file alone. The other files in `Pictures/` stay private.
 
-Ana later grants Sketch ongoing read and write access to `Art/`. The desktop shows the folder, rights and duration under Sketch's permissions. Another user running the same executable receives their own state and grants. If Ana installs a second version in another directory, she can run both versions without either inheriting the other's access.
+The user then grants `DrawingApp` ongoing read and write access to `Art/`. The permissions panel lists the folder, the allowed operations and the duration of the grant. A second user running the same executable has separate state and grants. Installing another version in a different directory also creates a separate installation. Both versions can run side by side.
 
-Ana can explicitly replace Sketch in its existing installation. The update screen shows which rights the replacement would retain, including access to `Art/`. Ana can clear them. The new release gets fresh private settings unless Ana imports a copy. Files in `Art/` are user documents and edits there remain visible across releases that Ana authorizes. See [configuration and personal files](design.md#configuration-and-personal-files).
+If the user explicitly replaces the original installation, the update screen lists the grants the new release would retain, including access to `Art/`. The user can clear those grants. The new release starts with fresh private settings unless the user imports a copy. Edits to documents in `Art/` remain visible to every release the user authorizes. See [configuration and personal files](design.md#configuration-and-personal-files).
 
 ## Proposed implementation
 
@@ -49,7 +49,7 @@ Threads in a process share its protection boundary. A new process receives an ex
 | Insert a disk from another machine | Treat its bytes as data. Ignore foreign permission records, even when usernames and paths match. |
 | Restore a backup or attach a cloned disk | Require proof of current local authority. If freshness or object identity is ambiguous, request a fresh local grant. |
 
-**Local authenticity is an open engineering choice.** A candidate design authenticates permission records using a machine-local secret kept off removable media. Cover the user, installation, code revision, target, rights and generation. Verify the actual protected files again when media may have been modified offline. Never trust a key supplied by the same disk as the grant.
+**Proposed verification scheme.** Authenticate each permission record with a secret stored on the local machine and kept off removable media. Include the user, installation, code revision, target, rights and generation in the authenticated data. Verify the actual protected files again when media may have been modified offline. Never trust a key supplied by the same disk as the grant.
 
 An authentic old record can still be replayed. An exact disk clone can carry the same volume identity and metadata. Supporting persistent trust across detach, restore and cloning requires local information that cannot be rolled back with that disk. Until that exists, prefer session grants for untrusted media. A filesystem that cannot preserve the required protection can still store applications and personal files.
 
@@ -57,11 +57,11 @@ An authentic old record can still be replayed. An exact disk clone can carry the
 
 Prefer a single user action that also conveys intent. Opening, dragging or saving a document can supply a scoped handle. Paste transfers the selected content. Background clipboard reading, screen capture, microphone, camera, network access, arbitrary cross-application control and automatic startup require separate authority. A denied request should explain the missing operation and give the user a direct way to change it. Avoid repeated prompts in a loop.
 
-Offer a per-application view of persistent rights, current resource use, active sessions and a reset action. A normal user should be able to grant a folder and revoke it without writing a rule. A development environment can ask for a project directory and delegate a smaller set of rights to a compiler or test process. Running untrusted build output with the editor's full permissions would defeat that boundary.
+Offer a per-application view of persistent rights, current resource use, active sessions and a reset action. Users should be able to grant and revoke access to a folder without writing a rule. A development environment can ask for a project directory and delegate a smaller set of rights to a compiler or test process. Running untrusted build output with the editor's full permissions would defeat that boundary.
 
 ### Unresolved policy
 
 - **Revocation.** Prevent new opens and delegation immediately. Define what happens to outstanding I/O, mappings and live handles before promising immediate cutoff. If stopping an instance is necessary, tell the user. Revocation cannot destroy copies of data already read.
-- **Shell.** Decide how a command line conveys intentional grants, including paths, pipelines, scripts and launch from another program, when designing the full shell. The MVP has no host command execution or host filesystem access.
+- **Shell.** Define how users grant access through command lines, including paths, pipelines, scripts and programs launched by other programs. The MVP shell cannot run host commands or access host files.
 - **Shared installations.** An update approved by one user must not silently expand another user's trust. Decide when other users must review changed code before their previous grants become active.
 - **Recovery.** Specify the behavior of local keys, revocations and installation identity during backup, transfer and machine recovery. Copying a portable folder must work without exporting credentials or access records.

@@ -1,8 +1,8 @@
 # Slurb assembly bootstrap
 
-This guide covers the original single-function seed. For the compiler written in Slurb and the bootable system, use the [root build](../../README.md#run-slurbos). It also builds a private variant of this seed with [bridge.inc](src/bridge.inc) to bootstrap that compiler.
+The assembly seed compiles a single `Main` function. The [SlurbOS build](../../README.md#run-slurbos) also assembles a variant with [bridge.inc](src/bridge.inc) to compile the first stage of the [compiler written in Slurb](../mvp/compiler.slurb).
 
-`slurb` is a synchronous, single-file Slurb compiler written in x86-64 assembly. It checks source and writes machine instructions, relocations, unwind records and type metadata directly into native objects. [seed.asm](src/seed.asm) is the compiler entry. [runtime.asm](src/runtime.asm) starts compiled programs and reports uncaught overflow. Both use OS entry points directly.
+The seed checks a source file and writes machine instructions, relocations, unwind records and type metadata directly into a native object. [seed.asm](src/seed.asm) contains the compiler entry point. [runtime.asm](src/runtime.asm) starts compiled programs and reports arithmetic overflow. Both call the operating system directly.
 
 ## Build and test
 
@@ -33,7 +33,7 @@ ld -e _start --subsystem console -o "$out/choose.exe" "$out/runtime.obj" "$out/c
 $LASTEXITCODE
 ```
 
-The build script always builds a program named `program` or `program.exe` under the host output directory. It uses [choose.slurb](examples/choose.slurb) by default. The example computes `6 * 7`, subtracts five and exits silently with **37**. Pass `--source path/to/file.slurb` to build another file. Omit `--test` to skip the suite.
+By default the script compiles [choose.slurb](examples/choose.slurb) and links it as `program` or `program.exe` in the host output directory. The example computes `6 * 7`, subtracts five and exits with status **37** without printing anything. Pass `--source path/to/file.slurb` to build another file. Omit `--test` to skip the suite.
 
 Both compiler builds accept `check SOURCE.slurb` and `emit SOURCE.slurb OUTPUT`. Use the lowercase `.slurb` suffix on both hosts. The output suffix chooses the object format independently of the host. Use `.o` for Linux and `.obj` for Windows. Link with the runtime and tools for the selected target. The CLI returns 0 on success, 1 on a source or I/O error and 2 on a usage error. Emission writes to a temporary file beside the destination and replaces it only after successful compilation and writing.
 
@@ -59,7 +59,9 @@ int Main()
 | Conditions | `true`, `false`, `!`, integer ordering, and equality/inequality of like types. `if` requires a Boolean. Only the selected branch executes |
 | Control flow | Braced blocks, `if (condition) { ... }` with optional `else { ... }`, and `return expression;`. All paths from `Main` must return an integer |
 
-The MVP has no async execution. Functions besides `Main`, loops, imports, generic types, ownership of resources and the standard library are later [roadmap milestones](../../language/docs/roadmap.md). The seed bounds input at 1 MiB, local declarations at 256 per file and recursive parser depth at 96. Identifiers are ASCII. Source diagnostics use one-based line and UTF-8 byte column. Malformed UTF-8 reports a zero-based byte offset in the original file.
+The seed accepts up to 1 MiB of input, 256 local declarations per file and 96 levels of parser recursion. Identifiers are ASCII. Diagnostics count lines and UTF-8 byte columns from one. For malformed UTF-8 the compiler reports the byte offset from the beginning of the original file, starting at zero.
+
+The [MVP compiler](../../kernel/MVP.md#compiler-and-static-link) also supports calls between functions, loops and imports. Generics, ownership checking, asynchronous execution and the full standard library remain on the [roadmap](../../language/docs/roadmap.md).
 
 ## Object and runtime contract
 
@@ -70,7 +72,7 @@ The MVP has no async execution. Functions besides `Main`, loops, imports, generi
 
 The runtime calls `slurb_seed_Main` with two pointers. Status 0 in `eax` means the first pointer received a signed 32-bit result. Status 1 means the second received two unsigned 32-bit words, the line and byte column of an overflowing operator. The runtime prints the single available frame to standard error. Boolean locals and temporaries use normalized four-byte spill slots.
 
-Each object contains `.text` and a read-only `.slmeta` record with the schema-1 `SLMD` envelope. The payload records the target, ABI, module, scalar layouts, entry contract, locals, mutability, stack offsets and suspension effect. The seed has no imports. Its private profiles cannot be linked as full [edition modules](../../language/docs/compiler.md). The later driver must compare actual providers before linking.
+Each object contains `.text` and a read-only `.slmeta` record with the schema-1 `SLMD` envelope. The payload records the target, ABI, module, scalar layouts, entry contract, locals, mutability, stack offsets and suspension effect. The seed has no imports. Its private profiles cannot be linked as full [edition modules](../../language/docs/compiler.md). The full toolchain must verify the objects that supply each import before linking.
 
 ## Implementation and verification
 
@@ -81,7 +83,7 @@ Each object contains `.text` and a read-only `.slmeta` record with the schema-1 
 
 ### Cross-host verification
 
-On 12 December 2026 a clean export of the Git index passed the suite on Windows x86-64 and Ubuntu x86-64 under WSL. Both used NASM 3.01. Each host compiled [choose.slurb](examples/choose.slurb) to both formats. The two ELF objects matched byte for byte, as did the two COFF objects. Both natively linked examples exited with 37.
+On 12 December 2026, the suite passed in a clean source tree on Windows x86-64 and Ubuntu x86-64 under WSL. Both used NASM 3.01. Each host compiled [choose.slurb](examples/choose.slurb) to both formats. The two ELF objects matched byte for byte, as did the two COFF objects. Both natively linked examples exited with 37.
 
 | Object format | SHA-256 for this bootstrap revision |
 | --- | --- |

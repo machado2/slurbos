@@ -1,18 +1,18 @@
 # Slurb language, compiler and standard library roadmap
 
-Linux x86-64 is the development and release platform for the full edition, self-hosted toolchain and first-party libraries. The [project roadmap](../../ROADMAP.md) connects these milestones to the [kernel track](../../kernel/roadmap.md). That track maintains compatibility with the second seed host, adds a freestanding target and supplies its own device services. A kernel build must remain independent of the hosted standard distribution.
+Linux x86-64 is the primary platform for developing and releasing the full toolchain and standard libraries. The assembly seed and [kernel MVP](../../kernel/MVP.md) also run on Windows. The kernel uses a separate freestanding target with its own device services. The [project roadmap](../../ROADMAP.md) shows how these milestones relate to SlurbOS.
 
 ## Release sequence
 
 | ID | Deliverable | Depends on | Current evidence |
 | --- | --- | --- | --- |
-| M00 | Edition 0.1 specification baseline | None | [Published specification](specification.md) and [59 resolved design questions](questions.md) |
+| M00 | Edition 0.1 specification baseline | None | [Published specification](specification.md) and [rationale for 59 design decisions](design-rationale.md) |
 | M01 | Minimal synchronous assembly seed | M00 | [Buildable compiler, example and tests](../../compiler/bootstrap/README.md) |
 | M02 | Linux native seed and artifact verification | M01 | Implemented locally, clean-host automation pending |
 | M03 | Native functions and control flow | M02 | [Kernel subset](../../kernel/MVP.md) implemented with a private calling convention |
 | M04 | Ownership, algebraic types and recoverable errors | M03 | Planned |
 | M05 | Generics, native modules and checked ELF shared libraries | M04 | Planned |
-| M06 | Synchronous self-hosting toolchain | M05 | [MVP compiler](../../compiler/mvp/compiler.slurb) rebuilds its own subset via NASM. Full edition pending |
+| M06 | Synchronous self-hosting toolchain | M05 | [MVP compiler](../../compiler/mvp/compiler.slurb) recompiles itself via NASM. The full toolchain is still in development |
 | M07 | Thread-affine concurrency and Linux native interop | M05 | Planned in parallel with M06 |
 | M08 | Complete edition 0.1 compiler and standard foundation for Linux | M06, M07 | Planned |
 | M09 | General-purpose data, text, numerics and time | M08 | Planned |
@@ -24,7 +24,7 @@ Linux x86-64 is the development and release platform for the full edition, self-
 | M15 | Linux standard distribution 1.0 | M13, M14 | Planned |
 | M16 | Advanced first-party library modules | M15 | Planned |
 
-Close each implementation milestone with a reproducible build and acceptance run on a clean Linux x86-64 host. Record the assembler, compiler, linker and kernel versions and the commands used. CI uses the same native Linux workflow. Track each work package under its milestone with dependencies, a success case, a failure case and a command that reproduces the result.
+Close each implementation milestone with a reproducible build and acceptance run on a clean Linux x86-64 host. Record the assembler, compiler, linker and kernel versions and the commands used. Use the same native Linux workflow for continuous integration. Track each work package under its milestone with dependencies, a success case, a failure case and a command that reproduces the result.
 
 ## M00–M01 · Specification and synchronous seed
 
@@ -34,11 +34,11 @@ Close each implementation milestone with a reproducible build and acceptance run
 
 ## M02 · Establish the Linux build and release checks
 
-1. **Host and runtime.** Use direct Linux system calls for process arguments, file I/O, publication, errors and exit. Assemble and link from local sources. The compiler and example must run without a dynamic loader.
+1. **Host and runtime.** Use direct Linux system calls for process arguments, file I/O, replacing output files, reporting errors and exiting. Assemble and link from local sources. The compiler and example must run without a dynamic loader.
 2. **Artifacts.** Verify AMD64 ELF64 relocatable objects, the `slurb_seed_Main` symbol, frame relocation, read-only `.slmeta`, non-executable stack and the private `slurb-seed-sysv64-1` ABI. Reserve `slurb-sysv64-1` for the [full profile](compiler.md#hosted-reference-abis).
 3. **Release check.** Automate a clean-checkout run on Linux. Archive tool versions, a section and relocation listing, decoded frame data, object hashes and the test log. Rebuild under another checkout path and compare the sample object bytes.
 
-**Acceptance.** The example exits silently with 37. Overflow exits with 1 and reports the operator location. A rejected input preserves an existing object. A fresh host can reproduce the evidence below. The first two work packages run locally. Automating the full release check on a clean Linux host remains open.
+**Acceptance.** The sample exits with status 37 and prints nothing. An overflow reports the operator location and exits with status 1. Rejecting invalid input leaves any existing object intact. The host runtime and artifact checks pass locally. Automating the complete release check on a clean Linux host remains open.
 
 ```sh
 python3 compiler/bootstrap/build.py --test
@@ -56,9 +56,9 @@ test "$status" -eq 37
 
 **Work packages.** Add functions with typed parameters, nested calls, recursion, `while`, loop exits and the remaining integer operations. Introduce a typed control-flow representation so semantic checks and code generation can be tested independently. Lower calls using the Linux System V AMD64 profile, checked arithmetic and DWARF call-frame information. Extend English diagnostics and source spans.
 
-**Kernel handoff.** Deliver calls and loops early so [K01](../../kernel/roadmap.md#k01--reach-a-callable-slurbos-kernel-entry) can add bounded byte operations and a freestanding output function. Its first program is [hello.slurb](../../programs/hello.slurb). Compile its `Main` as a callable entry with a literal passed to `Print`. Capture the bytes and exit status on Linux. This narrow static link requires no general module loader or asynchronous runtime.
+**Kernel integration.** [K01](../../kernel/roadmap.md#k01--reach-a-callable-slurbos-kernel-entry) uses a subset of M03 with calls, loops, bounded byte operations and freestanding output. The first program, [hello.slurb](../../programs/hello.slurb), exports a callable `Main` that passes a string literal to `Print`. The Linux tests capture the output bytes and exit status. Static linking lets the program run without a general module loader or asynchronous runtime.
 
-**Acceptance.** A multi-function program computes a checksum over a fixed integer sequence; a recursive program returns a golden result. Test zero iterations, both loop exits, signed minimum divided by −1, divide by zero, arity/type mismatches and missing returns. A Linux assembly harness calls generated functions and checks register preservation, stack alignment and the reported failing source site. Run the corpus in debug and release configurations.
+**Acceptance.** Check the output of two programs against known results. One computes a checksum over a fixed sequence of integers and the other uses recursion. Test zero iterations, both loop exits, signed minimum divided by −1, divide by zero, incorrect argument counts or types and missing returns. A Linux assembly harness calls generated functions and checks register preservation, stack alignment and the reported failing source site. Run the corpus in debug and release configurations.
 
 ## M04 · Owned data, pattern matching and errors
 
@@ -68,9 +68,9 @@ test "$status" -eq 37
 
 ## M05 · Separate compilation, generics and checked native linking
 
-**Work packages.** Define module/package identity and manifest resolution. Implement nominal conformance, shared generic bodies, concrete nested type descriptors and verified interface tables. Emit full type/layout/effect/origin metadata and transition from the seed-specific profile to the Linux reference ABI published in M02. Resolve actual ELF provider objects and validate the transitive shared-object graph before running Slurb initialization or publishing callable entry points. Keep Slurb user initialization under loader control, including when a dependency is opened dynamically. Add versioned semantic caches.
+**Work packages.** Define module and package identity and manifest resolution. Implement nominal conformance, shared generic bodies, concrete nested type descriptors and verified interface tables. Record types, layouts, effects and borrow origins in the metadata. Move from the seed's private ABI to the Linux reference ABI defined in M02. Resolve actual ELF provider objects and validate the transitive shared-object graph before running Slurb initialization or publishing callable entry points. Keep Slurb user initialization under loader control, including when a dependency is opened dynamically. Add versioned semantic caches.
 
-**Acceptance.** Compile a caller, provider and consumer-defined generic argument independently. Run with a compatible replacement `.so` that adds an unused export. Reject changes to each of a used layout, ownership mode, borrow origin, suspension effect and ABI profile. A sentinel written by the rejected shared library’s initializer must be absent. An unrelated helper-body edit reuses the caller check; changing a consumed contract rebuilds it. Inspect object output for one shared generic body across many instantiations. Record clean and incremental timings with the machine and corpus.
+**Acceptance.** Compile the caller, the library and a client-defined type argument separately. Accept a replacement `.so` that adds an unused export. For an imported function, independently change a required layout, ownership mode, borrow origin, suspension effect and ABI profile. Reject each incompatible library before its initializer can write a marker. Reuse the caller's cached checks after an unrelated helper changes and rerun them when an imported contract changes. Verify that many instantiations share one generic body in the object file. Record the test machine, workload and clean and incremental build times.
 
 ## M06 · First self-hosted compiler
 
@@ -88,7 +88,7 @@ test "$status" -eq 37
 
 **Work packages.** Integrate M07 into the self-hosted compiler and repeat its bootstrap. Implement the entire specified language surface and standard foundation: checked numerics, text, slices, containers, iterators, files, thread/OS handles and diagnostics. Finish `slurb check`, `build` and `test` for standalone and manifest targets. Supply installable artifacts, examples and an ABI compatibility report.
 
-**Acceptance.** Map every normative section of the Linux edition profile and every [behavioral case](language.md#behavioral-cases-for-conformance) to at least one executable or rejection fixture. Run the specification's file-copy example, a two-file concurrent reader, a Slurb ELF executable with an assembly entry, checked `.so` loading and the complete bootstrap on a clean Linux x86-64 machine. A seeded incompatible binary fails before initialization. Publish failures and timings alongside the versioned corpus. M08 closes the **language edition**; later library packages have their own versions.
+**Acceptance.** Map every normative section of the Linux edition profile and every [behavioral case](language.md#behavioral-cases-for-conformance) to at least one executable or rejection fixture. Run the specification's file-copy example, a two-file concurrent reader, a Slurb ELF executable with an assembly entry, checked `.so` loading and the complete bootstrap on a clean Linux x86-64 machine. Substitute an incompatible library and verify rejection before initialization. Publish failures and timings alongside the versioned corpus. M08 completes the compiler and standard library for Slurb 0.1. Later library packages have their own versions.
 
 ## M09 · Data, text, numerics and time
 
@@ -136,4 +136,4 @@ test "$status" -eq 37
 
 **Work packages.** Select additional domains from actual workloads. Candidates include geospatial indexing and projection, columnar analytics with streaming queries, deterministic event replay, or accessible PDF generation and validation. Adopt a domain only with an interoperable format or reference implementation, named maintainers, dedicated compatibility tests and a release commitment.
 
-**Acceptance.** Ship at least three advanced workloads as part of the Linux distribution. For example, query a geospatial columnar dataset, replay a recorded asynchronous workflow deterministically, or generate a document that passes an independent accessibility validator. For each workload, install the published module on a clean Linux x86-64 machine, run a documented program against a versioned fixture, check its output with an independent reader or oracle, and exercise a documented failure case. Publish the fixture, expected output and regression command with the module.
+**Acceptance.** Ship at least three advanced workloads with the Slurb libraries for Linux. For example, query a geospatial columnar dataset, replay a recorded asynchronous workflow deterministically, or generate a document that passes an independent accessibility validator. For each workload, install the published module on a clean Linux x86-64 machine, run a documented program against a versioned fixture, check its output with an independent reader or a known reference result, and exercise a documented failure case. Publish the fixture, expected output and regression command with the module.

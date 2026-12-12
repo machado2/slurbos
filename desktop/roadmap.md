@@ -2,7 +2,7 @@
 
 **Current status.** The [kernel MVP](../kernel/MVP.md) has a framebuffer text console and keyboard input. All graphical desktop milestones below are planned. The [distribution roadmap](../ROADMAP.md#everyday-applications) lists the applications that will use these services and the tasks they must support.
 
-Develop D00 and D01–D03 in parallel as their dependencies become available. D04 brings them together in a desktop session. Each milestone must list which checks ran in the hosted model and which passed in an actual SlurbOS guest.
+Work on graphics (D00) can proceed in parallel with the application milestones (D01 through D03). D04 brings them together in a desktop session. For each milestone, distinguish checks run on the development host from those run inside a SlurbOS guest.
 
 ## D00 · Graphics, input and application toolkit
 
@@ -18,15 +18,15 @@ Build a display service and compositor that accept surfaces from isolated applic
 
 Launch an application with private state and a limited set of handles. Implement user-scoped grants on a protected file or installation directory. Support inspection, revocation and a manual replacement operation. Keep all authority checks functional without a package catalog or network connection.
 
-**Acceptance.** Run the same application as two users. Allow one instance to edit a selected directory. Deny access from the other account, a copied application and an unrelated executable placed under that directory. Test an authorized rename, a delete and recreate, a cross-volume move, a stale grant and a foreign disk. Exercise links that leave the granted tree. Replace code during loading and verify that unapproved bytes never run with the old grants. Document the effect of revocation on a running instance.
+**Acceptance.** Run the same application as two users. Allow one instance to edit a selected directory. Deny access from the other account, a copied application and an unrelated executable placed under that directory. Test an authorized rename, deletion and recreation at the same path, a move across volumes, a stale grant and a disk from another machine. Exercise links that leave the granted tree. Replace code during loading and verify that unapproved bytes never run with the old grants. Document the effect of revocation on a running instance.
 
 ## D02 · Install and load applications offline
 
-**Dependencies.** D01 and a SlurbOS loader implementing the used-signature checks from [M05](../language/docs/roadmap.md). The Linux implementation supplies comparison cases. The SlurbOS loader needs its own target profile.
+**Dependencies.** D01 and a native loader that checks the signatures of imported symbols as specified in [M05](../language/docs/roadmap.md). Reuse the Linux test cases with a separate SlurbOS target profile.
 
-Run single executables and self-contained directories. Add private, distribution and explicit shared providers. Read required type contracts from artifacts. Support the default search order without a deployment manifest. Keep a rebuildable discovery index and present the actual provider path in diagnostics.
+Support standalone executables and self-contained application directories. Resolve private, system and explicitly shared libraries using the contracts embedded in each binary. Apply the default search order when no deployment manifest is present. Keep the application index rebuildable and report each library's resolved path in diagnostics.
 
-**Acceptance.** Install two applications with incompatible libraries of the same name. Run both from an arbitrary working directory without network access. Remove a private provider and verify the permitted fallback. Replace it with a present but incompatible provider and verify rejection before initialization. Repeat with a transitive dependency and an incompatible suspension effect. Move one application, remove the other and delete the index. Direct launch must still work. Confirm that protected system imports cannot be replaced by bundled files.
+**Acceptance.** Install two applications with incompatible libraries of the same name. Run both from an arbitrary working directory without network access. Remove a private provider and verify the permitted fallback. Install an incompatible private library at the same path and verify that the loader rejects it before initialization. Repeat with a transitive dependency and an incompatible suspension effect. Move one application, remove the other and delete the index. Direct launch must still work. Confirm that protected system imports cannot be replaced by bundled files.
 
 ## D03 · Update, migrate and remove
 

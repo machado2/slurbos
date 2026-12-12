@@ -11,11 +11,11 @@ Type `hello` at a SlurbOS shell, run [hello.slurb](../programs/hello.slurb), pri
 | VMware Workstation | x86-64 UEFI ISO | Cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 | VirtualBox | Same UEFI ISO and hash | Independent cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 
-**Status** — The [MVP](MVP.md) runs the shared shell and linked Hello module in all four environments. The [recorded tests](tests/evidence/README.md) cover both native hosts and two cold boots per hypervisor. The following milestones retain the detailed acceptance goals. Fault injection and complete language support remain separate work.
+The [MVP](MVP.md) runs the shell and linked Hello module on all four targets. The [test report](tests/evidence/README.md) covers both hosts and two cold boots per hypervisor. The milestones below describe the acceptance criteria, including fault injection tests that are still pending.
 
 ## Architecture
 
-Write the kernel core, shell, program dispatch and Hello World in Slurb. The core owns input editing, parsing, output formatting, memory policy, error handling and halt. Select one platform adapter at link time. Keep assembly limited to the compiler bootstrap and low-level entry, firmware, CPU and host operations that the subset cannot express. Both hypervisors use the same guest adapter.
+The Slurb core edits and parses input, dispatches commands, formats output, manages the memory arena and handles errors and shutdown. Hello World is a separate Slurb module. The linker selects one platform adapter. Assembly handles bootstrapping, entry points and low-level firmware, CPU and host operations outside the language subset. Both hypervisors use the same guest adapter.
 
 | Path | Responsibility |
 | --- | --- |
@@ -24,8 +24,8 @@ Write the kernel core, shell, program dispatch and Hello World in Slurb. The cor
 | `kernel/platform/linux/` | Native process entry, Linux terminal and redirected streams, anonymous memory, exit |
 | `kernel/platform/windows/` | Native process entry, Windows console and redirected handles, virtual memory, exit |
 | `kernel/platform/x86_64/` | UEFI entry, stack, CPU setup, fault handlers, framebuffer, keyboard, diagnostic serial output and halt |
-| `kernel/image/` | Reproducible firmware image, boot media recipe, link map and artifact checks |
-| [`kernel/tests/`](tests/) | Shared transcripts, platform contract cases and later recorded boot evidence |
+| `kernel/image/` | UEFI image packaging, VM configurations and image validation |
+| [`kernel/tests/`](tests/) | Shared shell transcripts, platform tests and recorded boot sessions |
 
 The host CPU executes the kernel's x86-64 instructions directly. Hosted adapters model only the machine services the core uses. Do not run firmware, touch physical memory, issue port I/O or install kernel drivers in either host process. Keep platform access outside ordinary Slurb modules. The initial profile has one CPU, a reserved 4 MiB arena, blocking byte input, byte output and halt. Add a controllable clock, interrupt queue or memory-backed disk when the core first depends on that device.
 
@@ -99,7 +99,7 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 ## K04 · Release the kernel MVP
 
 - Integrate the K02 shell and Hello object into the K03 image. Render a bitmap font in the framebuffer, including newline, backspace, wrapping and scrolling. Poll the keyboard for make and break events. Verify key translation in both guests.
-- Cold boot the final ISO in each hypervisor. Separate the early boot diagnostics from the shell transcript beginning at `SlurbOS kernel`. Mirror output to serial. Type the reference commands using each VM's keyboard. Confirm both `hello` invocations print the greeting on screen and return to a working prompt. Compare each captured session with the same golden output used on both hosts.
+- Cold boot the final ISO in each hypervisor. Separate the early boot diagnostics from the shell transcript beginning at `SlurbOS kernel`. Mirror output to serial. Type the reference commands using each VM's keyboard. Confirm both `hello` invocations print the greeting on screen and return to a working prompt. Compare each captured session with the reference transcript used on both hosts.
 - Repeat with a long line, unknown command, backspace and enough output to scroll. After `halt`, observe a stable final screen, no new prompt, no reboot and no further accepted input. The VM may remain powered on.
 - Rebuild from a fresh checkout. Publish the image recipe, both VM configurations, hashes, logs, exact test commands and known hardware limits. Repeat the hosted suite against the same source revision.
 
@@ -107,7 +107,7 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 
 ## After the MVP
 
-**K05 is next.** The [distribution roadmap](../ROADMAP.md#where-we-are) places this work in the path to a complete desktop OS. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
+The [next milestone](../ROADMAP.md#where-we-are), K05, introduces physical page allocation and kernel-managed mappings. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |

@@ -1,37 +1,37 @@
 # Slurb and SlurbOS roadmap
 
-**The goal is a complete, installable desktop operating system built in Slurb.** A person should be able to install SlurbOS on an empty disk, sign in, manage files, browse the web, communicate, work on documents, play media and recover from a failed update. A developer should be able to edit Slurb source in a Vim-style terminal editor, build and debug a program, then rebuild SlurbOS from inside SlurbOS.
+**The goal is an installable desktop operating system built in Slurb.** Users should be able to install SlurbOS on an empty disk, sign in, manage files, browse the web, communicate, work on documents, play media and recover from a failed update. Developers should be able to edit source in a Vim-style terminal editor, build and debug a program, then rebuild the operating system without leaving SlurbOS.
 
 The distribution will include the kernel, drivers, system services, a command-line userland, a graphical desktop, everyday applications, developer tools, offline help and recovery media. The text console will remain usable when the graphical session is unavailable.
 
 ## Where we are
 
-**12 December 2026 · K04 kernel MVP demonstrated. Next up is K05, physical page allocation and kernel-owned mappings.**
+**12 December 2026.** The K04 kernel MVP runs on all four targets. K05 will add physical page allocation and kernel-managed memory mappings.
 
 | Area | Working today | Still ahead |
 | --- | --- | --- |
-| Slurb | The [MVP compiler](compiler/mvp/compiler.slurb) rebuilds its own synchronous subset through NASM. Stages 2 and 3 agree on Linux and Windows. | Full language semantics, libraries and a toolchain that runs inside SlurbOS |
+| Slurb | The [MVP compiler](compiler/mvp/compiler.slurb) recompiles its own source. On Linux and Windows, stages 2 and 3 produce identical assembly. | Full language semantics, libraries and a toolchain that runs inside SlurbOS |
 | Boot and devices | One diskless x86-64 UEFI ISO boots in VMware Workstation and VirtualBox. The same core runs in Windows and Linux processes. | Kernel-owned memory mappings, interrupts, persistent disks and a supported hardware list |
-| Shell and programs | [The shell](kernel/core/kernel.slurb) supports `help`, `echo`, `mem`, `hello` and `halt`. It calls a separately compiled [Hello](programs/hello.slurb) in the kernel's address space. | Files, accounts, isolated processes, a user-space shell, utilities and editors |
+| Shell and programs | [The shell](kernel/core/kernel.slurb) supports `help`, `echo`, `mem`, `hello` and `halt`. It runs the separately compiled [Hello module](programs/hello.slurb) in the kernel's address space. | Files, accounts, isolated processes, a user-space shell, utilities and editors |
 | Desktop and distribution | Keyboard input and a framebuffer text console work in the guests. The [desktop design](desktop/design.md) and [permission model](desktop/permissions.md) are documented. | Graphical windows, applications, installation to disk, updates, backup and recovery |
 
 For example, `hello` prints a greeting today. `ls` returns `unknown command` because the kernel has no filesystem yet. At K08, Hello should run in its own address space. At U02, the shell should launch `ls` from disk. At U05, a user should be able to edit and rebuild Hello on SlurbOS itself.
 
-See the [working MVP](kernel/MVP.md), [reference screen](kernel/tests/evidence/shell.png) and [four-target test results](kernel/tests/evidence/README.md). Both hypervisors passed two cold boots and an extended editing and scrolling test. VirtualBox used its interpreter. Hardware-accelerated VirtualBox remains unverified.
+The [MVP guide](kernel/MVP.md) explains how to reproduce the [shell session](kernel/tests/evidence/shell.png). The [test report](kernel/tests/evidence/README.md) covers both hosts and both virtual machines. Both hypervisors passed two cold boots and an extended editing and scrolling test. VirtualBox used its interpreter. Hardware-accelerated VirtualBox remains unverified.
 
 ## Delivery order
 
-The [language plan](language/docs/roadmap.md) defines M milestones, the [kernel plan](kernel/roadmap.md) defines K milestones and the [desktop plan](desktop/roadmap.md) defines D milestones. This roadmap defines the U milestones for userland and the distribution release criteria. Tracks can progress in parallel once their dependencies are available.
+The [language plan](language/docs/roadmap.md) covers the compiler and libraries (M), the [kernel plan](kernel/roadmap.md) covers the core and devices (K), and the [desktop plan](desktop/roadmap.md) covers graphical applications and services (D). This roadmap defines the userland milestones (U) and release criteria for the distribution. Work can proceed in parallel as dependencies become available.
 
 | Milestone | Status | What the milestone demonstrates |
 | --- | --- | --- |
 | M00–M02 · Language and seed | Working locally | The native seed compiles the sample on both hosts. Clean-host Linux release automation remains open. |
 | K00–K04 · Kernel MVP | Demonstrated | The [reference session](kernel/tests/shell.in) runs Hello twice, returns to the prompt and halts on all four targets. Further fault injection remains open. |
-| M03–M08 · Compiler and runtime | Partial | The kernel subset works. Complete ownership, typed failures, checked modules, full self-hosting and suspension on Linux. |
+| M03–M08 · Compiler and runtime | Partial | The kernel subset works. Ownership checking, typed errors, checked modules, full self-hosting and suspension are still planned for Linux. |
 | **K05 · Memory** | **Next** | Allocate, exhaust and recycle physical pages. Protect the image, stack, firmware reservations and device memory. Keep the four shell tests passing. |
 | K06–K08 · Time, storage and processes | Planned | Handle interrupts, persist a file across reboot and contain a crashing user program without losing the shell. |
 | K09–K12 · Services and scaling | Planned | Exchange requests between processes, account for resources, recover a failed service and measure multicore behavior. |
-| M09–M16 · Slurb libraries | Planned | Deliver the Linux library distribution. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
+| M09–M16 · Slurb libraries | Planned | Release the standard libraries for Linux. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
 | [U01–U03 · Command-line system](#command-line-userland) | Planned | Log in, run programs from disk, compose commands and edit persistent files in a full-screen terminal. |
 | [U04–U05 · Services and development](#system-services-and-development-tools) | Planned | Connect devices, use the network and build Slurb programs inside the guest. |
 | [D00–D05 · Graphical desktop](desktop/roadmap.md) | Planned | Build the display and input services, application lifecycle, windows, file manager and accessible desktop session. |
@@ -60,7 +60,7 @@ Build a user-space shell on U01. Support quoting, variables, wildcards, history,
 | Manage sessions and get help | `whoami`, `id`, `passwd`, `env`, `date`, `clear`, `help`, `man`, `logout`, `reboot`, `halt` |
 | Package and verify files | `tar`, `gzip`, `zip`, `unzip`, `sha256sum` |
 
-These names describe familiar operations. Each tool needs a documented SlurbOS interface, exit codes, help and tests. File access follows the caller's granted rights.
+Document the command syntax and exit codes for each utility. Include built-in help and tests. File access follows the caller's granted rights.
 
 **Acceptance.** Run `cat notes.txt | grep TODO | sort > tasks.txt` from a prompt and a script. Check the result after reboot. Interrupt a long pipeline, inspect a background job and verify that a failed command reports an error without terminating the session.
 
@@ -76,7 +76,7 @@ Build a keyboard-driven editor in Slurb that works on the text console before th
 
 Build on K06–K09. Provide service startup, status and restart, logs, scheduled tasks, device discovery, removable media, power management, audio, printing and network configuration. Start with supported VM devices. Add Ethernet, Wi-Fi, address configuration, DNS, time synchronization, TCP/IP, TLS, downloads, remote login and file transfer as drivers and libraries become available. Supply command-line diagnostics and clients such as `ping`, `curl`, `ssh` and `scp`.
 
-**Acceptance.** Connect to a test network, resolve a name, download a file over HTTPS and verify its checksum. Disconnect, keep editing locally, reconnect and resume the transfer. Restart a failed service, inspect its log and verify that unrelated sessions keep working.
+**Acceptance.** Connect to a test network, resolve a name, start a download over HTTPS and disconnect mid-transfer. Keep editing locally, reconnect, resume the download and verify its checksum. Restart a failed service, inspect its log and verify that unrelated sessions keep working.
 
 ### U05 · Develop SlurbOS on SlurbOS
 
@@ -119,6 +119,6 @@ The complete release brings together the kernel, userland, desktop and applicati
 
 - Keep the seed small and synchronous. Develop the compiler in Slurb and extend the assembly bootstrap only when the next compiler build requires it.
 - Keep the shell, command parsing, memory policy and kernel logic in Slurb. Limit architecture-specific assembly to bootstrap, entry, context and hardware operations that Slurb cannot express yet.
-- Develop the language and standard library on Linux x86-64. Run hosted kernel acceptance on Linux and Windows. Keep separate VMware and VirtualBox boot logs and settings with the common ISO hash.
+- Develop the language and standard library on Linux x86-64. Run the hosted kernel tests on Linux and Windows. Keep separate VMware and VirtualBox boot logs and settings with the common ISO hash.
 - Give each target an explicit ABI and metadata identity. Fail a build that binds an incompatible platform implementation. Check the freestanding image for accidental references to either host.
 - Keep evidence for successful and failed cases with each milestone. Test firmware handoff, interactive input and program execution independently from the hosted runs.
