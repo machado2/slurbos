@@ -11,13 +11,13 @@ Type `hello` at a SlurbOS shell, run [hello.slurb](../programs/hello.slurb), pri
 | VMware Workstation | x86-64 UEFI ISO | Cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 | VirtualBox | Same UEFI ISO and hash | Independent cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 
-**Status** — Plan, program source and expected output only. The current [assembly compiler](../compiler/bootstrap/README.md) can return an integer from `Main`. K01 must add calls and literal output before the program can run. The MVP needs no asynchronous scheduler, filesystem, persistent storage, networking, isolated processes, dynamic loader or hosted standard library.
+**Status** — The [MVP](MVP.md) runs the shared shell and linked Hello module in all four environments. The [recorded tests](tests/evidence/README.md) cover both native hosts and two cold boots per hypervisor. The following milestones retain the detailed acceptance goals. Fault injection and complete language support remain separate work.
 
 ## Architecture
 
 Write the kernel core, shell, program dispatch and Hello World in Slurb. The core owns input editing, parsing, output formatting, memory policy, error handling and halt. Select one platform adapter at link time. Keep assembly limited to the compiler bootstrap and low-level entry, firmware, CPU and host operations that the subset cannot express. Both hypervisors use the same guest adapter.
 
-| Planned path | Responsibility |
+| Path | Responsibility |
 | --- | --- |
 | `kernel/core/` | Slurb entry, bounded memory arena, byte processing, shell and fatal diagnostics |
 | [`programs/hello.slurb`](../programs/hello.slurb) | Standalone Slurb source with a callable `Main`, compiled separately from the shell |
@@ -106,6 +106,8 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 **Release gate.** All four environments must match the reference transcript. Require independent VMware Workstation and VirtualBox evidence of firmware exit, visible output and interactive input with the same final ISO hash. A missing run keeps K04 open.
 
 ## After the MVP
+
+**K05 is next.** The [distribution roadmap](../ROADMAP.md#where-we-are) places this work in the path to a complete desktop OS. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |

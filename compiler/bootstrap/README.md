@@ -1,5 +1,7 @@
 # Slurb assembly bootstrap
 
+This guide covers the original single-function seed. For the compiler written in Slurb and the bootable system, use the [root build](../../README.md#run-slurbos). It also builds a private variant of this seed with [bridge.inc](src/bridge.inc) to bootstrap that compiler.
+
 `slurb` is a synchronous, single-file Slurb compiler written in x86-64 assembly. It checks source and writes machine instructions, relocations, unwind records and type metadata directly into native objects. [seed.asm](src/seed.asm) is the compiler entry. [runtime.asm](src/runtime.asm) starts compiled programs and reports uncaught overflow. Both use OS entry points directly.
 
 ## Build and test

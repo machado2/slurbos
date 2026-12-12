@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<VirtualBox xmlns="http://www.virtualbox.org/" version="1.20-linux">
+  <Machine uuid="{7e21b297-d737-4622-87ac-de4d0f0d72c6}" name="SlurbOS" OSType="Other_64">
+    <MediaRegistry>
+      <DVDImages>
+        <Image uuid="{4b96c928-6e78-446a-bce7-7b020108f157}" location="SlurbOS.iso"/>
+      </DVDImages>
+    </MediaRegistry>
+    <Hardware>
+      <Memory RAMSize="256"/>
+      <Boot>
+        <Order position="1" device="DVD"/>
+        <Order position="2" device="None"/>
+        <Order position="3" device="None"/>
+        <Order position="4" device="None"/>
+      </Boot>
+      <Display controller="VMSVGA" VRAMSize="16"/>
+      <Firmware type="EFI64"><IOAPIC enabled="true"/></Firmware>
+      <Network/>
+      <UART>
+        <Port slot="0" enabled="true" IOAddress="0x3f8" IRQ="4" path="VBox-COM1.log" hostMode="RawFile"/>
+      </UART>
+      <AudioAdapter enabled="false"/>
+      <StorageControllers>
+        <StorageController name="IDE" type="PIIX4" PortCount="2" Bootable="true">
+          <AttachedDevice type="DVD" port="0" device="0">
+            <Image uuid="{4b96c928-6e78-446a-bce7-7b020108f157}"/>
+          </AttachedDevice>
+        </StorageController>
+      </StorageControllers>
+    </Hardware>
+    <Platform architecture="x86">
+      <CPU/>
+      <x86><CPU><PAE enabled="true"/><LongMode enabled="true"/></CPU></x86>
+    </Platform>
+  </Machine>
+</VirtualBox>

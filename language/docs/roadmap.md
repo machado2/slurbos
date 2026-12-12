@@ -9,10 +9,10 @@ Linux x86-64 is the development and release platform for the full edition, self-
 | M00 | Edition 0.1 specification baseline | None | [Published specification](specification.md) and [59 resolved design questions](questions.md) |
 | M01 | Minimal synchronous assembly seed | M00 | [Buildable compiler, example and tests](../../compiler/bootstrap/README.md) |
 | M02 | Linux native seed and artifact verification | M01 | Implemented locally, clean-host automation pending |
-| M03 | Native functions and control flow | M02 | Planned |
+| M03 | Native functions and control flow | M02 | [Kernel subset](../../kernel/MVP.md) implemented with a private calling convention |
 | M04 | Ownership, algebraic types and recoverable errors | M03 | Planned |
 | M05 | Generics, native modules and checked ELF shared libraries | M04 | Planned |
-| M06 | Synchronous self-hosting toolchain | M05 | Planned |
+| M06 | Synchronous self-hosting toolchain | M05 | [MVP compiler](../../compiler/mvp/compiler.slurb) rebuilds its own subset via NASM. Full edition pending |
 | M07 | Thread-affine concurrency and Linux native interop | M05 | Planned in parallel with M06 |
 | M08 | Complete edition 0.1 compiler and standard foundation for Linux | M06, M07 | Planned |
 | M09 | General-purpose data, text, numerics and time | M08 | Planned |

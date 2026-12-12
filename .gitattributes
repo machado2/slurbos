@@ -6,3 +6,6 @@
 *.slurb text eol=lf
 *.md text eol=lf
 kernel/tests/* text eol=lf
+kernel/tests/evidence/*.log -text
+*.vmx text eol=lf
+*.vbox text eol=lf

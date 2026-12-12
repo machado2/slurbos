@@ -52,7 +52,7 @@ def main():
         import_library("kernel32", [
             "GetCommandLineW", "WideCharToMultiByte", "CreateFileW", "ReadFile",
             "WriteFile", "CloseHandle", "MoveFileExW", "DeleteFileW", "GetCurrentProcessId",
-            "GetStdHandle", "ExitProcess",
+            "GetStdHandle", "ExitProcess", "GetConsoleMode", "SetConsoleMode", "GetLastError",
         ])
         import_library("shell32", ["CommandLineToArgvW"])
     compiler_obj = OUT / ("seed" + OBJ)

@@ -86,6 +86,20 @@ _start:
 
 ; Check the output suffix after conversion to an ASCII-compatible path.
 output_format:
+%ifdef BRIDGE
+    ; The private stage-zero build produces NASM for compiler.slurb only.
+    mov rdx, rsi
+.scan:
+    lodsb
+    test al, al
+    jnz .scan
+    sub rsi, rdx
+    cmp rsi, 5
+    jb usage
+    cmp dword [rdx+rsi-5], '.asm'
+    jne usage
+    ret
+%else
     mov rdx, rsi
 .scan:
     cmp byte [rsi], 0
@@ -107,6 +121,7 @@ output_format:
 .elf:
     mov byte [target_elf], 1
     ret
+%endif
 
 section .rdata
 source_suffix: db '.slurb',0
@@ -160,6 +175,9 @@ compile:
     call advance
     require ";"
 .entry:
+%ifdef BRIDGE
+    jmp bridge
+%else
     require "["
     require "OnUnhandled"
     require "("
@@ -186,13 +204,18 @@ compile:
     je success
     call finish_object
     jmp host_publish
+%endif
 
 success:
     xor ecx, ecx
     jmp host_exit
 usage:
     lea rdi, [message]
+%ifdef BRIDGE
+    put "usage: stage0 emit compiler.slurb compiler.asm"
+%else
     put "usage: slurb check SOURCE.slurb | slurb emit SOURCE.slurb OUTPUT.o|OUTPUT.obj"
+%endif
     mov ebx, 2
     jmp report
 too_large:
@@ -247,8 +270,12 @@ append_string:
 %include "decimal.inc"
 %include "lexer.inc"
 %include "parser.inc"
+%ifdef BRIDGE
+%include "bridge.inc"
+%else
 %include "native.inc"
 %include "object.inc"
+%endif
 %ifidn __?OUTPUT_FORMAT?__, win64
     %include "windows.inc"
 %else

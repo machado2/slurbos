@@ -1,10 +1,20 @@
 # SlurbOS desktop roadmap
 
-This proposed sequence turns the [desktop design](design.md) and [permission model](permissions.md) into testable work. The [kernel MVP](../kernel/roadmap.md) is a separate release. Start with scripted fixtures and add user-facing acceptance runs as the desktop becomes available. Each milestone must list which checks ran in the hosted model and which passed in an actual SlurbOS guest.
+**Current status.** The [kernel MVP](../kernel/MVP.md) has a framebuffer text console and keyboard input. All graphical desktop milestones below are planned. The [distribution roadmap](../ROADMAP.md#everyday-applications) lists the applications that will use these services and the tasks they must support.
+
+Develop D00 and D01–D03 in parallel as their dependencies become available. D04 brings them together in a desktop session. Each milestone must list which checks ran in the hosted model and which passed in an actual SlurbOS guest.
+
+## D00 · Graphics, input and application toolkit
+
+**Dependencies.** K06 event delivery, K08 isolated processes and K09 interprocess communication. Prototype rendering and input against recorded events on the development hosts.
+
+Build a display service and compositor that accept surfaces from isolated applications. Start with software rendering, fonts, text layout, damage tracking, clipping and display scaling. Route keyboard, pointer and scroll events to the appropriate window. Add focus, move, resize, minimize, maximize and close operations. Provide a Slurb GUI toolkit with layouts, menus, buttons, lists, text fields, dialogs, keyboard navigation and an accessibility tree.
+
+**Acceptance.** Open two independent graphical programs. Overlap and resize their windows, switch focus and verify that only the focused window receives typed text. Compare rendered output at two scales. Stop a client during redraw and keep the other window usable. Restart the graphical session from the text console.
 
 ## D01 · Launch with explicit permissions
 
-**Dependencies.** K07 object identity and K08 process isolation.
+**Dependencies.** K07 object identity, K08 process isolation and [U01 local accounts](../ROADMAP.md#command-line-userland).
 
 Launch an application with private state and a limited set of handles. Implement user-scoped grants on a protected file or installation directory. Support inspection, revocation and a manual replacement operation. Keep all authority checks functional without a package catalog or network connection.
 
@@ -28,11 +38,15 @@ Add separate per-user and per-release settings, persistent data and caches. Offe
 
 ## D04 · Make everyday desktop actions usable
 
-**Dependencies.** D01–D03, graphics and input services, and a working interprocess channel.
+**Dependencies.** D00–D03 and the [U01–U03 userland](../ROADMAP.md#command-line-userland). Integrate additional device controls as U04 services become available.
 
-Provide a desktop session, window compositor, launcher, file manager, trusted picker and permissions view. Show the application requesting access, the resource, the allowed operation and how long it lasts. Include a task view with resource use and a safe way to stop an unresponsive application. Keep advanced limits optional.
+Provide graphical sign-in, locking and logout, a launcher, panel, window switcher, notifications, clipboard, drag and drop, file manager, trusted picker and permissions view. Run the U02 shell and U03 modal editor in a terminal emulator. Ship a separate graphical text editor for opening and editing documents directly from the file manager.
+
+Expose display, keyboard, pointer, language, time, audio, network and accessibility settings. Support keyboard-only use, high contrast, screen magnification and a screen reader. Show the application requesting access, the resource, the allowed operation and how long it lasts. Include a task view with resource use and a safe way to stop an unresponsive application.
 
 **Acceptance.** From a fresh account, launch an offline editor, open a chosen file, save a copy, drag a second document into the editor, revoke access and relaunch. Demonstrate that unrelated documents remain inaccessible. Inspect a stalled application, close it and keep the desktop responsive. Repeat with a denied request and verify that recovery needs no policy-file editing or repeated permission dialogs. Record the user actions, prompts and outcomes.
+
+Repeat the open, edit and save workflow with a screen reader and keyboard alone. Open the saved file in the terminal editor, make a change and verify that the graphical editor detects the external modification before overwriting it.
 
 ## D05 · Measure responsiveness, recovery and storage costs
 

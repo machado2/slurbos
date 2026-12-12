@@ -1,0 +1,401 @@
+; PE32+ UEFI entry. Only the loader calls firmware. No OS runtime or CRT.
+%define TARGET_ID 3
+%include "common.inc"
+extern sl_Devices.Key, sl_Devices.Display, sl_Devices.HideCursor
+META
+    db "-Devices.Key 0",10,"-Devices.Display 1",10,"-Devices.HideCursor 0",10
+
+%define PAGE_COUNT (ARENA_SIZE / 4096)
+%define MAP_BYTES (256 * 1024)
+section .data
+gop_id: dd 0x9042a9de
+        dw 0x23dc,0x4a38
+        db 0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a
+align 8
+gdt:    dq 0,0x00af9a000000ffff,0x00cf92000000ffff
+gdtr:   dw 23
+        dq gdt
+idtr:   dw 4095
+        dq idt
+loader: db "SlurbOS loader: UEFI",10,0
+handoff: db "ExitBootServices OK",10,0
+bad_pages: db "fatal: AllocatePages",10,0
+bad_gop: db "fatal: framebuffer",10,0
+bad_map: db "fatal: GetMemoryMap",10,0
+bad_exit: db "fatal: ExitBootServices",10,0
+bad_cpu: db "fatal: CPU exception",10,0
+bad_math: db "fatal: arithmetic or bounds",10,0
+bad_keys: db "fatal: keyboard controller",10,0
+
+section .bss
+alignb 16
+image_handle: resq 1
+services: resq 1
+gop: resq 1
+frame: resq 1
+stride: resd 1
+pixel_width: resd 1
+pixel_height: resd 1
+cell_bits: resd 1
+accent: resd 1
+map_length: resq 1
+map_key: resq 1
+desc_size: resq 1
+desc_version: resd 1
+attempts: resd 1
+alignb 16
+idt: resb 4096
+memory_map: resb MAP_BYTES
+stack: resb 128 * 1024
+stack_end:
+
+section .text
+global efi_main
+efi_main:
+    cld
+    and rsp,-16
+    sub rsp,48
+    mov [image_handle],rcx
+    mov rax,[rdx+96]
+    mov [services],rax
+    call serial_init
+    lea rsi,[loader]
+    call log
+    xor ecx,ecx                         ; AllocateAnyPages
+    mov edx,2                           ; EfiLoaderData
+    mov r8d,PAGE_COUNT
+    lea r9,[arena]
+    mov rax,[services]
+    call [rax+40]
+    lea rsi,[bad_pages]
+    test rax,rax
+    jnz fatal
+    mov rdi,[arena]
+    mov ecx,ARENA_SIZE / 8
+    rep stosq
+
+    lea rcx,[gop_id]
+    xor edx,edx
+    lea r8,[gop]
+    mov rax,[services]
+    call [rax+320]                      ; LocateProtocol(GraphicsOutput)
+    lea rsi,[bad_gop]
+    test rax,rax
+    jnz fatal
+    mov rdx,[gop]
+    mov rdx,[rdx+24]                    ; EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE
+    mov r8,[rdx+8]                      ; mode information
+    cmp dword [r8+12],1                 ; 32-bit RGB or BGR
+    ja fatal
+    mov eax,[r8+32]                     ; pixels per scan line
+    cmp eax,[r8+4]
+    jb fatal
+    cmp eax,16384
+    ja fatal
+    cmp dword [r8+4],640
+    jb fatal
+    mov ecx,[r8+8]
+    cmp ecx,400
+    jb fatal
+    cmp ecx,16384
+    ja fatal
+    shl eax,2
+    mov [stride],eax
+    imul rax,rcx
+    cmp rax,[rdx+32]
+    ja fatal
+    mov rdi,[rdx+24]
+    test rdi,rdi
+    jz fatal
+    mov [frame],rdi
+    mov dword [accent],0x0066edd0
+    cmp dword [r8+12],1
+    je .bgr
+    mov dword [accent],0x00d0ed66
+.bgr:
+    mov dword [pixel_width],1
+    mov dword [pixel_height],2
+    mov dword [cell_bits],8
+    cmp dword [r8+4],960
+    jb .layout
+    cmp ecx,600
+    jb .layout
+    mov dword [pixel_width],2
+    mov dword [pixel_height],3
+    mov dword [cell_bits],6
+    cmp dword [r8+4],1280
+    jb .layout
+    cmp ecx,800
+    jb .layout
+    mov dword [pixel_height],4
+    mov dword [cell_bits],8
+.layout:
+    imul edx,[pixel_height],200
+    sub ecx,edx
+    shr ecx,1
+    imul ecx,[stride]
+    add [frame],rcx
+    imul edx,[cell_bits],80
+    imul edx,[pixel_width]
+    mov ecx,[r8+4]
+    sub ecx,edx
+    shr ecx,1
+    shl ecx,2
+    add [frame],rcx
+    mov rcx,rax
+    shr rcx,2
+    mov eax,0x00131613
+    rep stosd
+
+    mov dword [attempts],4
+.map:
+    mov qword [map_length],MAP_BYTES
+    lea rcx,[map_length]
+    lea rdx,[memory_map]
+    lea r8,[map_key]
+    lea r9,[desc_size]
+    lea rax,[desc_version]
+    mov [rsp+32],rax
+    mov rax,[services]
+    call [rax+56]                       ; GetMemoryMap
+    lea rsi,[bad_map]
+    test rax,rax
+    jnz fatal
+    mov rcx,[image_handle]
+    mov rdx,[map_key]
+    mov rax,[services]
+    call [rax+232]                      ; ExitBootServices
+    test rax,rax
+    jz .takeover
+    lea rsi,[bad_exit]
+    mov rdx,0x8000000000000002           ; EFI_INVALID_PARAMETER (stale key)
+    cmp rax,rdx
+    jne fatal
+    dec dword [attempts]
+    jnz .map
+    jmp fatal
+.takeover:
+    cli
+    cld
+    lea rsp,[stack_end]
+    lgdt [gdtr]
+    push 8
+    lea rax,[.long]
+    push rax
+    retfq
+.long:
+    mov ax,16
+    mov ds,ax
+    mov es,ax
+    mov ss,ax
+    lea rdi,[idt]
+    mov ecx,256
+.gate:
+    lea rax,[fault]
+    mov [rdi],ax
+    mov word [rdi+2],8
+    mov word [rdi+4],0x8e00
+    shr rax,16
+    mov [rdi+6],ax
+    shr rax,16
+    mov [rdi+8],eax
+    mov dword [rdi+12],0
+    add rdi,16
+    loop .gate
+    lidt [idtr]
+    lea rsi,[handoff]
+    call log
+    call keyboard_init
+    call ENTRY
+    call sl_Devices.HideCursor
+halt:
+    cli
+    hlt
+    jmp halt
+
+fault:
+    cld
+    lea rsp,[stack_end]
+    lea rsi,[bad_cpu]
+    jmp fatal
+api Abort,0
+    lea rsi,[bad_math]
+fatal:
+    cli
+    call log
+    jmp halt
+
+; Bounded COM1 output, including when the VM has no UART attached.
+serial_init:
+    mov dx,0x3f9
+    xor al,al
+    out dx,al
+    mov dx,0x3fb
+    mov al,0x80
+    out dx,al
+    mov dx,0x3f8
+    mov al,1
+    out dx,al
+    inc dx
+    xor al,al
+    out dx,al
+    mov dx,0x3fb
+    mov al,3
+    out dx,al
+    inc dx
+    mov al,3
+    out dx,al
+    ret
+log:
+    lodsb
+    test al,al
+    jz .done
+    call serial
+    jmp log
+.done:
+    ret
+serial:
+    mov ah,al
+    mov dx,0x3fd
+    mov ecx,65536
+.wait:
+    in al,dx
+    test al,0x20
+    jnz .send
+    pause
+    loop .wait
+    ret
+.send:
+    mov al,ah
+    mov dx,0x3f8
+    out dx,al
+    ret
+
+api Write,1
+    mov eax,[ARG1]
+    call serial
+    jmp sl_Devices.Display
+api Read,0
+    jmp sl_Devices.Key
+
+; i8042. Quiesce both ports, select translation, disable IRQs, enable
+; the first port and scanning. Each setup operation has a finite timeout.
+kbd_ready:
+    mov ecx,100000
+.wait:
+    in al,0x64
+    test al,2
+    jz .done
+    pause
+    loop .wait
+    lea rsi,[bad_keys]
+    jmp fatal
+.done:
+    ret
+keyboard_init:
+    call kbd_ready
+    mov al,0xad
+    out 0x64,al
+    call kbd_ready
+    mov al,0xa7
+    out 0x64,al
+    call kbd_ready
+    mov ecx,64
+.drain:
+    in al,0x64
+    test al,1
+    jz .setup
+    in al,0x60
+    loop .drain
+.setup:
+    mov al,0x60
+    out 0x64,al
+    call kbd_ready
+    mov al,0x64
+    out 0x60,al
+    call kbd_ready
+    mov al,0xae
+    out 0x64,al
+    call kbd_ready
+    mov al,0xf4
+    out 0x60,al
+    ret
+
+api Scan,0
+.wait:
+    pause
+    in al,0x64
+    test al,1
+    jz .wait
+    mov ah,al
+    in al,0x60
+    test ah,0xe0
+    jnz .wait
+    movzx eax,al
+    ret
+
+; Glyph(x,y,ascii). Centered 80x25 terminal, 8x16, 12x24 or 16x32 cells.
+api Glyph,111
+    mov eax,[ARG3]
+    cmp eax,80
+    jae invalid
+    mov edx,[ARG2]
+    cmp edx,25
+    jae invalid
+    mov r8d,[pixel_width]
+    imul eax,[cell_bits]
+    imul eax,r8d
+    shl eax,2
+    imul edx,[pixel_height]
+    shl edx,3
+    imul edx,[stride]
+    add eax,edx
+    add rax,[frame]
+    mov rdi,rax
+    mov eax,[ARG1]
+    mov r13d,0x00eeeeee
+    cmp eax,62
+    cmove r13d,[accent]
+    cmp eax,95
+    cmove r13d,[accent]
+    sub eax,32
+    cmp eax,94
+    jbe .valid
+    xor eax,eax
+.valid:
+    lea rsi,[font]
+    lea rsi,[rsi+rax*8]
+    mov r9d,8
+.row:
+    lodsb
+    mov r10b,al
+    mov r11d,[pixel_height]
+.repeat:
+    mov rdx,rdi
+    mov bl,r10b
+    mov r12d,[cell_bits]
+    cmp r12d,6
+    jne .pixel
+    shl bl,1
+.pixel:
+    mov eax,0x00131613
+    shl bl,1
+    jnc .blank
+    mov eax,r13d
+.blank:
+    mov ecx,r8d
+    rep stosd
+    dec r12d
+    jnz .pixel
+    mov edi,[stride]
+    add rdi,rdx
+    dec r11d
+    jnz .repeat
+    dec r9d
+    jnz .row
+    xor eax,eax
+    ret
+
+section .rdata
+font:
+%include "font.inc"

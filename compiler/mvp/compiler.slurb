@@ -1,0 +1,582 @@
+// Synchronous compiler for the SlurbOS subset. Source and tables live in
+// the compiler process's private array of checked 32-bit words.
+// 0 cursor, 1 token, 2 end, 3 module, 4 functions, 5 active locals,
+// 6 peak locals, 7 current block, 8 label, 9 nesting, 10 loop, 11 pass.
+// Functions start at 64 (name, imported module or 0, signature).
+// Locals start at 2048 (name, type, mutable). Source starts at 4096.
+module Compiler;
+import Platform.Load;
+import Platform.Store;
+import Platform.Read;
+import Platform.Write;
+import Platform.Length;
+import Platform.Byte;
+import Platform.Error;
+
+int At(int pos) { return Load(4096 + pos); }
+int Digit(int c) {
+    if (c < 48) { return 0; }
+    if (c > 57) { return 0; }
+    return 1;
+}
+int Letter(int c) {
+    if (c == 95) { return 1; }
+    if (c < 65) { return 0; }
+    if (c <= 90) { return 1; }
+    if (c < 97) { return 0; }
+    if (c <= 122) { return 1; }
+    return 0;
+}
+int Ident(int c) { return Letter(c) + Digit(c); }
+
+int Die(string reason) {
+    let mut pos = 0;
+    let mut row = 1;
+    let mut col = 1;
+    while (pos < Load(1)) {
+        if (At(pos) == 10) {
+            row = row + 1;
+            col = 1;
+        } else { col = col + 1; }
+        pos = pos + 1;
+    }
+    return Error(reason, row, col);
+}
+int Enter() {
+    if (Load(9) >= 96) { Die("nesting limit"); }
+    return Store(9, Load(9) + 1);
+}
+int Leave() { return Store(9, Load(9) - 1); }
+int Skip(int pos) {
+    let mut p = pos;
+    let mut again = 1;
+    while (again == 1) {
+        again = 0;
+        while (At(p) == 32) { p = p + 1; }
+        if (At(p) == 9) { p = p + 1; again = 1; }
+        if (At(p) == 10) { p = p + 1; again = 1; }
+        if (At(p) == 13) { p = p + 1; again = 1; }
+        if (At(p) == 47) {
+            if (At(p + 1) == 47) {
+                let mut comment = 1;
+                while (comment == 1) {
+                    if (At(p) == 0) { return p; }
+                    if (At(p) == 10) { comment = 0; }
+                    p = p + 1;
+                }
+                again = 1;
+            }
+            if (At(p) * 256 + At(p + 1) == 12074) {
+                Store(1, p);
+                p = p + 2;
+                while (At(p) * 256 + At(p + 1) != 10799) {
+                    if (At(p) == 0) { Die("unterminated comment"); }
+                    p = p + 1;
+                }
+                p = p + 2;
+                again = 1;
+            }
+        }
+    }
+    return p;
+}
+int Next() {
+    let mut p = Skip(Load(0));
+    Store(1, p);
+    let c = At(p);
+    if (c > 0) { p = p + 1; }
+    if (Letter(c) == 1) {
+        while (Ident(At(p)) == 1) { p = p + 1; }
+    }
+    if (Digit(c) == 1) {
+        while (Digit(At(p)) == 1) { p = p + 1; }
+    }
+    if (c == 34) {
+        while (At(p) != 34) {
+            if (At(p) == 92) { p = p + 1; }
+            if (At(p) < 32) { Die("unterminated string"); }
+            p = p + 1;
+        }
+        p = p + 1;
+    }
+    if (At(p) == 61) {
+        if (c == 33) { p = p + 1; }
+        if (c >= 60) {
+            if (c <= 62) { p = p + 1; }
+        }
+    }
+    Store(2, p);
+    return Store(0, p);
+}
+int Is(string word) {
+    if (Load(2) - Load(1) != Length(word)) { return 0; }
+    let mut i = 0;
+    while (i < Length(word)) {
+        if (Byte(word, i) != At(Load(1) + i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+int Take(string word) {
+    if (Is(word) == 0) { return 0; }
+    Next();
+    return 1;
+}
+int Need(string word) {
+    if (Take(word) == 0) { Die(word); }
+    return 0;
+}
+int Name() {
+    let pos = Load(1);
+    if (Letter(At(pos)) == 0) { Die("expected identifier"); }
+    if (Is("int") + Is("string") + Is("bool") + Is("let") + Is("mut") +
+        Is("return") + Is("while") + Is("if") + Is("else") + Is("true") +
+        Is("false") + Is("break") + Is("continue") + Is("module") + Is("import") > 0) {
+        Die("reserved name");
+    }
+    Next();
+    return pos;
+}
+int Same(int a, int b) {
+    let mut i = 0;
+    while (Ident(At(a + i)) == 1) {
+        if (At(a + i) != At(b + i)) { return 0; }
+        i = i + 1;
+    }
+    return 1 - Ident(At(b + i));
+}
+
+// NASM emission. Names come only from checked identifiers. Literal bytes
+// are emitted as decimal data, never interpreted by the assembler.
+int Out(string s) {
+    let mut i = 0;
+    while (i < Length(s)) {
+        Write(Byte(s, i));
+        i = i + 1;
+    }
+    return 0;
+}
+int Line(string s) { Out(s); return Write(10); }
+int Digits(int n, int scale) {
+    let mut v = n;
+    let mut digit = 48;
+    while (v >= scale) {
+        v = v - scale;
+        digit = digit + 1;
+    }
+    Write(digit);
+    return v;
+}
+int Decimal(int n, int scale) {
+    let mut v = n;
+    if (scale < 1000000000) {
+        if (n >= scale * 10) { v = Decimal(n, scale * 10); }
+    }
+    return Digits(v, scale);
+}
+int Num(int n) { return Decimal(n, 1); }
+int EmitName(int pos) {
+    let mut p = pos;
+    while (Ident(At(p)) == 1) {
+        Write(At(p));
+        p = p + 1;
+    }
+    return 0;
+}
+int Fresh() {
+    let label = Load(8) + 1;
+    Store(8, label);
+    return label;
+}
+int Jump(string op, int label) {
+    Out(op);
+    Out(" .L");
+    Num(label);
+    return Write(10);
+}
+int Mark(int label) {
+    Out(".L");
+    Num(label);
+    return Line(":");
+}
+int Escape(int c) {
+    if (c == 110) { return 10; }
+    if (c == 114) { return 13; }
+    if (c == 116) { return 9; }
+    if (c == 34) { return 34; }
+    if (c == 92) { return 92; }
+    return Die("unsupported escape");
+}
+int Literal() {
+    let id = Fresh();
+    let mut p = Load(1) + 1;
+    Out("sl_string "); Num(id); Write(10);
+    while (p < Load(2) - 1) {
+        let mut c = At(p);
+        if (c == 92) {
+            p = p + 1;
+            c = Escape(At(p));
+        }
+        Out("db "); Num(c); Write(10);
+        p = p + 1;
+    }
+    Out("sl_endstring "); Num(id); Write(10);
+    Next();
+    return 3;
+}
+int Integer(int negative) {
+    // Accumulate in the negative range so the minimum signed int fits.
+    let mut v = 0;
+    let mut p = Load(1);
+    while (p < Load(2)) {
+        let d = At(p) - 48;
+        if (v < -214748364) { Die("literal out of range"); }
+        if (v == -214748364) {
+            if (d > 7 + negative) { Die("literal out of range"); }
+        }
+        v = v * 10 - d;
+        p = p + 1;
+    }
+    Out("mov eax,");
+    if (negative == 1) { Write(45); }
+    if (v == -2147483648) { Out("2147483648"); } else { Num(-v); }
+    Write(10);
+    Next();
+    return 1;
+}
+
+// Types: 1 int, 2 bool, 3 read-only string. A signature is the sequence
+// of parameter type digits. All callable results in this profile are int.
+int Function(int name) {
+    let mut i = 64;
+    while (i < 64 + Load(4) * 3) {
+        if (Same(name, Load(i)) == 1) { return i; }
+        i = i + 3;
+    }
+    return 0;
+}
+int Bind(int name, int owner, int signature) {
+    if (Load(4) >= 512) { Die("too many functions"); }
+    if (Function(name) != 0) { Die("duplicate function"); }
+    let i = 64 + Load(4) * 3;
+    Store(i, name);
+    Store(i + 1, owner);
+    Store(i + 2, signature);
+    return Store(4, Load(4) + 1);
+}
+int Local(int name) {
+    let mut i = 2048 + Load(5) * 3;
+    while (i > 2048) {
+        i = i - 3;
+        if (Same(name, Load(i)) == 1) { return i; }
+    }
+    return 0;
+}
+int Declare(int name, int kind, int writable) {
+    if (Load(5) >= 128) { Die("too many locals"); }
+    if (Local(name) >= 2048 + Load(7) * 3) { Die("duplicate local"); }
+    let i = 2048 + Load(5) * 3;
+    Store(i, name);
+    Store(i + 1, kind);
+    Store(i + 2, writable);
+    Store(5, Load(5) + 1);
+    if (Load(5) > Load(6)) { Store(6, Load(5)); }
+    return i;
+}
+int Slot(int index) {
+    Out("[rbp-8*(");
+    Num(index - 2048);
+    return Out("/3+1)]");
+}
+int Check(int actual, int expected) {
+    if (actual != expected) { Die("type mismatch"); }
+    return actual;
+}
+int Call(int name, int print) {
+    let mut sig = 0;
+    let mut count = 0;
+    if (Take(")") == 0) {
+        let mut more = 1;
+        while (more == 1) {
+            if (count == 8) { Die("too many arguments"); }
+            sig = sig * 10 + Expr(1);
+            Line("push rax");
+            Line("push rax");
+            count = count + 1;
+            more = Take(",");
+        }
+        Need(")");
+    }
+    let f = Function(name);
+    if (f == 0) {
+        if (print == 0) { Die("unknown function"); }
+        Check(sig, 3);
+        Out("sl_import Console.Print,3");
+    } else {
+        let owner = Load(f + 1);
+        if (owner == 0) {
+            Check(sig, Load(f + 2));
+            Out("call sl_"); EmitName(Load(3)); Write(46); EmitName(name);
+        } else {
+            Out("sl_import "); EmitName(owner); Write(46); EmitName(name);
+            Write(44); Num(sig);
+        }
+    }
+    Write(10);
+    if (count > 0) { Out("add rsp,"); Num(count * 16); Write(10); }
+    return 1;
+}
+int Atom() {
+    if (Take("(") == 1) {
+        let value = Expr(1);
+        Need(")");
+        return value;
+    }
+    if (Take("true") == 1) { Line("mov eax,1"); return 2; }
+    if (Take("false") == 1) { Line("xor eax,eax"); return 2; }
+    if (Take("!") == 1) { Check(Expr(5), 2); Line("xor eax,1"); return 2; }
+    if (Take("+") == 1) { return Check(Expr(5), 1); }
+    if (Take("-") == 1) {
+        if (Digit(At(Load(1))) == 1) { return Integer(1); }
+        Check(Expr(5), 1);
+        Line("neg eax");
+        Line("jo sl_Platform.Abort");
+        return 1;
+    }
+    if (Digit(At(Load(1))) == 1) { return Integer(0); }
+    if (At(Load(1)) == 34) { return Literal(); }
+    let print = Is("Print");
+    let name = Name();
+    if (Take("(") == 1) { return Call(name, print); }
+    let i = Local(name);
+    if (i == 0) { Die("unknown local"); }
+    Out("mov rax,"); Slot(i); Write(10);
+    return Load(i + 1);
+}
+int Precedence() {
+    if (Is("==") + Is("!=") > 0) { return 1; }
+    if (Is("<") + Is(">") + Is("<=") + Is(">=") > 0) { return 2; }
+    if (Is("+") + Is("-") > 0) { return 3; }
+    if (Is("*") + Is("/") + Is("%") > 0) { return 4; }
+    return 0;
+}
+int Binary(int op, int width, int prec) {
+    Line("mov r8d,eax");
+    Line("pop rax");
+    Line("pop rax");
+    if (prec < 3) {
+        Line("cmp eax,r8d");
+        if (op == 61) { Line("sete al"); }
+        if (op == 33) { Line("setne al"); }
+        if (op == 60) {
+            if (width == 1) { Line("setl al"); } else { Line("setle al"); }
+        }
+        if (op == 62) {
+            if (width == 1) { Line("setg al"); } else { Line("setge al"); }
+        }
+        Line("movzx eax,al");
+        return 2;
+    }
+    if (op == 43) { Line("add eax,r8d"); }
+    if (op == 45) { Line("sub eax,r8d"); }
+    if (op == 42) { Line("imul eax,r8d"); }
+    if (op == 47) { Line("sl_divide"); return 1; }
+    if (op == 37) { Line("sl_divide"); Line("mov eax,edx"); return 1; }
+    Line("jo sl_Platform.Abort");
+    return 1;
+}
+int Expr(int min) {
+    Enter();
+    let mut kind = Atom();
+    let mut prec = Precedence();
+    while (prec >= min) {
+        let op = At(Load(1));
+        let width = Load(2) - Load(1);
+        if (kind == 3) { Die("string operator unsupported"); }
+        if (prec > 1) { Check(kind, 1); }
+        Next();
+        Line("push rax");
+        Line("push rax");
+        Check(Expr(prec + 1), kind);
+        kind = Binary(op, width, prec);
+        prec = Precedence();
+    }
+    Leave();
+    return kind;
+}
+int Condition(int end) {
+    Need("(");
+    Check(Expr(1), 2);
+    Need(")");
+    Line("test eax,eax");
+    return Jump("jz", end);
+}
+int Statement() {
+    if (Take("return") == 1) {
+        Check(Expr(1), 1);
+        Need(";");
+        Line("leave");
+        Line("ret");
+        return 1;
+    }
+    if (Take("if") == 1) {
+        let no = Fresh();
+        Condition(no);
+        let yes = Block();
+        if (Take("else") == 1) {
+            let end = Fresh();
+            Jump("jmp", end);
+            Mark(no);
+            let other = Block();
+            Mark(end);
+            return yes * other;
+        }
+        Mark(no);
+        return 0;
+    }
+    if (Take("while") == 1) {
+        let previous = Load(10);
+        let top = Fresh();
+        let end = Fresh();
+        Store(10, top);
+        Mark(top);
+        Condition(end);
+        Block();
+        Jump("jmp", top);
+        Mark(end);
+        Store(10, previous);
+        return 0;
+    }
+    if (Is("break") + Is("continue") > 0) {
+        if (Load(10) == 0) { Die("outside loop"); }
+        Jump("jmp", Load(10) + Is("break"));
+        Next();
+        Need(";");
+        return 0;
+    }
+    if (Is("{") == 1) { return Block(); }
+    let mut i = 0;
+    if (Take("let") == 1) {
+        let writable = Take("mut");
+        let name = Name();
+        Need("=");
+        i = Declare(name, Expr(1), writable);
+    } else {
+        let print = Is("Print");
+        let name = Name();
+        if (Take("(") == 1) {
+            Call(name, print);
+            Need(";");
+            return 0;
+        }
+        i = Local(name);
+        if (i == 0) { Die("unknown local"); }
+        if (Load(i + 2) == 0) { Die("immutable local"); }
+        Need("=");
+        Check(Expr(1), Load(i + 1));
+    }
+    Need(";");
+    Out("mov "); Slot(i); Line(",rax");
+    return 0;
+}
+int Block() {
+    Enter();
+    let base = Load(5);
+    let scope = Load(7);
+    Store(7, base);
+    Need("{");
+    let mut exits = 0;
+    while (Take("}") == 0) {
+        if (Statement() == 1) { exits = 1; }
+    }
+    Store(5, base);
+    Store(7, scope);
+    Leave();
+    return exits;
+}
+int Type() {
+    if (Take("int") == 1) { return 1; }
+    if (Take("bool") == 1) { return 2; }
+    if (Take("string") == 1) { return 3; }
+    return Die("expected type");
+}
+int Definition() {
+    if (Take("[") == 1) {
+        Need("OnUnhandled"); Need("("); Need("Std"); Need(".");
+        Need("ReportUnhandled"); Need(")"); Need("]");
+    }
+    Need("int");
+    let name = Name();
+    Store(5, 0);
+    Store(6, 0);
+    Need("(");
+    let mut sig = 0;
+    if (Take(")") == 0) {
+        let mut more = 1;
+        while (more == 1) {
+            if (Load(5) == 8) { Die("too many parameters"); }
+            let t = Type();
+            sig = sig * 10 + t;
+            Declare(Name(), t, 0);
+            more = Take(",");
+        }
+        Need(")");
+    }
+    if (Load(11) == 1) {
+        Bind(name, 0, sig);
+        Need("{");
+        let mut braces = 1;
+        while (braces > 0) {
+            if (At(Load(1)) == 0) { Die("missing closing brace"); }
+            braces = braces + Is("{") - Is("}");
+            Next();
+        }
+        return 0;
+    }
+    Out("sl_export "); EmitName(Load(3)); Write(46); EmitName(name);
+    Write(44); Num(sig); Write(10);
+    let mut p = 0;
+    while (p < Load(5)) {
+        Out("mov rax,[rbp+"); Num(16 * (Load(5) - p)); Line("]");
+        Out("mov "); Slot(2048 + p * 3); Line(",rax");
+        p = p + 1;
+    }
+    if (Block() == 0) { Die("function must return int on every path"); }
+    Out(".slots equ "); Num(Load(6)); Write(10);
+    return 0;
+}
+int Pass(int pass) {
+    Store(11, pass);
+    Store(0, 0);
+    Next();
+    Need("module");
+    Store(3, Name());
+    Need(";");
+    if (pass == 2) {
+        Line("%include \"profile.inc\"");
+        Out("sl_header "); EmitName(Load(3)); Write(10);
+    }
+    while (Take("import") == 1) {
+        let owner = Name();
+        Need(".");
+        let name = Name();
+        Need(";");
+        if (pass == 1) { Bind(name, owner, 0); }
+    }
+    while (At(Load(1)) != 0) { Definition(); }
+    return 0;
+}
+int Main() {
+    let mut i = 0;
+    let mut c = Read();
+    while (c >= 0) {
+        if (i >= 1000000) { Die("module too large"); }
+        if (c == 0) { Die("unexpected NUL"); }
+        Store(4096 + i, c);
+        i = i + 1;
+        c = Read();
+    }
+    if (c != -1) { Die("input error"); }
+    Pass(1);
+    return Pass(2);
+}

@@ -85,12 +85,19 @@ block:
 
 ; A statement returns one if every path through it returns from Main.
 statement:
+%ifdef BRIDGE
+    when "while", bridge_while
+%endif
     when "let", declare_local
     when "if", branch
     when "return", return_value
     string "{"
     call is_token
     jnz block
+%ifdef BRIDGE
+    call is_call
+    jnz bridge_statement
+%endif
     call resolve
     cmp byte [slot(writable,rax)], 0
     je .immutable
@@ -267,6 +274,11 @@ parse_level:
     fail "operator requires int operands"
 
 operand:
+%ifdef BRIDGE
+    mov rax, [token]
+    cmp byte [rax], '"'
+    je bridge_text
+%endif
     when "(", .group
     when "true", .true
     when "false", .false
@@ -277,6 +289,10 @@ operand:
     jnz .negative
     call number_test
     jc .literal
+%ifdef BRIDGE
+    call is_call
+    jnz bridge_call
+%endif
     call resolve
     push rax
     call load_value

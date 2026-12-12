@@ -1,0 +1,139 @@
+module Kernel;
+import Hello.Main;
+import Platform.Info;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Read;
+import Platform.Write;
+import Platform.Byte;
+import Platform.Length;
+
+// Info exposes version, record size, machine, console flags and capacity.
+// Probe both ends of our reservation before lending its first 127 bytes to the shell.
+int Boot() {
+    if (Info(0) != 1) { return 1; }
+    if (Info(1) != 32) { return 1; }
+    if (Info(2) < 1) { return 1; }
+    if (Info(2) > 3) { return 1; }
+    if (Info(3) != 3) { return 1; }
+    let size = Info(4);
+    if (size != 4194304) { return 1; }
+    if (Fetch(0) != 0) { return 2; }
+    if (Fetch(size - 1) != 0) { return 2; }
+    if (Put(0, 42) != 0) { return 2; }
+    if (Put(size - 1, 123) != 0) { return 2; }
+    if (Put(size, 99) != -1) { return 2; }
+    if (Fetch(size) != -1) { return 2; }
+    if (Fetch(0) != 42) { return 2; }
+    if (Fetch(size - 1) != 123) { return 2; }
+    Put(0, 0);
+    Put(size - 1, 0);
+    return 0;
+}
+
+int Decimal(int value) {
+    if (value >= 10) { Decimal(value / 10); }
+    return Write(48 + value % 10);
+}
+
+int Matches(int count, string word) {
+    if (count != Length(word)) { return 0; }
+    let mut i = 0;
+    while (i < count) {
+        if (Fetch(i) != Byte(word, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// 0 resumes the shell, 1 halts, 2 reports a failed application.
+int Dispatch(int length) {
+    if (length == 0) { return 0; }
+    if (Matches(length, "halt") == 1) { return 1; }
+    if (Matches(length, "help") == 1) {
+        return Print("help echo mem hello halt\n");
+    }
+    if (Matches(length, "hello") == 1) {
+        if (Main() != 0) { return 2; }
+        return 0;
+    }
+    if (Matches(length, "mem") == 1) {
+        Print("arena ");
+        Decimal(Info(4) / 1024);
+        return Print(" KiB\n");
+    }
+    if (length >= 4) {
+        if (Matches(4, "echo") == 1) {
+            if (length == 4) { return Write(10); }
+            if (Fetch(4) == 32) {
+                let mut i = 5;
+                while (i < length) {
+                    Write(Fetch(i));
+                    i = i + 1;
+                }
+                return Write(10);
+            }
+        }
+    }
+    return Print("unknown command\n");
+}
+
+int Erase(int count) {
+    if (count == 0) { return 0; }
+    Write(8);
+    Write(32);
+    Write(8);
+    return count - 1;
+}
+
+int KernelMain() {
+    let status = Boot();
+    if (status != 0) {
+        if (status == 1) { Print("fatal: boot record\n"); }
+        else { Print("fatal: arena\n"); }
+        return status;
+    }
+    Print("SlurbOS kernel\n> ");
+    let mut count = 0;
+    let mut overflow = false;
+    let mut cr = false;
+    while (true) {
+        let c = Read();
+        if (c < 0) {
+            if (c == -1) { Print("\nfatal: EOF before halt\n"); }
+            else { Print("\nfatal: input\n"); }
+            return 1;
+        }
+        if (cr) {
+            cr = false;
+            if (c == 10) { continue; }
+        }
+        if (c == 13) { cr = true; }
+        if (c != 10) {
+            if (!cr) {
+                if (overflow) { continue; }
+                if (c == 8) { count = Erase(count); continue; }
+                if (c == 127) { count = Erase(count); continue; }
+                if (c < 32) { continue; }
+                if (c > 126) { continue; }
+                if (count == 127) { overflow = true; continue; }
+                Put(count, c);
+                count = count + 1;
+                Write(c);
+                continue;
+            }
+        }
+        Write(10);
+        if (overflow) {
+            Print("line too long\n");
+        } else {
+            let action = Dispatch(count);
+            if (action == 1) { Print("halted\n"); return 0; }
+            if (action == 2) { Print("fatal: hello\n"); return 1; }
+        }
+        overflow = false;
+        count = 0;
+        Print("> ");
+    }
+    return 1;
+}

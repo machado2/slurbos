@@ -1,0 +1,95 @@
+module Devices;
+import Platform.Byte;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Scan;
+import Platform.Glyph;
+
+// The guest reserves arena offsets 4096..4097 for the cursor, and
+// 8192..10191 for the text cells. The shell owns 0..126.
+int Cell(int x, int y, int c) {
+    Put(8192 + y * 80 + x, c);
+    return Glyph(x, y, c);
+}
+int Scroll() {
+    let mut i = 0;
+    while (i < 1920) {
+        let c = Fetch(8192 + 80 + i);
+        if (Fetch(8192 + i) != c) { Cell(i % 80, i / 80, c); }
+        i = i + 1;
+    }
+    while (i < 2000) {
+        Cell(i % 80, 24, 0);
+        i = i + 1;
+    }
+    return 24;
+}
+int HideCursor() {
+    let x = Fetch(4096);
+    let y = Fetch(4097);
+    return Glyph(x, y, Fetch(8192 + y * 80 + x));
+}
+int Display(int c) {
+    let mut x = Fetch(4096);
+    let mut y = Fetch(4097);
+    HideCursor();
+    if (c == 10) {
+        x = 0;
+        y = y + 1;
+    }
+    if (c == 8) {
+        if (x > 0) { x = x - 1; }
+        else {
+            if (y > 0) { x = 79; y = y - 1; }
+        }
+    }
+    if (c >= 32) {
+        Cell(x, y, c);
+        x = x + 1;
+        if (x == 80) { x = 0; y = y + 1; }
+    }
+    if (y == 25) { y = Scroll(); }
+    Put(4096, x);
+    Put(4097, y);
+    return Glyph(x, y, 95);
+}
+
+// Translated scan set 1, US layout. Independent shift keys and Caps Lock.
+// Keep state across calls, including releases delivered after a character.
+int Key() {
+    let mut extended = false;
+    while (true) {
+        let sc = Scan();
+        if (extended) {
+            extended = false;
+            if (sc == 83) { return 127; }
+            if (sc == 28) { return 13; }
+            continue;
+        }
+        if (sc == 224) { extended = true; continue; }
+        if (sc == 42) { Put(4100, 1); continue; }
+        if (sc == 54) { Put(4101, 1); continue; }
+        if (sc == 170) { Put(4100, 0); continue; }
+        if (sc == 182) { Put(4101, 0); continue; }
+        if (sc == 58) { Put(4102, 1 - Fetch(4102)); continue; }
+        if (sc == 14) { return 8; }
+        if (sc == 28) { return 13; }
+        if (sc == 57) { return 32; }
+        if (sc < 2) { continue; }
+        if (sc > 53) { continue; }
+        let plain = Byte("1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./", sc - 2);
+        if (plain == 32) { continue; }
+        let shifted = Fetch(4100) + Fetch(4101) > 0;
+        if (plain >= 97) {
+            if (plain <= 122) {
+                if (shifted != (Fetch(4102) == 1)) { return plain - 32; }
+                return plain;
+            }
+        }
+        if (shifted) {
+            return Byte("!@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?", sc - 2);
+        }
+        return plain;
+    }
+    return -2;
+}

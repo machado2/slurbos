@@ -125,6 +125,10 @@ advance:
     test al, al
     jz .done
     inc rsi
+%ifdef BRIDGE
+    cmp al, '"'
+    je .quoted
+%endif
     cmp al, '0'
     jb .punctuation
     cmp al, '9'
@@ -162,6 +166,19 @@ advance:
     jae .done
     inc rsi
     jmp .number
+%ifdef BRIDGE
+.quoted:
+    lodsb
+    cmp al, '"'
+    je .done
+    cmp al, 92
+    jne .regular
+    lodsb
+.regular:
+    cmp al, 32
+    jae .quoted
+    fail "invalid string literal"
+%endif
 .done:
     mov rax, rsi
     sub rax, [token]

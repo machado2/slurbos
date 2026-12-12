@@ -1,33 +1,124 @@
 # Slurb and SlurbOS roadmap
 
-Build a native Slurb toolchain and use it to develop SlurbOS from scratch. The immediate OS release is a single-core kernel whose shell runs [Hello World](programs/hello.slurb) and returns to the prompt. Test it in ordinary Windows and Linux processes during development and boot a single x86-64 UEFI image in both VMware Workstation and VirtualBox.
+**The goal is a complete, installable desktop operating system built in Slurb.** A person should be able to install SlurbOS on an empty disk, sign in, manage files, browse the web, communicate, work on documents, play media and recover from a failed update. A developer should be able to edit Slurb source in a Vim-style terminal editor, build and debug a program, then rebuild SlurbOS from inside SlurbOS.
 
-The [language roadmap](language/docs/roadmap.md) owns the M milestones. The [kernel development plan](kernel/roadmap.md) owns the K milestones. The [desktop roadmap](desktop/roadmap.md) groups the proposed D milestones. Each has its own acceptance tests. The first kernel depends on a small synchronous subset of Slurb.
+The distribution will include the kernel, drivers, system services, a command-line userland, a graphical desktop, everyday applications, developer tools, offline help and recovery media. The text console will remain usable when the graphical session is unavailable.
+
+## Where we are
+
+**12 December 2026 · K04 kernel MVP demonstrated. Next up is K05, physical page allocation and kernel-owned mappings.**
+
+| Area | Working today | Still ahead |
+| --- | --- | --- |
+| Slurb | The [MVP compiler](compiler/mvp/compiler.slurb) rebuilds its own synchronous subset through NASM. Stages 2 and 3 agree on Linux and Windows. | Full language semantics, libraries and a toolchain that runs inside SlurbOS |
+| Boot and devices | One diskless x86-64 UEFI ISO boots in VMware Workstation and VirtualBox. The same core runs in Windows and Linux processes. | Kernel-owned memory mappings, interrupts, persistent disks and a supported hardware list |
+| Shell and programs | [The shell](kernel/core/kernel.slurb) supports `help`, `echo`, `mem`, `hello` and `halt`. It calls a separately compiled [Hello](programs/hello.slurb) in the kernel's address space. | Files, accounts, isolated processes, a user-space shell, utilities and editors |
+| Desktop and distribution | Keyboard input and a framebuffer text console work in the guests. The [desktop design](desktop/design.md) and [permission model](desktop/permissions.md) are documented. | Graphical windows, applications, installation to disk, updates, backup and recovery |
+
+For example, `hello` prints a greeting today. `ls` returns `unknown command` because the kernel has no filesystem yet. At K08, Hello should run in its own address space. At U02, the shell should launch `ls` from disk. At U05, a user should be able to edit and rebuild Hello on SlurbOS itself.
+
+See the [working MVP](kernel/MVP.md), [reference screen](kernel/tests/evidence/shell.png) and [four-target test results](kernel/tests/evidence/README.md). Both hypervisors passed two cold boots and an extended editing and scrolling test. VirtualBox used its interpreter. Hardware-accelerated VirtualBox remains unverified.
 
 ## Delivery order
 
-| Stage | Dependencies | Deliverable and exit test |
+The [language plan](language/docs/roadmap.md) defines M milestones, the [kernel plan](kernel/roadmap.md) defines K milestones and the [desktop plan](desktop/roadmap.md) defines D milestones. This roadmap defines the U milestones for userland and the distribution release criteria. Tracks can progress in parallel once their dependencies are available.
+
+| Milestone | Status | What the milestone demonstrates |
 | --- | --- | --- |
-| M00–M02 · Bootstrap | Local assembler and linker | Compile the sample from source, inspect its typed objects and observe exit 37 on both hosts. The local seed works. Linux release automation remains open. |
-| K00 · Shell contract | None | Specify the program entry, input bytes, expected transcript, host isolation and boot evidence. The reference session invokes `hello` twice. |
-| M03 + K01 · Callable kernel subset | M02, K00 | Add functions, loops, byte access, literal output and a checked platform entry. Compile the standalone Hello module and test it with a capture console. |
-| K02 · Hosted shell | K01 | Build a Linux process and a Windows process from the same sources. Run the linked `hello` command and compare both sessions with the fixture. |
-| K03 · Firmware handoff | K01 | Boot the same UEFI image in VMware Workstation and VirtualBox. Each guest must reach a Slurb marker after exiting boot services. Work can overlap K02. |
-| K04 · Kernel MVP | K02, K03 | Run `hello` from the keyboard in both guests, verify return to the prompt, compare all four transcripts and halt. Publish the image recipe and observed evidence. |
-| M04–M08 · Self-hosted language | M03 | Complete ownership checks, typed failures, module validation, self-hosting and inferred suspension on Linux. Stages 2 and 3 must agree on the corpus. |
-| M09–M16 · Standard distribution | M08 | Release the modular Linux libraries against application workloads. Keep host dependencies out of the kernel entry and device layer. |
-| K05–K08 · Process isolation | K04 | Introduce memory management, interrupts, storage, explicit resource handles and isolated programs in independently testable increments. |
-| K09 and later · Services and scaling | K08 | Evaluate [service boundaries and failure recovery](kernel/architecture.md) against direct calls. Measure scheduling and I/O under contention. |
-| D01–D05 · Desktop | K05–K08 in stages | Verify [local grants](desktop/permissions.md), offline launch, private libraries, data isolation, recovery and desktop responsiveness. |
+| M00–M02 · Language and seed | Working locally | The native seed compiles the sample on both hosts. Clean-host Linux release automation remains open. |
+| K00–K04 · Kernel MVP | Demonstrated | The [reference session](kernel/tests/shell.in) runs Hello twice, returns to the prompt and halts on all four targets. Further fault injection remains open. |
+| M03–M08 · Compiler and runtime | Partial | The kernel subset works. Complete ownership, typed failures, checked modules, full self-hosting and suspension on Linux. |
+| **K05 · Memory** | **Next** | Allocate, exhaust and recycle physical pages. Protect the image, stack, firmware reservations and device memory. Keep the four shell tests passing. |
+| K06–K08 · Time, storage and processes | Planned | Handle interrupts, persist a file across reboot and contain a crashing user program without losing the shell. |
+| K09–K12 · Services and scaling | Planned | Exchange requests between processes, account for resources, recover a failed service and measure multicore behavior. |
+| M09–M16 · Slurb libraries | Planned | Deliver the Linux library distribution. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
+| [U01–U03 · Command-line system](#command-line-userland) | Planned | Log in, run programs from disk, compose commands and edit persistent files in a full-screen terminal. |
+| [U04–U05 · Services and development](#system-services-and-development-tools) | Planned | Connect devices, use the network and build Slurb programs inside the guest. |
+| [D00–D05 · Graphical desktop](desktop/roadmap.md) | Planned | Build the display and input services, application lifecycle, windows, file manager and accessible desktop session. |
+| [Everyday applications](#everyday-applications) | Planned | Complete the workflows below with the software supplied by the distribution. |
+| [Complete distribution](#distribution-release-criteria) | Planned | Install, use, update, repair and rebuild the system on a clean target. |
+
+## Command-line userland
+
+### U01 · Boot into a user session
+
+After K07 and K08, load the system from disk and start the first user-space process. It mounts persistent volumes, starts essential services and offers a console login. Provide local accounts, home directories and a small recovery console for startup failures.
+
+Define the SlurbOS executable format, process entry and system call interface. Supply a native runtime and libraries for files, directories, terminal control, pipes, process launch, wait and exit status. Give each program arguments, a working directory, environment variables and standard input, output and error streams.
+
+**Acceptance.** Boot from a system volume, sign in as two different users, verify private files stay private, restart a failed shell and shut down cleanly. Reboot and verify that the files and settings survive.
+
+### U02 · Shell and base utilities
+
+Build a user-space shell on U01. Support quoting, variables, wildcards, history, completion, redirection, pipelines, scripts, foreground and background jobs, interruption and exit status. Keep operations that change the shell's own state, such as `cd`, in the shell. Ship ordinary utilities as separate programs.
+
+| Purpose | Planned commands |
+| --- | --- |
+| Navigate and manage files | `pwd`, `cd`, `ls`, `tree`, `mkdir`, `rmdir`, `touch`, `cp`, `mv`, `rm`, `ln`, `stat`, `find` |
+| Inspect and transform text | `echo`, `printf`, `cat`, `less`, `head`, `tail`, `grep`, `sort`, `uniq`, `cut`, `wc`, `diff`, `patch`, `sed`, `awk` |
+| Control jobs and inspect resources | `ps`, `top`, `jobs`, `fg`, `bg`, `kill`, `mem`, `df`, `du`, `mount`, `umount` |
+| Manage sessions and get help | `whoami`, `id`, `passwd`, `env`, `date`, `clear`, `help`, `man`, `logout`, `reboot`, `halt` |
+| Package and verify files | `tar`, `gzip`, `zip`, `unzip`, `sha256sum` |
+
+These names describe familiar operations. Each tool needs a documented SlurbOS interface, exit codes, help and tests. File access follows the caller's granted rights.
+
+**Acceptance.** Run `cat notes.txt | grep TODO | sort > tasks.txt` from a prompt and a script. Check the result after reboot. Interrupt a long pipeline, inspect a background job and verify that a failed command reports an error without terminating the session.
+
+### U03 · Vim-style terminal editor
+
+Build a keyboard-driven editor in Slurb that works on the text console before the graphical desktop exists. Start with full-screen redraw, cursor movement, scrolling, UTF-8 text, line endings and safe file replacement. Add Normal, Insert, Visual and command-line modes, motions and counts, delete, change, yank, paste, undo, redo, search, substitution, multiple buffers, split views and Slurb syntax highlighting.
+
+**Acceptance.** Open a source file, enter Insert mode with `i`, edit a line, press Escape, search with `/`, repeat a change, undo it and save with `:wq`. Reopen the file after reboot. Exercise `:q!`, a read-only file, a full disk and recovery of unsaved changes after a crash. Repeat the same editing script in the graphical terminal once D04 is available.
+
+## System services and development tools
+
+### U04 · Devices, networking and administration
+
+Build on K06–K09. Provide service startup, status and restart, logs, scheduled tasks, device discovery, removable media, power management, audio, printing and network configuration. Start with supported VM devices. Add Ethernet, Wi-Fi, address configuration, DNS, time synchronization, TCP/IP, TLS, downloads, remote login and file transfer as drivers and libraries become available. Supply command-line diagnostics and clients such as `ping`, `curl`, `ssh` and `scp`.
+
+**Acceptance.** Connect to a test network, resolve a name, download a file over HTTPS and verify its checksum. Disconnect, keep editing locally, reconnect and resume the transfer. Restart a failed service, inspect its log and verify that unrelated sessions keep working.
+
+### U05 · Develop SlurbOS on SlurbOS
+
+Bring the compiler, assembler, linker, build and test tools, debugger, profiler, version control, API documentation and image builder to SlurbOS. Start with the interfaces needed by the compiler and user programs. Linux remains the primary platform for developing and validating the full language.
+
+**Acceptance.** From a clean SlurbOS account, check out the sources, edit Hello with the U03 editor, build it, set a breakpoint, run its tests and launch it as a separate process. Rebuild the compiler and produce a bootable SlurbOS image inside the guest. Boot that image in a second VM and run the reference session.
+
+## Everyday applications
+
+Start with the file manager, terminal, graphical editor and settings in D04. Add local document, image and media tools as the format libraries and device services become available. Bring up the browser and communication clients against U04 networking. Basic file management, editing, local media, development and help must remain available offline.
+
+The following is the proposed software inventory for the complete distribution. Each row has a user task that the shipped programs must support.
+
+| Area | Programs and features to ship | Acceptance task |
+| --- | --- | --- |
+| Desktop essentials | Graphical login, launcher, panel, window switcher, notifications, clipboard, terminal emulator and settings | Open several windows, switch with the keyboard, copy text between applications, lock the session and sign back in. |
+| Files and storage | File manager, search, trash, archive manager, disk utility, removable media and backup manager | Find a document, compress it, copy it to removable storage, eject the volume and restore a deleted copy. |
+| Text and notes | Vim-style terminal editor, simple graphical text editor, notes and a file comparison tool | Edit the same UTF-8 file in both editors, compare revisions and recover an unsaved note. |
+| Office and documents | Word processor, spreadsheet, presentations, PDF and document viewer, print preview and print queue | Write a report with a chart, present it, export a PDF and print selected pages. |
+| Web and communication | Web browser, download manager, email, contacts, calendar, messaging and audio/video calls | Browse a site, save an attachment, schedule a meeting and join it with explicit microphone and camera access. |
+| Graphics and capture | Image viewer, photo organizer, paint and image editor, screenshot tool, camera and scanner | Capture a window, crop and annotate the image, save it and insert it into a document. |
+| Audio and video | Music and video players, playlists, subtitles, audio recorder, mixer and device selection | Play a subtitled video, change outputs and record a clip while another application is busy. |
+| Daily utilities | Calculator, clock, alarms, timers, tasks, character map, font viewer and offline help | Schedule a reminder, look up a character and find a command's documentation without a network connection. |
+| Administration | Account and permission settings, task manager, service and log viewers, network settings, application manager and system updater | Diagnose a stalled app, stop it, review its grants and roll back a failed update. |
+| Development | Terminal, editor, Slurb SDK, debugger, profiler, version control and source browser | Build and debug a graphical application, then launch it from the desktop. |
+
+The [desktop milestones](desktop/roadmap.md) define the common graphical services and application lifecycle. Each application must support keyboard operation, accessible controls, clear errors and the same [local permission rules](desktop/permissions.md). Track file formats, protocol support and compatibility tests separately for each program.
+
+## Distribution release criteria
+
+The complete release brings together the kernel, userland, desktop and application inventory. Run the following sequence on a fresh installation and publish the results alongside the image.
+
+1. **Install and boot.** Boot live UEFI media, inspect disks, explicitly select a blank target, install offline, create a local account, choose language, keyboard and time zone, remove the media and boot from disk.
+2. **Use the system.** Complete the U01–U05 checks and every application task above. Repeat essential tasks with keyboard-only navigation, display scaling, high contrast and a screen reader. Verify that a second user cannot read the first user's private state.
+3. **Manage software.** Copy, launch, move, manually update and remove applications offline. Verify that copies start without inherited grants, an approved replacement can retain selected grants and each user and release has separate private data. An optional catalog can aid discovery. Direct launch must survive its absence.
+4. **Recover.** Back up personal files, interrupt a system update, boot the previous working release, restore a file and repair the installation from recovery media. Verify the user's documents after each step.
+5. **Qualify the release.** Test the same release on VMware, VirtualBox and the physical machines listed as supported. Publish installation and recovery instructions, hardware and driver coverage, a software inventory, checksums, known limitations and reproducible test results.
 
 ## Working rules
 
-- Keep the seed small and synchronous. Implement only the additional subset needed for the next compiler or kernel test. Move compiler development into Slurb as soon as the subset can express it.
+- Keep the seed small and synchronous. Develop the compiler in Slurb and extend the assembly bootstrap only when the next compiler build requires it.
 - Keep the shell, command parsing, memory policy and kernel logic in Slurb. Limit architecture-specific assembly to bootstrap, entry, context and hardware operations that Slurb cannot express yet.
 - Develop the language and standard library on Linux x86-64. Run hosted kernel acceptance on Linux and Windows. Keep separate VMware and VirtualBox boot logs and settings with the common ISO hash.
 - Give each target an explicit ABI and metadata identity. Fail a build that binds an incompatible platform implementation. Check the freestanding image for accidental references to either host.
-- Keep evidence for successful and failed cases with each milestone. A passing hosted run gives no evidence of a firmware handoff. A boot banner alone gives no evidence of a working shell.
-
-## First development cycle
-
-Start with the [K00 fixtures and K01 compiler work](kernel/roadmap.md). In parallel, make the M02 Linux build repeatable in a clean checkout. After the first callable kernel probe, split work between hosted devices and the UEFI loader. Rejoin at K04 with the same shell tests.
+- Keep evidence for successful and failed cases with each milestone. Test firmware handoff, interactive input and program execution independently from the hosted runs.

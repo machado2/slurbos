@@ -1,0 +1,182 @@
+"""Byte-for-byte kernel, compiler and static link checks for the current host."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+from time import monotonic
+
+import build
+
+HERE = Path(__file__).resolve().parent
+SESSION = (HERE / "shell.in").read_bytes()
+EXPECTED = (HERE / "shell.out").read_bytes()
+BANNER = b"SlurbOS kernel\n> "
+GREETING = b"Hello, world!\n"
+OUT = build.OUT
+
+
+def compare(actual, expected):
+    if actual != expected:
+        first = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                     min(len(actual), len(expected)))
+        line = actual[:first].count(b"\n") + 1
+        raise AssertionError(f"line {line}, byte {first}: {actual[first:first+60]!r} != "
+                             f"{expected[first:first+60]!r}")
+
+
+def session(data, expected, status=0, exe=build.SHELL, err=b""):
+    result = subprocess.run([exe], input=data, capture_output=True, timeout=5)
+    assert result.returncode == status, (result.returncode, result.stderr, result.stdout)
+    compare(result.stderr, err)
+    compare(result.stdout, expected)
+    return result.stdout
+
+
+def corpus():
+    for _ in range(2):
+        result = session(SESSION, EXPECTED)
+        (OUT / "shell.log").write_bytes(result)
+    for ending in (b"\r\n", b"\r"):
+        session(SESSION.replace(b"\n", ending), EXPECTED)
+    session(b"\n\b\x7fhelx\blo\nhalx\x7ft\nhello\n",
+            BANNER + b"\n> helx\b \blo\n" + GREETING + b"> halx\b \bt\nhalted\n")
+    session(b"echo\necho  space \nHELLO\nechoed\n\x01\xffha\tlt\n",
+            BANNER + b"echo\n\n> echo  space \n space \n> HELLO\nunknown command\n"
+                     b"> echoed\nunknown command\n> halt\nhalted\n")
+    full = b"echo " + b"z" * 122
+    session(full + b"\n" + full + b"x\b\nhello\nhalt\n",
+            BANNER + full + b"\n" + full[5:] + b"\n> " + full + b"\nline too long\n"
+            b"> hello\n" + GREETING + b"> halt\nhalted\n")
+    session(b"", BANNER + b"\nfatal: EOF before halt\n", 1)
+    session(b"hel", BANNER + b"hel\nfatal: EOF before halt\n", 1)
+    # No reader on the other end of the pipe.
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as pipe:
+        result = subprocess.run([build.SHELL], input=b"halt\n", stdout=pipe,
+                                stderr=subprocess.PIPE, timeout=5)
+        assert result.returncode == 1
+        compare(result.stderr, b"fatal: output\n")
+
+
+def probe(objects):
+    adapter, console, shell, hello = objects
+    exe = OUT / ("probe" + build.EXE)
+
+    def compile_source(source, name="probe"):
+        path = OUT / (name + ".slurb")
+        path.write_text(source, encoding="ascii")
+        return build.module(path, name, build.HOST)
+
+    def reject(parts, message, target=build.HOST):
+        try:
+            build.contracts(parts, target)
+        except ValueError as exc:
+            assert message in str(exc), exc
+        else:
+            raise AssertionError(f"expected link failure: {message}")
+
+    reject([adapter, console, shell], "Hello.Main")
+    reject([adapter], "incompatible Slurb ABI", "uefi")
+    mismatched = compile_source("module Hello; int Main(bool x) { return 0; }")
+    reject([adapter, console, shell, mismatched], "Hello.Main")
+    replacement = compile_source('module Hello; int Main() { Print("Second build!\\n"); return 0; }')
+    build.link(exe, [adapter, console, shell, replacement])
+    session(SESSION, EXPECTED.replace(GREETING, b"Second build!\n"), exe=exe)
+
+    code = compile_source("""
+module Kernel;
+import Hello.Main;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Byte;
+int Fib(int n) {
+    if (n < 2) { return n; }
+    return Fib(n - 1) + Fib(n - 2);
+}
+int KernelMain() {
+    if (Main() != 0) { return 1; }
+    if (Main() != 0) { return 2; }
+    if (Put(-1, 0) != -1) { return 3; }
+    if (Fetch(4194304) != -1) { return 4; }
+    if (Put(0, 256) != -1) { return 5; }
+    if (Byte("a", 1) != -1) { return 6; }
+    let mut sum = 0;
+    let mut i = 0;
+    while (false) { return 7; }
+    while (true) {
+        i = i + 1;
+        if (i == 5) { break; }
+        if (i == 3) { continue; }
+        sum = sum + i;
+    }
+    if (sum != 7) { return 8; }
+    return Fib(10) - 55;
+}
+""")
+    build.link(exe, [adapter, console, code, hello])
+    session(b"", GREETING * 2, exe=exe)
+
+    src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
+    bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))
+    build.link(exe, [adapter, console, bad, hello])
+    session(b"", b"fatal: boot record\n", 1, exe)
+
+    for expr in ("2147483647 + 1", "-2147483648 / -1", "7 / 0"):
+        code = compile_source("module Kernel; int KernelMain() { return " + expr + "; }")
+        build.link(exe, [adapter, code])
+        session(b"", b"", 1, exe, b"fatal: arithmetic or bounds\n")
+
+    for body in ("return Foo(1);", "return Foo(false, 0);", "return true;", "break;",
+                 "if (true) { return 1; }", "return 2147483648;", "return Missing();",
+                 'Print(1); return 0;', "let x = 0; x = 1; return x;"):
+        source = "module Test; int Foo(int x,int y) { return x+y; }\nint Main() {" + body + "}"
+        result = subprocess.run([build.SLURB], input=source.encode(), capture_output=True, timeout=5)
+        assert result.returncode == 1 and result.stderr.startswith(b"2:"), (body, result)
+
+
+def terminal():
+    if sys.platform == "win32":
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 0
+        log = OUT / "console.log"
+        subprocess.run([sys.executable, HERE / "windows_console.py", build.SHELL, log],
+                       startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
+                       timeout=10, check=True)
+        return
+    import pty
+    import select
+    import termios
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)
+    with subprocess.Popen([build.SHELL], stdin=slave, stdout=slave, stderr=slave) as child:
+        try:
+            def read_until(suffix):
+                data = b""
+                deadline = monotonic() + 5
+                while not data.endswith(suffix):
+                    assert select.select([master], [], [], max(0, deadline-monotonic()))[0], data
+                    data += os.read(master, 4096)
+                return data.replace(b"\r\n", b"\n")
+
+            compare(read_until(b"> "), BANNER)
+            assert not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO)
+            os.write(master, b"hellx\bo\r?\r" + b"echo text\r" * 30 + b"halt\r")
+            result = read_until(b"halted\r\n")
+            compare(result, b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
+                    b"> echo text\ntext\n" * 30 + b"> halt\nhalted\n")
+            assert child.wait(timeout=5) == 0 and termios.tcgetattr(slave) == original
+            (OUT / "terminal.log").write_bytes(BANNER + result)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            os.close(master)
+            os.close(slave)
+
+
+def test(objects):
+    corpus()
+    probe(objects)
+    terminal()
+    print("Passed compiler, static link, shell, device and interactive terminal checks.", flush=True)

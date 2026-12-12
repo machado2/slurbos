@@ -1,0 +1,170 @@
+; No host services other than standard handles and the process's own
+; zero-filled pages. Streams use the same byte interface as the guest.
+%include "common.inc"
+
+%ifdef COMPILER
+    %define BUFFER 8192
+%else
+    %define BUFFER 1
+%endif
+section .bss
+alignb 4096
+pages: resb ARENA_SIZE
+rx: resb BUFFER
+tx: resb BUFFER+1
+alignb 4
+rx_pos: resd 1
+rx_len: resd 1
+tx_len: resd 1
+diagnostic: resb 256
+
+section .data
+failure: db "fatal: arithmetic or bounds",10
+failure_len equ $-failure
+io_error: db "fatal: output",10
+io_len equ $-io_error
+init_error: db "fatal: terminal",10
+init_len equ $-init_error
+
+section .text
+global _start
+_start:
+    cld
+    and rsp,-16
+    mov [saved_sp],rsp
+    lea rax,[pages]
+    mov [arena],rax
+    call native_init
+    test eax,eax
+    jnz init_failed
+    call ENTRY
+    mov ebx,eax
+    call flush
+    jmp finish
+
+api Read,0
+    mov eax,[rx_pos]
+    cmp eax,[rx_len]
+    jb .byte
+    sub rsp,8
+    call native_read
+    add rsp,8
+    test eax,eax
+    js .error
+    jz invalid
+    mov [rx_len],eax
+    xor eax,eax
+.byte:
+    lea rdx,[rx]
+    movzx ecx,byte [rdx+rax]
+    inc eax
+    mov [rx_pos],eax
+    mov eax,ecx
+    ret
+.error:
+    mov eax,-2
+    ret
+
+api Write,1
+    mov eax,[ARG1]
+    cmp eax,255
+    ja invalid
+    mov ecx,[tx_len]
+    lea rdx,[tx]
+%ifdef WINDOWS
+    cmp byte [console_out],0
+    je .byte
+    cmp al,10
+    jne .byte
+    mov byte [rdx+rcx],13
+    inc ecx
+.byte:
+%endif
+    mov [rdx+rcx],al
+    inc ecx
+    mov [tx_len],ecx
+    cmp ecx,BUFFER
+    jb .done
+    sub rsp,8
+    call flush
+    add rsp,8
+.done:
+    xor eax,eax
+    ret
+
+flush:
+    mov edx,[tx_len]
+    test edx,edx
+    jz .done
+    mov dword [tx_len],0
+    lea rcx,[tx]
+    sub rsp,8
+    call native_stdout
+    add rsp,8
+    test eax,eax
+    jnz output_failed
+.done:
+    ret
+
+api Abort,0
+    lea rcx,[failure]
+    mov edx,failure_len
+    jmp fatal
+init_failed:
+    lea rcx,[init_error]
+    mov edx,init_len
+    jmp fatal
+output_failed:
+    lea rcx,[io_error]
+    mov edx,io_len
+fatal:
+    mov rsp,[saved_sp]
+    call native_stderr
+    mov ebx,1
+finish:
+    call native_restore
+    mov ecx,ebx
+    jmp native_exit
+
+%ifdef COMPILER
+api Load,1
+    mov eax,[ARG1]
+    cmp eax,ARENA_SIZE/4
+    jae sl_Platform.Abort
+    lea rdx,[pages]
+    mov eax,[rdx+rax*4]
+    ret
+
+api Store,11
+    mov ecx,[ARG2]
+    cmp ecx,ARENA_SIZE/4
+    jae sl_Platform.Abort
+    mov eax,[ARG1]
+    lea rdx,[pages]
+    mov [rdx+rcx*4],eax
+    ret
+
+api Error,311
+    lea rdi,[diagnostic]
+    mov eax,[ARG2]
+    call append_uint
+    mov al,':'
+    stosb
+    mov eax,[ARG1]
+    call append_uint
+    mov ax,': '
+    stosw
+    mov rsi,[ARG3]
+    lodsd
+    mov ecx,eax
+    cmp ecx,200
+    ja sl_Platform.Abort
+    rep movsb
+    mov al,10
+    stosb
+    lea rcx,[diagnostic]
+    sub rdi,rcx
+    mov edx,edi
+    jmp fatal
+%include "decimal.inc"
+%endif

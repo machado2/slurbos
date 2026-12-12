@@ -1,0 +1,45 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HSlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> helx lo
+Hello, world!
+> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+line too long
+> ?
+unknown command
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> hello
+Hello, world!
+> halt
+halted
