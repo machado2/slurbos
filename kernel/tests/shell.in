@@ -1,0 +1,6 @@
+help
+echo hello from Zlang
+mem
+unknown
+echo still running
+halt

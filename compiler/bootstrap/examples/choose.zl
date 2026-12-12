@@ -1,0 +1,15 @@
+module Sample;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main()
+{
+    let price = 6;
+    let mut total = price * 7;
+    let discounted = total > 40;
+    if (discounted) {
+        total = total - 5;
+    } else {
+        total = total + 1;
+    }
+    return total;
+}
