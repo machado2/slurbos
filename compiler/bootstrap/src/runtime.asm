@@ -1,7 +1,7 @@
 bits 64
 default rel
 global _start
-extern zseed_Main
+extern slurb_seed_Main
 %ifidn __?OUTPUT_FORMAT?__, win64
     extern ExitProcess, GetStdHandle, WriteFile
 %endif
@@ -26,7 +26,7 @@ _start:
     lea rdi, [result]
     lea rsi, [line]
 %endif
-    call zseed_Main
+    call slurb_seed_Main
     test eax, eax
     mov ecx, [result]
     jz exit_process

@@ -1,4 +1,4 @@
-# Zlang 0.1 examples
+# Slurb 0.1 examples
 
 The [edition specification](specification.md) defines the language and standard library. These examples include application-defined types and functions, and intentionally rejected lines are labeled. Statements shown outside a function stand for excerpts of a function body.
 
@@ -6,7 +6,7 @@ The [edition specification](specification.md) defines the language and standard 
 
 ### Executable policy and thread errors
 
-```zlang
+```slurb
 [OnUnhandled(ReportFailure)]
 int Main()
 {
@@ -26,7 +26,7 @@ Here `RefreshIndex` returns an integer exit status on success. Its handle is joi
 
 ### Implicit suspension and explicit task joins (A1, A4)
 
-```zlang
+```slurb
 Profile LoadProfile(string path)
 {
     string text = File.ReadText(path);
@@ -41,7 +41,7 @@ Profile LoadCurrentProfile()
 
 The compiler infers suspension in both functions from `File.ReadText`. The trusted intrinsic that waits for OS completion declares `[Suspending]`. A raw native function that only submits a request keeps its synchronous native ABI. Callers receive the completed value using the ordinary call syntax.
 
-```zlang
+```slurb
 Dashboard LoadDashboard()
 {
     let settings = start LoadProfile("settings.json");
@@ -56,7 +56,7 @@ Both children can make progress while the current task is waiting. Here they run
 
 ### A callback passed to a synchronous native API (A1–A3)
 
-```zlang
+```slurb
 int OnNativeConfigRequest()
 {
     let profile = try LoadCurrentProfile();
@@ -73,11 +73,11 @@ void InstallCallback()
 }
 ```
 
-`OnNativeConfigRequest` can suspend. A Zlang caller can use it directly and inherit that effect. The `sync` conversion supplies a function pointer that a synchronous native API can invoke. The foreign entry point drives the callback on the invoking thread until it can return the integer.
+`OnNativeConfigRequest` can suspend. A Slurb caller can use it directly and inherit that effect. The `sync` conversion supplies a function pointer that a synchronous native API can invoke. The foreign entry point drives the callback on the invoking thread until it can return the integer.
 
-For a Windows example, suppose a Zlang task calls `EnumWindows` and intends to signal an application event as soon as enumeration finishes. Windows calls back for each window and needs the callback's return value to decide whether to continue. The following pseudocode omits the native parameter types. [Win32 EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows)
+For a Windows example, suppose a Slurb task calls `EnumWindows` and intends to signal an application event as soon as enumeration finishes. Windows calls back for each window and needs the callback's return value to decide whether to continue. The following pseudocode omits the native parameter types. [Win32 EnumWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumwindows)
 
-```zlang
+```slurb
 void Scan()
 {
     Windows.EnumWindows(sync OnWindow, 0);
@@ -93,11 +93,11 @@ int OnWindow(Window window, NativeInt context)
 
 Assume the event starts unsignaled and only this invocation of `Scan` can signal it. At the first window, the same thread has entered `Scan`, then `EnumWindows`, then `OnWindow`. The callback suspends waiting for the signal. Windows needs its return value before enumeration can finish, and `Scan` can signal the event only after Windows returns. The circular wait prevents progress.
 
-If `OnWindow` reads a file instead, the OS can complete the read while Windows waits for the callback. Zlang resumes the callback on the invoking thread. The same applies if the callback starts a local reader and explicitly waits for it. A second window scan queued independently on that thread stays queued. Waiting inside the callback for a signal produced solely by that second scan would deadlock.
+If `OnWindow` reads a file instead, the OS can complete the read while Windows waits for the callback. Slurb resumes the callback on the invoking thread. The same applies if the callback starts a local reader and explicitly waits for it. A second window scan queued independently on that thread stays queued. Waiting inside the callback for a signal produced solely by that second scan would deadlock.
 
 ### Borrowing, scheduling, and cancellation (A5–A10)
 
-```zlang
+```slurb
 let entry = cache.GetMut(0);
 Timer.Sleep(10);
 entry.Touch();
@@ -105,7 +105,7 @@ entry.Touch();
 
 The checked `GetMut` operation returns an exclusive loan on success. The checker can accept this when it establishes stable storage and exclusive access for the entire loan. A child created with `start` retains captured loans until a completed explicit `wait`, so code that continues after `start` must respect them. An optional editor hint can identify the implicit suspension.
 
-```zlang
+```slurb
 let a = Executor.Submit(() => LoadCurrentProfile());
 let b = Executor.Submit(() => BuildIndex("data"));
 ```
@@ -116,7 +116,7 @@ Consider `LoadDashboard` when the settings task fails. `wait settings` yields it
 
 For example, `LoadSettings` runs in the caller's task, while saving the draft starts a separate task.
 
-```zlang
+```slurb
 void Refresh()
 {
     let draft = start SaveDraft();
@@ -135,7 +135,7 @@ A caller can simply write `transaction.Rollback();`. If undoing the transaction 
 
 ### Moves, borrows, and mutability (B1–B5)
 
-```zlang
+```slurb
 let mut source = Buffer.Create();
 Inspect(source);             // Read-only loan through an in parameter.
 Fill(ref source);            // Exclusive loan.
@@ -145,7 +145,7 @@ Inspect(source);             // Compile error after the move.
 
 The compiler determines transfers from assignment, by-value parameter types, and returns. The `let mut` local grants exclusive mutable access when the borrow checker allows it. An `in` parameter borrows at either spelling of the call, `Inspect(source)` or `Inspect(in source)`. A `ref` parameter requires a marked argument. See [the class example](language.md#classes-and-mutability) for the field and receiver rules.
 
-```zlang
+```slurb
 ChangeBoth(ref point.X, ref point.Y);
 ChangeBoth(ref values[i], ref values[j]); // Rejected: indexed reads yield shared loans.
 ```
@@ -154,7 +154,7 @@ The first call borrows two distinct fields. To obtain two writable elements at r
 
 Suppose `Longer(in Buffer left, in Buffer right)` returns a read-only borrow of whichever buffer is longer. Assuming mutable owners and no other loans, the order of these two statements matters.
 
-```zlang
+```slurb
 let selected = Longer(left, right);
 // right.Clear();              // Error: the later read may refer to right.
 Print(selected.Length);
@@ -165,7 +165,7 @@ If a different function reads both buffers but always returns a borrow of `left`
 
 Suppose the interface `Selector` allows `Choose(left, right)` to return a shared borrow of either buffer. Two independent callers illustrate the difference.
 
-```zlang
+```slurb
 void PrintChoice(in Selector selector, in Buffer left, ref Buffer right)
 {
     let choice = selector.Choose(left, right);
@@ -184,7 +184,7 @@ void PrintFirst(in FirstSelector selector, in Buffer left, ref Buffer right)
 
 ### Allocation, destruction, dispatch, and captures (B6–B10)
 
-```zlang
+```slurb
 let node = Node(42);           // Construct an owned value.
 let box = Box.Allocate(node);  // Move the node into an explicit heap allocation.
 let copy = box.Clone();        // Request an explicit copy if the type supports cloning.
@@ -192,7 +192,7 @@ let copy = box.Clone();        // Request an explicit copy if the type supports 
 
 The general ownership model is single-owner with loans. Separately, `let copy = original;` implicitly copies a `string` under its cheap-copy contract. An owning vector moves in the same assignment. An explicitly requested `vector.Clone()` can duplicate its storage and clone its elements when their types support that operation.
 
-```zlang
+```slurb
 let mut file = File.Open(path);
 file.Write(data);
 file.Close();                // Propagates a closing error to the caller.
@@ -204,7 +204,7 @@ Automatic drop can release resources when the scope exits. An explicitly fallibl
 
 ### Error propagation and deliberate failure (C1–C4)
 
-```zlang
+```slurb
 Config LoadConfig(string path)
 {
     string text = File.ReadText(path);
@@ -217,7 +217,7 @@ let config = loaded catch (error) => Config.Default();
 
 `LoadConfig` propagates either a read failure or a parse failure. The caller captures that failure with `try`. The stored error retains its concrete type and trace. The `catch` expression returns the loaded config or evaluates the fallback. A caller can capture the two operations directly as a group.
 
-```zlang
+```slurb
 let loaded = try {
     let text = File.ReadText(path);
     ParseConfig(text)
@@ -226,13 +226,13 @@ let loaded = try {
 
 A captured void command yields `Ok()` on success. For an ordinary command, `Log.Write(entry);` propagates a failure, while `_ = try Log.Write(entry);` intentionally discards the captured outcome.
 
-```zlang
+```slurb
 let result = try items[index]; // Capture a loan or a bounds error.
 let item = items[index];       // Borrow the element or propagate the bounds error.
 items.Set(index, value);       // Replace an element or propagate the bounds error.
 ```
 
-```zlang
+```slurb
 let view = numbers[index];
 let mut number = view.Copy();
 number += 1;
@@ -253,7 +253,7 @@ For an `int` parameter `count` whose runtime value is 2,147,483,647, each row sh
 
 ### Replacing an owned file (D11)
 
-```zlang
+```slurb
 void StoreFile(ref Vector<File> files, int index, File file)
 {
     files.Set(index, file);
@@ -274,7 +274,7 @@ void StoreOrUseFallback(ref Vector<File> files, int index, File file)
 
 ### Assigning a binding or a borrowed value (B3, D11)
 
-```zlang
+```slurb
 void Reset(ref int number)
 {
     *number = 0;                 // Writes to the caller's integer.
@@ -302,7 +302,7 @@ void ResetAll(ref Vector<int> numbers)
 
 ### Reading, editing and consuming a vector (D11)
 
-```zlang
+```slurb
 let mut reports = LoadSampleReports();
 foreach (report in reports)
 {
@@ -338,7 +338,7 @@ help: use 'Archive(report.Clone())' to keep the original reports
 
 The source parameter controls whether a loop may edit the stored reports.
 
-```zlang
+```slurb
 void MarkAllReviewed(ref Vector<Report> reports)
 {
     foreach (report in reports)
@@ -358,7 +358,7 @@ void InspectReports(in Vector<Report> reports)
 
 ### Absence, initialization, and foreign code (C5–C8)
 
-```zlang
+```slurb
 string DisplayName(in User? user)
 {
     return user?.Nickname ?? "Guest";
@@ -367,7 +367,7 @@ string DisplayName(in User? user)
 
 Here `Nickname` has type `string?`. A missing user and a user with no nickname both display as `"Guest"`. An empty nickname is present and displays as an empty string.
 
-```zlang
+```slurb
 string? label = settings.Label;
 Print(match label
 {
@@ -406,7 +406,7 @@ With a leading UTF-8 BOM, the corresponding error offset is 4. A valid multibyte
 
 ### Borrowing a string slice and returning an owned string (B1, D12)
 
-```zlang
+```slurb
 string ReadKey(string path)
 {
     let line = File.ReadText(path);
@@ -420,7 +420,7 @@ Here `Before` returns a slice and `Inspect` reads it through a borrow. The decla
 
 ### Unicode string keys (D8, D12)
 
-```zlang
+```slurb
 let composed = "\u00E9";      // é
 let decomposed = "e\u0301";  // e followed by a combining acute accent
 
@@ -440,7 +440,7 @@ The first dictionary preserves both spellings. The second uses NFC consistently 
 
 ### Linking across incompatible object versions (E1–E2, E10, E12–E13)
 
-```zlang
+```slurb
 // Compiled into profile-v1.o.
 public class Profile { public int Id; }
 public Profile Load(int id) { ... }
@@ -467,9 +467,9 @@ A library can add an unrelated function and still serve an old caller whose used
 
 ```text
 x86-64 assembly + NASM + linker -> synchronous seed
-seed + documented subset extensions + Zlang compiler source -> Stage 1
-Stage 1 + Zlang compiler source -> Stage 2
-Stage 2 + Zlang compiler source -> Stage 3
+seed + documented subset extensions + Slurb compiler source -> Stage 1
+Stage 1 + Slurb compiler source -> Stage 2
+Stage 2 + Slurb compiler source -> Stage 3
 ```
 
-The file-copy program in the [edition specification](specification.md#a-complete-program) is a first executable acceptance case. A two-file concurrent reader covers scheduling and joins. An assembly callback fixture checks native interop in both directions. Run `zlang check`, `zlang build` and `zlang test` from a package directory. A standalone `.zl` file can be checked or built directly.
+The file-copy program in the [edition specification](specification.md#a-complete-program) is a first executable acceptance case. A two-file concurrent reader covers scheduling and joins. An assembly callback fixture checks native interop in both directions. Run `slurb check`, `slurb build` and `slurb test` from a package directory. A standalone `.slurb` file can be checked or built directly.

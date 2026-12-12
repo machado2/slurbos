@@ -10,9 +10,9 @@ WINDOWS = sys.platform == "win32"
 OUT = ROOT / "build" / ("windows" if WINDOWS else "linux")
 OBJ = ".obj" if WINDOWS else ".o"
 EXE = ".exe" if WINDOWS else ""
-SEED = OUT / ("zseed" + EXE)
+SEED = OUT / ("slurb" + EXE)
 RUNTIME = OUT / ("runtime" + OBJ)
-SAMPLE = ROOT / "examples" / "choose.zl"
+SAMPLE = ROOT / "examples" / "choose.slurb"
 
 
 def run(*args):

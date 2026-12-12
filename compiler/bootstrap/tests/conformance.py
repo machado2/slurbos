@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build import EXE, OBJ, RUNTIME, SEED, WINDOWS, link
 
 SAMPLE, SOURCE = sys.argv[1:]
-SAMPLE_SOURCE = Path(__file__).resolve().parents[1] / "examples" / "choose.zl"
+SAMPLE_SOURCE = Path(__file__).resolve().parents[1] / "examples" / "choose.slurb"
 HEADER = "[OnUnhandled(Std.ReportUnhandled)]\nint Main() {\n"
 
 
@@ -27,7 +27,12 @@ def run(args, cwd, expected=0):
 def coff_sections(data):
     machine, count, timestamp, symbols, symbol_count, opt, _ = struct.unpack_from("<HHIIIHH", data)
     assert (machine, timestamp, opt) == (0x8664, 0, 0)
-    assert symbols + symbol_count * 18 <= len(data)
+    strings = symbols + symbol_count * 18
+    assert strings + 4 <= len(data)
+    length, = struct.unpack_from("<I", data, strings)
+    assert strings + length <= len(data)
+    assert struct.unpack_from("<II", data, symbols) == (0, 4)
+    assert data[strings + 4:strings + length] == b"slurb_seed_Main\0"
     sections = {}
     for i in range(count):
         name, _, _, size, start, reloc, _, reloc_count, _, flags = struct.unpack_from(
@@ -39,14 +44,14 @@ def coff_sections(data):
 
 def metadata(section):
     magic, schema, size = struct.unpack_from("<4sIQ", section)
-    assert (magic, schema) == (b"ZLMD", 1)
+    assert (magic, schema) == (b"SLMD", 1)
     assert size and len(section) == ((16 + size + 7) & ~7)
     assert not any(section[16 + size:])
     return json.loads(section[16:16 + size])
 
 
 def reject(root, body, diagnostic, complete=False):
-    path = root / "bad.zl"
+    path = root / "bad.slurb"
     data = body if complete else HEADER + body + "\n}"
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
     obj = root / "preserve.obj"
@@ -90,12 +95,13 @@ def check_frontend(root):
     for invalid in (b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe2\x82"):
         reject(root, b"//" + invalid, "byte 2: InvalidUtf8", True)
     reject(root, b" " * (1048576 + 1), "source limit", True)
-    assert "usage:" in run([SEED], root, 2)
-    assert "usage:" in run([SEED, "check", "wrong.txt"], root, 2)
+    assert "usage: slurb check SOURCE.slurb" in run([SEED], root, 2)
+    for name in ("x", "slurb", "wrong.txt", "bad.slur", "bad.slurb.bak", "bad.SLURB", "bad.sluxb"):
+        assert "usage:" in run([SEED, "check", name], root, 2)
     assert "usage:" in run([SEED, "emit", SAMPLE_SOURCE, "wrong.bin"], root, 2)
-    assert "cannot read" in run([SEED, "check", "missing.zl"], root, 1)
+    assert "cannot read" in run([SEED, "check", "missing.slurb"], root, 1)
     assert "cannot publish" in run([SEED, "emit", SAMPLE_SOURCE, "missing/file.o"], root, 1)
-    path = root / "unicode-\u03bb.zl"
+    path = root / "unicode-\u03bb.slurb"
     path.write_bytes((HEADER + "// \u03bb\u20ac\U0001f680\nreturn 1;}").encode().ljust(1048576))
     run([SEED, "emit", path, path.with_suffix(OBJ)], root)
 
@@ -119,13 +125,13 @@ def check_elf(root, win_main):
         sections[key] = data[start:start + length]
         if key == ".text":
             assert flags == 6
-        if key == ".zmeta":
+        if key == ".slmeta":
             assert flags == 2
-    record = metadata(sections[".zmeta"])
+    record = metadata(sections[".slmeta"])
     assert (record["module"], record["abi"], record["target"]) == (
-        "Sample", "zlang-seed-sysv64-1", "linux-x86_64")
+        "Sample", "slurb-seed-sysv64-1", "linux-x86_64")
     assert record["functions"] == [win_main]
-    assert b"zseed_Main\0" in sections[".strtab"]
+    assert b"slurb_seed_Main\0" in sections[".strtab"]
     assert sections[".note.GNU-stack"] == b""
     frame = sections[".eh_frame"]
     fde = struct.unpack_from("<I", frame)[0] + 4
@@ -152,21 +158,21 @@ def check_object(root):
     run([SEED, "emit", SAMPLE_SOURCE, obj], root)
     assert obj.read_bytes() == first
     sections = coff_sections(first)
-    assert set(sections) == {".text", ".pdata", ".xdata", ".zmeta"}
+    assert set(sections) == {".text", ".pdata", ".xdata", ".slmeta"}
     assert sections[".text"][3] & 0x20000000
-    assert not sections[".zmeta"][3] & 0x80000000
+    assert not sections[".slmeta"][3] & 0x80000000
     _, reloc, count, _ = sections[".pdata"]
     assert count == 3
     assert [struct.unpack_from("<IIH", first, reloc + 10*i) for i in range(count)] == [
         (0, 0, 3), (4, 0, 3), (8, 1, 3)]
     assert struct.unpack("<III", sections[".pdata"][0]) == (0, len(sections[".text"][0]), 0)
-    record = metadata(sections[".zmeta"][0])
+    record = metadata(sections[".slmeta"][0])
     assert (record["module"], record["abi"], record["target"]) == (
-        "Sample", "zlang-seed-win64-1", "windows-x86_64")
+        "Sample", "slurb-seed-win64-1", "windows-x86_64")
     main, = record["functions"]
     assert main["name"] == "Main" and main["result"] == "int" and not main["suspends"]
     assert main["parameters"] == [] and not main["requiresExecutor"]
-    assert main["native"] == "zseed_Main" and record["imports"] == []
+    assert main["native"] == "slurb_seed_Main" and record["imports"] == []
     assert [(t["name"], t["size"], t["align"]) for t in record["types"]] == [
         ("int", 4, 4), ("bool", 1, 1)]
     assert [(v["name"], v["type"], v["mutable"]) for v in main["locals"]] == [
@@ -206,7 +212,7 @@ def check_runtime(root):
         ("\n".join(f"let n{i} = {i};" for i in range(65)) + "\nreturn n64;", 64),
     ]
     for index, (body, result) in enumerate(cases):
-        source = root / "test input.zl"
+        source = root / "test input.slurb"
         source.write_bytes(b"\xef\xbb\xbf" + (HEADER + body + "\n}\n").replace("\n", "\r\n").encode())
         obj = root / ("test" + OBJ)
         exe = root / ("test" + EXE)
@@ -221,7 +227,7 @@ def check_runtime(root):
             assert not message, message
 
 
-with tempfile.TemporaryDirectory(prefix="zlang seed ") as temp:
+with tempfile.TemporaryDirectory(prefix="slurb seed ") as temp:
     directory = Path(temp)
     check_frontend(directory)
     check_object(directory)

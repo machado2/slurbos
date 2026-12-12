@@ -108,6 +108,11 @@ output_format:
     mov byte [target_elf], 1
     ret
 
+section .rdata
+source_suffix: db '.slurb',0
+source_suffix_size equ $ - source_suffix
+
+section .text
 ; Require different source and object suffixes before opening either file.
 check_source_path:
     lea rdx, [filename]
@@ -116,10 +121,14 @@ check_source_path:
     lodsb
     test al, al
     jnz .scan
-    sub rsi, rdx
-    cmp rsi, 4
+    ; Both the path and the suffix include the terminating NUL.
+    lea rdi, [rdx+source_suffix_size]
+    cmp rsi, rdi
     jb usage
-    cmp dword [rdx+rsi-4], '.zl'
+    sub rsi, source_suffix_size
+    lea rdi, [source_suffix]
+    mov ecx, source_suffix_size
+    repe cmpsb
     jne usage
     ret
 
@@ -183,7 +192,7 @@ success:
     jmp host_exit
 usage:
     lea rdi, [message]
-    put "usage: zseed check SOURCE.zl | zseed emit SOURCE.zl OUTPUT.o|OUTPUT.obj"
+    put "usage: slurb check SOURCE.slurb | slurb emit SOURCE.slurb OUTPUT.o|OUTPUT.obj"
     mov ebx, 2
     jmp report
 too_large:

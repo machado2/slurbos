@@ -1,4 +1,4 @@
-# Language, compiler and standard library roadmap
+# Slurb language, compiler and standard library roadmap
 
 Linux x86-64 is the development and release platform for the full edition, self-hosted toolchain and first-party libraries. The [project roadmap](../../ROADMAP.md) connects these milestones to the [kernel track](../../kernel/roadmap.md). That track maintains compatibility with the second seed host, adds a freestanding target and supplies its own device services. A kernel build must remain independent of the hosted standard distribution.
 
@@ -35,7 +35,7 @@ Close each implementation milestone with a reproducible build and acceptance run
 ## M02 · Establish the Linux build and release checks
 
 1. **Host and runtime.** Use direct Linux system calls for process arguments, file I/O, publication, errors and exit. Assemble and link from local sources. The compiler and example must run without a dynamic loader.
-2. **Artifacts.** Verify AMD64 ELF64 relocatable objects, the `zseed_Main` symbol, frame relocation, read-only `.zmeta`, non-executable stack and the private `zlang-seed-sysv64-1` ABI. Reserve `zlang-sysv64-1` for the [full profile](compiler.md#hosted-reference-abis).
+2. **Artifacts.** Verify AMD64 ELF64 relocatable objects, the `slurb_seed_Main` symbol, frame relocation, read-only `.slmeta`, non-executable stack and the private `slurb-seed-sysv64-1` ABI. Reserve `slurb-sysv64-1` for the [full profile](compiler.md#hosted-reference-abis).
 3. **Release check.** Automate a clean-checkout run on Linux. Archive tool versions, a section and relocation listing, decoded frame data, object hashes and the test log. Rebuild under another checkout path and compare the sample object bytes.
 
 **Acceptance.** The example exits silently with 37. Overflow exits with 1 and reports the operator location. A rejected input preserves an existing object. A fresh host can reproduce the evidence below. The first two work packages run locally. Automating the full release check on a clean Linux host remains open.
@@ -56,6 +56,8 @@ test "$status" -eq 37
 
 **Work packages.** Add functions with typed parameters, nested calls, recursion, `while`, loop exits and the remaining integer operations. Introduce a typed control-flow representation so semantic checks and code generation can be tested independently. Lower calls using the Linux System V AMD64 profile, checked arithmetic and DWARF call-frame information. Extend English diagnostics and source spans.
 
+**Kernel handoff.** Deliver calls and loops early so [K01](../../kernel/roadmap.md#k01--reach-a-callable-slurbos-kernel-entry) can add bounded byte operations and a freestanding output function. Its first program is [hello.slurb](../../programs/hello.slurb). Compile its `Main` as a callable entry with a literal passed to `Print`. Capture the bytes and exit status on Linux. This narrow static link requires no general module loader or asynchronous runtime.
+
 **Acceptance.** A multi-function program computes a checksum over a fixed integer sequence; a recursive program returns a golden result. Test zero iterations, both loop exits, signed minimum divided by −1, divide by zero, arity/type mismatches and missing returns. A Linux assembly harness calls generated functions and checks register preservation, stack alignment and the reported failing source site. Run the corpus in debug and release configurations.
 
 ## M04 · Owned data, pattern matching and errors
@@ -66,15 +68,15 @@ test "$status" -eq 37
 
 ## M05 · Separate compilation, generics and checked native linking
 
-**Work packages.** Define module/package identity and manifest resolution. Implement nominal conformance, shared generic bodies, concrete nested type descriptors and verified interface tables. Emit full type/layout/effect/origin metadata and transition from the seed-specific profile to the Linux reference ABI published in M02. Resolve actual ELF provider objects and validate the transitive shared-object graph before running Zlang initialization or publishing callable entry points. Keep Zlang user initialization under loader control, including when a dependency is opened dynamically. Add versioned semantic caches.
+**Work packages.** Define module/package identity and manifest resolution. Implement nominal conformance, shared generic bodies, concrete nested type descriptors and verified interface tables. Emit full type/layout/effect/origin metadata and transition from the seed-specific profile to the Linux reference ABI published in M02. Resolve actual ELF provider objects and validate the transitive shared-object graph before running Slurb initialization or publishing callable entry points. Keep Slurb user initialization under loader control, including when a dependency is opened dynamically. Add versioned semantic caches.
 
 **Acceptance.** Compile a caller, provider and consumer-defined generic argument independently. Run with a compatible replacement `.so` that adds an unused export. Reject changes to each of a used layout, ownership mode, borrow origin, suspension effect and ABI profile. A sentinel written by the rejected shared library’s initializer must be absent. An unrelated helper-body edit reuses the caller check; changing a consumed contract rebuilds it. Inspect object output for one shared generic body across many instantiations. Record clean and incremental timings with the machine and corpus.
 
 ## M06 · First self-hosted compiler
 
-**Work packages.** Extend the assembly seed only to the synchronous subset required by the compiler, or document intermediate bootstrap compilers. Port the scanner, parser, checker, ELF metadata writer and AMD64 emitter to Zlang. Supply the buffer, file and diagnostic facilities that the compiler source actually uses. Package the bootstrap sources and pin the assembler and linker inputs.
+**Work packages.** Extend the assembly seed only to the synchronous subset required by the compiler, or document intermediate bootstrap compilers. Port the scanner, parser, checker, ELF metadata writer and AMD64 emitter to Slurb. Supply the buffer, file and diagnostic facilities that the compiler source actually uses. Package the bootstrap sources and pin the assembler and linker inputs.
 
-**Acceptance.** Starting on Linux with the documented assembler, system linker and local sources, build stage 1, compile the same Zlang compiler source into stage 2, and repeat for stage 3. Stages 2 and 3 must accept, reject and execute the same corpus with the same observable outcomes. Compare deterministic objects from both, recording any remaining linker-only variation separately. The release recipe must work offline without a prebuilt Zlang compiler.
+**Acceptance.** Starting on Linux with the documented assembler, system linker and local sources, build stage 1, compile the same Slurb compiler source into stage 2, and repeat for stage 3. Stages 2 and 3 must accept, reject and execute the same corpus with the same observable outcomes. Compare deterministic objects from both, recording any remaining linker-only variation separately. The release recipe must work offline without a prebuilt Slurb compiler.
 
 ## M07 · Thread-affine execution and interop
 
@@ -84,9 +86,9 @@ test "$status" -eq 37
 
 ## M08 · Edition 0.1 release
 
-**Work packages.** Integrate M07 into the self-hosted compiler and repeat its bootstrap. Implement the entire specified language surface and standard foundation: checked numerics, text, slices, containers, iterators, files, thread/OS handles and diagnostics. Finish `zlang check`, `build` and `test` for standalone and manifest targets. Supply installable artifacts, examples and an ABI compatibility report.
+**Work packages.** Integrate M07 into the self-hosted compiler and repeat its bootstrap. Implement the entire specified language surface and standard foundation: checked numerics, text, slices, containers, iterators, files, thread/OS handles and diagnostics. Finish `slurb check`, `build` and `test` for standalone and manifest targets. Supply installable artifacts, examples and an ABI compatibility report.
 
-**Acceptance.** Map every normative section of the Linux edition profile and every [behavioral case](language.md#behavioral-cases-for-conformance) to at least one executable or rejection fixture. Run the specification's file-copy example, a two-file concurrent reader, a Zlang ELF executable with an assembly entry, checked `.so` loading and the complete bootstrap on a clean Linux x86-64 machine. A seeded incompatible binary fails before initialization. Publish failures and timings alongside the versioned corpus. M08 closes the **language edition**; later library packages have their own versions.
+**Acceptance.** Map every normative section of the Linux edition profile and every [behavioral case](language.md#behavioral-cases-for-conformance) to at least one executable or rejection fixture. Run the specification's file-copy example, a two-file concurrent reader, a Slurb ELF executable with an assembly entry, checked `.so` loading and the complete bootstrap on a clean Linux x86-64 machine. A seeded incompatible binary fails before initialization. Publish failures and timings alongside the versioned corpus. M08 closes the **language edition**; later library packages have their own versions.
 
 ## M09 · Data, text, numerics and time
 

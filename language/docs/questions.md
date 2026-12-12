@@ -1,12 +1,40 @@
-# Zlang 0.1 decision index
+# Slurb 0.1 decision index
 
 The [edition specification](specification.md) defines the rules. Each row records the resolution of an original design question, including features outside the first edition.
+
+## Why these choices fit together
+
+The goal is readable systems code with predictable resource ownership and short rebuilds. Slurb infers effects that can be checked from a body and its imported contracts. It keeps decisions visible when they create concurrent work, request exclusive access, duplicate potentially expensive data or change where a failure is handled. The [examples](examples.md) illustrate the trade-offs below.
+
+### Calling and starting work
+
+Changing a low-level operation to wait for the OS should rarely require rewriting its callers. The compiler follows the call graph and records the resulting suspension contract in each object. It can regenerate affected callers and install executors during a source rebuild. A library substituted after compilation cannot silently change the contract of an imported function. A synchronous foreign callback is the exceptional case where the caller's ABI requires an immediate answer.
+
+An ordinary call keeps the current task, thread and cancellation context. Explicitly starting work introduces a separate lifetime. A local child can borrow stack data because every path must join it. A thread or a submitted root can outlive the caller and needs independent ownership. Ending the process at the return from `Main` avoids an invisible wait for a forgotten global handle. Programs that require completion must arrange it before returning.
+
+### Capturing a failure
+
+Requiring a propagation marker on every checked addition, index or file operation would make the unusual recovery points hard to find. Slurb propagates failures by default and uses `try` at the point where code needs a value representing success or failure. A captured result can be stored, inspected, handled later or explicitly discarded. A joined task already returns a result, so `try wait task` introduces a second layer. The inner result describes the child.
+
+Preserving the original error and its logical trace avoids a chain of conversion functions in unrelated callers. If handling fails, the new failure remains primary and the previous one supplies context. Ordinary memory exhaustion is a separate terminal case. A library for reserving an operation's capacity in advance can expose refusal without changing every allocation in the language.
+
+### Owning, borrowing and copying
+
+One owned class model avoids choosing between two categories of user-defined data before deciding how a value will be used. A cheap copy requires an explicit type contract. Strings satisfy it by design, including automatic conversion from a borrowed text slice when an owned string is needed. This simplifies common text processing and accepts a possible cost for very large strings. An expensive deep copy stays explicit.
+
+An element read borrows consistently even for a small integer. A compiler may optimize the representation while preserving the borrow rules. Assigning a binding and overwriting a borrowed location have distinct spellings. `foreach` chooses one access mode for the entire loop. Consuming the collection only on iterations that happen to take a branch would make subsequent ownership depend on runtime data. `RemoveAt` handles the narrower case of taking one element while retaining the rest.
+
+### Keeping checks local
+
+Use nominal interfaces so a missing member can be diagnosed at the implementation. Keep inferred loan origins in contracts so downstream callers can be checked without reanalyzing every provider. Reject a loan the compiler cannot prove safe and show the conflicting uses. Edition 0.1 deliberately limits the places loans can be stored to avoid user-written lifetime parameters.
+
+Shared generic bodies trade some inlining opportunities for less repeated code generation. Runtime descriptors retain concrete types across module boundaries. Full artifact metadata enables checking the signatures a consumer actually uses and their dependent layouts. This permits unrelated exports to evolve independently while still detecting an incompatible library before its initialization.
 
 ## A. Async syntax, scheduling, and cancellation
 
 | ID | Edition 0.1 resolution |
 | --- | --- |
-| A1 | Write `Register(sync Callback)` to supply a blocking entry for a synchronous foreign callback ABI. Zlang callers use the same function declaration directly. |
+| A1 | Write `Register(sync Callback)` to supply a blocking entry for a synchronous foreign callback ABI. Slurb callers use the same function declaration directly. |
 | A2 | Infer suspension through direct and indirect call contracts. Export effects in compiled metadata. A mixed set of possible targets has a potentially suspending contract. |
 | A3 | Nested entry drives only the callback, its local descendants and their wakeups. An unrelated queued task may be unable to satisfy a dependency. Automatic drop is synchronous. Computed getters and user-defined operators are outside 0.1. |
 | A4 | `start` creates a local child and requires an explicit `wait` on every reachable exit. `spawn` creates an OS thread. Its entry mode is fixed at compile time and uses a plain thread only on proof that the entire operation is synchronous and needs no executor. |
@@ -43,7 +71,7 @@ The [edition specification](specification.md) defines the rules. Each row record
 | C5 | `T?` spells `Option<T>` and `Some(None)` remains distinct from `None`. A successful pattern establishes presence for the lifetime of that proof. Writes or calls capable of invalidating it require a new proof. |
 | C6 | Optional chaining flattens one optional member result. Coalescing removes only the outer layer, evaluating the fallback on `None`. Match on the receiver to distinguish nested absence. `null`, `??=` and forced extraction syntax are outside 0.1. |
 | C7 | Check definite initialization before use and on successful construction paths. Allow explicit factories. Generic default construction and default zero-initialization of arbitrary classes are outside 0.1. |
-| C8 | Raw native access is explicitly unsafe. `extern "native"` follows the selected target ABI. Wrappers establish memory, callback and lifetime contracts. Map recoverable errors before returning to foreign code. An escaping Zlang error panics. Foreign unwind across Zlang frames is unsupported. |
+| C8 | Raw native access is explicitly unsafe. `extern "native"` follows the selected target ABI. Wrappers establish memory, callback and lifetime contracts. Map recoverable errors before returning to foreign code. An escaping Slurb error panics. Foreign unwind across Slurb frames is unsupported. |
 
 ## D. C# syntax and trade-offs
 
@@ -53,7 +81,7 @@ C# provides precedents for copy-on-assignment for structs, context-dependent con
 | --- | --- |
 | D1 | Use braces, semicolons, type-before-name signatures and PascalCase standard-library methods. `let` and `let mut` remain the ordinary local bindings. Conditions and pattern guards require `bool`. |
 | D2 | Use case-sensitive explicit modules, file-local qualified imports, package-relative module identity and `public` exports. Multiple files may share one module. Wildcard and global imports are outside 0.1. |
-| D3 | Module functions, constructors and static methods are supported. Executables select `Main` and `[OnUnhandled(handler)]`. `zlang.toml` defines package targets. Standalone programs need no manifest. Top-level executable statements and partial or nested type declarations are outside 0.1. |
+| D3 | Module functions, constructors and static methods are supported. Executables select `Main` and `[OnUnhandled(handler)]`. `slurb.toml` defines package targets. Standalone programs need no manifest. Top-level executable statements and partial or nested type declarations are outside 0.1. |
 | D4 | Field access projects stored data under ordinary visibility and loan rules. Computed accessors use method calls. |
 | D5 | Construct with `Type(...)` and definitely initialize required fields. Post-construction object initializers, primary constructors, `init`, `required` and `with` are outside 0.1. |
 | D6 | Use positional calls, exact argument matches before implicit conversions, and diagnose incomparable overloads. Return-, effect- and ownership-only overloads, ordinary named or optional arguments, and variadics are outside 0.1. |
@@ -78,14 +106,14 @@ For the language mechanisms behind these questions, see the C# rules for express
 | --- | --- |
 | E1 | Develop the full edition on Linux x86-64 with System V AMD64 and ELF64. Keep Windows x64 COFF and PE32+ support for the seed and hosted kernel. |
 | E2 | The compiler owns x86-64 instruction selection, encoding, object emission and validation of actual providers. The initial toolchain uses the target's system linker for relocation and final image construction. |
-| E3 | The seed and its runtime use x86-64 assembly and direct OS interfaces. Document the smallest subset sufficient to compile the first Zlang compiler. The self-hosted checker must accept its own source under the language rules. |
-| E4 | The self-hosting milestone is a clean build from the assembly seed followed by successive rebuilds of the same Zlang compiler source and agreement on the acceptance corpus. The bootstrap path may contain documented intermediate compiler versions. Byte-identical builds add a separate reproducibility check. |
+| E3 | The seed and its runtime use x86-64 assembly and direct OS interfaces. Document the smallest subset sufficient to compile the first Slurb compiler. The self-hosted checker must accept its own source under the language rules. |
+| E4 | The self-hosting milestone is a clean build from the assembly seed followed by successive rebuilds of the same Slurb compiler source and agreement on the acceptance corpus. The bootstrap path may contain documented intermediate compiler versions. Byte-identical builds add a separate reproducibility check. |
 | E5 | Use a small native runtime and direct OS interfaces. Create executors only at statically selected entries. The kernel has a separate freestanding profile and bring-up plan. |
-| E6 | Validate actual dynamic providers transitively before Zlang initialization or calls. Retain them until process exit. The foreign interface uses the target's native scalar, pointer and callback conventions. Manual unload is outside 0.1. |
+| E6 | Validate actual dynamic providers transitively before Slurb initialization or calls. Retain them until process exit. The foreign interface uses the target's native scalar, pointer and callback conventions. Manual unload is outside 0.1. |
 | E7 | Acceptance includes a file-reading CLI, a two-file concurrent reader, compatible and incompatible shared library pairs, ownership rejection cases and the self-hosted compiler. Report clean and incremental timings on a recorded machine and corpus. No unmeasured time limit is promised. |
 | E8 | The standard baseline covers text and bytes, vectors, maps, slices, iterators, ownership, cancellation, executors, type descriptors, file I/O and process status. Acceptance requires controllable I/O. Networking, JSON and package registry clients are optional libraries. |
-| E9 | Provide `zlang check`, `zlang build` and `zlang test`, English source-span diagnostics and checked-link diagnostics. Editor hints, a formatter and debugger integration are optional tools. |
+| E9 | Provide `slurb check`, `slurb build` and `slurb test`, English source-span diagnostics and checked-link diagnostics. Editor hints, a formatter and debugger integration are optional tools. |
 | E10 | Record the host toolchain and support an offline build from locally installed dependencies. Require matching understood schema/ABI profiles and compatible used contracts. Acceptance compares stage behavior; byte-identical linked executables are an optional reproducibility check. |
-| E11 | The edition is Zlang 0.1, sources use `.zl`, the driver is `zlang`, and the manifest is `zlang.toml`. Licensing and publication are separate from technical conformance. This specification does not grant rights or choose a distribution license on the author's behalf. |
+| E11 | The edition is Slurb 0.1, sources use `.slurb`, the driver is `slurb`, and the manifest is `slurb.toml`. Licensing and publication are separate from technical conformance. This specification does not grant rights or choose a distribution license on the author's behalf. |
 | E12 | Validate each function signature actually imported and its relevant type, layout, lifetime, effect and ABI dependencies. A library may add unrelated exports without invalidating an existing consumer. |
 | E13 | Typed objects and shared libraries are the module interface. Verify cache provenance. They carry full metadata, including private types. Executables keep descriptors and import contracts needed to run; optional private debug metadata can be stripped. |

@@ -3,7 +3,7 @@
 section .text
 metadata:
     mov [metadata_start], rdi
-    mov eax, 'ZLMD'
+    mov eax, 'SLMD'
     stosd
     mov eax, 1
     stosd
@@ -11,17 +11,17 @@ metadata:
     stosq
     cmp byte [target_elf], 0
     jne .linux
-    put '{"target":"windows-x86_64","abi":"zlang-seed-win64-1","lowered":"win64",'
+    put '{"target":"windows-x86_64","abi":"slurb-seed-win64-1","lowered":"win64",'
     jmp .common
 .linux:
-    put '{"target":"linux-x86_64","abi":"zlang-seed-sysv64-1","lowered":"sysv64",'
+    put '{"target":"linux-x86_64","abi":"slurb-seed-sysv64-1","lowered":"sysv64",'
 .common:
     put '"package":"standalone","module":"'
     mov rsi, [module_name]
     mov ecx, [module_size]
     rep movsb
     put '","types":[{"name":"int","size":4,"align":4},{"name":"bool","size":1,"align":1}],'
-    put '"functions":[{"name":"Main","native":"zseed_Main","visibility":"module",'
+    put '"functions":[{"name":"Main","native":"slurb_seed_Main","visibility":"module",'
     put '"parameters":[],"result":"int","lowered":"int32(result*,SeedError*)",'
     put '"suspends":false,"requiresExecutor":false,"returnOrigins":[],'
     put '"onUnhandled":"Std.ReportUnhandled","locals":['
@@ -93,7 +93,7 @@ text_length: dd 0,coff_size,0,0,0,0x60500020
     dd 0,0,8,off(unwind),0,0,0,0x40300040
     db '.pdata',0,0
     dd 0,0,12,off(pdata),off(relocs),0,3,0x40300040
-    db '.zmeta',0,0
+    db '.slmeta',0
     dd 0,0
 meta_length: dd 0,0,0,0,0,0x40400040
 unwind:
@@ -116,8 +116,10 @@ symbols:
     dd 0
     dw 2,0
     db 3,0
-    dd 15
-    db 'zseed_Main',0
+coff_strings:
+    dd coff_strings_end - coff_strings
+    db 'slurb_seed_Main',0
+coff_strings_end:
     times (-($-coff)) & 15 db 0
 coff_size equ $-coff
 
@@ -218,13 +220,13 @@ frame_end:
 strings:
     db 0
 str_text: db '.text',0
-str_meta: db '.zmeta',0
+str_meta: db '.slmeta',0
 str_sym: db '.symtab',0
 str_strings: db '.strtab',0
 str_stack: db '.note.GNU-stack',0
 str_frame: db '.eh_frame',0
 str_rela: db '.rela.eh_frame',0
-str_entry: db 'zseed_Main',0
+str_entry: db 'slurb_seed_Main',0
 strings_end:
     times (-($-elf)) & 15 db 0
 elf_code:

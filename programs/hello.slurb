@@ -1,0 +1,8 @@
+module Hello;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main()
+{
+    Print("Hello, world!\n");
+    return 0;
+}

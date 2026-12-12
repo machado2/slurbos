@@ -1,16 +1,16 @@
-# Native compiler and bootstrap profiles
+# Slurb native compiler and bootstrap profiles
 
-This profile is part of the [Zlang 0.1 specification](specification.md). It defines the observable module contract and the acceptance path for a future implementation.
+This profile is part of the [Slurb 0.1 specification](specification.md). It defines the observable module contract and the acceptance path for a future implementation.
 
 ## Native output
 
-Linux x86-64 is the primary development target. The Linux profile uses System V AMD64, ELF64 relocatable objects and ELF executables and shared libraries. The Windows x64 profile uses COFF objects and PE32+ images. A target linker applies relocations and builds the final image. Zlang owns instruction selection, encoding and verification of the actual provider objects. The [assembly seed](../../compiler/bootstrap/README.md) implements one standalone unit on either host. Cross-module checking and self-hosting are [later milestones](roadmap.md).
+Linux x86-64 is the primary development target. The Linux profile uses System V AMD64, ELF64 relocatable objects and ELF executables and shared libraries. The Windows x64 profile uses COFF objects and PE32+ images. A target linker applies relocations and builds the final image. Slurb owns instruction selection, encoding and verification of the actual provider objects. The [assembly seed](../../compiler/bootstrap/README.md) implements one standalone unit on either host. Cross-module checking and self-hosting are [later milestones](roadmap.md).
 
 Test stack alignment, preserved registers, relocations, external calls and unwind information for each profile. A hosted runtime supplies process startup, allocation, scheduling and OS I/O as needed. The [freestanding kernel](../../kernel/roadmap.md) supplies its own entry, memory and device services and must reject hosted imports. [Microsoft PE/COFF specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
 
 ## Typed object files and checked linking
 
-Every Zlang object carries versioned, compiler-generated type metadata alongside machine code. The hosted profiles store this metadata in the read-only `.zmeta` section in objects and shared libraries. The metadata is mandatory for Zlang compilation and linking and has its own schema independent of debugger settings.
+Every Slurb object carries versioned, compiler-generated type metadata alongside machine code. The hosted profiles store this metadata in the read-only `.slmeta` section in objects and shared libraries. The metadata is mandatory for Slurb compilation and linking and has its own schema independent of debugger settings.
 
 | Metadata | Required contents |
 | --- | --- |
@@ -26,17 +26,17 @@ Compatibility is checked against the compiled signature of each function the con
 
 For example, a client built with a provider whose `ReadTitle(string)` is synchronous must be rebuilt if it links against a provider whose `ReadTitle(string)` now suspends and uses a different entry contract. The same holds if an exported record gains a field and changes its by-value layout. A diagnostic should identify the caller object, provider artifact, symbol, and incompatible property.
 
-When using a system linker, the driver must bind the final link to the providers it validated. Resolving members from archives or allowing aliases and weak symbols requires checking the actual selection. An initial implementation can limit Zlang inputs to explicitly selected objects until archive resolution is integrated. Foreign objects and OS libraries use a distinct, explicit FFI contract. With only a foreign binary and an external declaration, the Zlang compiler lacks the definition needed for the same type guarantee.
+When using a system linker, the driver must bind the final link to the providers it validated. Resolving members from archives or allowing aliases and weak symbols requires checking the actual selection. An initial implementation can limit Slurb inputs to explicitly selected objects until archive resolution is integrated. Foreign objects and OS libraries use a distinct, explicit FFI contract. With only a foreign binary and an external declaration, the Slurb compiler lacks the definition needed for the same type guarantee.
 
 ### Dynamic libraries
 
-Zlang modules can be distributed as native dynamic libraries. A native Zlang dynamic library carries the complete, versioned type metadata of its units, plus the information needed to resolve and validate its exported types and symbols. The client records what it compiled against. Link-time validation checks any selected providers. At load time, verify the contracts against the actual provider binary before running its Zlang initialization or allowing calls to its exports. Zlang shared libraries have inert native entries and execute no user initialization in ELF constructors, DllMain or native TLS callbacks. Resolve dependencies against the loaded image identities, validate the complete graph, then run Zlang initialization in dependency order and publish the entries to callers. Initialize each module once across concurrent requests. A validation failure publishes no entries from the failed batch. Foreign libraries are governed by the separate trusted foreign boundary. Repeat the checks for transitive Zlang imports. A class whose layout changed or a function that now suspends must not be accepted based on a matching symbol name alone.
+Slurb modules can be distributed as native dynamic libraries. A native Slurb dynamic library carries the complete, versioned type metadata of its units, plus the information needed to resolve and validate its exported types and symbols. The client records what it compiled against. Link-time validation checks any selected providers. At load time, verify the contracts against the actual provider binary before running its Slurb initialization or allowing calls to its exports. Slurb shared libraries have inert native entries and execute no user initialization in ELF constructors, DllMain or native TLS callbacks. Resolve dependencies against the loaded image identities, validate the complete graph, then run Slurb initialization in dependency order and publish the entries to callers. Initialize each module once across concurrent requests. A validation failure publishes no entries from the failed batch. Foreign libraries are governed by the separate trusted foreign boundary. Repeat the checks for transitive Slurb imports. A class whose layout changed or a function that now suspends must not be accepted based on a matching symbol name alone.
 
 A standalone executable retains the type descriptors and import contracts needed for its generic code and dynamic dependencies. Keeping additional private reflection data in that executable remains a distribution choice. Full artifact metadata supports diagnostics and separate compilation. The loader applies the same used-signature compatibility rule to dynamic imports. The provider's metadata schema and ABI must be understood by the consumer's toolchain. A different compiler release is compatible if it understands the same schema, uses the same native ABI profile and satisfies the used contracts. A changed lowering or runtime representation needs a new ABI profile or an individually checked contract change. Loading a module with an incompatible used signature must produce an error, whether the library is found at startup or opened explicitly later. The initial loader keeps each successfully loaded provider resident until process exit, including its transitive dependencies. Dropping a module handle does not invalidate code, callbacks or type descriptors already in use. A future explicit unload API would need to account for all of them.
 
 ## Object metadata schema 1
 
-Each `.zmeta` section contains one or more unit records. Objects carry one record per compilation unit. The linker retains the complete records in native Zlang libraries. Each record starts on an eight-byte boundary with the four ASCII bytes `ZLMD`, a little-endian unsigned 32-bit schema number (1) and a little-endian unsigned 64-bit payload length in bytes. A strict UTF-8 JSON object follows, padded with zero bytes to the next eight-byte boundary. Payload length excludes the header and padding. Records reference types by stable nominal identity or by record-local IDs resolvable within the unit. Internal record IDs, declaration order outside layout-sensitive lists, JSON member order and whitespace do not participate in equality.
+Each `.slmeta` section contains one or more unit records. Objects carry one record per compilation unit. The linker retains the complete records in native Slurb libraries. Each record starts on an eight-byte boundary with the four ASCII bytes `SLMD`, a little-endian unsigned 32-bit schema number (1) and a little-endian unsigned 64-bit payload length in bytes. A strict UTF-8 JSON object follows, padded with zero bytes to the next eight-byte boundary. Payload length excludes the header and padding. Records reference types by stable nominal identity or by record-local IDs resolvable within the unit. Internal record IDs, declaration order outside layout-sensitive lists, JSON member order and whitespace do not participate in equality.
 
 | Required JSON member | Meaning |
 | --- | --- |
@@ -46,13 +46,13 @@ Each `.zmeta` section contains one or more unit records. Objects carry one recor
 | `conformances` | Concrete nominal type, interface, checked bounds, slot order, method symbols and their verified effects |
 | `imports` | Referenced provider identities, symbols, expected contracts, required transitive representations and dependencies embedded by code generation. Record an empty list for a unit without imports |
 
-A profile ID versions the descriptor layout, generic calling convention, sync/async entry and failure convention, runtime ownership operations, and concrete record encoding within these tables. Tools targeting the same profile must implement and document that profile's representation. An unrecognized profile cannot claim binary compatibility through the edition or the magic bytes. Schema 1 specifies the container and required information. This source edition leaves native frame layout to the backend. The producer supplies concrete native layouts for each used representation, including hidden arguments. A process uses one compatible runtime for ownership, errors, scheduling and type identity across Zlang modules.
+A profile ID versions the descriptor layout, generic calling convention, sync/async entry and failure convention, runtime ownership operations, and concrete record encoding within these tables. Tools targeting the same profile must implement and document that profile's representation. An unrecognized profile cannot claim binary compatibility through the edition or the magic bytes. Schema 1 specifies the container and required information. This source edition leaves native frame layout to the backend. The producer supplies concrete native layouts for each used representation, including hidden arguments. A process uses one compatible runtime for ownership, errors, scheduling and type identity across Slurb modules.
 
 Readers validate record bounds, schema/profile identity, required members, duplicate definitions or unresolved references, and consistency with actual native symbols before use. Invalid metadata produces an English diagnostic. Compare reachable contract graphs structurally, tracking already compared identity pairs for recursive types. Hashes may index candidate records. A matching hash alone never establishes compatibility. When a source dependency changes its compiled effect or borrow contract, invalidate affected callers and choose their entries again during rebuild. A binary-only incompatible client receives a diagnostic identifying what to rebuild.
 
 ## Hosted reference ABIs
 
-The full profiles are `zlang-sysv64-1` and `zlang-win64-1`. They use their platform calling conventions, little-endian data, eight-byte pointers and eight-byte native sizes. Both differ from the private seed ABIs. The runtime owns opaque call contexts, error occurrences and task state. The callee never unwinds the native stack for a recoverable failure.
+The full profiles are `slurb-sysv64-1` and `slurb-win64-1`. They use their platform calling conventions, little-endian data, eight-byte pointers and eight-byte native sizes. Both differ from the private seed ABIs. The runtime owns opaque call contexts, error occurrences and task state. The callee never unwinds the native stack for a recoverable failure.
 
 The following table lists arguments in declaration order. The first five are common to both entries. The synchronous entry returns a 32-bit status in `eax`. The asynchronous entry returns no value and receives a sixth argument.
 
@@ -83,7 +83,7 @@ The reference profile lays out ordinary class fields in declaration order, using
 | Typed control-flow lowering | Make evaluation order, moves, borrows, propagated failure edges, capture boundaries, drops and suspension points explicit |
 | Ownership and initialization analysis | Check places, loans, moves, initialized fields, and values live at each suspension edge |
 | Layout and async lowering | Choose native layouts, lower generic code using the selected strategy, generate drop paths, and build async frames only for execution that needs to preserve a continuation. Emit requested synchronous interop callback entry points |
-| Machine code emission | Select instructions, assign stack slots, emit x86-64 bytes, write sections and relocations, and encode platform and Zlang type metadata |
+| Machine code emission | Select instructions, assign stack slots, emit x86-64 bytes, write sections and relocations, and encode platform and Slurb type metadata |
 | Checked linking | Resolve imports to actual providers and validate type and ABI contracts before producing a native executable |
 
 Ordinary function entry points support the common failure convention across module boundaries. A proof of infallibility can remove redundant checks or branches within a compiled unit. It cannot change source-visible types, diagnostics, suspension inference or the published calling convention. Losing that proof in a new build alone does not invalidate a client. Track the failure origin and logical propagation sites for stack traces, including sites in suspended frames.
@@ -118,7 +118,7 @@ The dynamic library boundary affects the available choices. A library can export
 
 Compile one shared native body per generic definition. The caller supplies a compact descriptor for each type argument and operation tables for the constraints the body needs. A descriptor identifies the full concrete type, including nested generic arguments, and describes its layout and ownership operations. The compiler supplies these descriptors automatically. A generic function can use its type argument at runtime without requiring a source-level `reified` modifier or mandatory inlining. Runtime type identity and code specialization are independent. [Swift generics calling convention](https://download.swift.org/docs/assets/generics.pdf#page=20) · [Kotlin reified type parameters](https://kotlinlang.org/docs/inline-functions.html#reified-type-parameters)
 
-Shared body code can access a value indirectly using its size, alignment, and operations. A vector can keep elements inline in its buffer and use the element stride for indexing. The generic ABI need not allocate or box each value merely because its type is generic. Costs include descriptor arguments, indirect operations, and less scope for constant folding or inlining in generic loops. The loader validates descriptor schema, type identities, and required conformance contracts as part of the module ABI. Dropping a type or invoking one of its operations must follow Zlang ownership rules.
+Shared body code can access a value indirectly using its size, alignment, and operations. A vector can keep elements inline in its buffer and use the element stride for indexing. The generic ABI need not allocate or box each value merely because its type is generic. Costs include descriptor arguments, indirect operations, and less scope for constant folding or inlining in generic loops. The loader validates descriptor schema, type identities, and required conformance contracts as part of the module ABI. Dropping a type or invoking one of its operations must follow Slurb ownership rules.
 
 This approach allows a dynamic library to export a shared generic using a versioned descriptor ABI. A client can supply a type created after the library was built if it satisfies the compiled contract. The consumer can type-check the call from metadata and reuse the native body already present in the library. Compare clean and incremental builds with workloads that instantiate many distinct types. Consider selective specialization for release builds after measuring runtime performance and compilation cost. [Rust compiler guide on the cost of monomorphization](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
 
@@ -127,9 +127,9 @@ This approach allows a dynamic library to export a shared generic using a versio
 ```text
 x86-64 assembly sources + NASM + native linker
   -> synchronous seed and documented subset extensions
-     -> Stage 1 compiler executable from Zlang source
-        -> Stage 2 compiler executable from the same Zlang source
-           -> Stage 3 compiler executable from the same Zlang source
+     -> Stage 1 compiler executable from Slurb source
+        -> Stage 2 compiler executable from the same Slurb source
+           -> Stage 3 compiler executable from the same Slurb source
 ```
 
 1. **Native compiler seed.** Assemble the x86-64 tokenizer, parser, checker, native emitter and host adapters with NASM. Link the matching assembly runtime with the emitted object. Test checked expressions, locals, branches, returns, diagnostics and type metadata using the [seed suite](../../compiler/bootstrap/tests/conformance.py). Validate imports as soon as the subset supports separate compilation.
@@ -144,11 +144,11 @@ x86-64 assembly sources + NASM + native linker
 | --- | --- |
 | Native machine code | An independently inspected object contains the expected instructions and relocations, and the linked program runs on the target |
 | Checked linking | Objects built against incompatible versions fail before executable generation, including signature, layout, and inferred-suspension changes. Objects with matching contracts link and run |
-| Checked dynamic loading | A client accepts a different release with matching used signatures and rejects a substituted dynamic library with an incompatible used signature before any Zlang export or initializer executes |
+| Checked dynamic loading | A client accepts a different release with matching used signatures and rejects a substituted dynamic library with an incompatible used signature before any Slurb export or initializer executes |
 | Imported suspension effect | A consumer infers its callers' effects from object or dynamic library metadata. A changed effect on a used provider signature invalidates the old binary contract |
 | Borrow checker | Positive and negative programs exercise move, alias, escape, reinitialization, and drop behavior |
 | Typed errors and nullable values | The compiler rejects bare discarded Result expressions and accepts ordinary calls that propagate failures, and generated branches and cleanup pass executable tests |
 | Thread-affine async | Controllable I/O verifies same-thread resumption on multiple workers, implicit sequencing, synchronous callback completion, cancellation cleanup, and rejection of illegal payload transfers |
 | Self-hosting | A clean build from the assembly seed produces a compiler that rebuilds the compiler source and validates the same programs in successive stages |
 
-A bootstrap report records the assembler, system linker, host and target profiles, Zlang stage versions, test corpus, and clean and incremental commands. The seed and each intermediate stage must build from documented local sources. The required commands and source subset appear in the edition specification.
+A bootstrap report records the assembler, system linker, host and target profiles, Slurb stage versions, test corpus, and clean and incremental commands. The seed and each intermediate stage must build from documented local sources. The required commands and source subset appear in the edition specification.
