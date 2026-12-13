@@ -1,0 +1,33 @@
+module Moves;
+class Tag : Drop {
+    public string Name;
+    public Tag(string n) { Name = n; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+class Pair {
+    public Tag Left;
+    public Tag Right;
+    public Pair(Tag l, Tag r) { Left = l; Right = r; }
+}
+void Take(Tag t) { Print($"take {t.Name}\n"); }
+Tag Pick(Pair p, bool left) {
+    if (left) { return p.Left; }
+    return p.Right;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut p = Pair(Tag("a"), Tag("b"));
+    Take(p.Left);
+    Print($"right {p.Right.Name}\n");
+    p.Left = Tag("c");
+    Take(p.Left);
+    let kept: Tag = p.Right;
+    Print($"kept {kept.Name}\n");
+    let q = Pair(Tag("d"), Tag("e"));
+    let chosen = Pick(q, false);
+    Print($"chosen {chosen.Name}\n");
+    let r = Pair(Tag("f"), Tag("g"));
+    if (chosen.Name == "e") { Take(r.Left); } else { Print($"{r.Left.Name}\n"); }
+    Print("end\n");
+    return 0;
+}

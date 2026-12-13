@@ -1,0 +1,38 @@
+module Floats;
+class Point : Copy, Equatable {
+    public double X;
+    public float Y;
+    public Point(double x, float y) { X = x; Y = y; }
+}
+double Area(double r) => 3.141592653589793 * r * r;
+static let Scale: double = 2.5;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = 0.1;
+    Print($"{a} {0.2} {a + 0.2} {100.0} {1e21} {123456789012345680000.0} {0.000001} {1e-7}\n");
+    Print($"{-2.5e-300} {5e-324} {1.7976931348623157e308} {-0.0} {(float)a} {(double)(float)a}\n");
+    let zero = 0.0;
+    let nan = zero / zero;
+    let inf = 1.0 / zero;
+    if (nan == nan || !(nan != nan) || nan < 1.0 || nan >= 1.0) { return 1; }
+    if (inf <= 1e308 || -inf > -1e308) { return 2; }
+    Print($"{nan} {inf} {-inf} {Area(2.0)} {7.5 % 2.0} {-7.5 % 2.0} {Scale}\n");
+    let mut acc = 0.0;
+    let mut i = 0;
+    while (i < 10) { acc += 0.1; i += 1; }
+    Print($"{acc} {(int)acc} {(int)-2.9} {(long)1e18} {(ulong)1.8e19} {(byte)255.9}\n");
+    let big: ulong = 18446744073709551615;
+    let n: int = -3;
+    Print($"{(double)big} {(float)big} {(double)n} {(float)16777217} {(double)(uint)4294967295}\n");
+    let f: float = 1.5;
+    let d: double = f;
+    let p = Point(1.0, 2.0);
+    let q = Point(1.0, 2.0);
+    if (p != q || d != 1.5 || f * 2.0 != 3.0) { return 3; }
+    let tenth = 0.1;
+    if ((float)tenth == tenth) { return 4; }
+    if (-0.0 != 0.0) { return 5; }
+    let neg = -f;
+    Print($"{neg} {p.X + p.Y} {f / 3.0} {2.0 * f}\n");
+    return 0;
+}

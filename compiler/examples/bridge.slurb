@@ -1,0 +1,77 @@
+module Bridge;
+
+enum Problem { Broken }
+
+extern "native" void qsort(void* items, ulong count, ulong size, void* order);
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+
+// A native callback runs synchronously on the thread that made the call.
+// It cannot suspend, so tasks queued on that thread wait for it.
+extern "native" int Order(int* a, int* b) {
+    Print($"callback {Thread.CurrentId()}\n");
+    return *a - *b;
+}
+int Queued() {
+    Print("queued\n");
+    return 3;
+}
+int Forever() {
+    while (true) { Timer.Sleep(1000); }
+    return 0;
+}
+int Fails() {
+    Timer.Sleep(5);
+    fail Problem.Broken;
+}
+int Rollback() {
+    File.WriteText("missing/directory/file", "x");
+    return 0;
+}
+// Protection defers the pending cancellation through the rollback, whose
+// real I/O error still propagates. The request is observed afterwards.
+int Work() {
+    let undo = try Cancellation.Protect(() => Rollback());
+    let kind = undo catch (e) => e.Is<IoError>() ? 1 : 2;
+    Print($"rollback {kind}\n");
+    Cancellation.Check();
+    return kind;
+}
+long Linked() {
+    Cancellation.Check();
+    return 5;
+}
+// A global keeps a live thread handle. Main's status still ends the process.
+static let keeper: Thread<int> = spawn Forever();
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"main {Thread.CurrentId()}\n");
+    let queued = start Queued();
+    let mut sorted = "";
+    unsafe {
+        let items = (int*)malloc(12);
+        *items = 3;
+        *(items + 1) = 1;
+        *(items + 2) = 2;
+        qsort((void*)items, 3, 4, Order);
+        sorted = $"{*items}{*(items + 1)}{*(items + 2)}";
+        free((void*)items);
+    }
+    let q = wait queued;
+    Print($"sorted {sorted} {q.OrPropagate()}\n");
+
+    let job = start Work();
+    job.RequestCancel();
+    let outcome = try wait job;
+    let status = outcome.OrPropagate() catch (e) => e.Is<Cancelled>() ? 10 : 20;
+    Print($"cancelled {status}\n");
+    let token = Cancellation.Token();
+    Print($"linked {Cancellation.With(token, () => Linked())}\n");
+
+    // Dropping a thread handle abandons the thread. Its failure is reported
+    // once, here after it was abandoned.
+    if (true) { let abandoned = spawn Fails(); }
+    Timer.Sleep(100);
+    return 7;
+}

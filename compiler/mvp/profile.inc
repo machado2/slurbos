@@ -3,9 +3,17 @@
 ; No red zone. Only rsp/rbp are preserved across internal calls.
 bits 64
 default rel
-%ifidn __?OUTPUT_FORMAT?__,elf64
+%ifidn __?OUTPUT_FORMAT?__,bin
+    %define CONST section .rodata align=8
+    %define META section .slmeta align=1
+%elifidn __?OUTPUT_FORMAT?__,elf64
     section .note.GNU-stack noalloc noexec nowrite progbits
-    %define CONST section .rodata
+    %ifdef SHARED
+        ; Absolute addresses in shared libraries are relocated at load time.
+        %define CONST section .data.rel.ro align=8
+    %else
+        %define CONST section .rodata
+    %endif
     %define META section .slmeta progbits alloc noexec nowrite align=1
 %else
     %define CONST section .rdata
@@ -16,26 +24,371 @@ default rel
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync ", %str(%1), 10
     db "-Platform.Abort 0", 10
     section .text
-    extern sl_Platform.Abort
+    %ifdef APPLICATION
+        extern sl_raise, sl_rethrow, sl_success, sl_failure, sl_allocate
+        extern sl_start, sl_spawn, sl_wait, sl_join, sl_yield
+        extern sl_read, sl_write, sl_append, sl_clone_vector
+        extern sl_concat, sl_int_text, sl_char_text, sl_text_before, sl_text_after
+        extern sl_text_contains, sl_text_starts, sl_text_ends, sl_text_trim
+        extern sl_text_split, sl_text_parse, sl_text_count, sl_trace_names
+        extern sl_dict_new, sl_dict_find, sl_dict_insert, sl_dict_remove
+        extern sl_dict_keys, sl_dict_clone, sl_text_copy, sl_panic_text, sl_assert_failed, sl_hash_text, sl_long_text, sl_ulong_text, sl_float_text, sl_double_text
+        extern sl_iter_class_next, sl_iter_class_drop, sl_iter_map_next, sl_iter_map_drop, sl_iter_filter_next
+        extern sl_abandon, sl_native_resume, sl_thread_plain, sl_thread_exec, sl_cancelled
+        extern sl_cancel_with, sl_cancel_protect, sl_pipe_open, sl_pipe_write, sl_pipe_read
+        extern sl_pipe_close, sl_pipe_reset, sl_pipe_drop, sl_sleep, sl_thread_id
+        extern sl_text_parse_long, sl_text_parse_ulong, sl_text_parse_float, sl_text_parse_double
+        %ifdef SHARED
+            ; Shared libraries reach the runtime through the executable's PLT.
+            %define sl_raise sl_raise wrt ..plt
+            %define sl_rethrow sl_rethrow wrt ..plt
+            %define sl_success sl_success wrt ..plt
+            %define sl_failure sl_failure wrt ..plt
+            %define sl_allocate sl_allocate wrt ..plt
+            %define sl_start sl_start wrt ..plt
+            %define sl_spawn sl_spawn wrt ..plt
+            %define sl_wait sl_wait wrt ..plt
+            %define sl_join sl_join wrt ..plt
+            %define sl_yield sl_yield wrt ..plt
+            %define sl_abandon sl_abandon wrt ..plt
+            %define sl_native_resume sl_native_resume wrt ..plt
+            %define sl_thread_plain sl_thread_plain wrt ..plt
+            %define sl_thread_exec sl_thread_exec wrt ..plt
+            %define sl_cancelled sl_cancelled wrt ..plt
+            %define sl_cancel_with sl_cancel_with wrt ..plt
+            %define sl_cancel_protect sl_cancel_protect wrt ..plt
+            %define sl_pipe_open sl_pipe_open wrt ..plt
+            %define sl_pipe_write sl_pipe_write wrt ..plt
+            %define sl_pipe_read sl_pipe_read wrt ..plt
+            %define sl_pipe_close sl_pipe_close wrt ..plt
+            %define sl_pipe_reset sl_pipe_reset wrt ..plt
+            %define sl_pipe_drop sl_pipe_drop wrt ..plt
+            %define sl_sleep sl_sleep wrt ..plt
+            %define sl_thread_id sl_thread_id wrt ..plt
+            %define sl_read sl_read wrt ..plt
+            %define sl_write sl_write wrt ..plt
+            %define sl_append sl_append wrt ..plt
+            %define sl_clone_vector sl_clone_vector wrt ..plt
+            %define sl_concat sl_concat wrt ..plt
+            %define sl_int_text sl_int_text wrt ..plt
+            %define sl_char_text sl_char_text wrt ..plt
+            %define sl_text_before sl_text_before wrt ..plt
+            %define sl_text_after sl_text_after wrt ..plt
+            %define sl_text_contains sl_text_contains wrt ..plt
+            %define sl_text_starts sl_text_starts wrt ..plt
+            %define sl_text_ends sl_text_ends wrt ..plt
+            %define sl_text_trim sl_text_trim wrt ..plt
+            %define sl_text_split sl_text_split wrt ..plt
+            %define sl_text_parse sl_text_parse wrt ..plt
+            %define sl_text_count sl_text_count wrt ..plt
+            %define sl_trace_names sl_trace_names wrt ..plt
+            %define sl_dict_new sl_dict_new wrt ..plt
+            %define sl_dict_find sl_dict_find wrt ..plt
+            %define sl_dict_insert sl_dict_insert wrt ..plt
+            %define sl_dict_remove sl_dict_remove wrt ..plt
+            %define sl_dict_keys sl_dict_keys wrt ..plt
+            %define sl_dict_clone sl_dict_clone wrt ..plt
+            %define sl_text_copy sl_text_copy wrt ..plt
+            %define sl_panic_text sl_panic_text wrt ..plt
+            %define sl_assert_failed sl_assert_failed wrt ..plt
+            %define sl_hash_text sl_hash_text wrt ..plt
+            %define sl_long_text sl_long_text wrt ..plt
+            %define sl_ulong_text sl_ulong_text wrt ..plt
+            %define sl_float_text sl_float_text wrt ..plt
+            %define sl_double_text sl_double_text wrt ..plt
+            %define sl_text_parse_long sl_text_parse_long wrt ..plt
+            %define sl_text_parse_ulong sl_text_parse_ulong wrt ..plt
+            %define sl_text_parse_float sl_text_parse_float wrt ..plt
+            %define sl_text_parse_double sl_text_parse_double wrt ..plt
+        %endif
+    %endif
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern sl_Platform.Abort
+    %endif
+    %ifdef SHARED
+        %define sl_Platform.Abort sl_Platform.Abort wrt ..plt
+    %endif
 %endmacro
 
-%macro sl_export 2
+; sl_address register, symbol: the address of a runtime routine, through
+; the GOT in a shared library.
+%macro sl_address 2
+    %ifdef SHARED
+        mov %1,[rel %2 wrt ..got]
+    %else
+        lea %1,[rel %2]
+    %endif
+%endmacro
+
+%macro sl_export 2-3 1
     META
-    db "+", %str(%1), " ", %str(%2), 10
+    db "+", %str(%1), " ", %str(%2)
+    %ifnidn %3,1
+        db ">", %str(%3)
+    %endif
+    db 10
     section .text
-    global sl_%1
+    %ifdef SHARED
+        global sl_%1:function
+    %else
+        global sl_%1
+    %endif
 sl_%1:
     push rbp
     mov rbp,rsp
     sub rsp, (.slots * 8 + 15) & ~15
+    %ifdef APPLICATION
+        push r14
+        push r15
+    %endif
 %endmacro
 
-%macro sl_import 2
-    META
-    db "-", %str(%1), " ", %str(%2), 10
+; panic(message) with the message in rax, and a failed Assert. Both end the
+; process without unwinding. Kernels stop through Platform.Abort.
+%macro sl_panic 0
+    %ifdef APPLICATION
+        jmp sl_panic_text
+    %else
+        jmp sl_Platform.Abort
+    %endif
+%endmacro
+%macro sl_assert 0
+    %ifdef APPLICATION
+        jmp sl_assert_failed
+    %else
+        jmp sl_Platform.Abort
+    %endif
+%endmacro
+
+; A module-private function such as a lambda body.
+%macro sl_local 1
     section .text
-    extern sl_%1
-    call sl_%1
+%1:
+    push rbp
+    mov rbp,rsp
+    sub rsp, (.slots * 8 + 15) & ~15
+    %ifdef APPLICATION
+        push r14
+        push r15
+    %endif
+%endmacro
+
+%macro sl_import 2-3 1
+    META
+    db "-", %str(%1), " ", %str(%2)
+    %ifnidn %3,1
+        db ">", %str(%3)
+    %endif
+    db 10
+    section .text
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern sl_%1
+    %endif
+    %ifdef SHARED
+        call sl_%1 wrt ..plt
+    %else
+        call sl_%1
+    %endif
+%endmacro
+
+; Reference entries (slurb-sysv64-1 and slurb-win64-1): the sync entry of a
+; public function for separately compiled callers sharing the runtime. The
+; call context is the calling task. Slots point to argument storage, and a
+; failure is captured and returned as an owned error with status 1.
+%macro sl_reference_enter 1
+    %ifdef SHARED
+        global sl_ref.%1:function
+    %else
+        global sl_ref.%1
+    %endif
+sl_ref.%1:
+    push rbp
+    mov rbp,rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rdi
+    push rsi
+    %ifidn __?OUTPUT_FORMAT?__,win64
+        mov r13,rcx
+        mov rbx,rdx
+        mov r12,r9
+        push qword [rbp+48]
+    %else
+        mov r13,rdi
+        mov rbx,rsi
+        mov r12,rcx
+        push r8
+    %endif
+    push r14
+    push rbp
+    lea rax,[rel .failed]
+    push rax
+    push r15
+    mov r15,rsp
+%endmacro
+; sl_reference_leave size: store the success value of that many bytes.
+%macro sl_reference_leave 1
+    pop r15
+    add rsp,24
+    %if %1 == 1
+        mov [r12],al
+    %elif %1 == 2
+        mov [r12],ax
+    %elif %1 == 4
+        mov [r12],eax
+    %elif %1 == 8
+        mov [r12],rax
+    %endif
+    xor eax,eax
+    jmp .leave
+.failed:
+    mov rcx,[rbp-64]
+    mov [rcx],rax
+    mov eax,1
+.leave:
+    lea rsp,[rbp-56]
+    pop rsi
+    pop rdi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+%endmacro
+; sl_refcall name, signature[, result]: call a reference entry with the
+; success storage at rsp, the error slot at rsp+8 and the slots at rsp+16,
+; and continue a returned failure in this task.
+%macro sl_refcall 2-3 1
+    META
+    db "-", %str(%1), " ", %str(%2)
+    %ifnidn %3,1
+        db ">", %str(%3)
+    %endif
+    db 10
+    section .text
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern sl_ref.%1
+    %endif
+    %ifidn __?OUTPUT_FORMAT?__,win64
+        mov rcx,r13
+        lea rdx,[rsp+16]
+        xor r8d,r8d
+        mov r9,rsp
+        lea rax,[rsp+8]
+        sub rsp,48
+        mov [rsp+32],rax
+        call sl_ref.%1
+        add rsp,48
+    %else
+        mov rdi,r13
+        lea rsi,[rsp+16]
+        xor edx,edx
+        mov rcx,rsp
+        lea r8,[rsp+8]
+        %ifdef SHARED
+            call sl_ref.%1 wrt ..plt
+        %else
+            call sl_ref.%1
+        %endif
+    %endif
+    test eax,eax
+    jz %%done
+    mov rax,[rsp+8]
+    jmp sl_rethrow
+%%done:
+%endmacro
+
+; Record the calling task in its thread's executor for callbacks made
+; during a native call.
+%macro sl_native_save 0
+    mov rax,[r13+32]
+    mov [rax+48],r13
+%endmacro
+
+; sl_native_entry name, public: a System V entry for a Slurb body. It keeps
+; the registers native code expects preserved and resumes the task of the
+; current thread's last native call with no enclosing capture, so an
+; escaping failure is reported and ends the process instead of unwinding
+; foreign frames. The body cannot suspend, so the thread's other tasks stay
+; queued until the native call returns.
+%macro sl_native_entry 2
+    section .text
+    %if %2
+        %ifdef SHARED
+            global %1:function
+        %else
+            global %1
+        %endif
+    %endif
+$%1:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    call sl_native_resume
+    xor r14d,r14d
+    xor r15d,r15d
+%endmacro
+%macro sl_native_leave 0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+%endmacro
+
+; Suspension contracts. sl_effect records whether a public function may
+; suspend, sl_uses the effect a module relied on for an import. Kernel
+; profiles omit them. sl_thread emits the thread entry for a spawn target:
+; plain for a target proven synchronous, otherwise one with an executor.
+%macro sl_effect 2
+    %ifdef APPLICATION
+        META
+        db "+", %str(%1), "/effect ", %str(%2), 10
+        section .text
+    %endif
+%endmacro
+%macro sl_uses 2
+    %ifdef APPLICATION
+        META
+        db "-", %str(%1), "/effect ", %str(%2), 10
+        section .text
+    %endif
+%endmacro
+; sl_layout +Module.Class or -Module.Class: the field layout a module
+; publishes or was compiled against.
+%macro sl_layout 2
+    %ifdef APPLICATION
+        META
+        db %str(%1), "/layout ", %str(%2), 10
+        section .text
+    %endif
+%endmacro
+%macro sl_thread 2
+thread@%1:
+    %if %2
+        jmp sl_thread_exec
+    %else
+        jmp sl_thread_plain
+    %endif
+%endmacro
+
+; A foreign function, bound by the system loader. The $ prefix in the call keeps names
+; such as abs from reading as assembler keywords.
+%macro sl_native 1
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern %1
+    %endif
+    call $%1 wrt ..plt
 %endmacro
 
 %macro sl_string 1
@@ -48,14 +401,65 @@ sl_%1:
     lea rax,[rel .s%1]
 %endmacro
 
-%macro sl_divide 0
-    test r8d,r8d
-    jz sl_Platform.Abort
-    cmp eax,0x80000000
-    jne %%ok
-    cmp r8d,-1
-    je sl_Platform.Abort
+%macro sl_equal_text 0
+    mov ecx,[rax]
+    cmp ecx,[r8]
+    jne %%done
+    lea rsi,[rax+4]
+    lea rdi,[r8+4]
+    repe cmpsb
+%%done:
+%endmacro
+
+%macro sl_guard 3
+    %ifdef APPLICATION
+        %1 %%failed
+        jmp %%ok
+%%failed:
+        mov eax,%2
+        mov edx,%3
+        call sl_raise
 %%ok:
-    cdq
-    idiv r8d
+    %else
+        %1 sl_Platform.Abort
+    %endif
+%endmacro
+
+; Record the function's code range for error traces.
+%macro sl_trace 1
+    %ifdef APPLICATION
+%%end:
+        %ifdef SHARED
+            section sltrace progbits alloc noexec write align=8
+        %else
+            section sltrace progbits alloc noexec nowrite align=8
+        %endif
+        dq sl_%1, %%end, %%name
+        CONST
+%%name: db %str(%1), 0
+        section .text
+    %endif
+%endmacro
+
+%macro sl_return 0
+    %ifdef APPLICATION
+        mov r14,[rbp - ((.slots * 8 + 15) & ~15) - 8]
+        mov r15,[rbp - ((.slots * 8 + 15) & ~15) - 16]
+    %endif
+    leave
+    ret
+%endmacro
+
+%macro sl_capture 1
+    push r14
+    push rbp
+    lea rdx,[rel %1]
+    push rdx
+    push r15
+    mov r15,rsp
+%endmacro
+%macro sl_captured 0
+    pop r15
+    add rsp,24
+    call sl_success
 %endmacro

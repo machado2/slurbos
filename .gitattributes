@@ -9,3 +9,4 @@ kernel/tests/* text eol=lf
 kernel/tests/evidence/*.log -text
 *.vmx text eol=lf
 *.vbox text eol=lf
+kernel/tests/evidence/native/*.log -text

@@ -1,0 +1,25 @@
+module Views;
+class Entry {
+    public string Key;
+    public Entry(string k) { Key = k; }
+}
+string Head(in string line) => line.Before(":");
+TextSlice Rest(in string line) => line.After(":");
+int Length(TextSlice s) => s.Count;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let line = "name: value";
+    let head: TextSlice = line.Before(":");
+    let rest = Rest(in line).Trim();
+    let e = Entry(head);
+    let mut names = Vector<string>();
+    names.Add(head);
+    let pair = (head, 1);
+    let found = Some(line.After("na").Before(":"));
+    if (head != "name" || e.Key != "name" || rest != "value" || Length(head) != 4) { return 1; }
+    match (head) {
+        "name" => Print($"{head}|{rest}|{names[0]}|{Head(in line)}\n"),
+        _ => { return 2; },
+    }
+    return 0;
+}

@@ -1,0 +1,73 @@
+module Memory;
+import Platform.Info;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.ClearPage;
+
+// Only the arena was reserved as a contiguous private pool by the adapter.
+// Pages 0..15 are permanent. The bitmap and owner counters are in page 3.
+// Each byte is zero (free), an owner (resident), or 128 + owner (charged).
+int Count(int owner) {
+    let mut n = 0;
+    let mut p = 16;
+    while (p < Info(4) / 4096) {
+        if ((Fetch(12288 + p) & 127) == owner) { n += 1; }
+        p += 1;
+    }
+    return n;
+}
+
+int Reserve(int owner) {
+    if (owner <= 0 || owner > 127) { return -1; }
+    let mut p = 16;
+    while (p < Info(4) / 4096) {
+        if (Fetch(12288 + p) == 0) {
+            Put(12288 + p, 128 + owner);
+            return p;
+        }
+        p += 1;
+    }
+    return -1;
+}
+
+int Owned(int owner, int p) {
+    if (owner < 1 || owner > 127 || p < 16 || p >= Info(4) / 4096) { return 0; }
+    return (Fetch(12288 + p) & 127) == owner ? 1 : 0;
+}
+
+int Commit(int owner, int p) {
+    if (Owned(owner, p) == 0 || Fetch(12288 + p) == owner) { return -1; }
+    if (ClearPage(p) != 0) { return -1; }
+    return Put(12288 + p, owner);
+}
+
+int Release(int owner, int p) {
+    if (Owned(owner, p) == 0) { return -1; }
+    return Put(12288 + p, 0);
+}
+
+int Reap(int owner) {
+    let mut p = 16;
+    while (p < Info(4) / 4096) {
+        if (Owned(owner, p) == 1) { Release(owner, p); }
+        p += 1;
+    }
+    return Count(owner);
+}
+
+int ProbePages() {
+    if (Release(1, 15) != -1 || Release(1, 1024) != -1) { return 1; }
+    let mut p = 16;
+    while (p < 1024) {
+        if (Reserve(1) != p) { return 2; }
+        p += 1;
+    }
+    if (Reserve(2) != -1 || Count(1) != 1008 || Count(0) != 0) { return 3; }
+    if (Commit(1, 16) != 0 || Commit(1, 16) != -1) { return 4; }
+    Put(65536, 123);
+    if (Release(2, 16) != -1 || Release(1, 16) != 0 || Release(1, 16) != -1) { return 5; }
+    if (Reserve(2) != 16 || Commit(2, 16) != 0 || Fetch(65536) != 0) { return 6; }
+    Reap(1);
+    Reap(2);
+    return Count(0) == 1008 ? 0 : 7;
+}

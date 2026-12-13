@@ -1,0 +1,24 @@
+module Recovery;
+
+enum ConfigError { Empty, Missing }
+
+int Checked(int value) {
+    if (value == 0) { fail ConfigError.Empty; }
+    return value * 2;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let input: int? = Some(21);
+    let n = try Checked(input ?? 0);
+    let value = match n { Ok(x) => x, Err(_) => 0 };
+    if (value != 42) { return 1; }
+    let first = try Checked(0);
+    let second = try {
+        first catch (error) => { fail ConfigError.Missing; }
+    };
+    return second catch (error) => {
+        if (!error.Is<ConfigError>()) { return 2; }
+        match error.Context { Some(prior) => prior.Is<ConfigError>() ? 0 : 3, None => 4 }
+    };
+}

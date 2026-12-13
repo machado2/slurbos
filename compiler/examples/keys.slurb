@@ -1,0 +1,36 @@
+module Keys;
+enum Suit { Hearts, Spades }
+class Point : Copy, Hashable {
+    public int X;
+    public int Y;
+    public Point(int x, int y) { X = x; Y = y; }
+}
+class Named : Copy, Hashable {
+    public string Name;
+    public int Rank;
+    public Named(string n, int r) { Name = n; Rank = r; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut grid = Dictionary<Point, string>();
+    let mut i = 0;
+    while (i < 50) { grid.Insert(Point(i, i * 2), $"p{i}"); i += 1; }
+    if (grid.Count != 50) { return 1; }
+    if (grid.Get(Point(7, 14)) != Some("p7") || grid.ContainsKey(Point(7, 15))) { return 2; }
+    grid.Insert(Point(7, 14), "seven");
+    if (grid.Count != 50 || grid.Get(Point(7, 14)) != Some("seven")) { return 3; }
+    if (grid.Remove(Point(3, 6)) != Some("p3") || grid.Count != 49 || grid.ContainsKey(Point(3, 6))) { return 4; }
+    let mut pairs = Dictionary<(int, string), int>();
+    pairs.Insert((1, "a"), 10);
+    pairs.Insert((1, "b"), 20);
+    if (pairs.Get((1, "b")) != Some(20) || pairs.Get((2, "a")) != None) { return 5; }
+    let mut suits = Dictionary<Suit, int>();
+    suits.Insert(Suit.Spades, 3);
+    if (suits.Get(Suit.Spades) != Some(3)) { return 6; }
+    let mut names = Dictionary<Named, int>();
+    names.Insert(Named("x", 1), 1);
+    if (names.Get(Named("x", 1)) != Some(1) || names.ContainsKey(Named("x", 2))) { return 7; }
+    let keys = grid.Keys();
+    if (keys.Count != 49) { return 8; }
+    return 0;
+}

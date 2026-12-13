@@ -1,0 +1,32 @@
+module Dispatch;
+interface Store {
+    string Read(string key);
+    bool Contains(string key);
+}
+class Memory : Store {
+    public Dictionary<string, string> Items;
+    public Memory() { Items = Dictionary<string, string>(); }
+    public string Read(string key) => Items.Get(key) ?? "";
+    public bool Contains(string key) => Items.ContainsKey(key);
+    public mut void Put(string key, string value) { Items.Insert(key, value); }
+}
+class Fixed : Store {
+    public string Value;
+    public Fixed(string v) { Value = v; }
+    public string Read(string key) => $"{key}={Value}";
+    public bool Contains(string key) => true;
+}
+string ReadConfig(in Store store) {
+    if (!store.Contains("settings")) { return "missing"; }
+    return store.Read("settings");
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut memory = Memory();
+    memory.Put("settings", "dark");
+    let fixed = Fixed("v");
+    if (ReadConfig(in memory) != "dark" || ReadConfig(in fixed) != "settings=v") { return 1; }
+    let empty = Memory();
+    if (ReadConfig(in empty) != "missing") { return 2; }
+    return 0;
+}

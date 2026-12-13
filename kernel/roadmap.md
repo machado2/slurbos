@@ -107,7 +107,7 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 
 ## After the MVP
 
-The [next milestone](../ROADMAP.md#where-we-are), K05, introduces physical page allocation and kernel-managed mappings. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
+The [current implementation report](../IMPLEMENTATION.md) covers the bounded K05 allocator, kernel mappings and the K06–K12 experiments. The tables below retain the full acceptance criteria. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |

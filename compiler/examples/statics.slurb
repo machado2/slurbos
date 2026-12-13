@@ -1,0 +1,25 @@
+module Statics;
+enum Level { Low, High }
+static let Limit: int = 10 * 4 + 2;
+static let Greeting: string = "hello";
+static let Twice: int = Limit * 2;
+static let Default: Level = Level.High;
+static let Enabled: bool = !false;
+class Point : Copy {
+    public int X;
+    public int Y;
+    public Point(int x, int y) { X = x; Y = y; }
+    public static Point Origin() => Point(0, 0);
+    public static int Distance(Point a, Point b) => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
+    public int Sum() => X + Y;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Limit != 42 || Twice != 84 || Greeting.Count != 5 || !Enabled) { return 1; }
+    if (Default != Level.High) { return 2; }
+    let o = Point.Origin();
+    if (o.Sum() != 0 || Point.Distance(o, Point(3, 4)) != 25) { return 3; }
+    Assert(Limit == 42);
+    Print($"{Greeting} {Limit}\n");
+    return 0;
+}

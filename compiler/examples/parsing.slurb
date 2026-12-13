@@ -1,0 +1,39 @@
+module Parsing;
+int Kind(string text) {
+    let r = try text.ParseLong();
+    let v = r catch (e) => e.Is<FormatError>() ? -1 : -2;
+    return (int)v;
+}
+int KindUnsigned(string text) {
+    let r = try text.ParseULong();
+    let v = r catch (e) => e.Is<FormatError>() ? 1 : 2;
+    return (int)v;
+}
+int KindDouble(string text) {
+    let r = try text.ParseDouble();
+    let x = r catch (e) => e.Is<FormatError>() ? -1.0 : -2.5;
+    if (x == -1.0) { return -1; }
+    if (x == -2.5) { return -2; }
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let low: long = -9223372036854775808;
+    let high: long = 9223372036854775807;
+    if ("-9223372036854775808".ParseLong() != low || "9223372036854775807".ParseLong() != high) { return 1; }
+    if (Kind("9223372036854775808") != -2 || Kind("-9223372036854775809") != -2) { return 2; }
+    if (Kind("1_0") != -1 || Kind("") != -1 || Kind("-") != -1) { return 3; }
+    let top: ulong = 18446744073709551615;
+    if ("18446744073709551615".ParseULong() != top || "+7".ParseULong() != 7) { return 4; }
+    if (KindUnsigned("18446744073709551616") != 2 || KindUnsigned("-1") != 1) { return 5; }
+    if ("0.1".ParseDouble() != 0.1 || "1e23".ParseDouble() != 1e23 || ".5".ParseDouble() != 0.5) { return 6; }
+    if (KindDouble("1e309") != -2 || KindDouble("1.2.3") != -1 || KindDouble("e5") != -1 || KindDouble("1e") != -1) { return 7; }
+    let tiny = "2.4703282292062328e-324".ParseDouble();
+    let zero = "2.4703282292062327e-324".ParseDouble();
+    Print($"{tiny} {zero} {"-0".ParseDouble()} {"1e-400".ParseDouble()}\n");
+    Print($"{"9007199254740993".ParseDouble()} {"3.4028235e38".ParseFloat()} {"16777217".ParseFloat()}\n");
+    Print($"{"Infinity".ParseDouble()} {"-Infinity".ParseFloat()} {"NaN".ParseDouble()}\n");
+    let x = "3047523.25".ParseFloat();
+    Print($"{x} {"0.125".ParseDouble() * 2.0}\n");
+    return 0;
+}

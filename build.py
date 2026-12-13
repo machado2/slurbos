@@ -15,7 +15,7 @@ EFI = ROOT / "build" / "uefi"
 COMPILER = ROOT / "compiler/mvp/compiler.slurb"
 PLATFORM = ROOT / "kernel/platform"
 EXE = seed.EXE
-SLURB = OUT / ("slurb" + EXE)
+SLURB = OUT / ("slurb" + EXE if seed.WINDOWS else "stage3")
 SHELL = OUT / ("slurbos" + EXE)
 
 
@@ -25,25 +25,40 @@ def run(*args, **options):
 
 def assemble(source, name, target=HOST, *defines):
     output = (EFI if target == "uefi" else OUT) / (name + (".o" if target == "linux" else ".obj"))
-    folders = [seed.ROOT / "src", ROOT / "compiler/mvp", PLATFORM, source.parent]
+    folders = [seed.ROOT / "src", ROOT / "compiler/mvp", PLATFORM, source.parent, output.parent]
     run("nasm", "-Werror", "--reproducible", "-f", "elf64" if target == "linux" else "win64",
         *["-I" + str(folder) + "/" for folder in folders],
         "-DTARGET=" + "'" + target + "-x64'", *defines, "-o", output, source.name, cwd=source.parent)
     return output
 
 
-def contracts(objects, target):
+def contracts(objects, target, extra=()):
+    # Check every import against exactly one provider. Extra metadata comes
+    # from Slurb libraries as (path, record lines).
     providers = {}
     imports = []
     header = ("SLM1 " + target + "-x64 stack16 i32 b32 str64 sync ").encode()
+    sources = []
     for obj in objects:
         section = obj.with_suffix(".slmeta")
         run("objcopy", "-O", "binary", "-j", ".slmeta", obj, section)
-        data = section.read_bytes().rstrip(b"\0")
+        sources.append((obj, section.read_bytes().rstrip(b"\0")))
+    sources += [(path, "\n".join(records).encode()) for path, records in extra]
+    for obj, data in sources:
         if not data.startswith(header):
             raise ValueError(f"{obj}: incompatible Slurb ABI or target, expected {target}")
-        module, *entries = data[len(header):].decode("ascii").splitlines()
-        for entry in entries:
+        module = None
+        for record in data.splitlines():
+            if record.startswith(b"SLM1 "):
+                if not record.startswith(header):
+                    raise ValueError(f"{obj}: incompatible Slurb ABI or target, expected {target}")
+                module = record[len(header):].decode("ascii")
+                if not module or " " in module:
+                    raise ValueError(f"{obj}: invalid module")
+                continue
+            entry = record.decode("ascii")
+            if entry.startswith("="):
+                continue                    # a public class declaration
             name, signature = entry[1:].split()
             if entry[0] == "-":
                 imports.append((obj, name, signature))
@@ -93,11 +108,19 @@ def bootstrap(test):
             run(stage0, "emit", COMPILER, asm)
         else:
             translate(previous, COMPILER, asm)
-        obj = assemble(asm, "compiler")
+        canonical = OUT / "compiler.asm"
+        canonical.write_bytes(asm.read_bytes())
+        obj = assemble(canonical, f"compiler{i}")
         previous = SLURB if i == 3 else OUT / (f"stage{i}" + EXE)
         link(previous, [runtime, obj], validate=i > 1)
     if (OUT / "stage2.asm").read_bytes() != (OUT / "stage3.asm").read_bytes():
         sys.exit("compiler bootstrap did not converge")
+    if (OUT / ("compiler2" + seed.OBJ)).read_bytes() != (OUT / ("compiler3" + seed.OBJ)).read_bytes():
+        sys.exit("compiler objects did not converge")
+    if HOST == "linux":
+        driver = OUT / "slurb"
+        driver.write_bytes((ROOT / "compiler/driver.py").read_bytes().replace(b"\r\n", b"\n"))
+        driver.chmod(0o755)
     print(f"Slurb stages 2 and 3 agree ({HOST}).", flush=True)
 
 
@@ -109,12 +132,22 @@ def module(source, name, target):
 def system(target):
     guest = target == "uefi"
     adapter = PLATFORM / ("x86_64" if guest else target) / "entry.asm"
+    hello = module(ROOT / "programs/hello.slurb", "hello", target)
+    digest = module(ROOT / "programs/digest.slurb", "digest", target)
+    if guest:
+        for image, options in (("hello", []), ("digest", ["-DSERVICE"])):
+            binary = EFI / (image + ".bin")
+            run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
+                "-DTARGET='user-x64'", *options, "-o", binary, adapter.parent / "user.asm", cwd=EFI)
+            if binary.stat().st_size > 4096:
+                raise ValueError(f"isolated {image} exceeds its code page")
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    for name in ("console", "kernel"):
+    for name in ("console", "memory", "storage", "processes", "channel", "ledger", "kernel"):
         objects.append(module(ROOT / "kernel/core" / (name + ".slurb"), name, target))
-    objects.append(module(ROOT / "programs/hello.slurb", "hello", target))
+    objects.insert(-1, digest)
+    objects.append(hello)
     output = EFI / "BOOTX64.EFI" if guest else SHELL
     link(output, objects, target)
     return objects
@@ -128,6 +161,9 @@ def main():
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     bootstrap(args.test)
+    if args.test:
+        from compiler.tests import edition
+        edition.test()
     if args.compiler_only:
         return
     objects = system(HOST)

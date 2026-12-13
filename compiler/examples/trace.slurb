@@ -1,0 +1,38 @@
+module Ledger;
+
+enum StoreError { DuplicateKey, ConnectionLost }
+
+int Write(int key) {
+    if (key == 7) { fail StoreError.DuplicateKey; }
+    return key;
+}
+int Rollback() { fail StoreError.ConnectionLost; }
+
+int Save(int key) {
+    let attempt = try Write(key);
+    return attempt catch (error) => {
+        Rollback();
+        0
+    };
+}
+
+int Outer() => Save(7);
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let result = try Outer();
+    let ok = match result {
+        Ok(_) => false,
+        Err(e) => {
+            let trace = e.Trace;
+            let mut names = "";
+            foreach (n in trace) { names = $"{names}{n};"; }
+            Print($"{names}\n");
+            let prior = e.Context ?? e;
+            e.Is<StoreError>() && prior.Is<StoreError>() && trace[0] == "Ledger.Rollback"
+        },
+    };
+    if (!ok) { return 1; }
+    Outer();
+    return 0;
+}

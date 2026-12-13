@@ -13,7 +13,9 @@ gop_id: dd 0x9042a9de
         db 0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a
 align 8
 gdt:    dq 0,0x00af9a000000ffff,0x00cf92000000ffff
-gdtr:   dw 23
+        dq 0x00cff2000000ffff,0x00affa000000ffff
+tss_descriptor: dq 0,0
+gdtr:   dw 55
         dq gdt
 idtr:   dw 4095
         dq idt
@@ -108,6 +110,8 @@ efi_main:
     test rdi,rdi
     jz fatal
     mov [frame],rdi
+    mov [video_base],rdi
+    mov [video_size],rax
     mov dword [accent],0x0066edd0
     cmp dword [r8+12],1
     je .bgr
@@ -147,6 +151,7 @@ efi_main:
     mov eax,0x00131613
     rep stosd
 
+    call reserve_ap
     mov dword [attempts],4
 .map:
     mov qword [map_length],MAP_BYTES
@@ -188,36 +193,22 @@ efi_main:
     mov ds,ax
     mov es,ax
     mov ss,ax
-    lea rdi,[idt]
-    mov ecx,256
-.gate:
-    lea rax,[fault]
-    mov [rdi],ax
-    mov word [rdi+2],8
-    mov word [rdi+4],0x8e00
-    shr rax,16
-    mov [rdi+6],ax
-    shr rax,16
-    mov [rdi+8],eax
-    mov dword [rdi+12],0
-    add rdi,16
-    loop .gate
-    lidt [idtr]
+    call traps_init
+    call paging_init
     lea rsi,[handoff]
     call log
     call keyboard_init
+    call disk_init
+    call timer_init
+    call start_ap
     call ENTRY
+    call stop_ap
     call sl_Devices.HideCursor
 halt:
     cli
     hlt
     jmp halt
 
-fault:
-    cld
-    lea rsp,[stack_end]
-    lea rsi,[bad_cpu]
-    jmp fatal
 api Abort,0
     lea rsi,[bad_math]
 fatal:
@@ -323,10 +314,12 @@ keyboard_init:
 
 api Scan,0
 .wait:
-    pause
     in al,0x64
     test al,1
-    jz .wait
+    jnz .read
+    hlt
+    jmp .wait
+.read:
     mov ah,al
     in al,0x60
     test ah,0xe0
@@ -399,3 +392,8 @@ api Glyph,111
 section .rdata
 font:
 %include "font.inc"
+
+%include "paging.inc"
+%include "traps.inc"
+%include "ata.inc"
+%include "smp.inc"

@@ -1,0 +1,31 @@
+module TextDemo;
+
+string Name(string line) {
+    let local = line;
+    return local.Before("=").Trim();
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let line = "  answer = 42  ";
+    let key = Name(line);
+    if (key != "answer") { return 1; }
+    let value = line.After("=").Trim().ParseInt();
+    if (value != 42) { return 2; }
+    let parts = "a,b,,c".Split(",");
+    if (parts.Count != 4 || parts[3] != "c" || parts[2] != "") { return 3; }
+    let msg = $"key={key} value={value + 1} ok={true} c={'😺'} {{x}}";
+    if (msg != "key=answer value=43 ok=true c=😺 {x}") { return 4; }
+    if (!"hello".StartsWith("he") || !"hello".EndsWith("lo") || "hello".Contains("z")) { return 5; }
+    if ("héllo".Count != 5) { return 6; }
+    let bad = try "12x".ParseInt();
+    let code = bad catch (e) => e.Is<FormatError>() ? -1 : -2;
+    if (code != -1) { return 7; }
+    let big = try "99999999999".ParseInt();
+    if ((big catch (e) => e.Is<Overflow>() ? -5 : 0) != -5) { return 8; }
+    if ("-2147483648".ParseInt() != -2147483648) { return 9; }
+    let nested = $"{$"in{1}"}-{"q".Before("")}|";
+    if (nested != "in1-|") { return 10; }
+    Print($"{msg}\n");
+    return 0;
+}

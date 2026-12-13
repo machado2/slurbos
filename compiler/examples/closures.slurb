@@ -1,0 +1,61 @@
+module Closures;
+class Tag : Drop {
+    public string Label;
+    public Tag(string l) { Label = l; }
+    mut void Drop() { Print($"drop {Label}\n"); }
+}
+class Button {
+    public string Caption;
+    public fn(int) -> int OnClick;
+    public Button(string c, fn(int) -> int handler) { Caption = c; OnClick = handler; }
+}
+int Apply(fn(int) -> int f, int x) => f(x);
+int Twice(in fn(int) -> int f, int x) => f(f(x));
+int Double(int v) => v * 2;
+Vector<U> Map<T, U>(in Vector<T> items, fn(in T) -> U f) {
+    let mut out = Vector<U>();
+    foreach (item in items) { out.Add(f(in item)); }
+    return out;
+}
+fn(int) -> int Adder(int n) => (x) => x + n;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Apply((v) => v + 1, 4) != 5) { return 1; }
+    let base = 10;
+    let f: fn(int) -> int = (v) => v * base;
+    if (f(3) != 30) { return 2; }
+    if (Apply(Double, 21) != 42 || Twice(in f, 2) != 200) { return 3; }
+    let numbers = [1, 2, 3];
+    let tens = Map(in numbers, (n) => n * 10);
+    if (tens.Count != 3 || tens[2] != 30) { return 4; }
+    let labels = Map(in numbers, (n) => $"#{n}");
+    if (labels[0] != "#1") { return 10; }
+    let plus5 = Adder(5);
+    if (plus5(1) != 6) { return 5; }
+    let b = Button("ok", (n) => n - 1);
+    if (b.OnClick(10) != 9) { return 6; }
+    let tag = Tag("owned");
+    let name = (int unused) => tag.Label.Count;
+    if (name(0) != 5) { return 7; }
+    let nested = (int a) => Apply((x) => x * a, a);
+    if (nested(4) != 16) { return 8; }
+    let shout: fn(string) -> void = (s) => { Print($"{s}!\n"); };
+    shout("hi");
+    let block: fn(int) -> int = (n) => {
+        let mut total = 0;
+        let mut i = 0;
+        while (i < n) { total += i; i += 1; }
+        return total;
+    };
+    if (block(5) != 10) { return 9; }
+    let moved = Tag("moved");
+    if (Apply((x) => x + moved.Label.Count, 1) != 6) { return 11; }
+    let mut handlers = Vector<fn(int) -> int>();
+    handlers.Add(Double);
+    handlers.Add((x) => x + base);
+    let mut sum = 0;
+    foreach (h in handlers) { sum += h(1); }
+    if (sum != 13) { return 12; }
+    Print("--\n");
+    return 0;
+}

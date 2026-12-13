@@ -1,5 +1,7 @@
 # SlurbOS MVP
 
+This guide describes the historical K04 baseline. For the current tree see [implementation and verification](../IMPLEMENTATION.md).
+
 From the repository root, run `python build.py --test` on Windows or `python3 build.py --test` on Linux. Install Python 3.8 or later, NASM and GNU binutils, including `ld` and `objcopy`. On Windows, use x86-64 MinGW binutils with `dlltool` and `as`. To build the ISO, check that `ld -V` lists `i386pep`. A host-only Linux build needs just the ELF target.
 
 ## Development loop

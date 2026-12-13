@@ -1,0 +1,19 @@
+module Slices;
+void Scale(ref Vector<int> items) {
+    let mut i = 0;
+    while (i < items.Count) { items.Set(i, items[i].Copy() * 2); i = i + 1; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v = [1, 2, 3, 4, 5];
+    let mut middle = v.SliceMut(1, 4);
+    middle.Set(0, 20);
+    let slot = middle.GetMut(2);
+    *slot = 40;
+    let inner = middle.Slice(0, 2);
+    Print($"{middle.Count} {inner[1]}\n");
+    Scale(ref v);
+    foreach (x in v) { Print($"{x} "); }
+    Print("\n");
+    return 0;
+}

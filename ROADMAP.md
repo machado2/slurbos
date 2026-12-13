@@ -6,18 +6,14 @@ The distribution will include the kernel, drivers, system services, a command-li
 
 ## Where we are
 
-**12 December 2026.** The K04 kernel MVP runs on all four targets. K05 will add physical page allocation and kernel-managed memory mappings.
+**12 December 2026.** The original K04 session still runs on both hosts and in VMware and VirtualBox. The current [development profile](IMPLEMENTATION.md) extends the compiler and kernel beyond that baseline. See [recent test results](kernel/tests/evidence/native/README.md) for the machines and image actually exercised.
 
-| Area | Working today | Still ahead |
+| Area | Working in the development profile | Still ahead |
 | --- | --- | --- |
-| Slurb | The [MVP compiler](compiler/mvp/compiler.slurb) recompiles its own source. On Linux and Windows, stages 2 and 3 produce identical assembly. | Full language semantics, libraries and a toolchain that runs inside SlurbOS |
-| Boot and devices | One diskless x86-64 UEFI ISO boots in VMware Workstation and VirtualBox. The same core runs in Windows and Linux processes. | Kernel-owned memory mappings, interrupts, persistent disks and a supported hardware list |
-| Shell and programs | [The shell](kernel/core/kernel.slurb) supports `help`, `echo`, `mem`, `hello` and `halt`. It runs the separately compiled [Hello module](programs/hello.slurb) in the kernel's address space. | Files, accounts, isolated processes, a user-space shell, utilities and editors |
-| Desktop and distribution | Keyboard input and a framebuffer text console work in the guests. The [desktop design](desktop/design.md) and [permission model](desktop/permissions.md) are documented. | Graphical windows, applications, installation to disk, updates, backup and recovery |
-
-For example, `hello` prints a greeting today. `ls` returns `unknown command` because the kernel has no filesystem yet. At K08, Hello should run in its own address space. At U02, the shell should launch `ls` from disk. At U05, a user should be able to edit and rebuild Hello on SlurbOS itself.
-
-The [MVP guide](kernel/MVP.md) explains how to reproduce the [shell session](kernel/tests/evidence/shell.png). The [test report](kernel/tests/evidence/README.md) covers both hosts and both virtual machines. Both hypervisors passed two cold boots and an extended editing and scrolling test. VirtualBox used its interpreter. Hardware-accelerated VirtualBox remains unverified.
+| Slurb | Reproducible bootstrap, Linux application commands, selected classes, moves, loans, typed error handling, local children and OS threads | Full edition semantics, ABI and libraries, checked dynamic loading and native SlurbOS toolchain |
+| Boot and devices | Kernel page tables, page accounting, timer IRQs and a marked scratch-disk format for VM tests | General physical memory discovery, asynchronous drivers, broader hardware support |
+| Shell and programs | Extended shell, eight-file volume, user-mode Hello, isolated checksum requests and a two-CPU queue experiment | User sessions, general process loading and IPC, fair scheduling, stateful service recovery and diagnostics |
+| Desktop and distribution | Keyboard and framebuffer console | Application framework, graphical desktop, installation, updates and recovery |
 
 ## Delivery order
 
@@ -25,12 +21,12 @@ The [language plan](language/docs/roadmap.md) covers the compiler and libraries 
 
 | Milestone | Status | What the milestone demonstrates |
 | --- | --- | --- |
-| M00–M02 · Language and seed | Working locally | The native seed compiles the sample on both hosts. Clean-host Linux release automation remains open. |
+| M00–M02 · Language and seed | Working locally | The native seed compiles the sample on both hosts. Two isolated source builds on Linux agree on the sample, compiler, hosted kernel and ISO. Clean-machine release qualification remains open. |
 | K00–K04 · Kernel MVP | Demonstrated | The [reference session](kernel/tests/shell.in) runs Hello twice, returns to the prompt and halts on all four targets. Further fault injection remains open. |
-| M03–M08 · Compiler and runtime | Partial | The kernel subset works. Ownership checking, typed errors, checked modules, full self-hosting and suspension are still planned for Linux. |
-| **K05 · Memory** | **Next** | Allocate, exhaust and recycle physical pages. Protect the image, stack, firmware reservations and device memory. Keep the four shell tests passing. |
-| K06–K08 · Time, storage and processes | Planned | Handle interrupts, persist a file across reboot and contain a crashing user program without losing the shell. |
-| K09–K12 · Services and scaling | Planned | Exchange requests between processes, account for resources, recover a failed service and measure multicore behavior. |
+| M03–M08 · Compiler and runtime | Partial | The self-hosted compiler passes the M04 acceptance program: owned data, loans, pattern matching, drops, errors and traces. Generic functions and classes share one body each, and interfaces dispatch through tables. Closures capture by copy or move. Slurb shared libraries are checked against their clients before initialization. Public classes, generic functions, borrow origins and suspension effects cross libraries, and plain functions use the reference sync entry. Stackful tasks, epoll-driven suspension and thread executors cover M07. Generic public classes, asynchronous reference entries and the M08 standard foundation remain open. See the implementation report for unsupported semantics. |
+| K05 · Memory | Bounded pool tested | The kernel owns its mappings and recycles pages inside the 4 MiB reservation. |
+| K06–K08 · Time, storage and processes | Partial | VMware tests exercise timer interrupts, disk persistence and contained user faults. General process and device support remains open. |
+| K09–K12 · Services and scaling | Experiments | An isolated checksum worker, a request trace, per-program accounting, explained request stalls, a background disk scrub, a persistent ledger recovered at each commit step and a batched second-CPU queue exercise selected mechanisms. VMware shows two CPUs completing the digest bench faster than one. |
 | M09–M16 · Slurb libraries | Planned | Release the standard libraries for Linux. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
 | [U01–U03 · Command-line system](#command-line-userland) | Planned | Log in, run programs from disk, compose commands and edit persistent files in a full-screen terminal. |
 | [U04–U05 · Services and development](#system-services-and-development-tools) | Planned | Connect devices, use the network and build Slurb programs inside the guest. |

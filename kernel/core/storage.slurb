@@ -1,0 +1,184 @@
+module Storage;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Platform.BlockRead;
+import Platform.BlockWrite;
+import Platform.FlushDisk;
+import Channel.DigestBlock;
+import Channel.Request;
+
+// Eight directory slots. Each has two complete sector-sized generations.
+// No active-bank bit needs to be committed separately. A deletion is a
+// tombstone, so recreating the same name cannot revive an old object ID.
+// Offsets 0..3 magic, 4..7 sequence, 8..11 birth sequence, 12 name length,
+// 13 payload length, 16..46 name, 48..174 data, 510..511 CRC-16/CCITT.
+int Get32(int a) {
+    return Fetch(a) | (Fetch(a + 1) << 8) | (Fetch(a + 2) << 16) | (Fetch(a + 3) << 24);
+}
+int Set32(int a, int n) {
+    Put(a, n & 255);
+    Put(a + 1, (n >> 8) & 255);
+    Put(a + 2, (n >> 16) & 255);
+    return Put(a + 3, (n >> 24) & 255);
+}
+int Valid(int a) {
+    if (Get32(a) != 0x31534653 || Fetch(a + 12) > 31 || Fetch(a + 13) > 127) { return 0; }
+    let seq = Get32(a + 4);
+    if (seq <= 0 || seq > 0x0fff_ffff || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
+    if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return 0; }
+    return seq;
+}
+int Area(int block) => 16384 + block * 512;
+// I/O accounting: block reads at 13520, writes at 13524, flushes at 13528.
+int ReadBlock(int block) {
+    Set32(13520, Get32(13520) + 1);
+    return BlockRead(block);
+}
+int WriteBlock(int block) {
+    Set32(13524, Get32(13524) + 1);
+    return BlockWrite(block);
+}
+int Flush() {
+    Set32(13528, Get32(13528) + 1);
+    return FlushDisk();
+}
+// Background scrub: the shell advances it by one block per command. It
+// rereads a block from the device and checks its CRC. 13532 holds the next
+// block, 13536 the blocks checked and 13540 the damaged blocks found.
+int Scrub() {
+    if (Fetch(13320) != 0) { return 0; }
+    let block = Get32(13532) % 16;
+    Set32(13532, block + 1);
+    if (ReadBlock(block) != 0) { return Set32(13540, Get32(13540) + 1); }
+    let a = Area(block);
+    let mut used = 0;
+    let mut i = 0;
+    while (i < 512 && used == 0) {
+        if (Fetch(a + i) != 0) { used = 1; }
+        i += 1;
+    }
+    Set32(13536, Get32(13536) + 1);
+    if (used == 1 && Valid(a) == 0) { Set32(13540, Get32(13540) + 1); }
+    return 0;
+}
+int Active(int slot) => slot * 2 + Fetch(13312 + slot);
+int Mount() {
+    let mut slot = 0;
+    while (slot < 8) {
+        let block = slot * 2;
+        if (ReadBlock(block) != 0 || ReadBlock(block + 1) != 0) { return -1; }
+        let left = Valid(Area(block));
+        let right = Valid(Area(block + 1));
+        if (left == 0 && right == 0) {
+            // A fresh sector pair is all zero. Never treat two damaged
+            // generations as a free slot.
+            let mut i = 0;
+            while (i < 1024) {
+                if (Fetch(Area(block) + i) != 0) { return -1; }
+                i += 1;
+            }
+        }
+        Put(13312 + slot, right > left ? 1 : 0);
+        slot += 1;
+    }
+    return 0;
+}
+int Find(int first, int length) {
+    let mut slot = 0;
+    while (slot < 8) {
+        let a = Area(Active(slot));
+        if (Fetch(a + 12) == length) {
+            let mut i = 0;
+            while (i < length && Fetch(a + 16 + i) == Fetch(first + i)) { i += 1; }
+            if (i == length) { return slot; }
+        }
+        slot += 1;
+    }
+    return -1;
+}
+int Resolve(int first, int length) {
+    let slot = Find(first, length);
+    if (slot < 0) { return -1; }
+    return Get32(Area(Active(slot)) + 8) * 8 + slot;
+}
+int OpenId(int id) {
+    if (id < 8) { return -1; }
+    let a = Area(Active(id % 8));
+    if (Get32(a + 8) != id / 8 || Fetch(a + 12) == 0) { return -1; }
+    return a;
+}
+// 0 success, 1 missing, 2 full, 3 invalid, 4 device error,
+// 5 unknown after submission, 6 interrupted before dispatch.
+int Replace(int first, int n, int data, int size, int remove, int interrupt) {
+    if (n < 1 || n > 31 || size < 0 || size > 127) { return 3; }
+    if (first < 0 || first > 127 - n || data < 0 || data > 127 - size) { return 3; }
+    let mut slot = Find(first, n);
+    let fresh = slot == -1;
+    if (fresh) {
+        if (remove != 0) { return 1; }
+        slot = Find(0, 0);
+        if (slot < 0) { return 2; }
+    }
+    let old = Area(Active(slot));
+    let seq = Get32(old + 4) + 1;
+    if (seq > 0x0fff_ffff) { return 2; }
+    let block = Active(slot) ^ 1;
+    let a = Area(block);
+    let mut i = 0;
+    while (i < 512) { Put(a + i, 0); i += 1; }
+    Set32(a, 0x31534653);
+    Set32(a + 4, seq);
+    Set32(a + 8, fresh ? seq : Get32(old + 8));
+    if (remove == 0) {
+        Put(a + 12, n);
+        Put(a + 13, size);
+        i = 0;
+        while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
+        i = 0;
+        while (i < size) { Put(a + 48 + i, Fetch(data + i)); i += 1; }
+    }
+    let crc = DigestBlock(a);
+    if (crc < 0) { return 4; }
+    Put(a + 510, crc & 255);
+    Put(a + 511, crc >> 8);
+    if (interrupt == 1) { return 6; }
+    if (WriteBlock(block) != 0 || interrupt == 2) { return 5; }
+    if (Flush() != 0 || interrupt == 3) { return 5; }
+    Put(13312 + slot, block & 1);
+    return interrupt == 4 ? 5 : 0;
+}
+int Show(int first, int length) {
+    let mut i = 0;
+    while (i < length) { Write(Fetch(first + i)); i += 1; }
+    return Write(10);
+}
+int FileCommand(int op, int first, int end) {
+    if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
+    if (op == 0) {
+        let mut slot = 0;
+        while (slot < 8) {
+            let a = Area(Active(slot));
+            if (Fetch(a + 12) > 0) { Show(a + 16, Fetch(a + 12)); }
+            slot += 1;
+        }
+        return 0;
+    }
+    let mut i = first;
+    while (i < end && Fetch(i) != 32) { i += 1; }
+    if (i == first || i - first > 31 || (op == 2) != (i < end)) { return Print("invalid arguments\n"); }
+    if (op == 1) {
+        let a = OpenId(Resolve(first, i - first));
+        if (a < 0) { return Print("not found\n"); }
+        return Show(a + 48, Fetch(a + 13));
+    }
+    let result = Replace(first, i - first, op == 2 ? i + 1 : 0, op == 2 ? end - i - 1 : 0, op == 3 ? 1 : 0, 0);
+    if (result == 1) { return Print("not found\n"); }
+    if (result == 2) { return Print("disk full\n"); }
+    if (result == 5) {
+        Put(13320, Mount() == 0 ? 0 : 1);
+        return Print("write outcome unknown\n");
+    }
+    if (result != 0) { return Print("write failed\n"); }
+    return 0;
+}

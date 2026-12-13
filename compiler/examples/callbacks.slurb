@@ -1,0 +1,33 @@
+module Callbacks;
+extern "native" void qsort(void* items, ulong count, ulong size, void* compare);
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+extern "native" int Order(int* a, int* b) {
+    let x = *a;
+    let y = *b;
+    if (x < y) { return -1; }
+    if (x > y) { return 1; }
+    return 0;
+}
+public extern "native" double Scaled(double v, int times) => v * (double)times;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    unsafe {
+        let items = (int*)malloc(40);
+        let mut i = 0;
+        while (i < 10) {
+            *(items + i) = (i * 7) % 10;
+            i += 1;
+        }
+        qsort((void*)items, 10, 4, Order);
+        let mut text = "";
+        i = 0;
+        while (i < 10) {
+            text = $"{text}{*(items + i)}";
+            i += 1;
+        }
+        free((void*)items);
+        Print($"{text} {Scaled(1.25, 4)}\n");
+    }
+    return 0;
+}

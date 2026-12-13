@@ -83,4 +83,6 @@ api Put,11
     mov [rdx+rax],cl
     xor eax,eax
     ret
+
+%include "services.inc"
 %endif

@@ -1,0 +1,31 @@
+module Loans;
+
+void Increment(ref int n) { *n = *n + 1; }
+int Read(in int n) => *n;
+int Size(Vector<int> v) => v.Count;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v: Vector<int> = [2, 3, 4];
+    let first = v[0];
+    let mut n = first.Copy();
+    Increment(ref n);
+    if (Read(in n) != 3) { return 1; }
+    let second = v.GetMut(1);
+    *second = 7;
+    v.Add(9);
+    v.Add(10);
+    if (v.RemoveAt(1) != 7 || v[1].Copy() != 4) { return 2; }
+    let mut total = 0;
+    foreach (n1 in v) { total += *n1; }
+    if (total != 25) { return 5; }
+    let saved = v.Clone();
+    v.Set(0, 41);
+    if (saved[0].Copy() != 2 || Size(v) != 4) { return 3; }
+    v = Vector<int>();
+    v.Add(5);
+    foreach (it in v) { *it = 8; }
+    if (v[0].Copy() != 8) { return 6; }
+    let value = try v[5].Copy();
+    return value catch (e) => e.Is<BoundsError>() ? 0 : 4;
+}

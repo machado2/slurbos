@@ -1,0 +1,45 @@
+module Words;
+class Tracker : Drop {
+    public string Name;
+    public Tracker(string n) { Name = n; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut counts = Dictionary<string, int>();
+    let words = "the cat and the dog and the bird".Split(" ");
+    foreach (w in words) {
+        let old = counts.Get(w) ?? 0;
+        counts.Insert(w, old + 1);
+    }
+    if (counts.Count != 5 || (counts.Get("the") ?? 0) != 3 || counts.ContainsKey("fish")) { return 1; }
+    let mut squares = Dictionary<int, int>();
+    let mut i = 0;
+    while (i < 1000) { squares.Insert(i - 500, i * i); i += 1; }
+    if (squares.Count != 1000 || (squares.Get(-500) ?? -1) != 0 || (squares.Get(499) ?? 0) != 998001) { return 2; }
+    i = 0;
+    while (i < 1000) { if (i % 3 == 0) { _ = squares.Remove(i - 500); } i += 1; }
+    if (squares.Count != 666 || squares.ContainsKey(-500) || !squares.ContainsKey(-499)) { return 3; }
+    i = 0;
+    let mut sum = 0;
+    while (i < 1000) { sum += squares.Get(i - 500) ?? 0; i += 1; }
+    let mut lists = Dictionary<string, Vector<int>>();
+    lists.Insert("a", [1, 2]);
+    match lists.GetMut("a") {
+        Some(v) => { v.Add(3); },
+        None => { return 4; },
+    }
+    let copy = lists.Clone();
+    match lists.GetMut("a") { Some(v) => { v.Add(4); }, None => {} }
+    let n = match copy.Get("a") { Some(v) => v.Count, None => 0 };
+    if (n != 3) { return 5; }
+    let mut owned = Dictionary<int, Tracker>();
+    owned.Insert(1, Tracker("one"));
+    owned.Insert(1, Tracker("uno"));
+    owned.Insert(2, Tracker("two"));
+    let removed = owned.Remove(2);
+    Print("--\n");
+    let keys = counts.Keys();
+    if (keys.Count != 5) { return 6; }
+    return 0;
+}

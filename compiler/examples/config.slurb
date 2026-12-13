@@ -1,0 +1,98 @@
+module Config;
+
+enum ConfigError { MissingHeader, BadLine(int line) }
+
+class Entry {
+    public string Key;
+    public string Value;
+    public Entry(string key, string value) { Key = key; Value = value; }
+}
+
+class Section {
+    public string Name;
+    public Vector<Entry> Entries;
+    public Section(string name) { Name = name; Entries = Vector<Entry>(); }
+}
+
+class Settings {
+    public Vector<Section> Sections;
+    public Settings() { Sections = Vector<Section>(); }
+}
+
+// Build an owned tree; every name and value outlives the source text.
+Settings Parse(in string text) {
+    let mut settings = Settings();
+    let lines = text.Split("\n");
+    let mut number = 0;
+    foreach (raw in lines) {
+        number += 1;
+        let line = raw.Trim();
+        if (line.Count == 0 || line.StartsWith("#")) { continue; }
+        if (line.StartsWith("[")) {
+            if (!line.EndsWith("]")) { fail ConfigError.BadLine(number); }
+            settings.Sections.Add(Section(line.After("[").Before("]")));
+            continue;
+        }
+        if (!line.Contains("=")) { fail ConfigError.BadLine(number); }
+        let count = settings.Sections.Count;
+        if (count == 0) { fail ConfigError.MissingHeader; }
+        let section = settings.Sections.GetMut(count - 1);
+        section.Entries.Add(Entry(line.Before("=").Trim(), line.After("=").Trim()));
+    }
+    return settings;
+}
+
+string? Lookup(in Settings settings, string section, string key) {
+    foreach (s in settings.Sections) {
+        if (s.Name == section) {
+            foreach (e in s.Entries) {
+                if (e.Key == key) { return Some(e.Value); }
+            }
+        }
+    }
+    return None;
+}
+
+// The slice of a local string is materialized as an independent string.
+string Host(string address) {
+    let local = $"{address}:8080";
+    return local.Before(":");
+}
+
+int Line(in string text) {
+    let result = try Parse(in text);
+    return match result {
+        Ok(_) => 0,
+        Err(e) => match e.As<ConfigError>() {
+            Some(ConfigError.BadLine(n)) => n,
+            Some(ConfigError.MissingHeader) => -1,
+            None => -2,
+        },
+    };
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    File.WriteText("app.conf", "# demo\n[server]\nhost = example.org\nport = 8080\n\n[client]\nretries = 3\n");
+    let text = File.ReadText("app.conf");
+    let settings = Parse(in text);
+    if ((Lookup(in settings, "server", "host") ?? "") != "example.org") { return 1; }
+    let port = (Lookup(in settings, "server", "port") ?? "0").ParseInt();
+    if (port != 8080) { return 2; }
+    if ((Lookup(in settings, "client", "timeout") ?? "none") != "none") { return 3; }
+    if (Host("example.org") != "example.org") { return 4; }
+    if (Line(in "[a]\nkey value") != 2 || Line(in "x = 1") != -1 || Line(in "[a") != 1) { return 5; }
+    File.WriteText("after.txt", "ok");
+    let mut failures = 0;
+    let mut i = 0;
+    while (i < 1500) {
+        // Opening a directory succeeds and reading it fails, so a leaked
+        // descriptor per failure would exhaust the process limit.
+        let missing = try File.ReadText(".");
+        failures += match missing { Ok(_) => 0, Err(_) => 1 };
+        i += 1;
+    }
+    if (failures != 1500) { return 6; }
+    if (File.ReadText("after.txt") != "ok") { return 7; }
+    return 0;
+}

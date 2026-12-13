@@ -1,0 +1,67 @@
+module Containers;
+interface Named { string Name(); }
+class Tag : Drop, Clone, Equatable, Named {
+    public string Label;
+    public Tag(string l) { Label = l; }
+    public Tag Clone() => Tag($"{Label}'");
+    public string Name() => Label;
+    mut void Drop() { Print($"drop {Label}\n"); }
+}
+class Stack<T> : Clone, Equatable {
+    Vector<T> items;
+    public Stack() { items = Vector<T>(); }
+    public mut void Push(T value) { items.Add(value); }
+    public mut T Take() { let last = items.Count - 1; return items.RemoveAt(last); }
+    public int Count() => items.Count;
+    public Stack<T> Duplicate() where T : Clone {
+        let mut other = Stack<T>();
+        foreach (item in items) { other.Push(item.Clone()); }
+        return other;
+    }
+}
+class Pair<A, B> {
+    public A First;
+    public B Second;
+    public Pair(A a, B b) { First = a; Second = b; }
+    public B Other() where B : Clone => Second.Clone();
+}
+class Registry<T> where T : Named {
+    Vector<T> entries;
+    public Registry() { entries = Vector<T>(); }
+    public mut void Add(T entry) { entries.Add(entry); }
+    public string Names() {
+        let mut text = "";
+        foreach (e in entries) { text = $"{text}{e.Name()};"; }
+        return text;
+    }
+}
+int Size<T>(in Stack<T> stack) => stack.Count();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut numbers = Stack<int>();
+    numbers.Push(1);
+    numbers.Push(2);
+    if (numbers.Count() != 2 || Size(in numbers) != 2) { return 1; }
+    if (numbers.Take() != 2 || numbers.Count() != 1) { return 2; }
+    let pair = Pair<string, int>("a", 5);
+    if (pair.First != "a" || pair.Second != 5 || pair.Other() != 5) { return 3; }
+    let a = Stack<string>();
+    let b = Stack<string>();
+    if (a != b) { return 4; }
+    let mut tags = Stack<Tag>();
+    tags.Push(Tag("x"));
+    tags.Push(Tag("y"));
+    let copy = tags.Clone();
+    if (copy.Count() != 2) { return 5; }
+    let mut registry = Registry<Tag>();
+    registry.Add(Tag("r1"));
+    registry.Add(Tag("r2"));
+    if (registry.Names() != "r1;r2;") { return 6; }
+    if (typeOf<Stack<Tag>>() != "Stack<Tag>") { return 7; }
+    let doubled = numbers.Duplicate();
+    if (doubled.Count() != 1 || doubled != numbers) { return 8; }
+    let nested = Pair<Stack<int>, string>(Stack<int>(), "n");
+    if (nested.First.Count() != 0 || nested.Other() != "n") { return 9; }
+    Print("--\n");
+    return 0;
+}

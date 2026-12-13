@@ -1,0 +1,35 @@
+module Workers;
+
+int Increment(ref int x) {
+    *x = *x + 1;
+    return *x;
+}
+int Work(int x, int y) {
+    Cancellation.Check();
+    return x * 10 + y;
+}
+string Read(string path) => File.ReadText(path);
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut n = 1;
+    let child = start Increment(ref n);
+    let moved = child;
+    Task.Yield();
+    let value = wait moved;
+    if (n != 2 || value.OrPropagate() != 2) { return 1; }
+
+    let cancelled = start Work(4, 2);
+    cancelled.RequestCancel();
+    let outcome = try wait cancelled;
+    let inner = outcome.OrPropagate();
+    let status = inner catch (e) => e.Is<Cancelled>() ? 0 : 2;
+    if (status != 0) { return 2; }
+
+    let worker = spawn Work(4, 2);
+    let other = spawn Work(1, 5);
+    let first = wait worker;
+    let second = wait other;
+    if (first.OrPropagate() + second.OrPropagate() != 57) { return 3; }
+    return 0;
+}

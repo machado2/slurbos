@@ -1,0 +1,58 @@
+module Numbers;
+class Packet : Copy {
+    public byte Kind;
+    public ushort Port;
+    public uint Length;
+    public Packet(byte k, ushort p, uint l) { Kind = k; Port = p; Length = l; }
+}
+ulong Mix(ulong a, ulong b) => (a ^ b) * 31;
+int Signed8(sbyte v) => v;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a: sbyte = -128;
+    let b: short = 32767;
+    let c: ushort = 65535;
+    let d: uint = 4294967295;
+    let e: ulong = 18446744073709551615;
+    let f: byte = 200;
+    if ($"{a} {b} {c} {d} {e} {f}" != "-128 32767 65535 4294967295 18446744073709551615 200") { return 1; }
+    let sum = (int)f + 100;
+    if (sum != 300) { return 2; }
+    let g: int = c;
+    let h: long = d;
+    if (g != 65535 || h != 4294967295) { return 3; }
+    let one = 1;
+    let mixed = d + one;
+    if (mixed != 4294967296) { return 4; }
+    let p = Packet(7, 8080, 1500);
+    if (p.Port != 8080 || p.Length * 2 != 3000) { return 5; }
+    if (Mix(1, 3) != 62) { return 6; }
+    if ((byte)255 != f + 55) { return 7; }
+    if (Signed8(-5) != -5) { return 8; }
+    if (d / 2 != 2147483647 || d % 10 != 5) { return 9; }
+    if (e >> 63 != 1 || (sbyte)(-1) >> 1 != -1) { return 10; }
+    let mut counter: ushort = 1;
+    counter += 2;
+    counter *= 3;
+    if (counter != 9) { return 11; }
+    if (d > 1 == false || a < 0 == false) { return 12; }
+    let x = 0xFFFF_FFFF;
+    let y = 3000000000;
+    if (x != 4294967295 || y != 3000000000) { return 13; }
+    if ((uint)y != 3000000000) { return 14; }
+    // Modular arithmetic is explicit; TryAdd captures what + would raise.
+    if (WrappingAdd(b, 1) != -32768 || WrappingSub(e - e, 1) != e || WrappingMul(f, 2) != 144) { return 15; }
+    match (TryAdd(b, 1)) {
+        Ok(v) => { return 16; },
+        Err(failure) => {},
+    }
+    match (TryMul(c, 2)) {
+        Ok(v) => { return 17; },
+        Err(failure) => {},
+    }
+    match (TrySub(g, 5)) {
+        Ok(v) => { if (v != 65530) { return 18; } },
+        Err(failure) => { return 19; },
+    }
+    return 0;
+}

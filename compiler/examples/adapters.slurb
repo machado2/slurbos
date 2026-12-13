@@ -1,0 +1,51 @@
+module Adapters;
+class Range : Iterator<int> {
+    int current;
+    int last;
+    public Range(int first, int end) { current = first; last = end; }
+    public mut int? Next() {
+        if (current >= last) { return None; }
+        current += 1;
+        return Some(current - 1);
+    }
+}
+class Note : Drop {
+    public string Text;
+    public Note(string t) { Text = t; }
+    mut void Drop() { Print($"drop {Text}\n"); }
+}
+class Notes {
+    int index;
+    public Notes() { index = 0; }
+    public mut Note? Next() {
+        index += 1;
+        if (index > 3) { return None; }
+        return Some(Note($"n{index}"));
+    }
+}
+int Square(int x) => x * x;
+int Shout(int x) {
+    Print($"shout {x}\n");
+    return x;
+}
+int Total(Iterator<int> values) {
+    let mut sum = 0;
+    foreach (v in values) { sum += v; }
+    return sum;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let evens = Range(0, 10).Filter((x) => x % 2 == 0).Map(Square).Collect();
+    Print($"{evens.Count} {evens[4]}\n");
+    let mut words = Range(1, 4).Map((n) => $"w{n}");
+    let first = words.Next();
+    foreach (w in words) { Print($"{w} "); }
+    Print("\n");
+    let r = Range(1, 5);
+    Print($"{Total(r)}\n");
+    let kept = Notes().Filter((n) => n.Text != "n2").Collect();
+    Print($"kept {kept.Count}\n");
+    let lazy = Range(0, 3).Map((x) => Shout(x));
+    Print("built\n");
+    return 0;
+}

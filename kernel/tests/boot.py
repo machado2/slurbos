@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -72,7 +73,84 @@ def exercise(folder, name, send, capture, extra):
     print(f"{name} passed, {len(expected)} shell bytes. Evidence in {folder}")
 
 
-def vmware(folder, extra):
+def scratch_disk(folder, vmx):
+    """Private test media only. Never accept or reuse an existing disk path."""
+    with (folder / "scratch-flat.vmdk").open("xb") as file:
+        file.write(b"SlurbOS scratch disk v1\0")
+        file.truncate(32768 * 512)
+    with (folder / "scratch.vmdk").open("x", encoding="ascii") as file:
+        file.write("""# Disk DescriptorFile
+version=1
+CID=12345678
+parentCID=ffffffff
+createType="monolithicFlat"
+RW 32768 FLAT "scratch-flat.vmdk" 0
+ddb.adapterType = "ide"
+ddb.geometry.cylinders = "32"
+ddb.geometry.heads = "16"
+ddb.geometry.sectors = "63"
+""")
+    with vmx.open("a", encoding="ascii") as file:
+        file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "scratch.vmdk"\n')
+
+
+def settle(log, expected, pattern, timeout=30):
+    """Wait for the next prompt and match the reply against a pattern."""
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        data = log.read_bytes().replace(b"\r\n", b"\n") if log.exists() else b""
+        if data.endswith(b"\n> ") and len(data) > len(data.partition(MARK)[0]) + len(expected):
+            reply = data[data.index(MARK) + len(expected):-2].decode("ascii")
+            match = re.fullmatch(pattern, reply)
+            if not match:
+                raise AssertionError(f"Unexpected reply {reply!r}")
+            return reply.encode() + b"> ", match
+        sleep(0.1)
+    raise TimeoutError(f"No reply matching {pattern!r} in {log}")
+
+
+def disk_session(folder, send, capture, second, smp):
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+    steps = [("cores", "2 online" if smp else "1 online"), ("disk", "ide"), ("pages", "1008 pages free"), ("isolate", "isolation ok"),
+             ("waits", "no stalled requests"), ("service", "service recovered")]
+    # The interrupted digest request is explained across the shell, the
+    # channel and the digest process. Accounting covers the processes run.
+    steps += [("waits", re.compile(r"shell waited on request (\d+) for \d+ ticks\nrequest \1 waited on the digest "
+                                   r"process, generation \d+\nthe digest was terminated before replying\n")),
+              ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 2 status -2\n(program [123] runs 1 ticks \d+ "
+                                     r"pages 2 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 2 status \d+\n"
+                                     r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
+              ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}")]
+    if smp:
+        steps.append(("bench", re.compile(r"one cpu (\d+) ticks, two cpus (\d+) ticks, remote 2000 local 2000\n")))
+    else:
+        steps.append(("bench", re.compile(r"one cpu \d+ ticks\n")))
+    if second:
+        steps += [("cat note", "after"), ("rm note", ""), ("cat note", "not found")]
+    else:
+        steps += [("write note before", ""), ("cat note", "before"),
+                  ("write note after", ""), ("ls", "ledger\nnote")]
+    steps += [("hello", "Hello, world!"), ("halt", "halted")]
+    expected = MARK + b"> "
+    for command, reply in steps:
+        send(command)
+        expected += (command + "\n").encode()
+        if isinstance(reply, re.Pattern):
+            text, match = settle(log, expected, reply)
+            expected += text
+            if command == "bench" and smp and not int(match.group(2)) < int(match.group(1)):
+                raise AssertionError(f"two CPUs were not faster: {text!r}")
+            continue
+        expected += (reply + "\n" if reply else "").encode()
+        if command != "halt":
+            expected += b"> "
+        wait_for(log, expected, 10)
+    capture(folder / f"screen-{int(second)}.png")
+    (folder / f"boot-{int(second)}.log").write_bytes(transcript(log, expected))
+
+
+def vmware(folder, extra, disk, smp):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
@@ -87,11 +165,24 @@ def vmware(folder, extra):
     def capture(path):
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
-    run(runner, "-T", "ws", "start", vmx, "nogui")
-    try:
-        exercise(folder, "VMware", send, capture, extra)
-    finally:
-        run(runner, "-T", "ws", "stop", vmx, "hard")
+    if smp:
+        config = vmx.read_text().replace('numvcpus = "1"', 'numvcpus = "2"')
+        vmx.write_text(config + '\ncpuid.coresPerSocket = "2"\n')
+    if disk:
+        scratch_disk(folder, vmx)
+    for i in range(2 if disk else 1):
+        run(runner, "-T", "ws", "start", vmx, "nogui")
+        try:
+            if disk:
+                disk_session(folder, send, capture, i == 1, smp)
+            else:
+                exercise(folder, "VMware", send, capture, extra)
+        finally:
+            run(runner, "-T", "ws", "stop", vmx, "hard")
+        if disk:
+            (folder / "COM1.log").rename(folder / f"COM1-{i}.log")
+    if disk:
+        print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
 
 def virtualbox(folder, extra, interpreter):
@@ -136,10 +227,16 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("vmware", "virtualbox"))
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
+    parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
+    parser.add_argument("--smp", action="store_true", help="two-vCPU queue test with --disk")
     args = parser.parse_args()
+    if args.smp and not args.disk:
+        parser.error("--smp requires --disk")
+    if args.disk and (args.engine != "vmware" or args.extra):
+        parser.error("--disk requires vmware without --extra")
     dest = Path(tempfile.mkdtemp(dir=ISO.parent.parent, prefix=args.engine + "-"))
     (dest / "iso.sha256").write_text(sha256(ISO.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
-        vmware(dest, args.extra)
+        vmware(dest, args.extra, args.disk, args.smp)
     else:
         virtualbox(dest, args.extra, args.interpreter)

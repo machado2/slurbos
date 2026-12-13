@@ -47,6 +47,22 @@ def corpus():
     session(full + b"\n" + full + b"x\b\nhello\nhalt\n",
             BANNER + full + b"\n" + full[5:] + b"\n> " + full + b"\nline too long\n"
             b"> hello\n" + GREETING + b"> halt\nhalted\n")
+    session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
+            BANNER + b"disk\nram\n> pages\n1008 pages free\n> write note sample text\n"
+            b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
+    # K10-K12 on the host: accounting, the explanation of a stalled request,
+    # ledger recovery at each commit step and the one-CPU bench. The hosted
+    # clock advances only on waits, so every count is deterministic.
+    session(b"account\nwaits\nservice\nwaits\nledger\nledger\nbench\nwrite a b\naccount\nhalt\n",
+            BANNER + b"account\ndisk reads 16 writes 0 flushes 0\nscrub checked 0 damaged 0\n"
+            b"> waits\nno stalled requests\n> service\nservice recovered\n"
+            b"> waits\nshell waited on request 2 for 0 ticks\n"
+            b"request 2 waited on a direct digest call, generation 0\n"
+            b"the digest was terminated before replying\n"
+            b"> ledger\nledger recovered at 4 commit steps, balance 565\n"
+            b"> ledger\nledger recovered at 4 commit steps, balance 1130\n"
+            b"> bench\none cpu 0 ticks\n> write a b\n"
+            b"> account\ndisk reads 280 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
     session(b"", BANNER + b"\nfatal: EOF before halt\n", 1)
     session(b"hel", BANNER + b"hel\nfatal: EOF before halt\n", 1)
     # No reader on the other end of the pipe.
@@ -60,7 +76,7 @@ def corpus():
 
 
 def probe(objects):
-    adapter, console, shell, hello = objects
+    adapter, console, *core, shell, hello = objects
     exe = OUT / ("probe" + build.EXE)
 
     def compile_source(source, name="probe"):
@@ -76,12 +92,12 @@ def probe(objects):
         else:
             raise AssertionError(f"expected link failure: {message}")
 
-    reject([adapter, console, shell], "Hello.Main")
+    reject([adapter, console, *core, shell], "Hello.Main")
     reject([adapter], "incompatible Slurb ABI", "uefi")
     mismatched = compile_source("module Hello; int Main(bool x) { return 0; }")
-    reject([adapter, console, shell, mismatched], "Hello.Main")
+    reject([adapter, console, *core, shell, mismatched], "Hello.Main")
     replacement = compile_source('module Hello; int Main() { Print("Second build!\\n"); return 0; }')
-    build.link(exe, [adapter, console, shell, replacement])
+    build.link(exe, [adapter, console, *core, shell, replacement])
     session(SESSION, EXPECTED.replace(GREETING, b"Second build!\n"), exe=exe)
 
     code = compile_source("""
@@ -117,9 +133,13 @@ int KernelMain() {
     build.link(exe, [adapter, console, code, hello])
     session(b"", GREETING * 2, exe=exe)
 
+    code = build.module(HERE / "services.slurb", "services", build.HOST)
+    build.link(exe, [adapter, console, *core, code, hello])
+    session(b"", b"", exe=exe)
+
     src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
     bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))
-    build.link(exe, [adapter, console, bad, hello])
+    build.link(exe, [adapter, console, *core, bad, hello])
     session(b"", b"fatal: boot record\n", 1, exe)
 
     for expr in ("2147483647 + 1", "-2147483648 / -1", "7 / 0"):

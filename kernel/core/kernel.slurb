@@ -1,5 +1,20 @@
 module Kernel;
-import Hello.Main;
+import Channel.ProbeService;
+import Channel.ProbeCores;
+import Channel.Bench;
+import Ledger.Probe;
+import Ledger.Balance;
+import Storage.Scrub;
+import Memory.Count;
+import Memory.ProbePages;
+import Storage.Mount;
+import Storage.FileCommand;
+import Storage.Get32;
+import Processes.Execute;
+import Processes.ProbeClock;
+import Processes.ProbeUser;
+import Platform.DiskMode;
+import Platform.Clock;
 import Platform.Info;
 import Platform.Fetch;
 import Platform.Put;
@@ -28,12 +43,19 @@ int Boot() {
     if (Fetch(size - 1) != 123) { return 2; }
     Put(0, 0);
     Put(size - 1, 0);
+    Put(13320, Mount() == 0 ? 0 : 1);
+    if (ProbeClock() != 0) { return 3; }
     return 0;
 }
 
 int Decimal(int value) {
     if (value >= 10) { Decimal(value / 10); }
     return Write(48 + value % 10);
+}
+
+int Signed(int value) {
+    if (value < 0) { Write(45); return Decimal(0 - value); }
+    return Decimal(value);
 }
 
 int Matches(int count, string word) {
@@ -46,15 +68,33 @@ int Matches(int count, string word) {
     return 1;
 }
 
-// 0 resumes the shell, 1 halts, 2 reports a failed application.
+// 0 resumes the shell and 1 halts. A failed application is retired first.
 int Dispatch(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
+    if (Matches(length, "help all") == 1) {
+        Print("help echo mem hello halt pages clock cores isolate service stats trace\n");
+        Print("account waits ledger bench\n");
+        return Print("disk ls write NAME TEXT cat NAME rm NAME\n");
+    }
+    if (Matches(length, "trace") == 1) {
+        let last = Get32(13416);
+        let mut id = last > 7 ? last - 7 : 1;
+        while (id <= last) {
+            let slot = 15360 + (id % 32) * 16;
+            Print("request "); Decimal(id);
+            Print(" generation "); Decimal(Get32(slot + 4));
+            Print(" ticks "); Decimal(Get32(slot + 12));
+            if (Get32(slot + 8) == 0) { Print(" ok\n"); } else { Print(" failed\n"); }
+            id += 1;
+        }
+        return 0;
+    }
     if (Matches(length, "help") == 1) {
         return Print("help echo mem hello halt\n");
     }
     if (Matches(length, "hello") == 1) {
-        if (Main() != 0) { return 2; }
+        if (Execute(0, 1) != 0) { Print("hello failed\n"); }
         return 0;
     }
     if (Matches(length, "mem") == 1) {
@@ -62,6 +102,95 @@ int Dispatch(int length) {
         Decimal(Info(4) / 1024);
         return Print(" KiB\n");
     }
+    if (Matches(length, "pages") == 1) {
+        if (ProbePages() != 0) { return Print("page test failed\n"); }
+        Decimal(Count(0));
+        return Print(" pages free\n");
+    }
+    if (Matches(length, "clock") == 1) {
+        Decimal(Clock());
+        return Print(" ticks\n");
+    }
+    if (Matches(length, "isolate") == 1) { return ProbeUser(); }
+    if (Matches(length, "cores") == 1) {
+        let online = ProbeCores();
+        if (online < 1) { return Print("queue failed\n"); }
+        Decimal(online);
+        return Print(" online\n");
+    }
+    if (Matches(length, "service") == 1) {
+        if (ProbeService() == 0) { return Print("service recovered\n"); }
+        return Print("service failed\n");
+    }
+    if (Matches(length, "account") == 1) {
+        let mut program = 0;
+        while (program <= 4) {
+            let row = 13440 + program * 16;
+            if (Get32(row) > 0) {
+                Print("program "); Decimal(program);
+                Print(" runs "); Decimal(Get32(row));
+                Print(" ticks "); Decimal(Get32(row + 4));
+                Print(" pages "); Decimal(Get32(row + 8));
+                Print(" status "); Signed(Get32(row + 12));
+                Write(10);
+            }
+            program += 1;
+        }
+        Print("disk reads "); Decimal(Get32(13520));
+        Print(" writes "); Decimal(Get32(13524));
+        Print(" flushes "); Decimal(Get32(13528));
+        Print("\nscrub checked "); Decimal(Get32(13536));
+        Print(" damaged "); Decimal(Get32(13540));
+        return Write(10);
+    }
+    if (Matches(length, "waits") == 1) {
+        // Requests are synchronous, so the shell itself is the only waiter.
+        // Explain the last request that did not complete.
+        if (Get32(13568) == 0) { return Print("no stalled requests\n"); }
+        Print("shell waited on request "); Decimal(Get32(13568));
+        Print(" for "); Decimal(Get32(13576));
+        Print(" ticks\nrequest "); Decimal(Get32(13568));
+        if (Get32(13584) == 2) { Print(" waited on the digest process, generation "); }
+        else { Print(" waited on a direct digest call, generation "); }
+        Decimal(Get32(13572));
+        let status = Get32(13580);
+        if (status == -1) { return Print("\nthe digest was terminated before replying\n"); }
+        if (status == -2) { return Print("\nthe digest rejected the request\n"); }
+        if (status == -4) { return Print("\nno pages were available for the process\n"); }
+        return Print("\nthe reply did not match the request\n");
+    }
+    if (Matches(length, "ledger") == 1) {
+        if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
+        if (Probe() != 0) { return Print("ledger failed\n"); }
+        Print("ledger recovered at 4 commit steps, balance ");
+        Decimal(Balance());
+        return Write(10);
+    }
+    if (Matches(length, "bench") == 1) {
+        let cores = Bench(4000);
+        if (cores < 0) { return Print("bench failed\n"); }
+        Print("one cpu "); Decimal(Get32(13588)); Print(" ticks");
+        if (cores == 2) {
+            Print(", two cpus "); Decimal(Get32(13592));
+            Print(" ticks, remote "); Decimal(Get32(13700));
+            Print(" local "); Decimal(Get32(13704));
+        }
+        return Write(10);
+    }
+    if (Matches(length, "stats") == 1) {
+        Print("runs "); Decimal(Get32(13400));
+        Print(" last ticks "); Decimal(Get32(13404));
+        Print(" pages free "); Decimal(Count(0));
+        return Write(10);
+    }
+    if (Matches(length, "disk") == 1) {
+        if (DiskMode() == 1) { return Print("ide\n"); }
+        return Print("ram\n");
+    }
+    if (Matches(length, "ls") == 1) { return FileCommand(0, 0, 0); }
+    if (length > 4 && Matches(4, "cat ") == 1) { return FileCommand(1, 4, length); }
+    if (length > 6 && Matches(6, "write ") == 1) { return FileCommand(2, 6, length); }
+    if (length > 3 && Matches(3, "rm ") == 1) { return FileCommand(3, 3, length); }
     if (length >= 4) {
         if (Matches(4, "echo") == 1) {
             if (length == 4) { return Write(10); }
@@ -90,6 +219,7 @@ int KernelMain() {
     let status = Boot();
     if (status != 0) {
         if (status == 1) { Print("fatal: boot record\n"); }
+        else if (status == 3) { Print("fatal: clock\n"); }
         else { Print("fatal: arena\n"); }
         return status;
     }
@@ -129,7 +259,8 @@ int KernelMain() {
         } else {
             let action = Dispatch(count);
             if (action == 1) { Print("halted\n"); return 0; }
-            if (action == 2) { Print("fatal: hello\n"); return 1; }
+            // Background work advances between foreground commands.
+            Scrub();
         }
         overflow = false;
         count = 0;

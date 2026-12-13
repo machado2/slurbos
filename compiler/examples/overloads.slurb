@@ -1,0 +1,23 @@
+module Overloads;
+class Box3 { public int V; public Box3(int v) { V = v; } }
+string Describe(int v) => $"int {v}";
+string Describe(string s) => $"string {s}";
+string Describe(long v) => $"long {v}";
+string Describe(int a, int b) => $"pair {a},{b}";
+string Describe(in Box3 b) => $"box {b.V}";
+string Describe(bool flag) => flag ? "yes" : "no";
+int Apply(fn(int) -> int f) => f(1);
+int Apply(fn(int) -> int f, int x) => f(x);
+T Pick<T>(T value) => value;
+int Pick(int value) => value + 100;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let big: long = 5000000000;
+    let box = Box3(9);
+    if (Describe(3) != "int 3" || Describe("x") != "string x" || Describe(big) != "long 5000000000") { return 1; }
+    if (Describe(1, 2) != "pair 1,2" || Describe(in box) != "box 9" || Describe(true) != "yes") { return 2; }
+    if (Apply((v) => v + 1) != 2 || Apply((v) => v * 3, 5) != 15) { return 3; }
+    if (Pick(1) != 101 || Pick("s") != "s") { return 4; }
+    if (Describe(Describe(7)) != "string int 7") { return 5; }
+    return 0;
+}

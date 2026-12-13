@@ -1,0 +1,48 @@
+module Clones;
+class Node : Clone {
+    public int Value;
+    public string Label;
+    public Vector<Node> Children;
+    public Node(int v, string label) { Value = v; Label = label; Children = Vector<Node>(); }
+    public int Sum() {
+        let mut total = Value;
+        foreach (c in Children) { total += c.Sum(); }
+        return total;
+    }
+}
+class Tracked : Clone, Drop {
+    public string Name;
+    public Tracked(string n) { Name = n; }
+    public Tracked Clone() => Tracked($"{Name}'");
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+enum Tree { Leaf(int), Branch(Box<Tree>, Box<Tree>) }
+int Total(in Tree t) => match t {
+    Tree.Leaf(n) => n,
+    Tree.Branch(l, r) => 0,
+};
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut root = Node(1, "root");
+    root.Children.Add(Node(2, "a"));
+    root.Children.Add(Node(3, "b"));
+    let mut copy = root.Clone();
+    copy.Children.Add(Node(10, "c"));
+    if (root.Sum() != 6 || copy.Sum() != 16) { return 1; }
+    let v = [[1, 2], [3]];
+    let mut w = v.Clone();
+    w.Add([4]);
+    if (v.Count != 2 || w.Count != 3) { return 2; }
+    let o: Vector<string>? = Some(["x"]);
+    let p = o.Clone();
+    let pair = (Node(5, "p"), "s");
+    let q = pair.Clone();
+    let b = Box.Allocate(Node(7, "boxed"));
+    let c = b.Clone();
+    if (b.Value != 7 || c.Sum() != 7 || b.Label != "boxed") { return 3; }
+    let t = Tracked("t");
+    let u = t.Clone();
+    let tree = Tree.Branch(Box.Allocate(Tree.Leaf(1)), Box.Allocate(Tree.Leaf(2)));
+    let tree2 = tree.Clone();
+    return 0;
+}

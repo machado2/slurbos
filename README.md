@@ -1,10 +1,8 @@
 # Slurb and SlurbOS
 
-**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. It supports the synchronous subset used by SlurbOS. Ownership checking, typed errors and inferred suspension are part of the [Slurb 0.1 specification](language/docs/specification.md) and remain on the [compiler roadmap](language/docs/roadmap.md).
+**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. The Linux driver checks, builds and tests standalone programs and package targets, including Slurb shared libraries that executables check before running any of their code. The current profile includes checked arithmetic on all eight integer types, IEEE `float` and `double`, classes, enums with payloads, tuples, options, results, vectors, boxes and dictionaries, exhaustive pattern matching, loans with borrow checking, deterministic Drop hooks, Clone and derived equality, generic functions, classes, enums and methods with shared bodies, interfaces, closures, lazy iterator adapters, mutable slices, partial moves, overloads, module initializers, strings, text slices and byte buffers, correctly rounded number parsing and printing, error capture with logical traces, local children, OS threads and raw native calls in unsafe code. The [implementation report](IMPLEMENTATION.md) lists the remaining gaps against [Slurb 0.1](language/docs/specification.md).
 
-**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. For development, it also runs as a native process on Windows and Linux. All four targets share the [kernel and shell](kernel/core/kernel.slurb), [console](kernel/core/console.slurb) and a separately compiled [Hello World module](programs/hello.slurb).
-
-The [kernel MVP](ROADMAP.md#where-we-are) boots to a shell without a disk. The long-term goal is an installable system with a [command-line userland and Vim-style editor](ROADMAP.md#command-line-userland), a [graphical desktop](desktop/roadmap.md), [everyday applications](ROADMAP.md#everyday-applications) and the tools to rebuild the entire system from source.
+**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. The same Slurb core also runs as a process on Windows and Linux. In the guest, Hello and a checksum worker run in user mode. The kernel manages page tables, timers, a bounded page pool and a small filesystem. A second virtual CPU can process a fixed work queue on the supported VMware configuration. See the [verification report](kernel/tests/evidence/native/README.md) and [long-term roadmap](ROADMAP.md).
 
 ## Run SlurbOS
 
@@ -15,7 +13,7 @@ On an x86-64 host, install Python 3.8 or later, NASM and GNU binutils. Building 
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
 
-At the prompt, type `hello` to run the linked module. Commands are case-sensitive.
+At the prompt, type `hello` to run the greeting or `help all` to list the extended commands. Commands are case-sensitive.
 
 ```text
 SlurbOS kernel
@@ -33,7 +31,20 @@ Type `halt` to end the session. The build also accepts `--host-only` to skip the
 
 After a full build, open `build/uefi/SlurbOS.vmx` in VMware Workstation or add `build/uefi/SlurbOS.vbox` in VirtualBox 7.2. Both configurations expect `SlurbOS.iso` in the same directory. Use x64 UEFI with Secure Boot disabled, a PS/2 keyboard and 256 MiB of RAM. The guest needs no virtual hard disk. After `halt` stops the guest CPU, power off the VM.
 
-The [MVP guide](kernel/MVP.md) describes the build stages, platform interfaces and limitations. The [test report](kernel/tests/evidence/README.md) includes logs and screenshots from the four targets.
+Diskless sessions use a fresh RAM disk. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp` to check the two-CPU queue. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
+
+## Build Linux applications
+
+After `python3 build.py --test`, the following commands use the native compiler and the Linux application runtime. Package manifests require Python 3.11 or later.
+
+```sh
+build/linux/slurb check compiler/examples/inventory.slurb
+build/linux/slurb test compiler/examples/recovery.slurb
+build/linux/slurb build programs/hello.slurb
+programs/build/slurb/hello
+```
+
+The [examples](compiler/examples) also cover file copying, concurrent reads, cancellation, integer loans and vector operations.
 
 ## Test the assembly seed separately
 
@@ -44,7 +55,7 @@ The root build already runs the [assembly seed](compiler/bootstrap/README.md). T
 | Linux x86-64 | `python3 compiler/bootstrap/build.py --test` | `compiler/bootstrap/build/linux/program` |
 | Windows x86-64 | `python compiler/bootstrap/build.py --test` | `compiler/bootstrap/build/windows/program.exe` |
 
-The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with status **37**. The seed accepts `slurb check` and `slurb emit`. The [MVP compiler](kernel/MVP.md#compiler-and-static-link) reads a module from standard input and writes assembly to standard output. Package commands such as `slurb build` and `slurb test` are planned for the full toolchain.
+The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with status **37**. The seed accepts `slurb check` and `slurb emit`. The compiler backend reads a module from standard input and writes assembly to standard output. Invoke it directly as `build/linux/stage3` or `build/windows/slurb.exe`.
 
 ## Project map
 

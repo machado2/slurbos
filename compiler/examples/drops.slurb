@@ -1,0 +1,80 @@
+module Drops;
+
+enum Failure { Boom }
+
+class Tracker : Drop {
+    public string Name;
+    public Tracker(string name) { Name = name; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+
+class Pair {
+    public Tracker First;
+    public Tracker Second;
+    public Pair(string a, bool broken) {
+        First = Tracker(a);
+        if (broken) { Explode(); }
+        Second = Tracker("second");
+    }
+}
+
+int Explode() { fail Failure.Boom; }
+
+void Consume(Tracker t) { Print($"consume {t.Name}\n"); }
+
+Tracker Make(string name) => Tracker(name);
+
+int Scoped() {
+    let a = Tracker("a");
+    let b = Tracker("b");
+    {
+        let c = Tracker("c");
+    }
+    Consume(b);
+    return 1;
+}
+
+int Failing() {
+    let x = Tracker("x");
+    let y = Tracker("y");
+    Explode();
+    return 0;
+}
+
+int Loop() {
+    let mut i = 0;
+    while (i < 3) {
+        let t = Tracker($"loop{i}");
+        i += 1;
+        if (i == 2) { break; }
+    }
+    return i;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Scoped();
+    Print("--\n");
+    let r = try Failing();
+    if (match r { Ok(_) => true, Err(e) => !e.Is<Failure>() }) { return 1; }
+    Print("--\n");
+    let p = try Pair("partial", true);
+    Print("--\n");
+    let q = Pair("whole", false);
+    Print("--\n");
+    Loop();
+    Print("--\n");
+    let mut v = Vector<Tracker>();
+    v.Add(Tracker("v0"));
+    v.Add(Tracker("v1"));
+    v.Set(0, Tracker("v2"));
+    let taken = v.RemoveAt(1);
+    Print("--\n");
+    let mut m = Make("m1");
+    m = Make("m2");
+    Make("temp");
+    let o: Tracker? = Some(Tracker("opt"));
+    let label = match o { Some(t) => t.Name, None => "" };
+    Print($"label {label}\n--\n");
+    return 0;
+}

@@ -1,0 +1,64 @@
+module Methods;
+class Label : Clone, Equatable {
+    public string Text;
+    public Label(string t) { Text = t; }
+}
+class Registry {
+    public int Count;
+    public Registry() { Count = 0; }
+    public mut T Track<T>(T value) {
+        Count = Count + 1;
+        return value;
+    }
+    public Vector<T> Twice<T>(T value) where T : Clone {
+        let mut items = Vector<T>();
+        items.Add(value.Clone());
+        items.Add(value);
+        return items;
+    }
+    public bool Same<T>(in T a, in T b) where T : Equatable => a == b;
+}
+class Box2<T> {
+    public T Item;
+    public Box2(T item) { Item = item; }
+    public (T, U) Pair<U>(U other) where T : Clone => (Item.Clone(), other);
+}
+interface Shape { int Area(); }
+class Square : Shape {
+    public int Side;
+    public Square(int s) { Side = s; }
+    public int Area() => Side * Side;
+}
+class Totals {
+    public int Sum;
+    public Totals() { Sum = 0; }
+    public mut int Add<S>(in S shape) where S : Shape {
+        Sum = Sum + shape.Area();
+        return Sum;
+    }
+}
+Vector<T> Wrap<T>(T x) where T : Clone {
+    let r = Registry();
+    return r.Twice(x);
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut r = Registry();
+    let n = r.Track(41);
+    let s = r.Track("text");
+    let l = r.Track(Label("x"));
+    let items = r.Twice(Label("y"));
+    let a = Label("z");
+    let b = Label("z");
+    if (!r.Same(in a, in b)) { return 1; }
+    if (Wrap(Label("w"))[0].Text != "w" || Wrap(3).Count != 2) { return 2; }
+    let bx = Box2<string>("left");
+    match (bx.Pair(7)) {
+        (left, num) => Print($"{n} {s} {l.Text} {items.Count} {items[1].Text} {r.Count} {left} {num}\n"),
+    }
+    let mut totals = Totals();
+    let square = Square(3);
+    totals.Add(in square);
+    Print($"{totals.Add(in square)}\n");
+    return 0;
+}

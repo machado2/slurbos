@@ -1,0 +1,15 @@
+module Initialization;
+static let Base: int = 40;
+static let Answer: int = Compute(Base) + 2;
+static let Banner: string = $"answer {Answer}";
+static let Big: long = (long)Answer * 1000000000;
+int Compute(int v) {
+    Print("init\n");
+    return v;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Banner} {Big}\n");
+    if (Answer != 42) { return 1; }
+    return 0;
+}

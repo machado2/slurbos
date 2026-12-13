@@ -1,0 +1,76 @@
+module Processes;
+import Hello.Main;
+import Platform.Info;
+import Platform.User;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Clock;
+import Platform.WaitTick;
+import Memory.Reserve;
+import Memory.Commit;
+import Memory.Reap;
+import Memory.Count;
+import Storage.Set32;
+import Storage.Get32;
+
+// The console right belongs to the active process, never to its image.
+// The platform returns only after retiring the user mappings.
+int Execute(int program, int rights) {
+    let owner = program + 1;
+    let code = Reserve(owner);
+    let stack = Reserve(owner);
+    if (Commit(owner, code) != 0 || Commit(owner, stack) != 0) {
+        Reap(owner);
+        return -4;
+    }
+    if (program == 4 && rights == 2) {
+        let mut i = 0;
+        while (i < 516) {
+            Put(stack * 4096 + i, Fetch(14336 + i));
+            i += 1;
+        }
+    }
+    let before = Clock();
+    let mut status = -3;
+    if (Info(2) == 3) { status = User(program, rights, code, stack); }
+    else if (program == 0) { status = rights == 1 ? Main() : -2; }
+    // Accounting per program at 13440 + 16 * program: runs, ticks, the
+    // most pages resident at exit and the last status.
+    let pages = Count(owner);
+    if (Reap(owner) != 0) { return -4; }
+    if (program >= 0 && program <= 4) {
+        let row = 13440 + program * 16;
+        Set32(row, Get32(row) + 1);
+        Set32(row + 4, Get32(row + 4) + Clock() - before);
+        if (pages > Get32(row + 8)) { Set32(row + 8, pages); }
+        Set32(row + 12, status);
+    }
+    Set32(13400, Get32(13400) + 1);
+    Set32(13404, Clock() - before);
+    Set32(13408, status);
+    return status;
+}
+
+// Deadlines use the same 100 Hz clock on all platforms. Observe an already
+// available completion first when both events occur on the same tick.
+int WaitEvent(int ready, int timeout) {
+    if (timeout < 0 || timeout > 1000) { return -1; }
+    let startTime = Clock();
+    let mut elapsed = 0;
+    while (elapsed < timeout && elapsed != ready) {
+        elapsed = WaitTick() - startTime;
+        if (elapsed >= ready && ready >= 0) { return ready <= timeout ? 1 : 0; }
+    }
+    return elapsed == ready ? 1 : 0;
+}
+int ProbeClock() {
+    let before = Clock();
+    if (WaitEvent(0, 0) != 1 || WaitEvent(1, 1) != 1 || WaitEvent(-1, 2) != 0) { return 1; }
+    return Clock() - before >= 3 ? 0 : 2;
+}
+int ProbeUser() {
+    if (Info(2) != 3) { return Print("requires guest\n"); }
+    if (Execute(0, 0) != -2 || Execute(1, 0) != -1 || Execute(2, 1) != -2 ||
+        Execute(3, 0) != -1 || Count(0) != 1008) { return Print("isolation failed\n"); }
+    return Print("isolation ok\n");
+}

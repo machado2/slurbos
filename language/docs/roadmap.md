@@ -2,18 +2,20 @@
 
 Linux x86-64 is the primary platform for developing and releasing the full toolchain and standard libraries. The assembly seed and [kernel MVP](../../kernel/MVP.md) also run on Windows. The kernel uses a separate freestanding target with its own device services. The [project roadmap](../../ROADMAP.md) shows how these milestones relate to SlurbOS.
 
+The [implementation report](../../IMPLEMENTATION.md) records the current subset, commands and limits. The acceptance tests below still apply.
+
 ## Release sequence
 
 | ID | Deliverable | Depends on | Current evidence |
 | --- | --- | --- | --- |
 | M00 | Edition 0.1 specification baseline | None | [Published specification](specification.md) and [rationale for 59 design decisions](design-rationale.md) |
 | M01 | Minimal synchronous assembly seed | M00 | [Buildable compiler, example and tests](../../compiler/bootstrap/README.md) |
-| M02 | Linux native seed and artifact verification | M01 | Implemented locally, clean-host automation pending |
+| M02 | Linux native seed and artifact verification | M01 | [Two clean source builds](../../compiler/tests/clean.py) on one host, machine qualification pending |
 | M03 | Native functions and control flow | M02 | [Kernel subset](../../kernel/MVP.md) implemented with a private calling convention |
-| M04 | Ownership, algebraic types and recoverable errors | M03 | Planned |
-| M05 | Generics, native modules and checked ELF shared libraries | M04 | Planned |
+| M04 | Ownership, algebraic types and recoverable errors | M03 | [Acceptance program and corpus](../../compiler/tests/edition.py) pass on Linux |
+| M05 | Generics, native modules and checked ELF shared libraries | M04 | Shared generic bodies, descriptors, interfaces and interface tables work within one module. `dll` targets build ELF shared libraries that executables check before initialization. Public classes, public generic functions and borrowed integer results cross modules and libraries with layout, method, generic and origin contracts. Plain functions cross through `slurb-sysv64-1` reference entries, and the driver caches semantic results. Generic public classes and asynchronous reference entries are not started |
 | M06 | Synchronous self-hosting toolchain | M05 | [MVP compiler](../../compiler/mvp/compiler.slurb) recompiles itself via NASM. The full toolchain is still in development |
-| M07 | Thread-affine concurrency and Linux native interop | M05 | Planned in parallel with M06 |
+| M07 | Thread-affine concurrency and Linux native interop | M05 | Local children on their own stacks, per-thread executors, epoll-driven pipe and timer suspension, suspension inference across modules and indirect calls, effect contracts, plain and executor thread entries, synchronous native callbacks, protected and linked cancellation, and abandoned-failure reporting are tested. Regular files still use synchronous system calls |
 | M08 | Complete edition 0.1 compiler and standard foundation for Linux | M06, M07 | Planned |
 | M09 | General-purpose data, text, numerics and time | M08 | Planned |
 | M10 | OS services, I/O and operational diagnostics | M08 | Planned |

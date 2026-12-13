@@ -1,0 +1,150 @@
+module Channel;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Info;
+import Platform.Clock;
+import Platform.Cores;
+import Platform.Submit;
+import Platform.Collect;
+import Platform.CpuId;
+import Platform.WorkCpu;
+import Processes.Execute;
+import Digest.Compute;
+import Memory.Count;
+import Storage.Get32;
+import Storage.Set32;
+
+// One synchronous request can be in flight. Direct calls and hosted runs
+// read the same immutable message copied into a fresh guest stack on dispatch.
+int Get(int i) {
+    if (i < 0 || i >= 516) { return -1; }
+    return Fetch(14336 + i);
+}
+int Terminate() => -1;
+
+int Request(int a, int isolate, int interrupt) {
+    if (a < 16384 || a >= 24576 || a % 512 != 0 || Fetch(13412) != 0) { return -1; }
+    Put(13412, 1);
+    let id = Get32(13416) % 32767 + 1;
+    Set32(13416, id);
+    Put(14336, 1);
+    Put(14337, id & 255);
+    Put(14338, id >> 8);
+    Put(14339, 254);
+    Put(14340, 1);
+    Put(14341, interrupt);
+    let mut i = 0;
+    while (i < 510) {
+        Put(14342 + i, Fetch(a + i));
+        i += 1;
+    }
+    let before = Clock();
+    // Wait diagnostics: the request in progress at 13552 (ID, generation,
+    // start tick and 1 for a direct call or 2 for the digest process), and
+    // the last failed one at 13568 (ID, generation, ticks and status).
+    let generation = Get32(13420);
+    Set32(13552, id);
+    Set32(13556, generation);
+    Set32(13560, before);
+    Set32(13564, isolate == 1 && Info(2) == 3 ? 2 : 1);
+    let response = isolate == 1 && Info(2) == 3 ? Execute(4, 2) : Compute();
+    let ok = (response >> 16) == id;
+    if (!ok) {
+        Set32(13568, id);
+        Set32(13572, generation);
+        Set32(13576, Clock() - before);
+        Set32(13580, response < 0 ? response : -5);
+        Set32(13584, Get32(13564));
+    }
+    Set32(13564, 0);
+    // Retain the last 32 request IDs, service generations, status and timing.
+    // Application data and object names never enter this ring.
+    let slot = 15360 + (id % 32) * 16;
+    Set32(slot, id);
+    Set32(slot + 4, Get32(13420));
+    Set32(slot + 8, ok ? 0 : -1);
+    Set32(slot + 12, Clock() - before);
+    Put(13412, 0);
+    if (!ok) {
+        Set32(13420, (Get32(13420) + 1) % 32768);
+        return -1;
+    }
+    return response & 65535;
+}
+int DigestBlock(int a) {
+    let crc = Request(a, 1, 0);
+    // A pure computation is safe to retry. Disk writes are never retried.
+    return crc < 0 ? Request(a, 1, 0) : crc;
+}
+int ProbeService() {
+    let initial = Count(0);
+    let direct = Request(16384, 0, 0);
+    if (direct < 0 || Request(16384, 1, 1) != -1 || Count(0) != initial) { return 1; }
+    let mut i = 0;
+    while (i < 8) {
+        if (Request(16384, 1, 0) != direct || Count(0) != initial) { return 2; }
+        i += 1;
+    }
+    return 0;
+}
+
+// Compare one CPU with two on the same digest workload. Work is placed on
+// the second CPU while its queue is free and on the submitting CPU
+// otherwise. The second CPU only computes; each completion is consumed on
+// the CPU that submitted it, which the probe checks by APIC ID. Ticks at
+// 13588 (one CPU) and 13592 (two CPUs), placements at 13700 (remote) and
+// 13704 (local).
+int Bench(int n) {
+    if (Request(16384, 0, 0) < 0 || n < 2) { return -1; }
+    let owner = CpuId();
+    let t0 = Clock();
+    let mut i = 0;
+    while (i < n) {
+        if (Compute() < 0) { return -1; }
+        i += 1;
+    }
+    Set32(13588, Clock() - t0);
+    Set32(13700, 0);
+    Set32(13704, 0);
+    if (Cores() == 1) { return 1; }
+    let t1 = Clock();
+    i = 0;
+    while (i < n) {
+        // One IPI hands the second CPU a batch of 50; the submitter computes
+        // the matching 50 meanwhile.
+        if (i + 100 <= n && Submit(50) == 0) {
+            let local = Compute();
+            let mut k = 1;
+            while (k < 50) {
+                if (Compute() != local) { return -1; }
+                k += 1;
+            }
+            let remote = Collect();
+            if (remote != local || CpuId() != owner || WorkCpu() == owner) { return -1; }
+            Set32(13700, Get32(13700) + 50);
+            Set32(13704, Get32(13704) + 50);
+            i += 100;
+        } else {
+            if (Compute() < 0) { return -1; }
+            Set32(13704, Get32(13704) + 1);
+            i += 1;
+        }
+    }
+    Set32(13592, Clock() - t1);
+    return 2;
+}
+
+// Same input, two independent computations. Keep the request immutable
+// until both the local and remote reader have completed.
+int ProbeCores() {
+    if (Cores() == 1) { return 1; }
+    if (Request(16384, 0, 0) < 0) { return -1; }
+    let mut i = 0;
+    while (i < 32) {
+        if (Submit(1) != 0 || Submit(1) != -1) { return -1; }
+        let local = Compute();
+        if (Collect() != local || Collect() != -1) { return -1; }
+        i += 1;
+    }
+    return 2;
+}

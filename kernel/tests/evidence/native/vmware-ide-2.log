@@ -1,0 +1,40 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+1 online
+> disk
+ide
+> pages
+1008 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> waits
+shell waited on request 10 for 0 ticks
+request 10 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 2 status -2
+program 1 runs 1 ticks 0 pages 2 status -1
+program 2 runs 1 ticks 0 pages 2 status -2
+program 3 runs 1 ticks 0 pages 2 status -1
+program 4 runs 9 ticks 0 pages 2 status 1201123
+disk reads 23 writes 0 flushes 0
+scrub checked 7 damaged 0
+> ledger
+ledger recovered at 4 commit steps, balance 1130
+> bench
+one cpu 25 ticks
+> cat note
+after
+> rm note
+> cat note
+not found
+> hello
+Hello, world!
+> halt
+halted

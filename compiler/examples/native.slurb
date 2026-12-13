@@ -1,0 +1,42 @@
+module Native;
+extern "native" int abs(int v);
+extern "native" long labs(long v);
+extern "native" int getpid();
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+extern "native" ulong strlen(byte* text);
+extern "native" void* memset(void* p, int value, ulong size);
+extern "native" double ldexp(double x, int e);
+int Length(string s) {
+    unsafe {
+        let p = (byte*)malloc((ulong)s.Count + 1);
+        let bytes = s.Utf8Bytes();
+        let mut i = 0;
+        while (i < bytes.Count) {
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+        *(p + i) = 0;
+        let n = strlen(p);
+        free((void*)p);
+        return (int)n;
+    }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    unsafe {
+        let a = abs(-7);
+        let big: long = -5000000000;
+        let b = labs(big);
+        let pid = getpid();
+        let words = (long*)malloc(32);
+        memset((void*)words, 0, 32);
+        *(words + 2) = 99;
+        let w: long* = words + 2;
+        let read = *w;
+        let zero = *words;
+        free((void*)words);
+        Print($"{a} {b} {pid > 0} {read} {zero} {ldexp(1.5, 4)} {Length("hello")}\n");
+    }
+    return 0;
+}

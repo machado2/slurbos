@@ -1,0 +1,55 @@
+module Suspension;
+
+// The same pipe read completes immediately, after a delay, and with a
+// failure. A suspended read lets the thread's other tasks run.
+int Producer(in Pipe p, int delay) {
+    Timer.Sleep(delay);
+    p.Write("delayed");
+    p.Close();
+    return 1;
+}
+int Breaker(in Pipe p) {
+    Timer.Sleep(10);
+    p.Reset();
+    return 2;
+}
+int Other(int n) {
+    Print($"other {n}\n");
+    return n;
+}
+long Id() => Thread.CurrentId();
+// A target that calls through a function value may suspend, so its thread
+// gets an executor. Id is provably synchronous and gets a plain entry.
+long Run(fn() -> long f) => f();
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let before = Thread.CurrentId();
+    let quick = Pipe.Open();
+    quick.Write("immediate");
+    quick.Close();
+    Print($"{quick.ReadText()}\n");
+
+    let slow = Pipe.Open();
+    let producer = start Producer(in slow, 20);
+    let other = start Other(7);
+    let text = try slow.ReadText();
+    let a = wait producer;
+    let b = wait other;
+    Print($"{text.OrPropagate()} {a.OrPropagate()} {b.OrPropagate()}\n");
+
+    let broken = Pipe.Open();
+    let breaker = start Breaker(in broken);
+    let outcome = try broken.ReadText();
+    let c = wait breaker;
+    let message = outcome catch (e) => e.Is<IoError>() ? "io error" : "other";
+    Print($"{message} {c.OrPropagate()}\n");
+
+    let after = Thread.CurrentId();
+    let plain = spawn Id();
+    let mixed = spawn Run(Id);
+    let p = wait plain;
+    let m = wait mixed;
+    Print($"same {before == after} threads {p.OrPropagate() != before} {m.OrPropagate() != before}\n");
+    return 0;
+}

@@ -1,0 +1,14 @@
+module Readers;
+
+string Read(string path) => File.ReadText(path);
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let left = spawn Read("left.txt");
+    let right = spawn Read("right.txt");
+    let a = wait left;
+    let b = wait right;
+    Print(a.OrPropagate());
+    Print(b.OrPropagate());
+    return 0;
+}

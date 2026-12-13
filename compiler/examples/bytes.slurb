@@ -1,0 +1,17 @@
+module Buffers;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let text = "héllo";
+    let bytes = text.Utf8Bytes();
+    if (bytes.Count != 6 || bytes[0] != (byte)104 || bytes[1] != (byte)0xc3) { return 1; }
+    let tail = bytes.Slice(3, 6);
+    if (tail.Count != 3 || tail != "llo".Utf8Bytes()) { return 2; }
+    File.WriteBytes("raw.bin", bytes.Slice(0, 1));
+    if (File.ReadText("raw.bin") != "h") { return 3; }
+    let bad = try bytes.Slice(4, 9);
+    let ok = match bad { Ok(_) => false, Err(e) => e.Is<BoundsError>() };
+    if (!ok) { return 4; }
+    let neg = try bytes[-1];
+    if (match neg { Ok(_) => true, Err(e) => !e.Is<BoundsError>() }) { return 5; }
+    return 0;
+}

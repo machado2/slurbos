@@ -10,6 +10,11 @@
 section .bss
 alignb 4096
 pages: resb ARENA_SIZE
+%ifdef COMPILER
+    ; The compiler keeps its source and tables in a private word array.
+    %define WORDS (16 * 1024 * 1024)
+words: resd WORDS
+%endif
 rx: resb BUFFER
 tx: resb BUFFER+1
 alignb 4
@@ -129,18 +134,18 @@ finish:
 %ifdef COMPILER
 api Load,1
     mov eax,[ARG1]
-    cmp eax,ARENA_SIZE/4
+    cmp eax,WORDS
     jae sl_Platform.Abort
-    lea rdx,[pages]
+    lea rdx,[words]
     mov eax,[rdx+rax*4]
     ret
 
 api Store,11
     mov ecx,[ARG2]
-    cmp ecx,ARENA_SIZE/4
+    cmp ecx,WORDS
     jae sl_Platform.Abort
     mov eax,[ARG1]
-    lea rdx,[pages]
+    lea rdx,[words]
     mov [rdx+rcx*4],eax
     ret
 

@@ -1,0 +1,47 @@
+module Iterators;
+class Range {
+    int current;
+    int last;
+    public Range(int first, int end) { current = first; last = end; }
+    public mut int? Next() {
+        if (current >= last) { return None; }
+        current += 1;
+        return Some(current - 1);
+    }
+}
+class Words {
+    Vector<string> items;
+    int index;
+    public Words(Vector<string> v) { items = v; index = 0; }
+    public mut string? Next() {
+        if (index >= items.Count) { return None; }
+        index += 1;
+        return Some(items[index - 1]);
+    }
+}
+int Sum(in Vector<int> values) {
+    let mut total = 0;
+    foreach (v in values) { total += v; }
+    return total;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = 0;
+    foreach (i in Range(0, 5)) { total += i; }
+    if (total != 10) { return 1; }
+    let mut r = Range(3, 6);
+    let mut count = 0;
+    foreach (i in r) { count += i; if (i == 4) { break; } }
+    if (count != 7) { return 2; }
+    let mut text = "";
+    foreach (w in Words(["a", "b", "c"])) { text = $"{text}{w}"; }
+    if (text != "abc") { return 3; }
+    let numbers = [1, 2, 3, 4, 5];
+    let middle = numbers.Slice(1, 4);
+    if (middle.Count != 3 || middle[0] != 2 || middle[2] != 4) { return 4; }
+    if (Sum(in numbers.Slice(3, 5)) != 9) { return 5; }
+    let mut seen = 0;
+    foreach (n in numbers.Slice(0, 2)) { seen += n; }
+    if (seen != 3 || numbers.Slice(2, 2).Count != 0) { return 6; }
+    return 0;
+}

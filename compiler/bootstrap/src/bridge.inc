@@ -8,10 +8,8 @@
 %endmacro
 
 bridge:
-    ; Keep the textual expansion well within the seed's output allocation.
-    lea rax,[source + 65536]
-    cmp [source_end],rax
-    ja .bad
+    ; The seed caps input at INPUT_LIMIT and reserves 64 output bytes per
+    ; input byte, well above the bridge's largest expansion.
     cmp byte [want_object], 1
     jne usage
     cmp dword [module_size], 8
@@ -304,6 +302,8 @@ emit_binary:
     je .sub
     cmp eax, 3
     je .mul
+    cmp eax, 5
+    jbe .divide
     push rax
     line "cmp r8d,eax"
     put "db 15,"
@@ -313,6 +313,16 @@ emit_binary:
     line "movzx eax,al"
     mov eax, BOOL_TYPE
     ret
+.divide:
+    push rax
+    line "xchg r8d,eax"
+    line "cdq"
+    line "idiv r8d"
+    pop rax
+    cmp eax, 4
+    je .int
+    line "mov eax,edx"
+    jmp .int
 .add:
     line "add eax,r8d"
     jmp .int

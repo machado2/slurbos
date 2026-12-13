@@ -1,0 +1,15 @@
+SlurbOS kernel
+> help
+help echo mem hello halt
+> hello
+Hello, world!
+> mem
+arena 4096 KiB
+> unknown
+unknown command
+> echo still running
+still running
+> hello
+Hello, world!
+> halt
+halted

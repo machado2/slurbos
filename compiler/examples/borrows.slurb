@@ -1,0 +1,51 @@
+module Borrows;
+
+class Tagged {
+    public string Name;
+    public Vector<string> Tags;
+    public Tagged(string name) { Name = name; Tags = ["t0", "t1"]; }
+    // Borrowed method results come from the receiver.
+    public in string Label() => Name;
+    public in string Tag(int i) => Tags[i];
+}
+
+enum Shape { Dot, Line(int length), Pair(bool, bool) }
+
+// A borrowed result comes from the only borrowed parameter, so callers
+// keep the argument borrowed while the result is live.
+in string First(in Vector<string> v) => v[0];
+in string NameOf(in Tagged t) => t.Name;
+in Vector<int> Row(in Vector<Vector<int>> grid, int i) => grid[i];
+in string Pick(in Vector<string> v, int i) {
+    let n = v[i];
+    return n;
+}
+
+// Nested patterns are checked as a matrix rather than one level at a time.
+int Classify(int n, bool b) => match (n, b) { (0, _) => 1, (_, true) => 2, (_, false) => 3 };
+int Optional(bool? x) => match x { Some(true) => 1, Some(false) => 2, None => 3 };
+int Deep(Shape s) => match s {
+    Shape.Dot => 0,
+    Shape.Line(n) => n,
+    Shape.Pair(true, _) => 1,
+    Shape.Pair(false, true) => 2,
+    Shape.Pair(false, false) => 3,
+};
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = ["a", "b"];
+    let f = First(in v);
+    let t = Tagged("n");
+    let n = NameOf(in t);
+    if (n != "n" || f != "a") { return 1; }
+    if (t.Label() != "n" || t.Tag(1) != "t1") { return 2; }
+    if (Pick(in v, 1) != "b" || First(in ["z"]) != "z") { return 3; }
+    let grid = [[1, 2], [3, 4]];
+    let row = Row(in grid, 1);
+    if (row.Count != 2 || row[1] != 4) { return 4; }
+    if (Classify(0, false) + Classify(1, true) + Classify(2, false) != 6) { return 5; }
+    if (Optional(Some(false)) + Optional(None) != 5) { return 6; }
+    if (Deep(Shape.Pair(false, true)) + Deep(Shape.Line(5)) != 7) { return 7; }
+    return 0;
+}

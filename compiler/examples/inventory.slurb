@@ -1,0 +1,39 @@
+module Stock;
+
+public class InventoryItem
+{
+    public string Sku;
+    private int Quantity;
+
+    public InventoryItem(string sku, int quantity)
+    {
+        Sku = sku;
+        Quantity = quantity;
+    }
+
+    public int InStock() => Quantity;
+
+    public mut void Restock(int amount)
+    {
+        Quantity += amount;
+    }
+}
+
+class Point : Copy {
+    public int X;
+    public int Y;
+    public Point(int x, int y) { X = x; Y = y; }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut item = InventoryItem("A-42", 10);
+    item.Restock(5);
+    item.Sku = "B-15";
+    if (item.Sku != "B-15" || item.InStock() != 15) { return 1; }
+    let original = Point(2, 3);
+    let mut implicitCopy = original;
+    implicitCopy.X = 20;
+    let explicitCopy = original.Copy();
+    return explicitCopy.X - 2;
+}

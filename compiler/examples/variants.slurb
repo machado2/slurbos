@@ -1,0 +1,42 @@
+module Variants;
+class Noisy : Drop, Clone, Equatable {
+    public string Name;
+    public Noisy(string name) { Name = name; }
+    public Noisy Clone() => Noisy($"{Name}'");
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+enum Tree<T> : Equatable { Leaf, Node(Box<Tree<T>>, T, Box<Tree<T>>) }
+enum Either<L, R> { Left(L), Right(R) }
+
+Tree<int> Leaf3(int v) => Tree.Node(Box.Allocate(Tree.Leaf), v, Box.Allocate(Tree.Leaf));
+int Sum(in Tree<int> tree) => match tree {
+    Tree.Leaf => 0,
+    Tree.Node(left, v, right) => Sum(in left) + v + Sum(in right),
+};
+int Size<T>(in Tree<T> tree) => match tree {
+    Tree.Leaf => 0,
+    Tree.Node(left, _, right) => Size(in left) + 1 + Size(in right),
+};
+Tree<T> Single<T>(T value) => Tree.Node(Box.Allocate(Tree<T>.Leaf), value, Box.Allocate(Tree<T>.Leaf));
+string Show(in Either<int, string> e) => match e {
+    Either.Left(n) => $"L{n}",
+    Either.Right(s) => $"R{s}",
+};
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let t = Tree.Node(Box.Allocate(Leaf3(2)), 5, Box.Allocate(Leaf3(8)));
+    if (Sum(in t) != 15 || Size(in t) != 3) { return 1; }
+    let copy = t.Clone();
+    if (copy != t) { return 2; }
+    let s = Single("x");
+    if (Size(in s) != 1) { return 3; }
+    let a = Either<int, string>.Left(4);
+    let b: Either<int, string> = Either.Right("z");
+    if ($"{Show(in a)}{Show(in b)}" != "L4Rz") { return 4; }
+    {
+        let n = Single(Noisy("leaf"));
+        let m = n.Clone();
+        Print("--\n");
+    }
+    return 0;
+}

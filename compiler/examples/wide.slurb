@@ -1,0 +1,35 @@
+module Wide;
+class Stamp : Copy {
+    public long Ticks;
+    public Stamp(long t) { Ticks = t; }
+}
+long Square(long v) => v * v;
+long Total(in Vector<long> values) {
+    let mut sum: long = 0;
+    foreach (v in values) { sum += v; }
+    return sum;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let big = 9000000000;
+    let max: long = 9223372036854775807;
+    let min: long = -9223372036854775808;
+    let mut x: long = 5;
+    x += 3;
+    x *= 2;
+    if (x != 16) { return 1; }
+    let n = 7;
+    let mixed = big + n;
+    if (mixed != 9000000007) { return 2; }
+    if (Square(3000000) != 9000000000000) { return 3; }
+    if ($"{min} {max}" != "-9223372036854775808 9223372036854775807") { return 4; }
+    if ((int)(big / 1000) != 9000000) { return 5; }
+    if ((long)n * 1000000000 != 7000000000) { return 6; }
+    if (Total(in [big, 1, 2]) != 9000000003) { return 7; }
+    let s = Stamp(0x1_0000_0000);
+    if (s.Ticks != 4294967296 || -s.Ticks >= 0) { return 8; }
+    if (big % 7 != 9000000000 - 9000000000 / 7 * 7) { return 9; }
+    if ((max >> 62) != 1 || ((long)1 << 40) != 1099511627776) { return 10; }
+    if (min % -1 != 0 || max + min != -1) { return 11; }
+    return 0;
+}

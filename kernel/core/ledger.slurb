@@ -1,0 +1,102 @@
+module Ledger;
+import Platform.Put;
+import Storage.Mount;
+import Storage.Replace;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Get32;
+import Storage.Set32;
+
+// A stateful service: a balance kept in the file "ledger". Clients wait in
+// a queue at 13600, eight bytes each (deposit and outcome), with the count
+// at 13596. Serving applies every waiting deposit as one replacement and
+// gives each client an explicit outcome: 1 committed, 2 not committed and
+// safe to resubmit, 3 failed. The name and value are staged in bytes
+// 100..123 of the shell line, which the command no longer needs.
+int Name() {
+    Put(100, 108);
+    Put(101, 101);
+    Put(102, 100);
+    Put(103, 103);
+    Put(104, 101);
+    return Put(105, 114);
+}
+int Balance() {
+    Name();
+    let a = OpenId(Resolve(100, 6));
+    if (a < 0) { return 0; }
+    return Get32(a + 48);
+}
+int Waiting() => Get32(13596);
+int Enqueue(int deposit) {
+    let n = Waiting();
+    if (n >= 8 || deposit < 1 || deposit > 1000000) { return -1; }
+    Set32(13600 + n * 8, deposit);
+    Set32(13604 + n * 8, 0);
+    Set32(13596, n + 1);
+    return n;
+}
+int Outcome(int client) => Get32(13604 + client * 8);
+
+// interrupt selects a Storage.Replace commit step to stop at, as if the
+// machine had failed there. An outcome unknown after submission is settled
+// by reopening the volume and reading the surviving generation.
+int Serve(int interrupt) {
+    let old = Balance();
+    let n = Waiting();
+    let mut total = 0;
+    let mut i = 0;
+    while (i < n) {
+        total += Get32(13600 + i * 8);
+        i += 1;
+    }
+    Name();
+    Set32(120, old + total);
+    let result = Replace(100, 6, 120, 4, 0, interrupt);
+    let mut outcome = 3;
+    if (result == 0) { outcome = 1; }
+    if (result == 6) { outcome = 2; }
+    if (result == 5) {
+        if (Mount() == 0) {
+            let now = Balance();
+            if (now == old + total) { outcome = 1; }
+            if (now == old) { outcome = 2; }
+        }
+    }
+    i = 0;
+    while (i < n) {
+        Set32(13604 + i * 8, outcome);
+        i += 1;
+    }
+    // Resubmit what did not commit; committed deposits leave the queue.
+    if (outcome != 2) { Set32(13596, 0); }
+    return outcome;
+}
+
+// Interrupt one replacement at each commit step. Every waiting client must
+// receive an outcome, a resubmission must not apply a deposit twice and
+// the reopened volume must hold the expected balance.
+int Probe() {
+    let initial = Balance();
+    let mut expected = initial;
+    let mut step = 0;
+    while (step <= 4) {
+        Set32(13596, 0);
+        if (Enqueue(step + 1) != 0 || Enqueue(10) != 1 || Enqueue(100) != 2) { return 1; }
+        let mut outcome = Serve(step);
+        let mut client = 0;
+        while (client < 3) {
+            if (Outcome(client) != outcome) { return 2; }
+            client += 1;
+        }
+        if (outcome == 2) {
+            if (Balance() != expected || Waiting() != 3) { return 3; }
+            outcome = Serve(0);
+        }
+        if (outcome != 1 || Waiting() != 0) { return 4; }
+        expected += step + 111;
+        if (Mount() != 0 || Balance() != expected) { return 5; }
+        step += 1;
+    }
+    return 0;
+}
