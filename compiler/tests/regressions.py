@@ -323,6 +323,77 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def inferred_origins(work):
+    source = """module Lib;
+static let Marker: int = Prepare();
+int Prepare() { File.WriteText("origin-init", "ok"); return 1; }
+public in int Either(in int a, in int b, in int c, bool first) {
+    if (first) { return a; }
+    return c;
+}
+public in T Pick<T>(in T a, in T b) => a;
+public ref int Second(ref int a, ref int b) => b;
+public in int Forward(in int a, in int b, in int c) => Either(in c, in a, in b, false);
+"""
+    client = """module App;
+import Lib.Either;
+import Lib.Pick;
+import Lib.Second;
+import Lib.Forward;
+""" + MAIN + """ {
+    let mut x = 3; let mut y = 5; let mut z = 7;
+    let a = Either(in x, in y, in z, false); y = 6;
+    let one = *a; let b = Forward(in x, in y, in z); x = 9;
+    let c = Pick(in x, in y);
+    let value = one + *b + *c;
+    let d = Second(ref y, ref z); y = 11; *d = 8;
+    return value + y + z - 41;
+}"""
+    combined = package(work, "together", ["app.slurb", "lib.slurb"])
+    provider = package(work, "chosen", ["lib.slurb"], "dll")
+    app = package(work, "caller", ["app.slurb"], dependency="chosen")
+    put(combined, "app.slurb", client)
+    put(combined, "lib.slurb", source)
+    put(provider, "lib.slurb", source)
+    put(app, "app.slurb", client)
+    for project in (combined, app):
+        run(project, *DRIVER, "build")
+        program = binary(project, project.name)
+        result = run(project, program, SLURB_HEAP="count")
+        expect("Precise multi-module lenders in " + project.name, result.stderr == b"heap live 0\n", result.stderr)
+    section = work / "chosen.slmeta"
+    old = library(app, "chosen")
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", old, section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Lib"]
+    origins = {f["name"]: f["origin"] for f in unit["functions"] if f["public"]}
+    expect("SLMD emits canonical subsets", origins == {
+        "Lib.Either": "1,3", "Lib.Pick": "1", "Lib.Second": "2", "Lib.Forward": "2,3"}, origins)
+    for invalid in ["", "0", "3,1", "1,1", "1,4", "1,2,3", "1,9", "0,1"]:
+        altered = copy.deepcopy(unit)
+        next(f for f in altered["functions"] if f["name"] == "Lib.Either")["origin"] = invalid
+        try:
+            metadata.encode(altered, build.HOST)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid origin set {invalid}")
+    marker = app / "origin-init"
+    marker.unlink()
+    changed = source.replace("return c;", "return b;")
+    put(combined, "lib.slurb", changed)
+    result = run(combined, *DRIVER, "build", must_pass=False)
+    expect("Cached caller rechecked when the returned origin changes",
+           result.returncode == 1 and b"conflicting live loan" in result.stderr, result.stderr[:140])
+    put(provider, "lib.slurb", changed)
+    run(provider, *DRIVER, "build")
+    new = library(provider, "chosen")
+    report = run(app, sys.executable, ROOT / "compiler/tools/abi.py", old, new, must_pass=False)
+    old.write_bytes(new.read_bytes())
+    result = run(app, binary(app, "caller"), must_pass=False)
+    expect("Changed lender contract rejected before library initialization",
+           report.returncode == 1 and result.returncode == 1 and not marker.exists()
+           and b"incompatible provider" in result.stderr, result.stderr[:160])
+
+
 def imported_loans(work):
     lib = package(work, "origins", ["lib.slurb"], "dll")
     app = package(work, "borrower", ["app.slurb"], dependency="origins")
@@ -836,7 +907,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, inferred_origins, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

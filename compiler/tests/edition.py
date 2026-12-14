@@ -157,7 +157,7 @@ def test():
             # A returned borrow of a local, and of nothing borrowed.
             "in Vector<int> F(in Vector<Vector<int>> v) { let w = [[1]]; return w[0]; }",
             "in string F() { return \"x\"; }",
-            "in Vector<int> F(in Vector<int> a, in Vector<int> b) => a; int G() { let mut a = [1]; let mut b = [2]; let f = F(in a, in b); b.Add(3); return f.Count; }",
+            "in Vector<int> F(in Vector<int> a, in Vector<int> b) => b; int G() { let mut a = [1]; let mut b = [2]; let f = F(in a, in b); b.Add(3); return f.Count; }",
             # A borrowed result keeps its argument borrowed.
             "in string F(in Vector<string> v) => v[0]; int G() { let mut v = [\"a\"]; let f = F(in v); v.Add(\"b\"); return f.Count; }",
             # Nested patterns: a missing case and an arm that can never run.

@@ -1,0 +1,21 @@
+//! conflicting live loan
+module P;
+public in int Later(in int a, in int b, in int c) => Forward(in c, in a, in b);
+public in int Either(in int a, in int b, in int c, bool first) {
+    if (first) { return a; }
+    return c;
+}
+public ref int Target(ref int a, ref int b) => b;
+public in T Choose<T>(in T a, in T b) => a;
+public in int Cycle(in int a, in int b, int limit) {
+    if (limit == 0) { return a; }
+    return Cycle(in a, in b, limit - 1);
+}
+public in int Forward(in int a, in int b, in int c) => b;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut x = 1; let mut y = 2; let mut z = 3;
+    let r = Choose(in y, in x);
+    y = 8;
+    return *r;
+}

@@ -3022,18 +3022,43 @@ int Contract(int first) {
         Store(5491000, n + 1);
         return p + 1 + length;
     }
+    if (At(p) == 108) {
+        // #loans Owner.Name[$overload] mask
+        let n = Load(2210000);
+        if (n >= 4000) { Die("too many driver records"); }
+        let rec = 2210001 + n * 3;
+        while (At(p) != 32) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
+        p = p + 1;
+        Store(rec, p);
+        while (At(p) != 46) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
+        p = p + 1;
+        Store(rec + 1, p);
+        while (At(p) != 32) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
+        p = p + 1;
+        let mut mask = 0;
+        while (Digit(At(p)) == 1) {
+            mask = mask * 10 + At(p) - 48;
+            if (mask > 255) { Die("invalid loan origins"); }
+            p = p + 1;
+        }
+        if (mask == 0) { Die("invalid loan origins"); }
+        if (At(p) != 10) { Die("invalid driver record"); }
+        Store(rec + 2, mask);
+        Store(2210000, n + 1);
+        return p + 1;
+    }
     if (At(p) == 101) {
         if (At(p + 1) == 120) { Store(16300901, 1); }
         else {
             // #effect Owner.Name
             while (At(p) != 32) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
             p = p + 1;
-            let n = Load(5490000);
+            let n = Load(2200000);
             if (n >= 4000) { Die("too many driver records"); }
-            Store(5490001 + n * 2, p);
+            Store(2200001 + n * 2, p);
             while (At(p) != 46) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
-            Store(5490002 + n * 2, p + 1);
-            Store(5490000, n + 1);
+            Store(2200002 + n * 2, p + 1);
+            Store(2200000, n + 1);
         }
     }
     else {
@@ -4247,9 +4272,9 @@ int Effects() {
 // "#effect Owner.Name" from the driver marks a suspending import.
 int ImportEffect(int owner, int name) {
     let mut i = 0;
-    while (i < Load(5490000)) {
-        let mut p = Load(5490002 + i * 2);
-        if (SameWord(Load(5490001 + i * 2), owner) * SameWord(p, name) == 1) {
+    while (i < Load(2200000)) {
+        let mut p = Load(2200002 + i * 2);
+        if (SameWord(Load(2200001 + i * 2), owner) * SameWord(p, name) == 1) {
             while (Ident(At(p)) == 1) { p = p + 1; }
             let mut n = 0;
             if (At(p) == 36) {
@@ -4931,9 +4956,6 @@ int Invoke(int name, int print, int mode) {
                 Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Suffix(f); Put(44);
                 GenericCode(f); Put(44); TypeCode(Load(3150000 + f));
             } else {
-            // Plain imports can lack a declaration. Recover all possible
-            // lenders from the parameter codes checked by the linker.
-            if (Loan(Load(3150000 + f)) == 1) { Store(2960000 + f, -1); }
             let imported = Load(3150000 + f);
             Line("%ifdef APPLICATION");
             let frame = ReferenceCall(count, imported);
@@ -4965,8 +4987,9 @@ int Invoke(int name, int print, int mode) {
                 SetProjection(Root(source), path);
             }
         }
-        if (borrowed == -1) {
-            // Every borrowed argument with enough access may lend the result.
+        if (borrowed < 0) {
+            // A missing summary uses every eligible parameter. Otherwise
+            // retain only the positions reached by a return in this body.
             let result = Load(3150000 + f);
             let mut first = 0;
             let mut a = 0;
@@ -4981,7 +5004,9 @@ int Invoke(int name, int print, int mode) {
                     if (code == 55) { declared = 51; }
                     if (code == 56) { declared = 52; }
                 }
-                if (Loan(declared) == 1) { if (Ctor(declared) >= Ctor(result)) {
+                let mut permitted = 1;
+                if (borrowed < -1) { permitted = (0 - borrowed - 2) / Bit(a) % 2; }
+                if (Loan(declared) * permitted == 1) { if (Ctor(declared) >= Ctor(result)) {
                     candidates = candidates + 1;
                     let source = Load(loans + a * 2);
                     if (source != 0) {
@@ -4991,7 +5016,7 @@ int Invoke(int name, int print, int mode) {
                 } }
                 a = a + 1;
             }
-            if (candidates == 0) { Die("borrowed return requires a compatible borrowed parameter"); }
+            if (candidates == 0) { if (borrowed != -2) { Die("borrowed return requires a compatible borrowed parameter"); } }
             SetOrigin(first);
         }
         if (generic > 0) { Store(54, bindings); return Subst(Load(3150000 + f)); }
@@ -11248,7 +11273,22 @@ int ImportedDeclarations() {
 // same resolved entries used for lowering calls and constructing tables.
 int FunctionInfo(int f, int result, int borrowed) {
     Put(32); Num(Node()); Put(32); TypeCode(result); Put(32);
-    if (borrowed < 0) { Out("all"); } else { Num(borrowed); }
+    if (borrowed == -1) { Out("all"); }
+    else { if (borrowed >= 0) { Num(borrowed); }
+    else {
+        let mut mask = 0 - borrowed - 2;
+        let mut j = 1;
+        let mut comma = 0;
+        while (mask > 0) {
+            if (mask % 2 == 1) {
+                if (comma == 1) { Put(44); }
+                Num(j);
+                comma = 1;
+            }
+            j = j + 1;
+            mask = mask / 2;
+        }
+    } }
     let params = Params(f);
     let mut i = 0;
     while (i < Load(params)) {
@@ -11939,6 +11979,124 @@ int BorrowedParameter(int result) {
     Store(47, 2048 + (found - 1) * 3);
     return found;
 }
+// A summary is a single position, -1 for all eligible inputs, or
+// -2 minus a bit set. During inference -2 is the empty set.
+int OriginCode(int f, int mask) {
+    if (mask == 0) { return -2; }
+    let params = Params(f);
+    let result = Load(3150000 + f);
+    let mut all = 0;
+    let mut single = 0;
+    let mut i = 0;
+    while (i < Load(params)) {
+        let t = Load(params + 1 + i);
+        let bit = Bit(i);
+        let mut allowed = 0;
+        if (Loan(t) == 1) { if (Ctor(t) >= Ctor(result)) {
+            allowed = 1;
+            all = all + bit;
+        } }
+        if (mask / bit % 2 == 1) {
+            if (allowed == 0) { Die("invalid loan origins"); }
+            if (mask == bit) { single = i + 1; }
+        }
+        i = i + 1;
+    }
+    if (mask >= Bit(i)) { Die("invalid loan origins"); }
+    if (single != 0) { return single; }
+    if (mask == all) { return -1; }
+    return 0 - mask - 2;
+}
+int ImportedOrigins(int f) {
+    let mut j = 0;
+    while (j < Load(2210000)) {
+        let record = 2210001 + j * 3;
+        let mut p = Load(record + 1);
+        if (SameWord(Load(record), Load(f + 1)) * SameWord(p, Load(f)) == 1) {
+            while (Ident(At(p)) == 1) { p = p + 1; }
+            let mut n = 0;
+            if (At(p) == 36) {
+                p = p + 1;
+                while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
+            }
+            if (n == Load(16001000 + f)) { return OriginCode(f, Load(record + 2)); }
+        }
+        j = j + 1;
+    }
+    return -1;
+}
+// Resolve forward references and recursive calls with the same typed
+// checker that emits the body. Each visit can only add parameter bits.
+// The normal pass verifies every returned origin against the fixed point.
+int InferOrigins() {
+    let mut f = 64;
+    let mut changed = 0;
+    while (f < 64 + Load(4) * 3) {
+        if (Load(2190000 + f) != 0) {
+            Store(2960000 + f, -2);
+            changed = 1;
+        }
+        if (Load(f + 1) != 0) { if (Loan(Load(3150000 + f)) == 1) {
+            Store(2960000 + f, ImportedOrigins(f));
+        } }
+        f = f + 3;
+    }
+    if (changed == 0) { return 0; }
+    Store(11, 2);
+    Store(62, 1);
+    let closures = Load(60);
+    let effects = Load(5100000);
+    let exports = Load(5440000);
+    let threads = Load(5460000);
+    while (changed == 1) {
+        changed = 0;
+        f = 64;
+        while (f < 64 + Load(4) * 3) {
+            let position = Load(2190000 + f);
+            if (position != 0) {
+                let previous = Load(2192000 + f);
+                Store(16570121, f);
+                Store(0, position - 1);
+                Next();
+                Definition();
+                Store(60, closures);
+                Store(5100000, effects);
+                Store(5440000, exports);
+                Store(5460000, threads);
+                let mask = Load(2192000 + f);
+                if (mask != previous) {
+                    Store(2960000 + f, OriginCode(f, mask));
+                    changed = 1;
+                }
+            }
+            f = f + 3;
+        }
+        // A body without a reachable return provides no evidence. Keep
+        // all permitted inputs alive and propagate that fallback as well.
+        if (changed == 0) {
+            f = 64;
+            while (f < 64 + Load(4) * 3) {
+                if (Load(2960000 + f) == -2) {
+                    let p = Params(f);
+                    let mut i = 0;
+                    let mut mask = 0;
+                    while (i < Load(p)) {
+                        let t = Load(p + 1 + i);
+                        if (Loan(t) == 1) { if (Ctor(t) >= Ctor(Load(3150000 + f))) { mask = mask + Bit(i); } }
+                        i = i + 1;
+                    }
+                    if (mask == 0) { Die("invalid loan origins"); }
+                    Store(2192000 + f, mask);
+                    Store(2960000 + f, -1);
+                    changed = 1;
+                }
+                f = f + 3;
+            }
+        }
+    }
+    Store(16570121, 0);
+    return Store(62, 0);
+}
 // The loan in rax may borrow from more owners than the one in global 23:
 // 16509100 counts them and the words after it list them. A simple
 // statement starts with none; global 16509099 counts the open ones.
@@ -11960,10 +12118,18 @@ int Lends(int r, int result) {
         if (r == Load(47)) { return 1; }
         return 0;
     }
+    if (Load(16570121) != 0) { if (r == 0) { return 1; } }
     if (r < 2048) { return 0; }
     if (r >= 2048 + Load(46) * 3) { return 0; }
     if (Loan(Load(r + 1)) == 0) { return 0; }
     if (Ctor(Load(r + 1)) < Ctor(result)) { return 0; }
+    let bit = Bit((r - 2048) / 3);
+    let f = Node();
+    let mask = Load(2192000 + f);
+    if (mask / bit % 2 == 0) {
+        if (Load(16570121) == f) { Store(2192000 + f, mask + bit); }
+        else { if (Load(16570121) == 0) { Die("inconsistent returned loan origins"); } }
+    }
     return 1;
 }
 // Keep the further owners of a loan passed as an argument borrowed until
@@ -12105,6 +12271,7 @@ int Definition() {
         Store(16556000 + bound, visible);
         if (Defined(name) != bound) { Die("duplicate function"); }
         Store(2960000 + bound, borrowed);
+        if (borrowed == -1) { Store(2190000 + bound, first + 1); }
         SaveGenerics(bound);
         Store(52, 0);
         return SkipBody();
@@ -12138,7 +12305,7 @@ int Definition() {
         Store(5440000, Load(5440000) + 1);
     }
     Out("; md function "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(self);
-    FunctionInfo(self, result, borrowed);
+    FunctionInfo(self, result, Load(2960000 + self));
     Out("sl_export "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(self); Put(44);
     if (visible * (1 - Referable(self)) > 0) { GenericCode(self); Put(44); TypeCode(result); }
     else { EmitSignature(16300800, Load(16300799), sig); Put(44); Num(result); }
@@ -12440,5 +12607,6 @@ int Main() {
     Pass(1);
     if (Load(16300901) == 1) { return 0; }
     NumberOverloads();
+    InferOrigins();
     return Pass(2);
 }

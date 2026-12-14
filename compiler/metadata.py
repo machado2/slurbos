@@ -335,8 +335,15 @@ def fn_record(raw, types, definitions, graph, target):
         else:
             lenders = [str(i) for i, p in enumerate(params, 1)
                        if graph[p]["borrowed"] and (not exclusive or graph[p]["mutable"])]
-            require(lenders and origin == ("all" if len(lenders) > 1 else lenders[0]),
-                    "returned loan origin of " + name)
+            # A body can use a proper subset. Require ascending indices,
+            # no duplicates and a unique spelling for the entire set.
+            if origin == "all":
+                valid = len(lenders) > 1
+            else:
+                chosen = origin.split(",")
+                valid = (chosen == [i for i in lenders if i in chosen]
+                         and (len(chosen) == 1 or chosen != lenders))
+            require(valid, "returned loan origin of " + name)
     else:
         require(origin == "0", "unexpected loan origin of " + name)
     public, effect = raw["public"], raw["suspends"]
