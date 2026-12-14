@@ -228,6 +228,7 @@ timer_irq:
     inc r8d
     cmp dword [rdx+rcx],2
     jne .next
+    inc dword [rdx+rcx+24]            ; run_forwarded for this mailbox
     mov eax,0x41
     call send_to
 .next:

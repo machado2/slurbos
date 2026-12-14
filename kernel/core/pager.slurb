@@ -10,6 +10,7 @@ import Platform.SwapIn;
 import Platform.SwapOut;
 import Platform.SwapForget;
 import Platform.Clock;
+import Waits.Elapsed;
 import Platform.Map;
 import Platform.Mapping;
 import Platform.PageTag;
@@ -54,8 +55,8 @@ int Restores() => Cell(15);
 int PackedBytes() => Cell(16);
 int Stalls() => Cell(17);
 int Saved() => Compressed() * 4096 - PackedBytes();
-int Elapsed(int began) {
-    let delta = Clock() - began;
+int RecordStall(int began) {
+    let delta = Elapsed(Clock(), began);
     if (delta > 0) { SetCell(17, Stalls() % 1000000000 + delta); }
     return 0;
 }
@@ -177,7 +178,7 @@ int Cold(int p, int base, int n) {
         i -= 1;
         total += PageOut(p, base / 4096 + i);
     }
-    Elapsed(began);
+    RecordStall(began);
     return total;
 }
 // Reuse the guaranteed working frame only after its current contents
@@ -224,7 +225,7 @@ int Load(int p, int v, int write) {
     Set32(Record(p) + 56, Held(p) + 1);
     SetCell(15, Restores() % 1000000000 + 1);
     Set32(State(p) + 16, 8);
-    Elapsed(began);
+    RecordStall(began);
     return 0;
 }
 int Forget(int p, int v) {
@@ -272,6 +273,6 @@ int Balance(int p) {
         v += 1;
     }
     Set32(State(p) + 12, v % VirtualPages());
-    Elapsed(began);
+    RecordStall(began);
     return 0;
 }

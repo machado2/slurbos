@@ -24,6 +24,7 @@ run_quantum equ run_state+8
 run_event equ run_state+12
 run_began equ run_state+16
 run_ticks equ run_state+20
+run_forwarded equ run_state+24        ; quantum interrupts issued by BSP
 section .text
 
 section .text
@@ -457,6 +458,7 @@ api Dispatch,11
     mov [rdx+8],ecx
     mov ecx,[ticks]
     mov [rdx+16],ecx
+    mov dword [rdx+24],0
     mov dword [rdx],1
     mov eax,0x40
     call send_to
@@ -466,6 +468,14 @@ api Dispatch,11
 ; Return one completed slot and event, or -3 if an outstanding worker
 ; has stopped responding. Copy its accounting before reusing the mailbox.
 api Remote,0
+    ; The BSP may finish saving its own context before a worker has
+    ; handled the same forwarded tick. Drain completed work first, then
+    ; allow one bounded grace period across all due mailboxes. Otherwise
+    ; an idle CPU can lose an entire quantum to a late completion.
+    mov r9d,65536
+    mov r10d,[ticks]
+.retry:
+    xor r8d,r8d
     mov ecx,[online]
     lea rdx,[run_state]
     test ecx,ecx
@@ -480,11 +490,25 @@ api Remote,0
     sub eax,[rdx+16]
     cmp eax,500
     ja .timeout
+    ; A dispatched CPU might not yet have entered user mode. Only
+    ; wait after forwarding its entire quantum, never on elapsed time.
+    mov eax,[rdx+24]
+    cmp eax,[rdx+8]
+    jb .next
+    cmp dword [rdx],2
+    jb .next
+    mov r8d,1
 .next:
     add rdx,64
     loop .scan
 .busy:
     pause
+    test r8d,r8d
+    jz invalid
+    cmp r10d,[ticks]
+    jne invalid
+    dec r9d
+    jnz .retry
     jmp invalid
 .timeout:
     mov eax,-3

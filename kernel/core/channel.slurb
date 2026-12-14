@@ -3,6 +3,7 @@ import Platform.Fetch;
 import Platform.Put;
 import Platform.Info;
 import Platform.Clock;
+import Waits.Elapsed;
 import Platform.Cores;
 import Platform.Submit;
 import Platform.Collect;
@@ -53,7 +54,7 @@ int Request(int a, int isolate, int interrupt) {
     if (!ok) {
         Set32(13568, id);
         Set32(13572, generation);
-        Set32(13576, Clock() - before);
+        Set32(13576, Elapsed(Clock(), before));
         Set32(13580, response < 0 ? response : -5);
         Set32(13584, Get32(13564));
     }
@@ -64,7 +65,7 @@ int Request(int a, int isolate, int interrupt) {
     Set32(slot, id);
     Set32(slot + 4, Get32(13420));
     Set32(slot + 8, ok ? 0 : -1);
-    Set32(slot + 12, Clock() - before);
+    Set32(slot + 12, Elapsed(Clock(), before));
     Put(13412, 0);
     if (!ok) {
         Set32(13420, (Get32(13420) + 1) % 32768);
@@ -104,7 +105,7 @@ int Bench(int n) {
         if (Compute() < 0) { return -1; }
         i += 1;
     }
-    Set32(13588, Clock() - t0);
+    Set32(13588, Elapsed(Clock(), t0));
     Set32(13700, 0);
     Set32(13704, 0);
     if (Cores() == 1) { return 1; }
@@ -131,7 +132,7 @@ int Bench(int n) {
             i += 1;
         }
     }
-    Set32(13592, Clock() - t1);
+    Set32(13592, Elapsed(Clock(), t1));
     return 2;
 }
 

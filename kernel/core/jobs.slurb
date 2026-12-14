@@ -5,6 +5,7 @@ import Platform.Put;
 import Platform.Fetch;
 import Platform.Image;
 import Platform.Clock;
+import Waits.Elapsed;
 import Platform.Cores;
 import Memory.Count;
 import Memory.Pending;
@@ -278,7 +279,7 @@ int Pair() {
     Budget(two, 20);
     let before = Clock();
     Run(job, 1);
-    Set32(35620, Clock() - before);
+    Set32(35620, Elapsed(Clock(), before));
     Set32(35624, (Get32(35108) + 1000000 - given) % 1000000);
     let a = Peek(one, 0) + Peek(one, 1) * 256 + Peek(one, 2) * 65536;
     let b = Peek(two, 0) + Peek(two, 1) * 256 + Peek(two, 2) * 65536;
