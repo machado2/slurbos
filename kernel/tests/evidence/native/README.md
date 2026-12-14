@@ -2,7 +2,19 @@
 
 ## 14 December 2026
 
-The [eight-CPU run](vmware-eight-1.log) and [reboot](vmware-eight-2.log) used the Windows ISO with SHA-256 `3f0600968ec4da5177f63c8102390be56d9477ba5c29db152059afecac9e981e`. Run `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120` with a fresh 128 MiB v4 scratch disk to exercise this configuration. The scheduler ran 1,024 processes. The guest copied generated assembly through positional I/O and compared both files before and after reboot. Self-hosting returned the free page count to 1,282,284.
+Two Linux source-only builds in separate temporary directories produced [matching SHA-256 digests](linux-clean.sha256) for the seed sample object, stage-three compiler object, hosted kernel and ISO. Reproduce the comparison with `python3 compiler/tests/clean.py`. Windows and Linux generated identical compiler assembly at stages two and three. Both hosts passed 206 conformance fixtures and 82 focused regressions. The new tests cover borrowed results across modules, reborrows, generic field moves, shared field cleanup and heap growth.
+
+The Windows-built ISO with SHA-256 `61e32f41117e016eb96b3d27389453dbbced030b3de43c882e508cb3c38f9b02` passed both VMware diskless sessions. Its [reference](vmware-1.log) and [extended](vmware-extra.log) serial transcripts matched the saved logs byte for byte after normalizing line endings. VirtualBox remains unverified for this build because the host lacks VBoxManage.
+
+The [Linux-built guest](vmware-linux-eight-1.log) and its [second boot](vmware-linux-eight-2.log) ran in VMware with eight vCPUs, 5 GiB of memory and a new 256 MiB v4 disk. This image has SHA-256 `06ecd2caef6062c5b176301df58f8bec96b920a3e04ba44a48007287f4a28231`. Run the following command from the Windows checkout after copying the Linux ISO to the indicated path.
+
+```text
+python kernel/tests/boot.py vmware --iso build/linux/SlurbOS.iso --disk --smp 8 --memory 5120 --disk-mib 256
+```
+
+The guest detected 2,048 file entries and 520,191 data sectors. It ran 1,024 processes, transferred a compiled file and compared the copy before and after reboot. It built and executed the [wide arithmetic test](../../wide.slurb), rebuilt the compiler and returned to 1,282,283 free pages. These are virtual machine tests on disposable disks.
+
+The earlier [eight-CPU run](vmware-eight-1.log) and [reboot](vmware-eight-2.log) used the Windows ISO with SHA-256 `3f0600968ec4da5177f63c8102390be56d9477ba5c29db152059afecac9e981e`. Run `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120` with a fresh 128 MiB v4 scratch disk to exercise this configuration. The scheduler ran 1,024 processes. The guest copied generated assembly through positional I/O and compared both files before and after reboot. Self-hosting returned the free page count to 1,282,284.
 
 The earlier four-CPU Windows-built ISO has SHA-256 `de4210f87fd16c51fab2edb236fe2a8ca74246aadf6d9fc4aa812b58fabf3ad2`. Reproduce the disk run with `python kernel/tests/boot.py vmware --disk --smp 4` after building the ISO. This run uses a fresh 16 MiB v3 scratch disk.
 

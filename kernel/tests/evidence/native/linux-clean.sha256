@@ -1,0 +1,4 @@
+f5926a9e275c9cb8374f48a7d96d07e89e4502a52fecf060f80bc41b2fc17963  compiler/bootstrap/build/linux/program.o
+9b1ebbcb4bf517c48a1987d1c1217d10e1153f7db1ea7f503aecc118311773b2  build/linux/compiler3.o
+3f7dfdae17e53bb860064eac3931205157634c4f67159ece7b033f9404831482  build/linux/slurbos
+06ecd2caef6062c5b176301df58f8bec96b920a3e04ba44a48007287f4a28231  build/uefi/SlurbOS.iso
