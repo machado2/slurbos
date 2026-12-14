@@ -326,8 +326,9 @@ def fn_record(raw, types, definitions, graph, target):
     require(params == raw["parameters"], "signature of " + name)
     Reader(result, graph).reference()
     transfer = raw["transfer"]
-    require(type(transfer) is int and 0 <= transfer < 65536 and
-            (transfer & 255) < (1 << len(generic)) and (transfer >> 8) < (1 << len(params)),
+    require(type(transfer) is int and 0 <= transfer < (1 << 26) and
+            (transfer & 255) < (1 << len(generic)) and ((transfer >> 8) & 255) < (1 << len(params)) and
+            ((transfer >> 17) & 255) < (1 << len(params)),
             "thread transfer contract of " + name)
     origin = raw["origin"]
     if graph[result]["borrowed"]:

@@ -1,0 +1,12 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound] class Local { public int N; public Local() { N=1; } }
+class Button { public fn() -> int On; public Button(fn() -> int f) { On=f; } public mut void Set(fn() -> int f) { On=f; } }
+int Use<T>(T item) => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Local();
+    let mut a=Button(() => 0); a.Set(() => w.N);
+    let h=spawn Use(a);
+    return 0;
+}

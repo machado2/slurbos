@@ -1,0 +1,26 @@
+//= old loan box done new ok\n
+module P;
+class Item : Drop {
+    public string Name;
+    public Item(string label) { Name = label; }
+    public mut void Drop() { Print($"{Name} "); }
+}
+enum Fault { Bad }
+Item Broken() { fail Fault.Bad; }
+void Set(ref Item i, Item other) { *i = other; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    {
+        let mut owner = Item("old");
+        Set(ref owner, Item("loan"));
+    }
+    {
+        let mut b = Box.Allocate(Item("box"));
+        let r = try { *b = Broken(); };
+        Assert(b.Name == "box");
+        *b = Item("new");
+        Print("done ");
+    }
+    Print("ok\n");
+    return 0;
+}

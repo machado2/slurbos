@@ -1,0 +1,9 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound] class Local { public int N; public Local() { N=1; } }
+fn() -> int Factory() {let local = Local(); return () => local.N; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let t = Executor.Submit(() => { return Factory(); });
+    return 0;
+}

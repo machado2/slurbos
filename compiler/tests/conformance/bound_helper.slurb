@@ -1,0 +1,12 @@
+//! thread-bound value stays on its thread
+module Locality;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+Thread<int> Indirect(fn() -> int f) => Launch(f);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Window(8);
+    let job = Indirect(() => w.N);
+    return 0;
+}
+Thread<int> Launch(fn() -> int f) => Executor.Submit(f);

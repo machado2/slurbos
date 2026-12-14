@@ -1,0 +1,12 @@
+//! thread-bound value stays on its thread
+module Locality;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+int Use<T>(T x) => 2;
+Thread<int> Work<T>(T x) => spawn Use(x);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Window(8);
+    let job = Work(() => w.N);
+    return 0;
+}

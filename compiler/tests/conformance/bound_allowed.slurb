@@ -1,0 +1,23 @@
+//= 8 6 7 9\n
+module Locality;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+Thread<int> Launch(fn() -> int f) => spawn f();
+fn() -> int Wrap(fn() -> int f) => f;
+fn() -> int Make(int n) => () => n;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Window(8);
+    let first = Executor.SubmitLocal(Wrap(() => w.N));
+    let h = Launch(Wrap(Make(6)));
+    let second = Executor.Submit(Make(7));
+    let z = Window(9);
+    let local = start Wrap(() => z.N);
+    let a = wait first;
+    let b = wait h;
+    let c = wait second;
+    let d = wait local;
+    let f = d.OrPropagate();
+    Print($"{a.OrPropagate()} {b.OrPropagate()} {c.OrPropagate()} {f()}\n");
+    return 0;
+}

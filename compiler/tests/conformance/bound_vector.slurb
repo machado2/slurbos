@@ -1,0 +1,11 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound] class Local { public int N; public Local() { N=1; } }
+int Use<T>(T item) => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Local();
+    let mut a=Vector<fn() -> int>(); a.Add(() => w.N);
+    let h=spawn Use(a);
+    return 0;
+}
