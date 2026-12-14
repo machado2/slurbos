@@ -1,0 +1,57 @@
+module WaitCheck;
+import User.Ticks;
+import User.Sleep;
+import User.SendFor;
+import User.ReceiveFor;
+import User.Channel;
+import User.WriteAt;
+import User.ReadAt;
+import User.Close;
+import User.Set;
+import User.Get;
+
+// Two roles use a one-way channel. The receiver must wake once for
+// data, disarm its deadline and see the sender's final close as EOF.
+int Main() {
+    let mode = Get(0);
+    if (mode == 1) {
+        if (Sleep(3) != 0) { return 1; }
+        Set(0, 71);
+        return SendFor(2, 1, 50);
+    }
+    if (mode == 2) {
+        if (ReceiveFor(2, 200) != 1 || Get(0) != 71) { return 2; }
+        if (ReceiveFor(2, 200) != -1) { return 3; }
+        return 0;
+    }
+    if (mode == 3) {
+        // Several workers patch different bytes of the same generation.
+        let id = Get(1);
+        Set(0, 240 + id);
+        if (WriteAt(2, 3000 + id, 1) != 1) { return 12; }
+        if (ReadAt(2, 3000 + id, 1) != 1 || Get(0) != 240 + id) { return 13; }
+        return 0;
+    }
+    let channel = Channel();
+    if (channel < 0 || Sleep(-1) != -1 || Sleep(1001) != -1 || Sleep(0) != 0) { return 4; }
+    if (ReceiveFor(channel, 0) != -6 || ReceiveFor(channel, -1) != -1) { return 5; }
+    let before = Ticks() & 0x3fffffff;
+    if (Sleep(2) != 0 || ReceiveFor(channel, 2) != -6) { return 6; }
+    let after = Ticks() & 0x3fffffff;
+    if (((after - before) & 0x3fffffff) < 4) { return 7; }
+    let mut i = 0;
+    while (i < 4) {
+        Set(0, i);
+        if (SendFor(channel, 1, 0) != 0) { return 8; }
+        i += 1;
+    }
+    Set(0, 99);
+    if (SendFor(channel, 1, 0) != -6 || SendFor(channel, 1, 2) != -6) { return 9; }
+    i = 0;
+    while (i < 4) {
+        if (ReceiveFor(channel, 0) != 1 || Get(0) != i) { return 10; }
+        i += 1;
+    }
+    if (ReceiveFor(channel, 0) != -6) { return 11; }
+    return Close(channel);
+}

@@ -773,7 +773,8 @@ int KernelMain() {
     Print("intact after scrub\\n");
     return 0;
 }"""}
-objects = ['platform','console','hostproc', *build.HOSTED, 'memory','virtual','pager','storage','loader','processes','jobs','channel','ledger','digest','hello']
+objects = ["platform", "hostproc", *build.HOSTED, *build.CORE[:-1], "digest", "hello"]
+
 
 def core_tests(work):
     original = build.OUT

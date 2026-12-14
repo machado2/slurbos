@@ -18,6 +18,7 @@ import Processes.Row;
 import Tools.Compile;
 import Tools.SelfHost;
 import Jobs.Tasks;
+import Jobs.Timers;
 import Jobs.Handles;
 import Jobs.Fair;
 import Jobs.Pair;
@@ -186,7 +187,7 @@ int Dispatch(int length) {
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
-        Print("account waits ledger bench tasks handles fair ram\n");
+        Print("account waits timers iostat ledger bench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
         Print("write PATH TEXT  append PATH TEXT\n");
@@ -273,6 +274,23 @@ int Dispatch(int length) {
     if (Matches(length, "service") == 1) {
         if (ProbeService() == 0) { return Print("service recovered\n"); }
         return Print("service failed\n");
+    }
+    if (Matches(length, "timers") == 1) {
+        let result = Timers();
+        if (result == 0) { return Print("timers ok\n"); }
+        Print("timers failed "); Signed(result);
+        return Write(10);
+    }
+    if (Matches(length, "iostat") == 1) {
+        Print("file requests "); Decimal(Get32(35140)); Print(" retired "); Decimal(Get32(35144));
+        Print(" pending "); Decimal(Get32(35180)); Print(" peak "); Decimal(Get32(35184));
+        Print(" concurrent dispatches "); Decimal(Get32(35188));
+        Print("\nactive waits "); Decimal(Get32(35164));
+        Print(" timers "); Decimal(Get32(35160));
+        Print(" sleeps "); Decimal(Get32(35156)); Print(" timeouts "); Decimal(Get32(35152));
+        Print("\nlast wait process "); Decimal(Get32(35176)); Print(" state "); Decimal(Get32(35172));
+        Print(" ticks "); Decimal(Get32(35168));
+        return Write(10);
     }
     if (Matches(length, "account") == 1) {
         let mut program = 0;

@@ -38,6 +38,7 @@ import Processes.Hold;
 import Processes.Unpin;
 import Processes.NextJob;
 import Processes.Run;
+import Waits.TimerHead;
 import Processes.Collect;
 import Processes.State;
 
@@ -52,6 +53,37 @@ import Processes.State;
 int Finish(int p) {
     if (p < 0) { return p; }
     return Collect(p);
+}
+
+// Exercise timeouts on both directions, then rendezvous and close
+// while a deadline is armed. No timer may survive slot reuse.
+int Timers() {
+    let free = Count(0);
+    let initial = Get32(35164);
+    let timeouts = Get32(35152);
+    let job = NextJob();
+    let p = Spawn(17, job);
+    if (p < 0) { return 1; }
+    Run(job, 1);
+    let status = Finish(p);
+    if (status != 0) { return status + 10; }
+    if (TimerHead() != -1 || Get32(35152) == timeouts) { return 2; }
+    let ch = Create();
+    if (ch < 0) { return 3; }
+    let reader = Spawn(17, job);
+    let writer = Spawn(17, job);
+    if (reader < 0 || writer < 0) { Finish(reader); Finish(writer); Unpin(ch); return 4; }
+    Grant(reader, 2, 2, 1, ch);
+    Grant(writer, 2, 2, 2, ch);
+    Unpin(ch);
+    Poke(reader, 0, 2);
+    Poke(writer, 0, 1);
+    let outcome = Run(job, 1);
+    let a = Finish(reader);
+    let b = Finish(writer);
+    if (a != 0 || b != 0 || outcome != 0) { return 5; }
+    if (TimerHead() != -1 || Get32(35164) != initial || Count(0) != free) { return 6; }
+    return 0;
 }
 
 // A client and a service exchange three requests over two bounded

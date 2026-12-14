@@ -1,0 +1,94 @@
+module Waits;
+import Storage.Get32;
+import Storage.Set32;
+import Platform.Clock;
+
+// One stopped process can be on a channel FIFO and the deadline list
+// at the same time. All changes are serialized on the scheduler CPU.
+// Links store a slot plus one. The deadline list is sorted, stable on
+// equal deadlines, with constant-time head checks and cancellation.
+// Node: timer prev, next, deadline, armed, channel prev, next, queue,
+// start tick, reason. Channel lists each contain a head and a tail.
+int Node(int p) => 0x51590000 + p * 64;
+int List(int c, int reason) => 0x515a0000 + c * 16 + (reason - 2) * 8;
+int First(int c, int reason) => Get32(List(c, reason)) - 1;
+int TimerHead() => Get32(35148) - 1;
+int Now() => Clock() & 0x3fffffff;
+// Durations are at most 1000 ticks, far below half a clock cycle.
+// Keep both operands in the masked range before signed subtraction.
+int Elapsed(int now, int then) => ((now & 0x3fffffff) - (then & 0x3fffffff)) & 0x3fffffff;
+int Earlier(int a, int b) => Elapsed(a, b) >= 0x20000000 ? 1 : 0;
+int Late(int p) {
+    let a = Node(p);
+    return Get32(a + 12) != 0 && Earlier(Get32(a + 8), Now()) == 1 ? 1 : 0;
+}
+int Expired() {
+    let p = TimerHead();
+    return p >= 0 && Earlier(Now(), Get32(Node(p) + 8)) == 0 ? p : -1;
+}
+int Arm(int p, int duration) {
+    let a = Node(p);
+    let deadline = (Get32(a + 28) + duration) & 0x3fffffff;
+    let mut last = 0;
+    let mut next = Get32(35148);
+    while (next != 0 && Earlier(deadline, Get32(Node(next - 1) + 8)) == 0) {
+        last = next;
+        next = Get32(Node(next - 1) + 4);
+    }
+    Set32(a, last);
+    Set32(a + 4, next);
+    Set32(a + 8, deadline);
+    Set32(a + 12, 1);
+    if (last == 0) { Set32(35148, p + 1); }
+    else { Set32(Node(last - 1) + 4, p + 1); }
+    if (next != 0) { Set32(Node(next - 1), p + 1); }
+    return Set32(35160, Get32(35160) % 1000000000 + 1);
+}
+int BeginWait(int p, int reason, int c, int duration) {
+    let a = Node(p);
+    Set32(a + 28, Now());
+    Set32(a + 32, reason);
+    Set32(35164, Get32(35164) + 1);
+    if (reason == 2 || reason == 3) {
+        let q = List(c, reason);
+        let tail = Get32(q + 4);
+        Set32(a + 16, tail);
+        Set32(a + 20, 0);
+        Set32(a + 24, q);
+        if (tail == 0) { Set32(q, p + 1); }
+        else { Set32(Node(tail - 1) + 20, p + 1); }
+        Set32(q + 4, p + 1);
+    }
+    if (duration >= 0) { Arm(p, duration); }
+    return 0;
+}
+// Unlink before performing any operation that can recursively wake or
+// stop a peer. A second completion cannot find this slot in either list.
+int EndWait(int p) {
+    let a = Node(p);
+    let reason = Get32(a + 32);
+    if (reason == 0) { return 0; }
+    let q = Get32(a + 24);
+    if (q != 0) {
+        let prev = Get32(a + 16);
+        let next = Get32(a + 20);
+        if (prev == 0) { Set32(q, next); }
+        else { Set32(Node(prev - 1) + 20, next); }
+        if (next == 0) { Set32(q + 4, prev); }
+        else { Set32(Node(next - 1) + 16, prev); }
+        Set32(a + 24, 0);
+    }
+    if (Get32(a + 12) != 0) {
+        let prev = Get32(a);
+        let next = Get32(a + 4);
+        if (prev == 0) { Set32(35148, next); }
+        else { Set32(Node(prev - 1) + 4, next); }
+        if (next != 0) { Set32(Node(next - 1), prev); }
+        Set32(a + 12, 0);
+    }
+    Set32(a + 32, 0);
+    Set32(35164, Get32(35164) - 1);
+    Set32(35168, Elapsed(Now(), Get32(a + 28)));
+    Set32(35172, reason);
+    return Set32(35176, p);
+}

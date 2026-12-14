@@ -89,6 +89,9 @@ def corpus():
     steps += [(b"cat d/y", b"\n" + (line + b"\n") * 9)]
     session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
             BANNER + b"".join(cmd + b"\n" + reply + b"> " for cmd, reply in steps) + b"halt\nhalted\n")
+    session(b"timers\ntimers\nrun waitcheck\npages\nhalt\n",
+            BANNER + b"timers\ntimers ok\n> timers\ntimers ok\n> run waitcheck\n"
+                     b"> pages\n65520 pages free\n> halt\nhalted\n")
     # Directory traversal, copy independence and append across a block boundary.
     chunk = b"x" * 96
     steps = [(b"mkdir docs", b""), (b"mkdir docs/a", b""), (b"write docs/a/x abc", b"")]
@@ -152,7 +155,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -169,7 +172,7 @@ def corpus():
             b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

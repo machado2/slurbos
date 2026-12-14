@@ -50,6 +50,13 @@ import Platform.Fetch;
 import Platform.Put;
 import Platform.Clock;
 import Platform.WaitTick;
+import Waits.BeginWait;
+import Waits.EndWait;
+import Waits.Expired;
+import Waits.First;
+import Waits.Late;
+import Waits.TimerHead;
+import Waits.Elapsed;
 import Platform.Write;
 import Platform.Cores;
 import Platform.Dispatch;
@@ -82,7 +89,7 @@ import Loader.Length;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
-//     on a worker, 6 waiting for file I/O
+//     on a worker, 6 waiting for file I/O, 7 sleeping
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
@@ -331,6 +338,7 @@ int Translate(int p, int offset, int length, int write) {
     return Mapped(p, v);
 }
 int Stop(int p, int status) {
+    EndWait(p);
     Set32(Record(p), 4);
     Set32(Record(p) + 16, status);
     CloseRanges(p);
@@ -380,14 +388,21 @@ int Wake(int c, int state) {
                 if (Fetch(m + 72) == 4) { FreeBlock(Get32(m + 76)); }
             }
         } else {
-            let mut q = 0;
-            let limit = Get32(35120);
-            while (q < limit) {
-                if (State(q) == action && Get32(Record(q) + 24) == channel) {
+            // Serve in arrival order. A completion already available
+            // on the deadline tick wins. A later one cannot consume
+            // bytes or capacity on behalf of a timed-out waiter.
+            let ch = Queue(channel);
+            while (true) {
+                let q = First(channel, action);
+                if (q < 0) { break; }
+                if (action == 2 && Get32(ch + 4) == 0 && Get32(ch + 8) != 0) { break; }
+                if (action == 3 && Get32(ch + 4) == 4 && Get32(ch + 12) != 0) { break; }
+                if (Late(q) == 1) { TimeOut(q); }
+                else {
+                    EndWait(q);
                     Service(q);
                     if (State(q) == 1) { Ready(q); }
                 }
-                q += 1;
             }
         }
     }
@@ -449,10 +464,7 @@ int Deliver(int p, int moved) {
     // Nobody can ever receive it.
     if (Get32(ch + 12) == 0) { return Reply(p, -1); }
     let count = Get32(ch + 4);
-    if (count == 4) {
-        Set32(a, 3);
-        return Set32(a + 24, c);
-    }
+    if (count == 4) { return Block(p, 3, c); }
     let m = ch + 16 + ((Get32(ch) + count) % 4) * 80;
     Set32(m, n);
     Set32(m + 4, p);
@@ -506,6 +518,9 @@ int SubmitFile(int p, int id, int position, int n, int page) {
     else { Set32(RequestSlot(tail - 1) + 24, p + 1); }
     Set32(35136, p + 1);
     Set32(35140, Get32(35140) % 1000000000 + 1);
+    Set32(35180, Get32(35180) + 1);
+    if (Get32(35180) > Get32(35184)) { Set32(35184, Get32(35180)); }
+    BeginWait(p, 6, 0, -1);
     return Set32(Record(p), 6);
 }
 int WriteStep(int p, int r) {
@@ -555,6 +570,8 @@ int ProgressFile() {
     Set32(35132, next);
     if (next == 0) { Set32(35136, 0); }
     Set32(35144, Get32(35144) % 1000000000 + 1);
+    Set32(35180, Get32(35180) - 1);
+    EndWait(p);
     if (State(p) != 6) { return 0; }
     if (writing) { Reply(p, result == 0 ? Get32(r + 12) : 0 - result); }
     else {
@@ -567,6 +584,39 @@ int ProgressFile() {
     }
     Set32(Record(p), 1);
     return Ready(p);
+}
+
+int Block(int p, int state, int c) {
+    let number = Reg(p, 0);
+    let mut duration = -1;
+    if (number == 30 || number == 31) {
+        duration = Reg(p, 4);
+        if (duration == 0) { return Reply(p, -6); }
+    }
+    BeginWait(p, state, c, duration);
+    Set32(Record(p) + 24, c);
+    return Set32(Record(p), state);
+}
+int TimeOut(int p) {
+    let state = State(p);
+    EndWait(p);
+    if (state == 7) {
+        Set32(35156, Get32(35156) % 1000000000 + 1);
+        Reply(p, 0);
+    } else {
+        Set32(35152, Get32(35152) % 1000000000 + 1);
+        Reply(p, -6);
+    }
+    Set32(Record(p), 1);
+    return Ready(p);
+}
+int WakeTimers() {
+    let mut p = Expired();
+    while (p >= 0) {
+        TimeOut(p);
+        p = Expired();
+    }
+    return 0;
 }
 
 // Handle the system call a process is stopped in. A call that cannot
@@ -589,8 +639,17 @@ int Service(int p) {
         while (i < n) { Write(FrameRead(text, offset % 4096 + 4 + i)); i += 1; }
         return Reply(p, 0);
     }
-    if (number == 2) { return Deliver(p, 0); }
-    if (number == 3) {
+    if (number >= 29 && number <= 31) {
+        let ticks = Reg(p, 4);
+        if (ticks < 0 || ticks > 1000) { return Reply(p, -1); }
+        if (number == 29) {
+            if (ticks == 0) { return Reply(p, 0); }
+            BeginWait(p, 7, 0, ticks);
+            return Set32(a, 7);
+        }
+    }
+    if (number == 2 || number == 30) { return Deliver(p, 0); }
+    if (number == 3 || number == 31) {
         let c = Lookup(p, Reg(p, 1), 2, 1);
         let cap = Reg(p, 3);
         if (c < 0 || cap < 0 || cap > 64) { return Stop(p, -2); }
@@ -602,8 +661,7 @@ int Service(int p) {
         if (count == 0) {
             // Nobody can ever send.
             if (Get32(ch + 8) == 0) { return Reply(p, -1); }
-            Set32(a, 2);
-            return Set32(a + 24, c);
+            return Block(p, 2, c);
         }
         let m = ch + 16 + Get32(ch) * 80;
         let n = Get32(m);
@@ -847,9 +905,19 @@ int Run(int job, int background) {
             away -= 1;
         }
         if (Get32(35132) != 0) { ProgressFile(); }
+        if (TimerHead() >= 0) {
+            // Hosted coroutines use one simulated tick per dispatch.
+            // On hardware the periodic interrupt advances the clock.
+            if (Info(2) != 3) { WaitTick(); }
+            WakeTimers();
+        }
         let chosen = TakeReady();
         if (chosen < 0) {
             if (away > 0 || Get32(35132) != 0) { continue; }
+            if (TimerHead() >= 0) {
+                if (Info(2) == 3) { WaitTick(); }
+                continue;
+            }
             let mut stuck = 0;
             p = 0;
             while (p < limit) {
@@ -874,6 +942,7 @@ int Run(int job, int background) {
             return stalled == 0 ? 0 : -5;
         }
         Set32(35072, chosen);
+        if (Get32(35132) != 0) { Set32(35188, Get32(35188) % 1000000000 + 1); }
         while (away < workers) {
             let other = Front();
             if (other < 0 || Dispatch(other, 2) != 0) { break; }
@@ -888,7 +957,7 @@ int Run(int job, int background) {
         Set32(a + 32, Get32(a + 32) + 1);
         let before = Clock();
         let event = Enter(chosen, 2);
-        Settle(chosen, event, Clock() - before, background);
+        Settle(chosen, event, Elapsed(Clock(), before), background);
     }
     return 0;
 }
@@ -955,7 +1024,7 @@ int WaitEvent(int ready, int timeout) {
     let startTime = Clock();
     let mut elapsed = 0;
     while (elapsed < timeout && elapsed != ready) {
-        elapsed = WaitTick() - startTime;
+        elapsed = Elapsed(WaitTick(), startTime);
         if (elapsed >= ready && ready >= 0) { return ready <= timeout ? 1 : 0; }
     }
     return elapsed == ready ? 1 : 0;
@@ -963,7 +1032,7 @@ int WaitEvent(int ready, int timeout) {
 int ProbeClock() {
     let before = Clock();
     if (WaitEvent(0, 0) != 1 || WaitEvent(1, 1) != 1 || WaitEvent(-1, 2) != 0) { return 1; }
-    return Clock() - before >= 3 ? 0 : 2;
+    return Elapsed(Clock(), before) >= 3 ? 0 : 2;
 }
 int ProbeUser() {
     if (Info(2) != 3) { return Print("requires guest\n"); }

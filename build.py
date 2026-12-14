@@ -27,8 +27,9 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 2048),
             ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
             ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0),
-            ("memcheck", "MemCheck.Main", 8, 128))
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck")
+            ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0))
+CORE = ["console", "memory", "virtual", "pager", "storage", "loader", "waits", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck")
 
 
 def run(*args, **options):
@@ -229,8 +230,7 @@ def system(target):
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    core = ["console", "memory", "virtual", "pager", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
-    objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in core]
+    objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in CORE]
     objects.insert(-1, programs["digest"])
     if not guest:
         objects[2:2] = [assemble(PLATFORM / "hostproc.asm", "hostproc", target),

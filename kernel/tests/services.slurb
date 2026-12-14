@@ -98,6 +98,17 @@ import Platform.Put;
 import Platform.BlockRead;
 import Platform.BlockWrite;
 import Platform.Clock;
+import Platform.WaitTick;
+import Waits.BeginWait;
+import Waits.EndWait;
+import Waits.TimerHead;
+import Waits.Expired;
+import Waits.First;
+import Waits.Elapsed;
+import Waits.Earlier;
+import Processes.Run;
+import Processes.Poke;
+import Processes.Budget;
 
 // Model a handle in transit to the next channel. Dropping the sole
 // external reference must retire the entire chain without recursion.
@@ -244,6 +255,70 @@ int FullPager(int p) {
     return Count(0) == free && Pending() == 0 && Compressed() == 0 && Parked(p) == 0 ? 0 : 9;
 }
 
+// FIFO order is independent of process slot order. Equal deadlines
+// keep insertion order. Removing a blocked operation detaches both links.
+int DeadlineChecks() {
+    if (Elapsed(2, 0x3ffffffe) != 4 || Earlier(0x3ffffffe, 2) != 1 ||
+        Earlier(2, 0x3ffffffe) != 0 || Earlier(17, 17) != 0) { return 1; }
+    let mut i = Slots();
+    while (i > 0) {
+        i -= 1;
+        BeginWait(i, 2, 0, i % 4 + 1);
+    }
+    if (Expired() != -1 || First(0, 2) != Slots() - 1 || TimerHead() != Slots() - 4) { return 2; }
+    EndWait(Slots() - 1);
+    EndWait(Slots() - 1);
+    if (First(0, 2) != Slots() - 2) { return 3; }
+    let mut tick = 0;
+    while (tick < 4) {
+        WaitTick();
+        i = Slots() - 4 + tick;
+        if (i == Slots() - 1) { i -= 4; }
+        while (i >= 0) {
+            if (Expired() != i) { return 4; }
+            EndWait(i);
+            i -= 4;
+        }
+        if (Expired() != -1) { return 5; }
+        tick += 1;
+    }
+    if (Get32(35164) != 0 || First(0, 2) != -1 || TimerHead() != -1) { return 6; }
+    return 0;
+}
+int ConcurrentFile(int id) {
+    let pages = Count(0);
+    let job = NextJob();
+    let mut i = 0;
+    while (i < 5) {
+        let p = Spawn(17, job);
+        if (p < 0 || Grant(p, 2, 3, 3, id) != 0) { return 1; }
+        Poke(p, 0, 3);
+        Poke(p, 1, i);
+        Set32(0x51411000 + i * 4, p);
+        // Stop the first writer just after it has submitted its bytes.
+        if (i == 0) { Budget(p, 0); }
+        i += 1;
+    }
+    let requests = Get32(35140);
+    let concurrent = Get32(35188);
+    if (Run(job, 1) != 0 || Get32(35140) != requests + 9 || Get32(35144) != Get32(35140) ||
+        Get32(35180) != 0 || Get32(35184) < 4 || Get32(35188) == concurrent) { return 2; }
+    i = 0;
+    while (i < 5) {
+        let status = Collect(Get32(0x51411000 + i * 4));
+        if (status != (i == 0 ? -1 : 0)) { return 3; }
+        i += 1;
+    }
+    if (Count(1533) != 0 || Count(0) != pages || Mount() != 0 || ReadAt(id, 3000, 5) != 5) { return 4; }
+    if (Fetch(Stage()) != (3000 - 17) % 239) { return 5; }
+    i = 1;
+    while (i < 5) {
+        if (Fetch(Stage() + i) != 240 + i) { return 6; }
+        i += 1;
+    }
+    return 0;
+}
+
 // Drive each phase separately, including cancellation with a
 // continuation read, write, data barrier or header still outstanding.
 int WriteChecks(int id) {
@@ -272,6 +347,8 @@ int WriteChecks(int id) {
         if (Fetch(Stage() + 17 + i) != i % 239) { return 7; }
         i += 1;
     }
+    let mixed = ConcurrentFile(id);
+    if (mixed != 0) { return 20 + mixed; }
     let mut stop = 1;
     let mut current = 0;
     while (stop <= 8) {
@@ -304,6 +381,8 @@ int KernelMain() {
     if (ProbePages() != 0) { return 1; }
     if (Clock() != 0 || WaitEvent(2, 2) != 1 || Clock() != 2) { return 2; }
     if (WaitEvent(3, 2) != 0 || Clock() != 4 || WaitEvent(-1, 0) != 0) { return 3; }
+    let deadlines = DeadlineChecks();
+    if (deadlines != 0) { return 180 + deadlines; }
     if (Execute(0, 0) != -2) { return 4; }
     // Large images start at 2044 MiB. System calls may read code but
     // cannot write through the kernel's alias of a read-only mapping.

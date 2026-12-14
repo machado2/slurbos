@@ -166,7 +166,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # floating-point workers, handle and right checks with a stalled client
     # explained, and two spinners sharing the processor by timer.
     steps += [("tasks", "ping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok"),
-              ("handles", "sealed\nhandles ok"),
+              ("timers", "timers ok"), ("handles", "sealed\nhandles ok"),
               ("waits", re.compile(r"1 stalled, first process \d program 5 receiving on channel 1\n"
                                    r"shell waited on request [^\n]+\n[^\n]+\n[^\n]+\n")),
               ("fair", re.compile(r"fair after (\d+) preemptions\n")),
@@ -178,7 +178,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck slc"),
+                           "counter caller transfer memcheck waitcheck slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
