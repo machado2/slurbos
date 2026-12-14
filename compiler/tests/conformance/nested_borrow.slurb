@@ -1,0 +1,23 @@
+//! conflicting
+module P;
+class Item : Drop {
+    public int Id;
+    public Item(int n) { Id = n; }
+    public mut void Drop() { Print($"{Id} "); }
+}
+class Pair {
+    public Item A;
+    public Item B;
+    public Pair(int x, int y) { A = Item(x); B = Item(y); }
+    public int Both() => A.Id + B.Id;
+}
+class Tree {
+    public Pair Left;
+    public Pair Right;
+    public Tree() { Left = Pair(1, 2); Right = Pair(3, 4); }
+}
+void Eat(Item v) {}
+void All(in Pair p) { Print($"{p.Both()} "); }
+Item Replace(Pair p) => Item(11);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut tree = Tree(); tree.Left.B = Replace(tree.Left); return 0; }

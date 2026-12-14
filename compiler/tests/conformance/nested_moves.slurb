@@ -1,0 +1,47 @@
+//= 1 2 3 4 5 6 7 8 9 10 11 end\n
+module P;
+class Item : Drop {
+    public int Id;
+    public Item(int n) { Id = n; }
+    public mut void Drop() { Print($"{Id} "); }
+}
+class Pair {
+    public Item A;
+    public Item B;
+    public Pair(int x, int y) { A = Item(x); B = Item(y); }
+    public int Both() => A.Id + B.Id;
+}
+class Tree {
+    public Pair Left;
+    public Pair Right;
+    public Tree() { Left = Pair(1, 2); Right = Pair(3, 4); }
+}
+void Eat(Item v) {}
+void All(in Pair p) { Print($"{p.Both()} "); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut tree = Tree();
+    Eat(tree.Left.A);
+    Eat(tree.Left.B);
+    let a: Item = tree.Right.A;
+    Eat(a);
+    Eat(tree.Right.B);
+    tree.Left.A = Item(5);
+    tree.Left.B = Item(6);
+    Assert(tree.Left.Both() == 11);
+    Eat(tree.Left.A);
+    tree.Left = Pair(7, 8);
+    if (tree.Left.A.Id == 7) { Eat(tree.Left.A); }
+    else { Eat(tree.Left.B); }
+    tree.Left = Pair(9, 10);
+    let mut n = 0;
+    while (n < 1) {
+        Eat(tree.Left.A);
+        tree.Left.A = Item(11);
+        n += 1;
+    }
+    Eat(tree.Left.B);
+    Eat(tree.Left.A);
+    Print("end\n");
+    return 0;
+}

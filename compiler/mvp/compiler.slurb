@@ -2667,7 +2667,10 @@ int TypeName(int t) {
 // loan names its source local. State 1 means moved, 2 temporarily shared,
 // 3 temporarily exclusive while evaluating arguments.
 int State(int i) { return 1008000 + i - 2048; }
-// Fields moved out of an owned local, one bit per field ordinal.
+// Each snapshot holds a persistent set of moved paths. Intern both
+// paths (parent, ordinal) and sets (rest, path). A path is a node address,
+// so it cannot be confused with a field ordinal. Zero is the root path
+// or the empty set.
 int Mask(int i) { return 16007000 + (i - 2048) / 3; }
 int Bit(int n) {
     let mut b = 1;
@@ -2675,18 +2678,74 @@ int Bit(int n) {
     while (k < n) { b = b * 2; k = k + 1; }
     return b;
 }
-int Has(int mask, int n) { return (mask / Bit(n)) % 2; }
+int PathNode(int previous, int item) {
+    let key = 16571000 + (previous % 4096 * 31 + item) % 4096;
+    let mut node = Load(key);
+    while (node != 0) {
+        if (Load(node) == previous) { if (Load(node + 1) == item) { return node; } }
+        node = Load(node + 2);
+    }
+    let n = Load(16575096);
+    if (n >= 65000) { Die("too many field paths"); }
+    Store(16575096, n + 1);
+    node = 16576000 + n * 3;
+    Store(node, previous);
+    Store(node + 1, item);
+    Store(node + 2, Load(key));
+    Store(key, node);
+    return node;
+}
+int PrefixPath(int prefix, int path) {
+    let mut p = path;
+    while (p != 0) {
+        if (prefix == p) { return 1; }
+        p = Load(p);
+    }
+    if (prefix == 0) { return 1; }
+    return 0;
+}
+// Assignment can restore a missing path or replace an ancestor of it.
+// A missing ancestor cannot be traversed, even to perform an assignment.
+int CheckPath(int owner, int path, int writing, int deeper) {
+    let mut list = Load(Mask(owner));
+    while (list != 0) {
+        let moved = Load(list + 1);
+        if (PrefixPath(moved, path) == 1) {
+            if (writing == 0) { Die("use after move"); }
+            if (moved != path) { Die("use after move"); }
+        }
+        if (writing + deeper == 0) {
+            if (PrefixPath(path, moved) == 1) { Die("use of partially moved value"); }
+        }
+        list = Load(list);
+    }
+    return 0;
+}
+int Restored(int list, int path) {
+    if (list == 0) { return 0; }
+    let rest = Restored(Load(list), path);
+    let moved = Load(list + 1);
+    if (PrefixPath(path, moved) == 1) { return rest; }
+    if (rest == Load(list)) { return list; }
+    return PathNode(rest, moved);
+}
 int Either(int a, int b) {
     if (a == b) { return a; }
     if (a == 0) { return b; }
-    if (b == 0) { return a; }
-    let mut r = 0;
-    let mut k = 0;
-    while (k < 30) {
-        if (Has(a, k) + Has(b, k) > 0) { r = r + Bit(k); }
-        k = k + 1;
+    let mut incoming = b;
+    let mut result = a;
+    while (incoming != 0) {
+        let path = Load(incoming + 1);
+        let mut seen = result;
+        let mut found = 0;
+        while (seen != 0) {
+            if (PrefixPath(Load(seen + 1), path) == 1) { found = 1; seen = 0; }
+            else { seen = Load(seen); }
+        }
+        if (found == 0) { result = PathNode(Restored(result, path), path); }
+        incoming = Load(incoming);
     }
-    return r;
+    return result;
 }
 int Whole(int i) {
     if (Load(Mask(i)) != 0) { Die("use of partially moved value"); }
@@ -3503,9 +3562,17 @@ int Compared(int pos) {
     if (Is(".") + Is("[") + Chain() > 0) { return 0; }
     return 1;
 }
+int MoreFields(int t) {
+    if (Is(".") == 0) { return 0; }
+    if (ClassOf(t) == 0) { return 0; }
+    if (Field(t, Skip(Load(2))) != 0) { return 1; }
+    return 0;
+}
 int ReadPlace(int i, int pos) {
     let kind = Load(i + 1);
+    Store(16509098, MoreFields(kind));
     Access(i, 0);
+    Store(16509098, 0);
     // Only a field of a partially moved value can be used.
     if (Load(Mask(i)) != 0) {
         if (Is(".") == 0) { Whole(i); }
@@ -3670,49 +3737,70 @@ int ClassMember(int kind, int writable, int owner) {
         if (Loan(value) == 1) { Store(23, owner); }
         return value;
     }
+    return FieldMember(kind, field, writable, owner, 0, 0);
+}
+// Follow a chain of fields without losing its owned root. A method,
+// index or other projection ends the chain and requires the selected
+// value to be complete. An ordinary borrowed receiver never moves out.
+int FieldMember(int kind, int field, int writable, int owner, int parent, int custom) {
     if (Load(field + 2) == 0) { if (Load(28) != ClassOf(kind)) { Die("private field"); } }
-    let ordinal = Offset(kind, field) / 8;
+    let path = PathNode(parent, Offset(kind, field) / 8);
+    let dropping = custom + Load(Class(kind) + 4);
+    let t = Seen(kind, Load(field + 1));
+    let deeper = MoreFields(t);
+    let changing = Is("=") + Is("+=") + Is("-=");
     if (owner != 0) {
-        if (Has(Load(Mask(owner)), ordinal) == 1) {
-            // Assigning a moved field initializes it again.
-            if (Is("=") == 0) { Die("use after move"); }
-            if (writable == 0) { Die("immutable receiver"); }
-            // Keep the mask set while checking the right hand side.
-        }
+        CheckPath(owner, path, Is("="), deeper);
+        if (deeper == 0) { FieldConflict(owner, path, changing); }
     }
-    if (Is("=") + Is("+=") + Is("-=") > 0) {
+    if (changing == 1) {
         if (writable == 0) { Die("immutable receiver"); }
+        let held = Load(16509340);
+        if (owner != 0) {
+            Store(16509098, 1);
+            Access(owner, 1);
+            Store(16509098, 0);
+            // Keep the object holding the destination alive while the
+            // right side runs. Do not clear its moved paths until success.
+            HoldPath(owner, path, 0);
+        }
         let written = FieldWrite(kind, field, 0);
-        if (owner != 0) { if (Has(Load(Mask(owner)), ordinal) == 1) {
-            Store(Mask(owner), Load(Mask(owner)) - Bit(ordinal));
-        } }
+        Store(16509340, held);
+        if (owner != 0) { Store(Mask(owner), Restored(Load(Mask(owner)), path)); }
         return written;
     }
     Store(23, owner);
     let value = FieldRead(kind, field, writable);
     if (Take("(") == 1) { return ClosureInvoke(value); }
-    // An owned local gives up a field where an owned value is expected.
-    if (owner != 0) {
-        if (Loan(value) == 1) {
-            if (Load(22) == Arg(value)) {
-                if (Is(".") + Is("[") + Chain() == 0) { return MoveField(kind, ordinal, owner, Arg(value)); }
-            }
+    if (owner != 0) { if (Loan(value) == 1) {
+        if (deeper == 1) {
+            Line("mov rax,[rax]");
+            Next();
+            let child = Field(t, Name());
+            Enter();
+            let selected = FieldMember(t, child, writable, owner, path, dropping);
+            Leave();
+            return selected;
         }
-    }
+        if (Load(22) == t) { if (Is(".") + Is("[") + Chain() == 0) {
+            if (dropping != 0) { Die("partial move from a value with custom destruction"); }
+            return MoveField(path, owner, t);
+        } }
+    } }
     return value;
 }
 // The field's address is in rax. Take its value and leave a null, which
-// cleanup skips.
-int MoveField(int kind, int ordinal, int owner, int t) {
-    if (Load(Class(kind) + 4) == 1) { Die("partial move from a value with custom destruction"); }
-    // Parameter cleanup tests for a cleared slot before descriptor dispatch.
-    if (ordinal >= 30) { Die("cannot move a later field"); }
+// cleanup skips. Sibling paths remain available.
+int MoveField(int path, int owner, int t) {
+    FieldConflict(owner, path, 1);
+    Store(16509098, 1);
     Access(owner, 1);
+    Store(16509098, 0);
     CheckLoopMove(owner);
     Line("mov rdx,rax");
     Line("mov rax,[rdx]");
     Line("mov qword [rdx],0");
-    Store(Mask(owner), Either(Load(Mask(owner)), Bit(ordinal)));
+    Store(Mask(owner), PathNode(Load(Mask(owner)), path));
     Store(23, 0);
     return t;
 }
@@ -4283,28 +4371,24 @@ int Call(int name, int print) {
 // temporary. The lender's state is saved in the two words at slot and
 // restored by the caller after the call. A child retains each loan until wait.
 // Fields of a local lent as places are held to the end of the statement:
-// 16509340 counts entries [local, path, exclusive]. A path numbers its
-// field ordinals plus one in base 64 from the local outward, so zero is
-// the whole local. Places overlap when one path begins the other.
+// 16509340 counts entries [local, path, exclusive]. Places overlap
+// when one path begins the other. Zero denotes the entire local.
+int HoldPath(int i, int path, int exclusive) {
+    let n = Load(16509340);
+    if (n >= 16) { Die("too many field loans"); }
+    Store(16509341 + n * 3, i); Store(16509342 + n * 3, path); Store(16509343 + n * 3, exclusive);
+    Store(16509340, n + 1);
+    return 0;
+}
 int FieldConflict(int i, int path, int exclusive) {
     let mut n = Load(16509340);
     while (n > 0) {
         n = n - 1;
         let entry = 16509341 + n * 3;
         if (Load(entry) == i) { if (exclusive + Load(entry + 2) > 0) {
-            let mut a = path;
-            let mut b = Load(entry + 1);
-            let mut overlap = 1;
-            let mut going = 1;
-            while (going == 1) {
-                if (a == 0) { going = 0; }
-                if (b == 0) { going = 0; }
-                if (going == 1) {
-                    if (a % 64 != b % 64) { overlap = 0; going = 0; }
-                    a = a / 64; b = b / 64;
-                }
-            }
-            if (overlap == 1) {
+            let prior = Load(entry + 1);
+            let overlap = PrefixPath(path, prior) + PrefixPath(prior, path);
+            if (overlap > 0) {
                 if (Load(entry + 2) == 1) { Die("conflicting exclusive loan"); }
                 Die("conflicting shared loan");
             }
@@ -4365,7 +4449,6 @@ int FieldPlace(int slot, int exclusive) {
     }
     if (writable < exclusive) { Die("exclusive borrow requires mutable local"); }
     let mut path = 0;
-    let mut scale = 1;
     let mut t = kind;
     let mut going = 1;
     while (going == 1) {
@@ -4373,21 +4456,15 @@ int FieldPlace(int slot, int exclusive) {
         let field = Field(kind, Name());
         if (Load(field + 2) == 0) { if (Load(28) != ClassOf(kind)) { Die("private field"); } }
         let ordinal = Offset(kind, field) / 8;
-        if (scale == 1) { if (Has(Load(Mask(i)), ordinal) == 1) { Die("use after move"); } }
-        if (scale > 262144) { Die("field path too deep"); }
-        if (ordinal >= 63) { Die("field path too wide"); }
-        path = path + (ordinal + 1) * scale;
-        scale = scale * 64;
+        path = PathNode(path, ordinal);
         t = Seen(kind, Load(field + 1));
         Out("lea rax,[rax+"); Num(Offset(kind, field)); Line("]");
         going = Is(".");
         if (going == 1) { Line("mov rax,[rax]"); kind = t; }
     }
+    CheckPath(i, path, 0, 0);
     FieldConflict(i, path, exclusive);
-    let n = Load(16509340);
-    if (n >= 16) { Die("too many field loans"); }
-    Store(16509341 + n * 3, i); Store(16509342 + n * 3, path); Store(16509343 + n * 3, exclusive);
-    Store(16509340, n + 1);
+    HoldPath(i, path, exclusive);
     Store(slot, i); Store(slot + 1, Load(State(i)));
     Store(23, Root(i));
     return Intern(8 + exclusive, t, 0);
@@ -4460,6 +4537,7 @@ int Argument(int declared, int expected, int mode, int slot) {
         if (marked > 0) { Next(); }
         let i = Local(Name());
         if (i == 0) { Die("unknown loan source"); }
+        Whole(i);
         Access(i, exclusive);
         let t = Load(i + 1);
         if (Loan(t) == 1) {
