@@ -18,7 +18,7 @@ META
     db "+Platform.Fault 1", 10
     db "-Hello.Main 0", 10, "-Digest.Compute 0", 10, "-Ping.Main 0", 10
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
-    db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10
+    db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10
     db "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.Sleep 1",10,"+User.SendFor 111",10,"+User.ReceiveFor 11",10
@@ -43,7 +43,7 @@ META
     db "+User.MapFile 111", 10
     db "+User.Snapshot 11", 10
 extern arena, extension, extent, current_slot, trap_entry
-extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main
+extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main, sl_LedgerWorker.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
@@ -60,7 +60,7 @@ align 8
 ; probes and the spinner need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,0
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16

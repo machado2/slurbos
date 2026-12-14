@@ -487,6 +487,37 @@ int Deliver(int p, int moved) {
     return Wake(c, 2);
 }
 
+// The supervisor pins the endpoints for the entire exchange. It can
+// send bytes and receive one reply from the expected peer. A malformed
+// reply stays queued so retirement also frees any handle in transit.
+int Post(int c, int source, int n) {
+    if (c < 0 || c >= Slots() || n < 0 || n > 64) { return -1; }
+    let ch = Queue(c);
+    let count = Get32(ch + 4);
+    if (count == 4 || Get32(ch + 8) == 0 || Get32(ch + 12) == 0) { return -1; }
+    let m = ch + 16 + ((Get32(ch) + count) % 4) * 80;
+    Set32(m, n);
+    Set32(m + 4, -1);
+    let mut i = 0;
+    while (i < n) { Put(m + 8 + i, Fetch(source + i)); i += 1; }
+    Set32(m + 72, 0);
+    Set32(m + 76, 0);
+    Set32(ch + 4, count + 1);
+    return Wake(c, 2);
+}
+int TakeReply(int c, int p, int target, int n) {
+    if (c < 0 || c >= Slots() || p < 0 || p >= Slots() || n < 0 || n > 64) { return -1; }
+    let ch = Queue(c);
+    if (Get32(ch + 4) != 1) { return -1; }
+    let m = ch + 16 + Get32(ch) * 80;
+    if (Get32(m) != n || Get32(m + 4) != p || Fetch(m + 72) != 0) { return -1; }
+    let mut i = 0;
+    while (i < n) { Put(target + i, Fetch(m + 8 + i)); i += 1; }
+    Set32(ch, (Get32(ch) + 1) % 4);
+    Set32(ch + 4, 0);
+    return Wake(c, 3);
+}
+
 // File requests share one FIFO. Offset 24 is the link, 28 the call.
 // Resolve the active file generation at the head so reads following a
 // write observe the committed data. Queued writes own a snapshot frame

@@ -109,6 +109,18 @@ import Waits.Earlier;
 import Processes.Run;
 import Processes.Poke;
 import Processes.Budget;
+import Processes.Post;
+import Processes.TakeReply;
+import Ledger.Begin;
+import Ledger.End;
+import Ledger.Batch;
+import Ledger.Generation;
+import Ledger.Wire;
+import Ledger.Exchange;
+import Ledger.Authorized;
+import Ledger.Enqueue;
+import Ledger.Publish;
+import Ledger.Outcome;
 
 // Model a handle in transit to the next channel. Dropping the sole
 // external reference must retire the entire chain without recursion.
@@ -376,6 +388,44 @@ int WriteChecks(int id) {
     return 0;
 }
 
+// At most one proposal per generation. A mismatched second request
+// terminates the worker, even if the channel slot is reused immediately.
+int BrokerChecks() {
+    let free = Count(0);
+    if (Execute(18, 1) != -2) { return 1; }
+    let mut i = 0;
+    while (i < 8) {
+        if (Enqueue(1000000) != i) { return 2; }
+        i += 1;
+    }
+    if (Enqueue(1) != -1 || Authorized(1, 8000000) != 0 || Authorized(1, 8000002) != 0) { return 3; }
+    Set32(Batch(), 1);
+    i = 0;
+    while (i < 4) {
+        let up = Create();
+        let down = Create();
+        let p = Begin(up, down);
+        if (p != 0 || up != 0 || down != 1) { return 4; }
+        if (i < 2) {
+            if (Exchange(p, up, down, 1, 1, 1, 0) != 8000001) { return 5; }
+            if (i == 0) { Set32(Generation(), Get32(Generation()) + 1); }
+            else { Set32(Batch(), 2); }
+            if (Exchange(p, up, down, 2, 1, 8000001, 0) != -1 || End(p, up, down) != 8) { return 6; }
+        } else if (i == 2) {
+            if (Exchange(p, up, down, 1, 2147483640, 2147483640, 0) != -1 || End(p, up, down) != 4) { return 7; }
+        } else {
+            if (Post(up, Wire(), 65) != -1 || Post(up, Wire(), 17) != 0) { return 8; }
+            Run(0, 0);
+            if (TakeReply(down, p, Wire(), 1) != -1 || End(p, up, down) != 1) { return 9; }
+        }
+        if (Count(0) != free) { return 10; }
+        i += 1;
+    }
+    Publish(3);
+    if (Outcome(7) != 3 || Chain() != 0) { return 11; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -383,6 +433,8 @@ int KernelMain() {
     if (WaitEvent(3, 2) != 0 || Clock() != 4 || WaitEvent(-1, 0) != 0) { return 3; }
     let deadlines = DeadlineChecks();
     if (deadlines != 0) { return 180 + deadlines; }
+    let broker = BrokerChecks();
+    if (broker != 0) { return 200 + broker; }
     if (Execute(0, 0) != -2) { return 4; }
     // Large images start at 2044 MiB. System calls may read code but
     // cannot write through the kernel's alias of a read-only mapping.

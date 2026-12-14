@@ -9,6 +9,17 @@ import Storage.Resolve;
 import Storage.OpenId;
 import Storage.Get32;
 import Storage.Set32;
+import Processes.Spawn;
+import Processes.NextJob;
+import Processes.Grant;
+import Processes.Create;
+import Processes.Unpin;
+import Processes.Run;
+import Processes.State;
+import Processes.Stop;
+import Processes.Collect;
+import Processes.Post;
+import Processes.TakeReply;
 
 // A stateful service: a balance kept in the file "ledger". Clients wait in
 // a queue at 13600, eight bytes each (deposit and outcome), with the count
@@ -42,41 +53,134 @@ int Enqueue(int deposit) {
 }
 int Outcome(int client) => Get32(13604 + client * 8);
 
-// interrupt selects a Storage.Replace commit step to stop at, as if the
-// machine had failed there. An outcome unknown after submission is settled
-// by reopening the volume and reading the surviving generation.
-int Serve(int interrupt) {
-    let old = Balance();
+// One private request and reply queue per generation. Run with no
+// foreground job while the service is waiting for the commit reply.
+int Generation() => 0x515a5000;
+int Batch() => Generation() + 4;
+int Wire() => Generation() + 64;
+int Begin(int up, int down) {
+    if (up < 0 || down < 0) { return -1; }
+    let p = Spawn(18, NextJob());
+    if (p < 0) { return -1; }
+    if (Grant(p, 2, 2, 1, up) != 0 || Grant(p, 3, 2, 2, down) != 0) {
+        Collect(p);
+        return -1;
+    }
+    Set32(Generation(), Get32(Generation()) % 1000000000 + 1);
+    return p;
+}
+int End(int p, int up, int down) {
+    let mut status = -1;
+    if (p >= 0) {
+        if (State(p) != 4) { Stop(p, -1); }
+        status = Collect(p);
+    }
+    if (up >= 0) { Unpin(up); }
+    if (down >= 0) { Unpin(down); }
+    return status;
+}
+int Exchange(int p, int up, int down, int phase, int old, int now, int result) {
+    if (p < 0) { return -1; }
     let n = Waiting();
-    let mut total = 0;
+    let a = Wire();
+    Put(a, 1);
+    Put(a + 1, phase);
+    Put(a + 2, n);
+    Put(a + 3, 0);
+    Set32(a + 4, Get32(Generation()));
+    Set32(a + 8, Get32(Batch()));
+    Set32(a + 12, old);
+    Set32(a + 16, now);
+    Set32(a + 20, result);
     let mut i = 0;
-    while (i < n) {
-        total += Get32(13600 + i * 8);
-        i += 1;
-    }
-    Name();
-    let mut result = 3;
-    if (old >= 0 && old <= 2147483647 - total) {
-        Set32(120, old + total);
-        result = SaveBalance(interrupt);
-    }
-    let mut outcome = 3;
-    if (result == 0) { outcome = 1; }
-    if (result == 6) { outcome = 2; }
-    if (result == 5) {
-        if (Mount() == 0) {
-            let now = Balance();
-            if (now == old + total) { outcome = 1; }
-            if (now == old) { outcome = 2; }
+    if (phase != 2) {
+        while (i < n) {
+            Set32(a + 24 + i * 4, Get32(13600 + i * 8));
+            i += 1;
         }
     }
-    i = 0;
-    while (i < n) {
+    if (Post(up, a, 24 + i * 4) != 0) { return -1; }
+    Run(0, 0);
+    if (State(p) != (phase == 1 ? 2 : 4)) { return -1; }
+    if (TakeReply(down, p, a, phase == 1 ? 16 : 16 + n) != 0) { return -1; }
+    if (Fetch(a) != 1 || Fetch(a + 1) != (phase == 1 ? 4 : 5) || Fetch(a + 2) != n || Fetch(a + 3) != 0) { return -1; }
+    if (Get32(a + 4) != Get32(Generation()) || Get32(a + 8) != Get32(Batch())) { return -1; }
+    return Get32(a + 12);
+}
+
+// The only write authority is for the exact amount in the admitted
+// batch. A bad reply must never let a worker replace arbitrary data.
+int Authorized(int old, int proposal) {
+    if (old < 0 || proposal <= old) { return 0; }
+    let mut left = proposal - old;
+    let mut i = 0;
+    while (i < Waiting()) {
+        let amount = Get32(13600 + i * 8);
+        if (amount > left) { return 0; }
+        left -= amount;
+        i += 1;
+    }
+    return left == 0 ? 1 : 0;
+}
+int Publish(int outcome) {
+    let mut i = 0;
+    while (i < Waiting()) {
         Set32(13604 + i * 8, outcome);
         i += 1;
     }
-    // Resubmit what did not commit; committed deposits leave the queue.
     if (outcome != 2) { Set32(13596, 0); }
+    return outcome;
+}
+
+// Stop the service at each selected commit boundary. Only a new
+// generation can answer a recovery request. Once submitted, a batch
+// can only be observed, never dispatched again by recovery.
+int Serve(int interrupt) {
+    let old = Balance();
+    if (old < 0 || Waiting() < 1 || Waiting() > 8) { return Publish(3); }
+    Set32(Batch(), Get32(Batch()) % 1000000000 + 1);
+    let mut up = Create();
+    let mut down = Create();
+    let mut p = Begin(up, down);
+    let proposal = Exchange(p, up, down, 1, old, old, 0);
+    if (Authorized(old, proposal) == 0) {
+        End(p, up, down);
+        return Publish(3);
+    }
+    Name();
+    Set32(120, proposal);
+    let result = SaveBalance(interrupt);
+    let mut phase = 2;
+    if (interrupt != 0 || result == 5) {
+        End(p, up, down);
+        phase = 3;
+        if (result == 5 && Mount() != 0) { Put(13320, 1); return Publish(3); }
+        up = Create();
+        down = Create();
+        p = Begin(up, down);
+    }
+    let now = Balance();
+    let finalValue = Exchange(p, up, down, phase, old, now, result);
+    if (End(p, up, down) != 0 || finalValue != proposal) { return Publish(3); }
+    let outcome = Fetch(Wire() + 16);
+    if (outcome == 1) {
+        if ((result != 0 && result != 5) || now != proposal) { return Publish(3); }
+    } else {
+        if (outcome != 2 || (result != 5 && result != 6) || now != old) { return Publish(3); }
+    }
+    let mut i = 1;
+    while (i < Waiting()) {
+        if (Fetch(Wire() + 16 + i) != outcome) { return Publish(3); }
+        i += 1;
+    }
+    return Publish(outcome);
+}
+
+int Deposit(int amount) {
+    if (Waiting() != 0 || Enqueue(amount) != 0) { return 3; }
+    let outcome = Serve(0);
+    // A single client receives its outcome immediately and owns any retry.
+    Set32(13596, 0);
     return outcome;
 }
 

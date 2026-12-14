@@ -128,7 +128,11 @@ def corpus():
             b"> ledger\nledger recovered at 4 commit steps, balance 565\n"
             b"> ledger\nledger recovered at 4 commit steps, balance 1130\n"
             b"> bench\none cpu 0 ticks\n> write a b\n"
-            b"> account\ndisk reads 17416 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
+            b"> account\nprogram 18 runs 20 ticks 0 pages 4 status 0\ndisk reads 17416 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
+    session(b"balance\ndeposit 0\ndeposit 1000001\ndeposit 1000000\nrun bank\nbalance\ndeposit 42\nhalt\n",
+            BANNER + b"balance\nbalance 0\n> deposit 0\ninvalid arguments\n> deposit 1000001\ninvalid arguments\n"
+            b"> deposit 1000000\nbalance 1000000\n> run bank\nexit -2\n> balance\nbalance 1000000\n"
+            b"> deposit 42\nbalance 1000042\n> halt\nhalted\n")
     # Processes on the host are coroutines over the same core: a client and
     # a service exchange messages over channels, two floating-point workers
     # take turns, every handle check is enforced and a client left without
@@ -155,7 +159,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -172,7 +176,7 @@ def corpus():
             b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

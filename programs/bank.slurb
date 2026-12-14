@@ -1,0 +1,60 @@
+module LedgerWorker;
+import User.Get;
+import User.Set;
+import User.Send;
+import User.Receive;
+
+// Only the receiving end of a request channel (2) and the sending end of
+// a reply channel (3) are granted. All words on the wire are little endian.
+int Word(int i) {
+    return Get(i) | (Get(i + 1) << 8) | (Get(i + 2) << 16) | (Get(i + 3) << 24);
+}
+int Store(int i, int n) {
+    Set(i, n & 255);
+    Set(i + 1, (n >> 8) & 255);
+    Set(i + 2, (n >> 16) & 255);
+    return Set(i + 3, (n >> 24) & 255);
+}
+
+int Main() {
+    let size = Receive(2);
+    if (size < 28 || Get(0) != 1 || Get(3) != 0) { return 1; }
+    let phase = Get(1);
+    let count = Get(2);
+    if ((phase != 1 && phase != 3) || count < 1 || count > 8 || size != 24 + count * 4) { return 2; }
+    let generation = Word(4);
+    let batch = Word(8);
+    let old = Word(12);
+    if (generation <= 0 || batch <= 0 || old < 0) { return 3; }
+    let mut proposed = old;
+    let mut i = 0;
+    while (i < count) {
+        let deposit = Word(24 + i * 4);
+        if (deposit < 1 || deposit > 1000000 || proposed > 2147483647 - deposit) { return 4; }
+        proposed += deposit;
+        i += 1;
+    }
+    if (phase == 1) {
+        if (Word(16) != old || Word(20) != 0) { return 5; }
+        Set(1, 4);
+        Store(12, proposed);
+        if (Send(3, 16) != 0 || Receive(2) != 24) { return 6; }
+        if (Get(0) != 1 || Get(1) != 2 || Get(2) != count || Get(3) != 0) { return 7; }
+        if (Word(4) != generation || Word(8) != batch || Word(12) != old) { return 8; }
+    }
+    // Recovery can only observe the original batch. It cannot issue a
+    // second proposal, even if a reply was lost during the first attempt.
+    let now = Word(16);
+    let result = Word(20);
+    let mut outcome = 3;
+    if ((result == 0 || result == 5) && now == proposed) { outcome = 1; }
+    if ((result == 6 || result == 5) && now == old) { outcome = 2; }
+    Set(1, 5);
+    Store(12, proposed);
+    i = 0;
+    while (i < count) {
+        Set(16 + i, outcome);
+        i += 1;
+    }
+    return Send(3, 16 + count);
+}

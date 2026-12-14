@@ -27,9 +27,10 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 2048),
             ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
             ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0),
-            ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0))
+            ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
+            ("bank", "LedgerWorker.Main", 4, 0))
 CORE = ["console", "memory", "virtual", "pager", "storage", "loader", "waits", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck")
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank")
 
 
 def run(*args, **options):

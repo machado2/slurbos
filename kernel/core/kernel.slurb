@@ -3,6 +3,7 @@ import Channel.ProbeService;
 import Channel.ProbeCores;
 import Channel.Bench;
 import Ledger.Probe;
+import Ledger.Deposit;
 import Ledger.Balance;
 import Storage.Scrub;
 import Memory.Count;
@@ -112,9 +113,9 @@ int Signed(int value) {
     return Decimal(value);
 }
 
-// The number a decimal argument spells, at most 255, or -1.
-int Number(int first, int end) {
-    if (first >= end || end - first > 3) { return -1; }
+// Decimal arguments are either bytes or bounded deposits.
+int Number(int first, int end, int limit) {
+    if (first >= end || end - first > (limit == 255 ? 3 : 7)) { return -1; }
     let mut value = 0;
     let mut i = first;
     while (i < end) {
@@ -123,7 +124,7 @@ int Number(int first, int end) {
         value = value * 10 + c - 48;
         i += 1;
     }
-    return value > 255 ? -1 : value;
+    return value > limit ? -1 : value;
 }
 
 int Matches(int count, string word) {
@@ -187,7 +188,7 @@ int Dispatch(int length) {
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
-        Print("account waits timers iostat ledger bench tasks handles fair ram\n");
+        Print("account waits timers iostat ledger balance deposit N bench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
         Print("write PATH TEXT  append PATH TEXT\n");
@@ -340,6 +341,20 @@ int Dispatch(int length) {
         if (status == -4) { return Print("\nno pages were available for the process\n"); }
         return Print("\nthe reply did not match the request\n");
     }
+    if (Matches(length, "balance") == 1 || (length >= 8 && Matches(8, "deposit ") == 1)) {
+        if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
+        if (length >= 8) {
+            let amount = Number(8, length, 1000000);
+            if (amount <= 0) { return Print("invalid arguments\n"); }
+            let outcome = Deposit(amount);
+            if (outcome == 2) { return Print("not committed\n"); }
+            if (outcome != 1) { return Print("deposit failed\n"); }
+        }
+        let current = Balance();
+        if (current < 0) { return Print("ledger unavailable\n"); }
+        Print("balance "); Decimal(current);
+        return Write(10);
+    }
     if (Matches(length, "ledger") == 1) {
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
         if (Probe() != 0) { return Print("ledger failed\n"); }
@@ -491,7 +506,7 @@ int Dispatch(int length) {
         return Print("serve failed\n");
     }
     if (length > 5 && Matches(5, "call ") == 1) {
-        let amount = Number(5, length);
+        let amount = Number(5, length, 255);
         if (amount < 0) { return Print("invalid arguments\n"); }
         let outcome = Call(amount);
         if (outcome == -6) { return Print("no service\n"); }
