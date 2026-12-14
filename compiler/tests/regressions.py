@@ -502,6 +502,29 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def compiler_tables(work):
+    # The last methods and the last closure formerly overlapped unrelated
+    # type, module-storage and ownership tables. Exercise them together.
+    rows = ["module Large;", "static let Sentinel: int = 17;"]
+    for i in range(32):
+        rows.append(f"class C{i} {{ public C{i}() {{}}")
+        rows += [f"public T Echo{k}<T>(T x) => x;" for k in range(23)]
+        rows.append("}")
+    rows += [f"int F{i}() {{ let f = () => {i}; return f(); }}" for i in range(1100)]
+    rows += [f"int F{i}() => {i};" for i in range(1100, 1870)]
+    rows += ["int Forward<T>(T x) => F1869();",
+             MAIN + " { let c = C31(); return c.Echo22(Forward(Sentinel)) - F1099(); }"]
+    source = "\n".join(rows).encode()
+    compiled = run(work, build.SLURB, data=source, must_pass=False, timeout=100)
+    expect("Dense function, method and closure tables", compiled.returncode == 0 and
+           compiled.stdout.count(b"; md function ") == 1872 + 768 and
+           b"sl_Large.C31.Echo22" in compiled.stdout and b"sl_Large.F1869" in compiled.stdout,
+           (compiled.returncode, compiled.stdout.count(b"; md function "), compiled.stderr[:130]))
+    rejected = run(work, build.SLURB, data=source + b"\nint Extra() => 0;", must_pass=False)
+    expect("Reject the first excess function", rejected.returncode == 1 and
+           b"too many functions" in rejected.stderr, rejected.stderr[:130])
+
+
 def transfer_contracts(work):
     provider = package(work, "shipping", ["lib.slurb"], "dll")
     caller = package(work, "sender", ["app.slurb"], dependency="shipping")
@@ -1233,7 +1256,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
         probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
-                  unavailable_workers, task_results, imported_loans,
+                  compiler_tables, unavailable_workers, task_results, imported_loans,
                   inferred_origins, imported_method_origins, transfer_contracts, bound_inference, transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)

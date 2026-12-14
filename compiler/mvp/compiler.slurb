@@ -2,7 +2,8 @@
 // the compiler process's private array of checked 32-bit words.
 // 0 cursor, 1 token, 2 end, 3 module, 4 functions, 5 active locals,
 // 6 peak locals, 7 current block, 8 label, 9 nesting, 10 loop, 11 pass.
-// Functions start at 64 (name, imported module or 0, signature).
+// Function keys 64..1935 store name positions. Their module and result
+// are indexed at 3152000 and 3150000. Params holds the checked signature.
 // Locals start at 2048 (name, type, mutable). Source starts at 4096.
 module Compiler;
 import Platform.Load;
@@ -1053,31 +1054,31 @@ int FileEntry(int name, int owner) {
     Store(16547001 + n * 2, name); Store(16547002 + n * 2, owner);
     return Store(16547000, n + 1);
 }
+int FunctionModule(int f) { return Load(3152000 + f); }
 int Function(int name) {
     let mut i = 64;
-    while (i < 64 + Load(4) * 3) {
-        if (Same(name, Load(i)) == 1) { if (InFile(name, Load(i + 1)) == 1) { return i; } }
-        i = i + 3;
+    while (i < 64 + Load(4)) {
+        if (Same(name, Load(i)) == 1) { if (InFile(name, FunctionModule(i)) == 1) { return i; } }
+        i = i + 1;
     }
     return 0;
 }
-int Bind(int name, int owner, int signature, int result) {
-    // The highest function key is 1933. It must stay below the
+int Bind(int name, int owner, int result) {
+    // The highest function key is 1935. It must stay below the
     // scratch words at 2040 and the next table after GenericBounds.
-    if (Load(4) >= 624) { Die("too many functions"); }
+    if (Load(4) >= 1872) { Die("too many functions"); }
     let earlier = Function(name);
     if (earlier != 0) {
-        let from = Load(earlier + 1);
+        let from = FunctionModule(earlier);
         if (owner + from != 0) {
             if (owner * from == 0) { Die("duplicate function"); }
             if (SameWord(owner, from) == 0) { Die("duplicate function"); }
         }
     }
-    let i = 64 + Load(4) * 3;
+    let i = 64 + Load(4);
     Store(16001000 + i, Overloads(name));
     Store(i, name);
-    Store(i + 1, owner);
-    Store(i + 2, signature);
+    Store(3152000 + i, owner);
     Store(3150000 + i, result);
     return Store(4, Load(4) + 1);
 }
@@ -2778,7 +2779,7 @@ int Params(int key) {
     // Native entries can take up to 64 scalar parameters. Method
     // records use a separate index range and keep their compact layout.
     if (key < 2048) { return 3200000 + key * 65; }
-    return 3000000 + key * 9;
+    return 3000000 + MethodOrdinal(key) * 9;
 }
 int ParamSave(int key, int count) {
     let p = Params(key);
@@ -3398,11 +3399,11 @@ int ImportTransfer(int moduleName, int owner, int name, int index) {
 int ResolveTransfers() {
     if (Load(2282000) > 0) {
         let mut f = 64;
-        while (f < 64 + Load(4) * 3) {
-            if (Load(f + 1) != 0) {
-                SetContract(f, ImportTransfer(Load(f + 1), 0, Load(f), Load(16001000 + f)));
+        while (f < 64 + Load(4)) {
+            if (FunctionModule(f) != 0) {
+                SetContract(f, ImportTransfer(FunctionModule(f), 0, Load(f), Load(16001000 + f)));
             }
-            f = f + 3;
+            f = f + 1;
         }
         let mut k = 60;
         while (k < 60 + Load(27)) {
@@ -4535,11 +4536,11 @@ int Effects() {
         let f = Load(5460001 + i);
         // An imported target gets its entry here, chosen by the effect
         // this module was compiled against.
-        if (Load(f + 1) == 0) {
+        if (FunctionModule(f) == 0) {
             Out("sl_thread "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
             Num(Load(5000000 + f)); Put(10);
         } else {
-            Out("sl_thread "); EmitName(Load(f + 1)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
+            Out("sl_thread "); EmitName(FunctionModule(f)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
             Num(Load(5470000 + f)); Put(10);
         }
         i = i + 1;
@@ -4552,12 +4553,12 @@ int Effects() {
         i = i + 1;
     }
     let mut r = 64;
-    while (r < 64 + Load(4) * 3) {
+    while (r < 64 + Load(4)) {
         if (Load(5480000 + r) == 1) {
-            Out("sl_uses "); EmitName(Load(r + 1)); Put(46); EmitName(Load(r)); Suffix(r); Put(44);
+            Out("sl_uses "); EmitName(FunctionModule(r)); Put(46); EmitName(Load(r)); Suffix(r); Put(44);
             Num(Load(5470000 + r)); Put(10);
         }
-        r = r + 3;
+        r = r + 1;
     }
     return 0;
 }
@@ -4573,7 +4574,7 @@ int ImportEffect(int owner, int name) {
                 p = p + 1;
                 while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
             }
-            if (n == Load(16001000 + 61 + Load(4) * 3)) { return 1; }
+            if (n == Load(16001000 + 63 + Load(4))) { return 1; }
         }
         i = i + 1;
     }
@@ -4597,13 +4598,13 @@ int Reporter(int name) {
 // import, referenced as data.
 int ReporterName(int name) {
     let f = Function(name);
-    let owner = Load(f + 1);
+    let owner = FunctionModule(f);
     if (owner == 0) { EmitName(Load(3)); Put(46); return EmitName(name); }
     EmitName(owner); Put(46); return EmitName(name);
 }
 int ReporterImport(int name) {
     let f = Function(name);
-    if (Load(f + 1) == 0) { return 0; }
+    if (FunctionModule(f) == 0) { return 0; }
     Store(5480000 + f, 1);
     Out("sl_bind "); ReporterName(name); Put(44);
     GenericCode(f); Put(44); TypeCode(Load(3150000 + f));
@@ -5097,7 +5098,7 @@ int Invoke(int name, int print, int mode) {
     let pending = Load(38);
     let mut params = 0;
     if (f != 0) {
-        if (Load(f + 1) == 0) { params = Params(f); }
+        if (FunctionModule(f) == 0) { params = Params(f); }
         if (Overloads(name) > 1) { params = Params(f); }
         if (Load(5498000 + f) == 1) { params = Params(f); }
     }
@@ -5193,7 +5194,7 @@ int Invoke(int name, int print, int mode) {
     if (mode != 0) {
         if (f == 0) { Die("unknown task function"); }
         if (mode == 2) { ThreadTarget(f); }
-        let origin = Load(f + 1);
+        let origin = FunctionModule(f);
         let mut finalResult = Load(3150000 + f);
         if (generic > 0) { Store(54, bindings); finalResult = Subst(finalResult); }
         if (origin != 0) {
@@ -5283,7 +5284,7 @@ int Invoke(int name, int print, int mode) {
         Check(sig, 3);
         Out("sl_import Console.Print,3");
     } else {
-        let owner = Load(f + 1);
+        let owner = FunctionModule(f);
         if (owner == 0) {
             Edge(f);
             Out("call sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f);
@@ -7304,9 +7305,9 @@ int ParamMember(int t, int writable) {
 int Overloads(int name) {
     let mut n = 0;
     let mut i = 64;
-    while (i < 64 + Load(4) * 3) {
-        if (Same(name, Load(i)) == 1) { if (InFile(name, Load(i + 1)) == 1) { n = n + 1; } }
-        i = i + 3;
+    while (i < 64 + Load(4)) {
+        if (Same(name, Load(i)) == 1) { if (InFile(name, FunctionModule(i)) == 1) { n = n + 1; } }
+        i = i + 1;
     }
     return n;
 }
@@ -7321,21 +7322,21 @@ int Suffix(int f) {
 // declarations. Keep private overloads in a distinct symbol namespace.
 int NumberOverloads() {
     let mut i = 64;
-    while (i < 64 + Load(4) * 3) {
+    while (i < 64 + Load(4)) {
         let name = Load(i);
-        if (Load(i + 1) == 0) {
+        if (FunctionModule(i) == 0) {
             if (Overloads(name) > 1) {
                 let mut n = 0;
                 let mut j = 64;
                 while (j < i) {
                     if (Same(name, Load(j)) == 1) { n = n + Load(16556000 + j); }
-                    j = j + 3;
+                    j = j + 1;
                 }
                 if (Load(16556000 + i) == 1) { Store(16001000 + i, n); }
                 else { Store(16001000 + i, 0 - i); }
             }
         }
-        i = i + 3;
+        i = i + 1;
     }
     return 0;
 }
@@ -7346,9 +7347,9 @@ int OverloadType(int t) {
 // The module function with this name and the parameter types just parsed.
 int Defined(int name) {
     let mut i = 64;
-    while (i < 64 + Load(4) * 3) {
+    while (i < 64 + Load(4)) {
         if (Same(name, Load(i)) == 1) {
-            if (Load(i + 1) == 0) {
+            if (FunctionModule(i) == 0) {
                 let params = Params(i);
                 if (Load(params) == Load(5)) {
                     let mut same = 1;
@@ -7361,7 +7362,7 @@ int Defined(int name) {
                 }
             }
         }
-        i = i + 3;
+        i = i + 1;
     }
     return 0;
 }
@@ -7540,7 +7541,7 @@ int Better(int a, int b, int types, int count, int step) {
         p = p + 1;
     }
     if (better == 1) { return 1; }
-    if (step == 3) {
+    if (step == 1) {
         if (Load(GenericInfo(a)) == 0) { return Sign(Load(GenericInfo(b))); }
     } else {
         if (Load(MethodGenerics(a)) == 0) { return Sign(Load(MethodGenerics(b))); }
@@ -7556,7 +7557,7 @@ int SelectOverload(int name, int first, int end, int step, int count) {
         while (i < end) {
             if (Same(name, Load(i)) == 1) {
                 let mut allowed = 1;
-                if (step == 3) { allowed = InFile(name, Load(i + 1)); }
+                if (step == 1) { allowed = InFile(name, FunctionModule(i)); }
                 if (allowed == 1) { if (Viable(i, types, count) == 1) {
                     if (pass == 0) {
                         if (Better(i, best, types, count, step) == 1) { best = i; }
@@ -7581,7 +7582,7 @@ int ResolveMethod(int kind, int name) {
     return SelectOverload(name, base + 104, base + 104 + Load(base + 2) * 6, 6, count);
 }
 int Resolve(int name) {
-    return SelectOverload(name, 64, 64 + Load(4) * 3, 3, Survey());
+    return SelectOverload(name, 64, 64 + Load(4), 1, Survey());
 }
 // Module storage: static let Name: T = constant; Records at 15950000
 // hold the name, type and initializer position; global 56 counts them.
@@ -7894,9 +7895,9 @@ int HashBodies() {
 // pushes the closure, then the arguments, and calls [code]; a function
 // body ignores the extra argument farthest from the return address.
 // Lambda bodies compile after the enclosing definition from records at
-// 15900000: position, type, parameter count, body, capture count, then
+// 5610000: context, type, parameter count, body, capture count, then
 // four words per capture [name, local, type, owned] and parameter names.
-int LambdaRecord(int id) { return 15900000 + id * 64; }
+int LambdaRecord(int id) { return 5610000 + id * 88; }
 int LambdaAhead() {
     let save = Load(1);
     let mut depth = 0;
@@ -8486,7 +8487,7 @@ int Signature(int params, int index) {
     return Intern(2, Load(params + 1 + index), Signature(params, index + 1));
 }
 int FunctionValue(int f, int name) {
-    if (Load(f + 1) != 0) { Die("imported function cannot be a value"); }
+    if (FunctionModule(f) != 0) { Die("imported function cannot be a value"); }
     if (Overloads(name) > 1) { Die("overloaded function cannot be a value"); }
     if (Load(GenericInfo(f)) > 0) { Die("generic function cannot be a value"); }
     let result = Load(3150000 + f);
@@ -11725,17 +11726,17 @@ int ImportHeader(int owner, int e) {
         j = j + 1;
     }
     if (plain == 1) {
-        Bind(name, owner, 0, result);
-        ParamSave(61 + Load(4) * 3, Load(5));
-        Store(5470000 + 61 + Load(4) * 3, ImportEffect(owner, name));
+        Bind(name, owner, result);
+        ParamSave(63 + Load(4), Load(5));
+        Store(5470000 + 63 + Load(4), ImportEffect(owner, name));
         Store(52, 0); Store(5, 0); Store(6, 0); Store(7, 0);
         Store(0, save);
         return Next();
     }
     let borrowed = BorrowedParameter(result);
     Bounds();
-    Bind(name, owner, sig, result);
-    let bound = 61 + Load(4) * 3;
+    Bind(name, owner, result);
+    let bound = 63 + Load(4);
     ParamSave(bound, Load(5));
     Store(2960000 + bound, borrowed);
     SaveGenerics(bound);
@@ -11906,12 +11907,12 @@ int EnumLayout(int e) {
 }
 int UnitInfo() {
     let mut f = 64;
-    while (f < 64 + Load(4) * 3) {
-        if (Load(f + 1) == 0) {
+    while (f < 64 + Load(4)) {
+        if (FunctionModule(f) == 0) {
             TransferInfo(f);
             Out("; md effect "); Num(f); Put(32); Num(Load(5000000 + f)); Put(10);
         }
-        f = f + 3;
+        f = f + 1;
     }
     let mut k = 60;
     while (k < 60 + Load(27)) {
@@ -12006,14 +12007,22 @@ int Layouts() {
 }
 // A method of a generic class may require Clone or Equatable of the class
 // parameters: where T : Clone. The flags live at MethodBound.
-int MethodBound(int m, int p, int which) { return 15800000 + (m - 1040000) * 16 + p * 2 + which; }
+// Method pointers are offsets into sparse class records. Only 24
+// methods per class need metadata. Index their tables densely, without
+// overlapping the pattern arena, statics, native signatures or loans.
+int MethodOrdinal(int m) {
+    let offset = m - 1040000;
+    return (offset / 248) * 24 + (offset % 248 - 104) / 6;
+}
+int MethodBound(int m, int p, int which) { return 15800000 + MethodOrdinal(m) * 16 + p * 2 + which; }
 // A generic method saves its own type parameter count and, like a generic
 // function, the flags and bounds of all its parameters.
 int MethodGenerics(int m) { return 16200000 + m - 1040000; }
-int MethodInfo(int m) { return 16210000 + (m - 1040000) * 20; }
+int MethodInfo(int m) { return 16210000 + MethodOrdinal(m) * 20; }
 int MethodBoundsRecord(int m) {
-    let offset = m - 1040000;
-    return 16400000 + ((offset / 248) * 24 + (offset % 248 - 104) / 6) * 256;
+    let ordinal = MethodOrdinal(m);
+    if (ordinal < 384) { return 15820000 + ordinal * 256; }
+    return 16400000 + (ordinal - 384) * 256;
 }
 int MethodBounds(int k, int name) {
     if (Is("where") == 0) { return 0; }
@@ -12625,7 +12634,7 @@ int ImportedOrigins(int f) {
     while (j < Load(2210000)) {
         let record = 2210001 + j * 3;
         let mut p = Load(record + 1);
-        if (SameWord(Load(record), Load(f + 1)) * SameWord(p, Load(f)) == 1) {
+        if (SameWord(Load(record), FunctionModule(f)) * SameWord(p, Load(f)) == 1) {
             while (Ident(At(p)) == 1) { p = p + 1; }
             let mut n = 0;
             if (At(p) == 36) {
@@ -12732,15 +12741,15 @@ int MethodOriginText(int m) {
 int InferOrigins() {
     let mut f = 64;
     let mut changed = 0;
-    while (f < 64 + Load(4) * 3) {
+    while (f < 64 + Load(4)) {
         if (Load(2190000 + f) != 0) {
             Store(2960000 + f, -2);
             changed = 1;
         }
-        if (Load(f + 1) != 0) { if (Loan(Load(3150000 + f)) == 1) {
+        if (FunctionModule(f) != 0) { if (Loan(Load(3150000 + f)) == 1) {
             Store(2960000 + f, ImportedOrigins(f));
         } }
-        f = f + 3;
+        f = f + 1;
     }
     if (Load(2251001) == 1) { changed = 1; }
     if (changed == 0) { return 0; }
@@ -12753,7 +12762,7 @@ int InferOrigins() {
     while (changed == 1) {
         changed = 0;
         f = 64;
-        while (f < 64 + Load(4) * 3) {
+        while (f < 64 + Load(4)) {
             let position = Load(2190000 + f);
             if (position != 0) {
                 let previous = Load(2192000 + f);
@@ -12771,7 +12780,7 @@ int InferOrigins() {
                     changed = 1;
                 }
             }
-            f = f + 3;
+            f = f + 1;
         }
         if (Load(2251001) == 1) {
             Store(16570121, -1);
@@ -12808,7 +12817,7 @@ int InferOrigins() {
                 k = k + 1;
             }
             f = 64;
-            while (f < 64 + Load(4) * 3) {
+            while (f < 64 + Load(4)) {
                 if (Load(2960000 + f) == -2) {
                     let p = Params(f);
                     let mut i = 0;
@@ -12823,7 +12832,7 @@ int InferOrigins() {
                     Store(2960000 + f, -1);
                     changed = 1;
                 }
-                f = f + 3;
+                f = f + 1;
             }
         }
     }
@@ -13008,14 +13017,14 @@ int Definition() {
     if (visible == 1) { if (handler == 0) { Publish(name, declared, Load(1)); } }
     if (Load(52) > 0) { if (handler == 1) { Die("Main cannot be generic"); } }
     if (Load(11) == 1) {
-        Bind(name, 0, sig, result);
+        Bind(name, 0, result);
         if (Load(16300901) == 1) {
             if (visible == 1) {
                 Out("export "); EmitName(Load(3)); Put(46); EmitName(name); Put(32);
                 EmitSignature(16300800, Load(16300799), sig); Put(32); Num(result); Put(10);
             }
         }
-        let bound = 61 + Load(4) * 3;
+        let bound = 63 + Load(4);
         ParamSave(bound, Load(5));
         Store(16556000 + bound, visible);
         if (Defined(name) != bound) { Die("duplicate function"); }
@@ -13099,7 +13108,7 @@ int Imports(int pass) {
         }
         if (pass == 1) {
             let earlier = Function(name);
-            if (earlier != 0) { if (Load(earlier + 1) != 0) { if (SameWord(Load(earlier + 1), owner) == 1) { again = 1; } } }
+            if (earlier != 0) { if (FunctionModule(earlier) != 0) { if (SameWord(FunctionModule(earlier), owner) == 1) { again = 1; } } }
         }
         if (pass == 1) { if (Load(16300901) == 1) { if (imported != 0) {
             Out("import "); EmitName(owner); Put(46); EmitName(name); Put(10);
@@ -13120,8 +13129,8 @@ int Imports(int pass) {
         } } } }
         if (pass == 1) { if (imported == 0) {
             if (again == 0) {
-                Bind(name, owner, 0, ImportResult(owner, name));
-                Store(5470000 + 61 + Load(4) * 3, ImportEffect(owner, name));
+                Bind(name, owner, ImportResult(owner, name));
+                Store(5470000 + 63 + Load(4), ImportEffect(owner, name));
             }
             // The exports pass also lists the imports, for the driver's caches.
             if (Load(16300901) == 1) { Out("import "); EmitName(owner); Put(46); EmitName(name); Put(10); }
