@@ -26,8 +26,8 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("adder", "Adder.Main", 4, 0), ("spin", "Spin.Main", 4, 0), ("wave", "Wave.Main", 4, 0),
             ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 2048),
             ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
-            ("caller", "Caller.Main", 4, 0))
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller")
+            ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0))
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer")
 
 
 def run(*args, **options):

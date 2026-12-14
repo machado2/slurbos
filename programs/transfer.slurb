@@ -1,0 +1,18 @@
+module Transfer;
+import User.ReadAt;
+import User.WriteAt;
+import User.Truncate;
+
+// The shell grants read access on 2 and write access on 3. The process
+// has no path lookup rights. Each successful chunk is a committed write.
+int Main() {
+    let mut offset = 0;
+    while (true) {
+        let n = ReadAt(2, offset, 516);
+        if (n < 0) { return 1; }
+        if (n == 0) { break; }
+        if (WriteAt(3, offset, n) != n) { return 2; }
+        offset += n;
+    }
+    return Truncate(3, offset) == 0 ? 0 : 3;
+}

@@ -4,6 +4,7 @@ import Memory.ProbePages;
 import Memory.Count;
 import Processes.NextJob;
 import Processes.Spawn;
+import Loader.Programs;
 import Processes.Attach;
 import Processes.Detach;
 import Processes.Mapped;
@@ -21,6 +22,11 @@ import Processes.Collect;
 import Processes.WaitEvent;
 import Processes.Execute;
 import Storage.Mount;
+import Storage.ReadAt;
+import Storage.WriteAt;
+import Storage.Truncate;
+import Storage.Size;
+import Storage.InlineSize;
 import Storage.Payload;
 import Storage.Blocks;
 import Storage.Entries;
@@ -75,7 +81,7 @@ int KernelMain() {
     // Large images start at 1020 MiB. System calls may read code but
     // cannot write through the kernel's alias of a read-only mapping.
     let free = Count(0);
-    let compiler = Spawn(15, NextJob());
+    let compiler = Spawn(Programs() - 1, NextJob());
     if (compiler < 0 || Translate(compiler, 0x3fc00000, 4, 0) < 0) { return 27; }
     if (Translate(compiler, 0x3fc00000, 4, 1) != -1 || Translate(compiler, 0, 1, 0) != -1) { return 28; }
     Collect(compiler);
@@ -145,6 +151,26 @@ int KernelMain() {
     if (ReadPart(head - 1) != 0 || Put(36352, 0) != 0 || WritePart(head - 1) != 0) { return 23; }
     if (ReadFile(large) != -1 || Mount() != 0 || ReadFile(large) != size) { return 24; }
     if (Fetch(Stage() + size - 1) != (size - 1) % 251) { return 25; }
+    // Read only the requested continuation, including a short EOF.
+    let boundary = InlineSize() + 498;
+    let reads = Get32(13520);
+    if (ReadAt(large, boundary, 20) != 20 || Get32(13520) != reads + 1) { return 36; }
+    if (Fetch(Stage()) != boundary % 251 || ReadAt(large, size - 2, 16) != 2) { return 37; }
+    if (ReadAt(large, size, 1) != 0 || ReadAt(large, -1, 1) != -1 || ReadAt(id, 0, 1) != -1) { return 38; }
+    if (WriteAt(id, 0, 1) == 0 || WriteAt(large, size + 1, 1) == 0 || WriteAt(large, size, 4194305) == 0) { return 39; }
+    Put(Stage(), 252);
+    Put(Stage() + 1, 253);
+    if (WriteAt(large, boundary - 1, 2) != 0 || ReadAt(large, boundary - 2, 4) != 4) { return 40; }
+    if (Fetch(Stage()) != (boundary - 2) % 251 || Fetch(Stage() + 1) != 252 ||
+        Fetch(Stage() + 2) != 253 || Fetch(Stage() + 3) != (boundary + 1) % 251) { return 41; }
+    if (Truncate(large, size + 1) == 0 || Truncate(large, 17) != 0 || ReadFile(large) != 17) { return 42; }
+    // Grow beyond the staging buffer. The final write fits in
+    // 4 MiB and must preserve the old prefix across remount.
+    Put(Stage(), 211);
+    Put(Stage() + 4194303, 212);
+    if (WriteAt(large, 17, 4194304) != 0 || Mount() != 0 || Size(OpenId(large)) != 4194321) { return 43; }
+    if (ReadFile(large) != -1 || ReadAt(large, 16, 2) != 2 || Fetch(Stage()) != 16 || Fetch(Stage() + 1) != 211) { return 44; }
+    if (ReadAt(large, 4194320, 2) != 1 || Fetch(Stage()) != 212) { return 45; }
     Put(0, 90);
     if (Replace(0, 1, 2, 1, 0, 0) != 2) { return 16; }
     return 0;

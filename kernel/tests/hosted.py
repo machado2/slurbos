@@ -60,6 +60,12 @@ def corpus():
     steps += [(b"cp docs/a/x docs/copy", b""), (b"ls docs", b"a/\ncopy\n"),
               (b"rm docs/a", b"invalid path or file kind\n"), (b"rm docs/a/x", b""),
               (b"rm docs/a", b""), (b"cat docs/copy", b"abc" + chunk * 8 + b"\n"),
+              (b"write dest stale", b""), (b"run transfer docs/copy dest", b""),
+              (b"cat dest", b"abc" + chunk * 8 + b"\n"), (b"run transfer docs/copy", b"exit -2\n"),
+              (b"run transfer dest dest", b"invalid file grant\n"),
+              (b"run transfer docs dest", b"invalid file grant\n"),
+              (b"write src new", b""), (b"run transfer src dest", b""), (b"cat dest", b"new\n"),
+              (b"rm src", b""), (b"rm dest", b""),
               (b"write ../x bad", b"invalid path or file kind\n"),
               (b"mkdir missing/x", b"invalid path or file kind\n"),
               (b"rm docs/copy", b""), (b"rm docs", b""), (b"ls", b"")]
@@ -108,7 +114,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -125,7 +131,7 @@ def corpus():
             b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -230,7 +236,7 @@ int KernelMain() {
 
     code = build.module(HERE / "services.slurb", "services", build.HOST)
     build.link(exe, [adapter, console, *core, code, hello])
-    session(b"", b"", exe=exe)
+    session(b"", b"", exe=exe, timeout=120)
 
     src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
     bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))

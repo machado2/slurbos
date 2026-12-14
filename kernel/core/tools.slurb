@@ -22,6 +22,7 @@ import Platform.FrameRead;
 import Platform.FrameWrite;
 import Processes.NextJob;
 import Processes.Spawn;
+import Loader.Programs;
 import Processes.Attach;
 import Processes.Allow;
 import Processes.Budget;
@@ -52,7 +53,7 @@ int Transfer(int p, int offset, int size, int writing) {
 
 int Invoke(int size, int replacement) {
     let job = NextJob();
-    let p = replacement == 0 ? Spawn(15, job) : Launch(1, Header(), replacement, -1, job);
+    let p = replacement == 0 ? Spawn(Programs() - 1, job) : Launch(1, Header(), replacement, -1, job);
     if (p < 0) { return -2; }
     Allow(p, 19000);
     Budget(p, 3000);

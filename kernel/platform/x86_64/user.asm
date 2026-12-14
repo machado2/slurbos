@@ -27,6 +27,9 @@ entry_rel: dd 0
 %define USE_Share
 %define USE_Close
 %define USE_ReadFile
+%define USE_ReadAt
+%define USE_WriteAt
+%define USE_Truncate
 %define USE_Pass
 %define USE_Send
 %define USE_Receive
@@ -74,6 +77,34 @@ sl_User.Yield:
 %ifdef USE_Ticks
 sl_User.Ticks:
     mov eax,5
+    int 0x80
+    ret
+%endif
+%ifdef USE_ReadAt
+sl_User.ReadAt:
+    mov ebx,[rsp+40]
+    mov edx,[rsp+24]
+    mov esi,[rsp+8]
+    mov rdi,BUFFER
+    mov eax,12
+    int 0x80
+    ret
+%endif
+%ifdef USE_WriteAt
+sl_User.WriteAt:
+    mov ebx,[rsp+40]
+    mov edx,[rsp+24]
+    mov esi,[rsp+8]
+    mov rdi,BUFFER
+    mov eax,13
+    int 0x80
+    ret
+%endif
+%ifdef USE_Truncate
+sl_User.Truncate:
+    mov ebx,[rsp+24]
+    mov edx,[rsp+8]
+    mov eax,14
     int 0x80
     ret
 %endif
@@ -193,6 +224,12 @@ imports:
     dd sl_User.Share-$$
     db "User.Close,1",0
     dd sl_User.Close-$$
+    db "User.ReadAt,111",0
+    dd sl_User.ReadAt-$$
+    db "User.WriteAt,111",0
+    dd sl_User.WriteAt-$$
+    db "User.Truncate,11",0
+    dd sl_User.Truncate-$$
     db "User.ReadFile,1",0
     dd sl_User.ReadFile-$$
     db "User.Pass,111",0

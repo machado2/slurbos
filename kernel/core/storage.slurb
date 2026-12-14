@@ -24,6 +24,7 @@ int PathLimit() => DiskField(2) == 3 ? 31 : 127;
 int Magic() => DiskField(2) == 3 ? 0x33534653 : 0x34534653;
 int Payload(int a) => a + PathLimit() + 17;
 int InlineSize() => 500 - Payload(0);
+int FileLimit() => DiskField(2) == 3 ? 4194304 : InlineSize() + Sectors() * 498;
 int LastSequence() => (2147483647 - (Entries() - 1)) / Entries();
 // Directory and allocation caches live outside allocatable physical RAM.
 int Get32(int a) {
@@ -90,13 +91,6 @@ int Parts(int header, int block, int mode) {
             Set32(0x51200000 + index * 4, sector);
         } else {
             if (Get32(Link(sector)) != next + 1) { return -1; }
-            if (mode == 1) {
-                let mut i = 0;
-                while (i < 498 && offset + i < size) {
-                    Put(Stage() + offset + i, Fetch(a + 12 + i));
-                    i += 1;
-                }
-            }
         }
         sector = next;
         offset += 498;
@@ -115,7 +109,8 @@ int Parts(int header, int block, int mode) {
     return 0;
 }
 int Valid(int a, int block, int mode) {
-    if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > 4194304 || Fetch(a + 15) > 3) { return 0; }
+    if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > FileLimit() || Fetch(a + 15) > 3) { return 0; }
+    if (Fetch(a + 15) == 2 && Size(a) > 4194304) { return 0; }
     if (Fetch(a + 15) == 1 && Size(a) != 4) { return 0; }
     if ((Fetch(a + 12) == 0 || Fetch(a + 15) == 3) && Size(a) != 0) { return 0; }
     let seq = Get32(a + 4);
@@ -126,7 +121,24 @@ int Valid(int a, int block, int mode) {
 }
 // Reserve and write the inactive generation, tail first. The active
 // generation remains pinned until the header has been flushed.
-int WriteChain(int header, int block, int size, int data) {
+// Construct one fragment from the live generation plus a bounded
+// replacement. Only one sector of an existing file need be in RAM.
+int Fragment(int dest, int offset, int length, int source, int data, int begin, int added) {
+    let mut copied = 0;
+    if (source >= 0) {
+        copied = Window(source, offset, length, dest);
+        if (copied < 0) { return -1; }
+    }
+    let mut i = 0;
+    while (i < length) {
+        let at = offset + i - begin;
+        if (at >= 0 && at < added) { Put(dest + i, Fetch(data + at)); }
+        else if (i >= copied) { Put(dest + i, 0); }
+        i += 1;
+    }
+    return 0;
+}
+int WriteChain(int header, int block, int size, int data, int source, int begin, int added) {
     Forget(block);
     let mut count = size > InlineSize() ? (size - InlineSize() + 497) / 498 : 0;
     let a = 36352;
@@ -137,13 +149,20 @@ int WriteChain(int header, int block, int size, int data) {
         let next = Get32(Chain(block));
         Set32(Link(sector), next + 1);
         Set32(Chain(block), sector);
+        let offset = InlineSize() + count * 498;
+        // Window uses the same sector buffer. Read before writing its
+        // new header, and use the private copy to keep tail padding zero.
+        let length = size - offset < 498 ? size - offset : 498;
+        if (Fragment(0x50060000, offset, length, source, data, begin, added) != 0) {
+            Forget(block);
+            return 4;
+        }
         Set32(a, Get32(header + 4));
         Set32(a + 4, count * Blocks() + block);
         Set32(a + 8, next);
-        let offset = InlineSize() + count * 498;
         let mut i = 0;
         while (i < 498) {
-            Put(a + 12 + i, offset + i < size ? Fetch(data + offset + i) : 0);
+            Put(a + 12 + i, i < length ? Fetch(0x50060000 + i) : 0);
             i += 1;
         }
         let crc = Request(a, 0, 0);
@@ -254,19 +273,68 @@ int OpenId(int id) {
     if (Get32(a + 8) != id / Entries() || Fetch(a + 12) == 0) { return -1; }
     return a;
 }
-// Stage exactly one validated file in the staging buffer. A failed
-// continuation read cannot be used as a short executable.
-int ReadFile(int id) {
-    let a = OpenId(id);
-    if (a < 0) { return -1; }
-    let size = Size(a);
-    if (Parts(a, Active(id % Entries()), 1) != 0) { return -1; }
+// Cache the ordinal-to-sector index of one validated generation.
+// This scratch array is also used during mount, which clears the tag.
+// Contents fetched from disk are checked even when the index is warm.
+int IndexFile(int block, int a) {
+    let tag = 0x50040f04;
+    let seq = Get32(a + 4);
+    if (Get32(tag) == a && Get32(tag + 4) == seq) { return 0; }
+    Set32(tag, 0);
+    let mut sector = Get32(a + 504);
     let mut i = 0;
-    while (i < size && i < InlineSize()) {
-        Put(Stage() + i, Fetch(Payload(a) + i));
+    let size = Size(a);
+    while (InlineSize() + i * 498 < size) {
+        if (sector < 1 || sector > Sectors()) { return -1; }
+        Set32(0x51200000 + i * 4, sector);
+        sector = Get32(Link(sector)) - 1;
         i += 1;
     }
-    return size;
+    if (sector != 0 || Get32(a + 504) != Get32(Chain(block))) { return -1; }
+    Set32(tag + 4, seq);
+    return Set32(tag, a);
+}
+int ReadAt(int id, int offset, int count) {
+    if (count < 0 || count > 4194304) { return -1; }
+    return Window(id, offset, count, Stage());
+}
+int Window(int id, int offset, int count, int dest) {
+    let a = OpenId(id);
+    if (a < 0 || offset < 0 || count < 0 || Fetch(a + 15) == 3) { return -1; }
+    let size = Size(a);
+    if (offset >= size || count == 0) { return 0; }
+    let n = count > size - offset ? size - offset : count;
+    let block = Active(id % Entries());
+    let prefix = InlineSize();
+    let mut i = 0;
+    while (i < n && offset + i < prefix) {
+        Put(dest + i, Fetch(Payload(a) + offset + i));
+        i += 1;
+    }
+    if (i < n && IndexFile(block, a) != 0) { return -1; }
+    let part = 36352;
+    while (i < n) {
+        let pos = offset + i - prefix;
+        let index = pos / 498;
+        let sector = Get32(0x51200000 + index * 4);
+        Set32(13520, Get32(13520) + 1);
+        if (ReadPart(sector - 1) != 0 || Get32(part) != Get32(a + 4) ||
+            Get32(part + 4) != index * Blocks() + block || Get32(part + 8) != Get32(Link(sector)) - 1 ||
+            Request(part, 0, 0) != Fetch(part + 510) + Fetch(part + 511) * 256) { return -1; }
+        let mut j = pos % 498;
+        while (i < n && j < 498) {
+            Put(dest + i, Fetch(part + 12 + j));
+            i += 1;
+            j += 1;
+        }
+    }
+    return n;
+}
+// Executables, source files and legacy callers require all bytes.
+int ReadFile(int id) {
+    let a = OpenId(id);
+    if (a < 0 || Size(a) > 4194304) { return -1; }
+    return ReadAt(id, 0, Size(a));
 }
 int SaveBalance(int interrupt) {
     let a = OpenId(Resolve(100, 6));
@@ -285,10 +353,40 @@ int Install(int first, int n, int size) {
     return Record(first, n, Stage(), size, 0, 0, 2);
 }
 int Record(int first, int n, int data, int size, int remove, int interrupt, int kind) {
+    if (kind < 0 || kind > 3 || interrupt < 0) { return 3; }
+    return Publish(first, n, data, size, interrupt, remove == 0 ? kind : 4, -1, 0);
+}
+// Positional writes preserve the file identity. Reject holes, overflow,
+// reserved objects and stale handles before touching the inactive copy.
+int WriteAt(int id, int offset, int count) {
+    let old = OpenId(id);
+    if (old < 0 || Fetch(old + 15) != 0 || offset < 0 || offset > Size(old)) { return 3; }
+    if (count < 0 || count > 4194304 || count > FileLimit() - offset) { return 3; }
+    if (count == 0) { return 0; }
+    return Publish(old + 16, Fetch(old + 12), Stage(), count, -1, 0, id, offset);
+}
+int Truncate(int id, int size) {
+    let old = OpenId(id);
+    if (old < 0 || Fetch(old + 15) != 0 || size < 0 || size > Size(old)) { return 3; }
+    if (size == Size(old)) { return 0; }
+    return Publish(old + 16, Fetch(old + 12), 0, 0, -1, 5, id, size);
+}
+// Kind 4 publishes a tombstone and 5 shortens an ordinary file. Interrupt -1 selects an in-scheduler
+// call with a direct digest. Positive interrupts are crash test steps.
+int Publish(int first, int n, int data, int added, int interrupt, int op, int source, int begin) {
+    let kind = op == 5 ? 0 : op;
+    let remove = kind == 4 ? 1 : 0;
     if (Fetch(13320) != 0) { return 4; }
-    if (n < 1 || n > PathLimit() || first < 0 || first > 127 - n || Path(first, n) == 0) { return 3; }
-    if (size < 0 || size > 4194304 || kind < 0 || kind > 3) { return 3; }
-    if (size > 0 && data != Stage() && (data < 0 || data > 127 - size)) { return 3; }
+    if (n < 1 || n > PathLimit() || first < 0) { return 3; }
+    let original = source >= 0 ? OpenId(source) : -1;
+    if (source >= 0 && original < 0) { return 1; }
+    if (first > 127 - n && (original < 0 || first != original + 16)) { return 3; }
+    if (Path(first, n) == 0) { return 3; }
+    let previous = original < 0 ? 0 : Size(original);
+    if (begin < 0 || begin > previous || added < 0 || added > 4194304 || added > FileLimit() - begin) { return 3; }
+    if (added > 0 && data != Stage() && (data < 0 || data > 127 - added)) { return 3; }
+    let size = op == 5 ? begin : (begin + added > previous ? begin + added : previous);
+    if (kind < 0 || kind > 4 || (kind == 2 && size > 4194304)) { return 3; }
     if ((kind == 1 && size != 4) || (kind == 3 && size != 0)) { return 3; }
     let mut slot = Find(first, n);
     let fresh = slot == -1;
@@ -319,12 +417,15 @@ int Record(int first, int n, int data, int size, int remove, int interrupt, int 
         i = 0;
         while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
         i = 0;
-        while (i < size && i < InlineSize()) { Put(Payload(a) + i, Fetch(data + i)); i += 1; }
+        let inline = size < InlineSize() ? size : InlineSize();
+        if (Fragment(Payload(a), 0, inline, source, data, begin, added) != 0) { return 4; }
     }
     if (interrupt == 1) { return 6; }
-    let outcome = WriteChain(a, block, Size(a), data);
+    let outcome = WriteChain(a, block, Size(a), data, source, begin, added);
     if (outcome != 0) { return outcome; }
-    let crc = DigestBlock(a);
+    // System calls execute inside the scheduler. Do not enter it
+    // recursively to launch a digest worker from a file write.
+    let crc = interrupt == -1 ? Request(a, 0, 0) : DigestBlock(a);
     if (crc < 0) { return 4; }
     Put(a + 510, crc & 255);
     Put(a + 511, crc >> 8);
@@ -424,19 +525,23 @@ int FileCommand(int op, int first, int end) {
     if (a < 0) { return Print("not found\n"); }
     let kind = Fetch(a + 15);
     if (kind == 3) { return Print("directory\n"); }
-    let size = ReadFile(id);
-    if (size < 0) { return Print("read failed\n"); }
+    let size = Size(a);
     if (op == 6) {
         if (kind == 1) { return Print("reserved file\n"); }
-        return ResultMessage(Record(i + 1, end - i - 1, Stage(), size, 0, 0, kind));
+        return ResultMessage(Publish(i + 1, end - i - 1, 0, 0, 0, kind, id, 0));
     }
     if (op == 5) {
-        let extra = end - i - 1;
-        if (kind != 0 || size + extra > 4194304) { return ResultMessage(3); }
-        let mut j = 0;
-        while (j < extra) { Put(Stage() + size + j, Fetch(i + 1 + j)); j += 1; }
-        return ResultMessage(Record(first, n, Stage(), size + extra, 0, 0, 0));
+        if (kind != 0) { return ResultMessage(3); }
+        return ResultMessage(Publish(first, n, i + 1, end - i - 1, 0, 0, id, size));
     }
-    if (kind == 2 || (size >= 32 && Get32(Stage()) == 0x31584c53)) { return Print("executable\n"); }
-    return Show(Stage(), size);
+    if (kind == 2 || (size >= 32 && Get32(Payload(a)) == 0x31584c53)) { return Print("executable\n"); }
+    let mut pos = 0;
+    while (pos < size) {
+        let count = ReadAt(id, pos, 65536);
+        if (count <= 0) { return Print("read failed\n"); }
+        let mut j = 0;
+        while (j < count) { Write(Fetch(Stage() + j)); j += 1; }
+        pos += count;
+    }
+    return Write(10);
 }

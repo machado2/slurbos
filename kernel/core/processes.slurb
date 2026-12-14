@@ -34,6 +34,10 @@ import Storage.Get32;
 import Storage.Scrub;
 import Storage.OpenId;
 import Storage.ReadFile;
+import Storage.ReadAt;
+import Storage.WriteAt;
+import Storage.Truncate;
+import Storage.Stage;
 import Storage.Size;
 import Loader.Check;
 import Loader.Load;
@@ -497,6 +501,29 @@ int Service(int p) {
         let mut i = 0;
         while (i < n) { FrameWrite(target, offset % 4096 + i, Fetch(0x50100000 + i)); i += 1; }
         return Reply(p, n);
+    }
+    if (number == 12 || number == 13 || number == 14) {
+        // Explicit offsets make progress independent of handle sharing.
+        // The caller never supplies a path or a kernel address.
+        let reading = number == 12;
+        let id = Lookup(p, Reg(p, 1), 3, reading ? 1 : 2);
+        if (id < 0) { return Stop(p, -2); }
+        let position = Reg(p, 4);
+        if (number == 14) { return Reply(p, 0 - Truncate(id, position)); }
+        let n = Reg(p, 3);
+        if (n < 0 || n > 4096) { return Stop(p, -2); }
+        let offset = Reg(p, 2);
+        let page = Translate(p, offset, n, reading ? 1 : 0);
+        if (page < 0) { return Stop(p, -2); }
+        let mut i = 0;
+        if (reading) {
+            let got = ReadAt(id, position, n);
+            while (i < got) { FrameWrite(page, offset % 4096 + i, Fetch(Stage() + i)); i += 1; }
+            return Reply(p, got);
+        }
+        while (i < n) { Put(Stage() + i, FrameRead(page, offset % 4096 + i)); i += 1; }
+        let result = WriteAt(id, position, n);
+        return Reply(p, result == 0 ? n : 0 - result);
     }
     if (number == 7) {
         // Grow the heap by whole pages. The reply is where they begin.

@@ -13,6 +13,7 @@ import Storage.Replace;
 import Storage.Install;
 import Storage.Resolve;
 import Storage.ReadFile;
+import Storage.OpenId;
 import Loader.Check;
 import Loader.Locate;
 import Loader.Length;
@@ -412,7 +413,31 @@ int ProgramFile(int first, int n) {
 // volume. Returns 0 once it ran, its status being the last one recorded,
 // or why it did not: -3 the platform cannot run it, -4 no slot or pages,
 // -7 no such program, else the loader's verdict.
-int RunNamed(int first, int n) {
+// Optional file names grant exactly one ordinary input and one ordinary
+// output. No program inherits directory, disk or ledger access.
+int FileGrant(int first, int end) {
+    let id = Resolve(first, end - first);
+    let a = OpenId(id);
+    return a >= 0 && Fetch(a + 15) == 0 ? id : -1;
+}
+int RunNamed(int first, int length) {
+    let end = first + length;
+    let mut i = first;
+    while (i < end && Fetch(i) != 32) { i += 1; }
+    let n = i - first;
+    let mut input = -1;
+    let mut output = -1;
+    if (i < end) {
+        let path = i + 1;
+        i = path;
+        while (i < end && Fetch(i) != 32) { i += 1; }
+        input = FileGrant(path, i);
+        if (input < 0) { return -8; }
+        if (i < end) {
+            output = FileGrant(i + 1, end);
+            if (output < 0 || output == input) { return -8; }
+        }
+    }
     let job = NextJob();
     let mut p = -7;
     let size = ProgramFile(first, n);
@@ -424,6 +449,8 @@ int RunNamed(int first, int n) {
     }
     if (p < 0) { return p; }
     Grant(p, 1, 1, 2, 0);
+    if (input >= 0) { Grant(p, 2, 3, 1, input); }
+    if (output >= 0) { Grant(p, 3, 3, 2, output); }
     Run(job, 1);
     Collect(p);
     return 0;
