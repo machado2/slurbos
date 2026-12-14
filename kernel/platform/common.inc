@@ -240,7 +240,8 @@ api Span,11
     ret
 
 ; A span's shadow has 512 frame indices, a 24-byte header, then
-; byte arrays for hardware access mode and virtual allocation state.
+; one byte per page (low 2 bits hardware mode, high 6 software state).
+; Bytes 3072..4095 hold a 16-bit backing object index per page.
 ; Nonresident reservations keep the span alive without mapping a frame.
 api PageMode,11
     mov eax,[ARG2]
@@ -251,6 +252,7 @@ api PageMode,11
     test rdx,rdx
     jz .done
     movzx eax,byte [rdx+r9+2072]
+    and eax,3
 .done:
     ret
 
@@ -262,7 +264,8 @@ api PageTag,11
     xor eax,eax
     test rdx,rdx
     jz .done
-    movzx eax,byte [rdx+r9+2584]
+    movzx eax,byte [rdx+r9+2072]
+    shr eax,2
 .done:
     ret
 
@@ -274,13 +277,15 @@ api TagPage,111
     test rdx,rdx
     jz invalid
     mov ecx,[ARG1]
-    cmp ecx,255
+    cmp ecx,63
     ja invalid
-    cmp byte [rdx+r9+2584],0
+    test byte [rdx+r9+2072],0xfc
     je .new
     dec dword [rdx+2060]
 .new:
-    mov [rdx+r9+2584],cl
+    and byte [rdx+r9+2072],3
+    shl ecx,2
+    or [rdx+r9+2072],cl
     test ecx,ecx
     jz .done
     inc dword [rdx+2060]
@@ -388,7 +393,8 @@ api Map,1111
 %endif
 .store:
     mov ecx,[ARG1]
-    mov [r8+r9+2072],cl
+    and byte [r8+r9+2072],0xfc
+    or [r8+r9+2072],cl
 %if TARGET_ID = 3
     mov rdx,[r8+2064]
     mov [rdx+r9*8],r10

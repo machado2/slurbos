@@ -255,6 +255,8 @@ worker_%1:
     or r9,7
     mov rsi,[user_pd_ap + %1*8]
     mov [rsi],r9
+    add r9,4096
+    mov [rsi+8],r9
     mov ecx,[run_quantum + %1*64]
     mov [%%quantum_ap],ecx
     inc dword [rax+152]
@@ -293,9 +295,9 @@ worker_%1:
     lea rsi,[bad_cpu]
     jmp fatal
 %%ap_page_fault:
-    ; Only an absent data page may be filled. Reject protection,
-    ; reserved-bit and instruction-fetch faults on either processor.
-    test byte [rsp],0x19
+    ; The core handles missing pages and copy-on-write faults.
+    ; Reserved-bit and instruction-fetch faults are always fatal.
+    test byte [rsp],0x18
     jnz %%ap_fault_code
     test byte [rsp+16],3
     jz %%ap_kernel_fault

@@ -19,7 +19,7 @@ quantum: resd 1                         ; timer ticks left before preemption
 alignb 64
 contexts: resb SLOTS * CONTEXT
 alignb 4096
-slot_pt: resb SLOTS * 4096
+slot_pt: resb SLOTS * MAP_STRIDE
 
 section .text
 ; Enable x87 and SSE state explicitly instead of inheriting the firmware's
@@ -263,9 +263,9 @@ kernel_fault:
 ; A page fault of a process returns to the core with the address: a stack
 ; may grow where it faulted.
 page_fault:
-    ; Only an absent data page may be filled. Reject protection,
-    ; reserved-bit and instruction-fetch faults on either processor.
-    test byte [rsp],0x19
+    ; The core handles missing pages and copy-on-write faults.
+    ; Reserved-bit and instruction-fetch faults are always fatal.
+    test byte [rsp],0x18
     jnz fault_code
     test byte [rsp+16],3
     jz kernel_fault
@@ -316,7 +316,7 @@ context:
 slot_table:
     cmp ecx,SLOTS
     jae context.invalid
-    shl ecx,12
+    imul ecx,MAP_STRIDE
     lea rax,[slot_pt]
     add rax,rcx
     ret
@@ -333,7 +333,7 @@ api Prepare,1
     call slot_table
     mov rdi,rax
     xor eax,eax
-    mov ecx,512
+    mov ecx,MAP_STRIDE/8
     rep stosq
     mov ecx,[ARG1]
     imul ecx,MAP_STRIDE
@@ -380,6 +380,8 @@ api Enter,11
     or r9,7
     mov rsi,[user_pd]
     mov [rsi],r9
+    add r9,4096
+    mov [rsi+8],r9
     cli
     mov [quantum],r8d
     mov [current],rax
@@ -415,7 +417,8 @@ section .text
 within:
     mov rcx,USER_BASE
     sub rax,rcx
-    cmp rax,SPACE
+    mov edx,SPACE
+    cmp rax,rdx
     jae invalid
     ret
 

@@ -1,5 +1,8 @@
 module MemCheck;
 import User.Reserve;
+import User.Snapshot;
+import User.MapFile;
+import Console.Print;
 import User.Offer;
 import User.Recover;
 import User.Commit;
@@ -86,9 +89,44 @@ int Aliases() {
     return 0;
 }
 
+int Copies() {
+    let a = Reserve(2);
+    if (a < 1073741824 || Commit(a, 2) != 0) { return 80; }
+    Poke(a, 63);
+    let b = Snapshot(a, 2);
+    if (b < 0 || Peek(b) != 63 || MemoryInfo(1) != 2) { return 81; }
+    let c = Snapshot(b, 1);
+    if (c < 0 || Protect(c, 1, 0) != 0 || Snapshot(c, 1) != -1) { return 82; }
+    Poke(a, 31);
+    Poke(b, 12);
+    if (Peek(c) != 63 || Peek(b) != 12 || Peek(a) != 31) { return 83; }
+    if (Protect(c, 1, 1) != 0) { return 84; }
+    Poke(c, 10);
+    Poke(b + 4096, 77);
+    if (Peek(a + 4096) != 0 || Peek(c) != 10 || Unmap(a, 2) != 0) { return 85; }
+    let d = Snapshot(b, 1);
+    if (d < 0 || Decommit(d, 1) != 0 || Unmap(b, 2) != 0 || Unmap(c, 1) != 0) { return 86; }
+    return Unmap(d, 1);
+}
+
+int FileCopy(int a) {
+    let b = MapFile(2, 0, 1);
+    if (b < 0 || Close(2) != 0 || MapFile(2, 0, 1) != -1) { return 87; }
+    let value = Peek(a);
+    if (Protect(a, 1, 1) != 0) { return 88; }
+    Poke(a, value ^ 255);
+    if (Peek(a) == value || Peek(b) != value) { return 89; }
+    Print("private mapping ok\n");
+    return 0;
+}
+
 int Main() {
     let mode = Get(0);
     if (mode == 0) {
+        let mapped = MapFile(2, 0, 1);
+        if (mapped >= 0) { return FileCopy(mapped); }
+        let copies = Copies();
+        if (copies != 0) { return copies; }
         let check = Private();
         if (check != 0) { return check; }
         return Aliases();

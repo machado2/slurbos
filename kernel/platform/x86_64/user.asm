@@ -9,7 +9,7 @@ bits 64
 default rel
 %define USER_BASE 0x0000008000000000
 %define BUFFER (USER_BASE + 0x20000)
-%define SPACE 0x40000000
+%include "limits.inc"
 section .text
 %ifdef TOOLKIT
     ; Supply the same process ABI to the guest's linker.
@@ -34,6 +34,8 @@ entry_rel: dd 0
 %define USE_MemoryInfo
 %define USE_Offer
 %define USE_Recover
+%define USE_MapFile
+%define USE_Snapshot
 %define USE_Channel
 %define USE_Share
 %define USE_Close
@@ -250,6 +252,10 @@ imports:
     dd sl_User.Offer-$$
     db "User.Recover,11",0
     dd sl_User.Recover-$$
+    db "User.MapFile,111",0
+    dd sl_User.MapFile-$$
+    db "User.Snapshot,11",0
+    dd sl_User.Snapshot-$$
     db "User.Grow,1",0
     dd sl_User.Grow-$$
     db "User.Channel,0",0

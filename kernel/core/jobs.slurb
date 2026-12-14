@@ -429,7 +429,7 @@ int ProbeLoader() {
     // An entry beyond the image.
     if (Defect(10, 1, size, -11) != 0) { return 5; }
     if (Defect(16, 17, size, -12) != 0 || Defect(16, 0, size, -12) != 0) { return 6; }
-    if (Defect(22, 4, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
+    if (Defect(22, 8, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
     if (Defect(40, Fetch(0x50100028) ^ 1, size, -13) != 0 || Defect(24, Fetch(0x50100018) ^ 1, size, -13) != 0) { return 8; }
     let free = Count(0);
     let job = NextJob();

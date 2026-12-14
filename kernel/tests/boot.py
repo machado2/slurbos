@@ -153,7 +153,7 @@ def disk_session(folder, send, capture, second, smp, mib):
               ("loader", "loader ok"), ("memcheck", "memory ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
-                                    r"demand fills \d+ decommitted 2 evicted 2 refused \d+\n")),
+                                    r"demand fills \d+ decommitted 3 evicted 2 refused \d+\n")),
               ("heap", "heap ok"),
               ("fill", re.compile(r"fill 1812 pages resident of (\d+)\n")),
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
@@ -182,7 +182,8 @@ def disk_session(folder, send, capture, second, smp, mib):
                   ("which hello", "disk"), ("cat hello", "executable"), ("run hello", "Hello, world!"),
                   ("ls", "ledger\nnote\nhello"), ("install ping", ""), ("which ping", "disk"),
                   ("mkdir docs", ""), ("write docs/msg one", ""), ("append docs/msg two", "")]
-        steps += [("write copied obsolete", ""), ("run transfer docs/msg copied", ""),
+        steps += [("write copied obsolete", ""), ("run memcheck docs/msg", "private mapping ok"),
+                  ("run transfer docs/msg copied", ""),
                   ("run transfer docs/msg", "exit -2"), ("cat copied", "onetwo")]
         steps += [('write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }', ""),
                   ("compile src assembly", "compiled"), ("write output empty", ""),

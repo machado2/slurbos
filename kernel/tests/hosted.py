@@ -58,7 +58,7 @@ def corpus():
             b"call 7\ntotal 7\n> stop\nservice ended 0\n> vmstat\n"
             b"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
             b"available 65456 system reserve 64 pressure normal\n"
-            b"demand fills 2200 decommitted 400 evicted 400 refused 200\n"
+            b"demand fills 3200 decommitted 600 evicted 400 refused 200\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n", timeout=30)
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
@@ -96,7 +96,8 @@ def corpus():
               (b"cat dest", b"abc" + chunk * 8 + b"\n"), (b"run transfer docs/copy", b"exit -2\n"),
               (b"run transfer dest dest", b"invalid file grant\n"),
               (b"run transfer docs dest", b"invalid file grant\n"),
-              (b"write src new", b""), (b"run transfer src dest", b""), (b"cat dest", b"new\n"), (b"cmp docs/copy dest", b"different\n"),
+              (b"write src new", b""), (b"run memcheck src", b"private mapping ok\n"),
+              (b"run transfer src dest", b""), (b"cat dest", b"new\n"), (b"cmp docs/copy dest", b"different\n"),
               (b"rm src", b""), (b"rm dest", b""),
               (b"write ../x bad", b"invalid path or file kind\n"),
               (b"mkdir missing/x", b"invalid path or file kind\n"),

@@ -35,6 +35,8 @@ import Memory.BlockSize;
 import Virtual.Room;
 import Virtual.Shared;
 import Virtual.MapShared;
+import Virtual.MapFile;
+import Virtual.Snapshot;
 import Platform.Start;
 import Platform.Enter;
 import Platform.Reg;
@@ -93,7 +95,7 @@ import Loader.Length;
 //   then the last stalled process at 35088: count, process, program,
 //   state and channel; 35108 processes given to the second processor,
 //   35112 stack pages added on a fault.
-// A process sees 1 GiB with its image in the first 64 KiB or final 4 MiB, its
+// A process sees 2 GiB with its image in the first 64 KiB or final 4 MiB, its
 // message buffer page at 128 KiB, a stack that ends at 256 KiB and grows
 // down a page at a time when it faults there, and a heap above that which
 // grows when it asks. The platform keeps registers and mappings; every
@@ -321,7 +323,7 @@ int Translate(int p, int offset, int length, int write) {
     let v = offset / 4096;
     if (p < 0 || p >= Slots() || v >= VirtualPages() || State(p) == 5) { return -1; }
     if (Mapped(p, v) == 0 && Touch(p, v, write) != 0 && GrowStack(p, v) != 0) { return -1; }
-    if (write != 0 && PageMode(p, v) != 2) { return -1; }
+    if (write != 0 && PageMode(p, v) != 2 && Touch(p, v, 1) != 0) { return -1; }
     return Mapped(p, v);
 }
 int Stop(int p, int status) {
@@ -641,7 +643,7 @@ int Service(int p) {
         return 0;
     }
     if (number == 11) { return Deliver(p, Reg(p, 4)); }
-    if (number >= 15 && number <= 25) {
+    if (number >= 15 && number <= 27) {
         return Reply(p, MemoryCall(p, number, Reg(p, 1), Reg(p, 3), Reg(p, 4)));
     }
     return Stop(p, -2);
@@ -694,6 +696,12 @@ int MemoryCall(int p, int number, int base, int n, int flag) {
     }
     if (number == 24) { return Offer(p, base, n); }
     if (number == 25) { return Recover(p, base, n); }
+    if (number == 26) { return Snapshot(p, base, n); }
+    if (number == 27) {
+        let id = Lookup(p, base, 3, 1);
+        if (id < 0) { return -1; }
+        return MapFile(p, id, n, flag);
+    }
     return -1;
 }
 

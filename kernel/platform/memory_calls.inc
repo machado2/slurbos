@@ -53,3 +53,9 @@ memory_call Offer, 24, 2
 %ifdef USE_Recover
 memory_call Recover, 25, 2
 %endif
+%ifdef USE_Snapshot
+memory_call Snapshot, 26, 2
+%endif
+%ifdef USE_MapFile
+memory_call MapFile, 27, 3
+%endif

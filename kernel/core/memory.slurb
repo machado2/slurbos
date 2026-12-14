@@ -113,6 +113,22 @@ int Commit(int owner, int p) {
     SetCell(5, Resident() + 1);
     return SetCell(Slot(p), owner);
 }
+// Same-process snapshots charge one physical frame and one future
+// private copy for every extra alias. The last mapping owns the frame.
+int Aliased(int owner, int page) {
+    if (Owned(owner, page) == 0) { return -1; }
+    return Cell(Slot(page)) >> 12;
+}
+int Retain(int owner, int page) {
+    if (owner < 16 || owner >= 1534 || Aliased(owner, page) < 0) { return -1; }
+    let word = Cell(Slot(page));
+    if ((word & 2048) != 0 || word > 2147483647 - 4096) { return -1; }
+    return SetCell(Slot(page), word + 4096);
+}
+int Relinquish(int owner, int page) {
+    if (Aliased(owner, page) <= 0) { return -1; }
+    return SetCell(Slot(page), Cell(Slot(page)) - 4096);
+}
 int Release(int owner, int p) {
     if (Owned(owner, p) == 0) { return -1; }
     let record = Slot(p);

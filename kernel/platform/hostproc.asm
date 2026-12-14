@@ -38,6 +38,8 @@ META
     db "+User.MemoryInfo 1", 10
     db "+User.Offer 11", 10
     db "+User.Recover 11", 10
+    db "+User.MapFile 111", 10
+    db "+User.Snapshot 11", 10
 extern arena, extension, extent, current_slot, trap_entry
 extern sl_Transfer.Main, sl_MemCheck.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
@@ -304,8 +306,14 @@ lookup_address:
     shr edx,12
     and edx,511
     movzx r10d,byte [r8+rdx+2072]
+    and r10d,3
     cmp dword [r8+rdx*4],0
     je .missing
+    cmp r11d,3
+    jne .present
+    cmp r10d,2
+    jne .missing
+.present:
     mov edx,[r8+rdx*4]
     cmp edx,1024
     jae .more
@@ -325,11 +333,10 @@ lookup_address:
 .missing:
     ; Resume the interrupted address lookup after a demand fault. Keep
     ; the offset and copy-loop registers on the suspended twin's stack.
-    movzx r10d,byte [r8+rdx+2584]
-    cmp r10d,2
-    jb host_fault
-    cmp r10d,3
-    ja host_fault
+    ; Let the same fault handler decide whether a write may proceed.
+    ; Immutable images and guards have no software allocation state.
+    test byte [r8+rdx+2072],0xfc
+    jz host_fault
     mov edx,[current_slot]
     dec edx
     shl edx,5
@@ -338,6 +345,7 @@ lookup_address:
     push rsi
     push rcx
     push rax
+    push r11
     lea rdx,[.retry]
     push rdx
     push rbp
@@ -351,10 +359,11 @@ lookup_address:
     mov eax,r11d
     ret
 .retry:
+    pop r11
     pop rax
     pop rcx
     pop rsi
-    jmp address
+    jmp lookup_address
 
 ; Reg(slot, index): 0 eax, 1 ebx, 2 the address as an offset into the
 ; process's address space or -1, 3 esi, 4 edx, 5 edi.
@@ -454,6 +463,8 @@ sl_User.ReadFile:                       ; ReadFile(handle)
 %define USE_MemoryInfo
 %define USE_Offer
 %define USE_Recover
+%define USE_MapFile
+%define USE_Snapshot
 global sl_User.Reserve
 global sl_User.Commit
 global sl_User.Decommit
@@ -465,6 +476,8 @@ global sl_User.MapShared
 global sl_User.MemoryInfo
 global sl_User.Offer
 global sl_User.Recover
+global sl_User.MapFile
+global sl_User.Snapshot
 %include "memory_calls.inc"
 sl_User.Grow:                           ; Grow(pages)
     mov esi,[rsp+8]
