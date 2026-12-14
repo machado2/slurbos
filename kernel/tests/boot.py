@@ -75,27 +75,33 @@ def exercise(folder, name, send, capture, extra):
     print(f"{name} passed, {len(expected)} shell bytes. Evidence in {folder}")
 
 
-def swap_marker(file, start):
+PAGING_SLOTS = 4096
+
+
+def swap_marker(file, start, slots=256):
+    if not 1 <= slots <= 8192:
+        raise ValueError("invalid swap extent")
     file.seek(64)
     file.write(b"SlurbOS swap v1\0")
-    file.write(struct.pack("<IIII", start, 2048, start ^ 0xffffffff, 2048 ^ 0xffffffff))
+    file.write(struct.pack("<IIII", start, slots * 8, start ^ 0xffffffff, (slots * 8) ^ 0xffffffff))
 
 
 def paging_disk(folder):
     """Create a new swap-only primary master. Never open an existing disk."""
     with (folder / "paging-flat.vmdk").open("xb") as file:
         file.write(b"SlurbOS paging disk v1\0")
-        swap_marker(file, 1)
-        file.truncate(4096 * 512)
+        swap_marker(file, 1, PAGING_SLOTS)
+        sectors = PAGING_SLOTS * 8 + 2048
+        file.truncate(sectors * 512)
     with (folder / "paging.vmdk").open("x", encoding="ascii") as file:
-        file.write("""# Disk DescriptorFile
+        file.write(f"""# Disk DescriptorFile
 version=1
 CID=12345678
 parentCID=ffffffff
 createType="monolithicFlat"
-RW 4096 FLAT "paging-flat.vmdk" 0
+RW {sectors} FLAT "paging-flat.vmdk" 0
 ddb.adapterType = "ide"
-ddb.geometry.cylinders = "4"
+ddb.geometry.cylinders = "{sectors // (16 * 63)}"
 ddb.geometry.heads = "16"
 ddb.geometry.sectors = "63"
 """)
@@ -283,7 +289,8 @@ def disk_session(folder, send, capture, second, smp, mib):
 def paging_session(folder, send):
     log = folder / "COM1.log"
     wait_for(log, MARK + b"> ", 120)
-    for command in ("disk", "pages", "memcheck", "pagecheck", "vmstat", "pages", "halt"):
+    for command in ("disk", "pages", "swap", "swap 256", "memcheck", "pagecheck", "vmstat",
+                    "swap 0", "pagecheck", "swap 4097", "swap 4096", "pagecheck", "pages", "halt"):
         send(command)
     wait_for(log, b"halted\n", 30)
     out = log.read_bytes().replace(b"\r", b"")
@@ -291,7 +298,9 @@ def paging_session(folder, send):
     if (len(counts) != 2 or counts[0] != counts[1] or b"> disk\nram\n" not in out or
             b"> memcheck\nmemory ok\n> pagecheck\npaging ok\n" not in out or
             b"resident 0 pending 0 shared pool 0 reclaimable 0" not in out or
-            b"compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 " not in out):
+            b"swap 4096/4096 pages enabled" not in out or b"swap 256/4096 pages enabled" not in out or
+            b"swap 0/4096 pages enabled" not in out or b"invalid swap size" not in out or
+            out.count(b"paging ok") != 3 or b"compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 " not in out):
         raise AssertionError(out)
     (folder / "paging.log").write_bytes(out)
 
@@ -301,7 +310,7 @@ def check_swap_disk(folder):
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
     left, right = medium[4608:8704], medium[8704:12800]
     if (not any(left) or not any(right) or left == right or bytes(range(251)) in medium or
-            any(medium[512 + 2048 * 512:])):
+            any(medium[512 + PAGING_SLOTS * 4096:])):
         raise AssertionError("unexpected swap extent contents")
     print(f"VMware paging passed in {folder}")
 

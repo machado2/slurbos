@@ -14,6 +14,8 @@ import Pager.Compressed;
 import Pager.OnDisk;
 import Pager.Saved;
 import Pager.Balance;
+import Pager.ResizeSwap;
+import Pager.SwapLimit;
 import Platform.SwapSlots;
 import Platform.SwapOut;
 import Platform.SwapIn;
@@ -248,6 +250,9 @@ int PagerChecks(int p) {
 // rejected eviction preserves its page and a freed slot is reusable.
 int FullPager(int p) {
     let free = Count(0);
+    let capacity = SwapSlots();
+    if (ResizeSwap(-1) != -1 || ResizeSwap(capacity + 1) != -1 || SwapLimit() != capacity) { return 10; }
+    if (capacity > 0 && ResizeSwap(256) != 0) { return 11; }
     if (Allow(p, 512) != 0) { return 1; }
     let a = ReserveRange(p, 257);
     if (a < 0 || CommitRange(p, a, 257) != 0) { return 2; }
@@ -260,6 +265,15 @@ int FullPager(int p) {
     if (Cold(p, a, 256) != 256 || Compressed() != 256 || Parked(p) != 256) { return 4; }
     let extra = a + 256 * 4096;
     if (Cold(p, extra, 1) != 0 || FrameRead(Translate(p, extra, 1, 0), 0) != 1) { return 5; }
+    if (capacity > 256) {
+        // Compressed pages also need their promised backing. Grow past
+        // the cache, fill slot 257 and refuse to shrink until its refault.
+        if (ResizeSwap(255) != -2 || SwapLimit() != 256) { return 12; }
+        if (ResizeSwap(257) != 0 || Cold(p, extra, 1) != 1 || OnDisk() != 1) { return 13; }
+        if (ResizeSwap(256) != -2 || SwapLimit() != 257) { return 14; }
+        if (FrameRead(Translate(p, extra, 1, 0), 0) != 1 || OnDisk() != 0) { return 15; }
+        if (ResizeSwap(256) != 0 || SwapLimit() != 256) { return 16; }
+    }
     if (FrameRead(Translate(p, a, 1, 0), 0) != 1 || Cold(p, extra, 1) != 1) { return 6; }
     i = 1;
     while (i < 257) {
@@ -268,6 +282,14 @@ int FullPager(int p) {
         i += 1;
     }
     if (Remove(p, a, 257, 0) != 0 || Allow(p, 32) != 0) { return 8; }
+    if (ResizeSwap(0) != 0 || SwapLimit() != 0 || ResizeSwap(capacity) != 0) { return 17; }
+    if (capacity > 0) {
+        let last = NewFrame(1);
+        if (last < 0 || FrameWrite(last, 4095, 121) != 0 || SwapOut(capacity - 1, last) != 0) { return 18; }
+        FrameWrite(last, 4095, 0);
+        if (SwapIn(capacity - 1, last) != 0 || FrameRead(last, 4095) != 121) { return 19; }
+        if (SwapForget(capacity - 1) != 0 || Release(1, last) != 0) { return 20; }
+    }
     return Count(0) == free && Pending() == 0 && Compressed() == 0 && Parked(p) == 0 ? 0 : 9;
 }
 

@@ -2,7 +2,7 @@
 ; keys, per-write sequence numbers nor authenticators go to the disk.
 ; ATA accepts a swap area only via the explicit marker in ata.inc.
 ; Hosts model the same medium in volatile memory for the test suite.
-%define SWAP_MAX 256
+%define SWAP_MAX 8192
 section .bss
 alignb 16
 swap_keys: resb 176*2
@@ -14,6 +14,7 @@ swap_slot: resd 1
 swap_frame: resd 1
 swap_sector: resd 1
 swap_start: resd 1
+swap_pages: resd 1
 swap_count: resd 1
 swap_checked: resd 1
 %if TARGET_ID != 3
@@ -104,7 +105,12 @@ api SwapSlots,0
     add rdi,176
     dec edx
     jnz .key
+%if TARGET_ID = 3
+    mov eax,[swap_pages]
+    mov [swap_count],eax
+%else
     mov dword [swap_count],SWAP_MAX
+%endif
     jmp .clean
 .off:
     lea rdi,[swap_keys]

@@ -58,7 +58,7 @@ disk_init:
     jb .absent
     cmp ecx,4096
     ja .absent
-    ; The optional 1 MiB swap extent follows the declared filesystem.
+    ; The optional page-aligned swap extent follows the declared filesystem.
     ; Never infer permission to write from spare space alone.
     push rcx
     call swap_marker
@@ -96,14 +96,23 @@ swap_marker:
     jne .done
     cmp [rdi],eax
     jne .done
-    cmp dword [rdi+4],SWAP_MAX*8
-    jne .done
+    mov ecx,[rdi+4]
+    test ecx,ecx
+    jz .done
+    cmp ecx,SWAP_MAX*8
+    ja .done
+    test ecx,7
+    jnz .done
     mov edx,eax
     not edx
     cmp [rdi+8],edx
     jne .done
-    cmp dword [rdi+12],-1-SWAP_MAX*8
+    mov edx,ecx
+    not edx
+    cmp [rdi+12],edx
     jne .done
+    shr ecx,3
+    mov [swap_pages],ecx
     mov [swap_start],eax
 .done:
     ret

@@ -11,6 +11,7 @@ import Platform.PageMode;
 import Platform.PageTag;
 import Platform.Extent;
 import Platform.SwapSlots;
+import Pager.SwapLimit;
 import Pager.Cold;
 import Pager.Balance;
 import Pager.Parked;
@@ -876,7 +877,8 @@ int MemoryCall(int p, int number, int base, int n, int flag) {
         if (n == 6) { return Pressure(); }
         if (n == 7) { return Offered(p); }
         if (n == 8) { return Parked(p); }
-        if (n == 9) { return SwapSlots(); }
+        if (n == 9) { return SwapLimit(); }
+        if (n == 10) { return SwapSlots(); }
     }
     if (number == 24) { return Offer(p, base, n); }
     if (number == 25) { return Recover(p, base, n); }

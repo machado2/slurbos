@@ -135,7 +135,9 @@ int Paging() {
     }
     Poke(a + 12287, 201);
     if (Protect(a + 4096, 1, 0) != 0 || Cold(a, 4) != -1) { return 92; }
-    let expected = MemoryInfo(9) > 0 ? 3 : 1;
+    let capacity = MemoryInfo(9);
+    if (capacity < 0 || MemoryInfo(10) < capacity) { return 98; }
+    let expected = capacity >= 3 ? 3 : capacity == 2 ? 2 : 1;
     if (Cold(a, 3) != expected || MemoryInfo(8) != expected || MemoryInfo(4) != room - 3) { return 93; }
     if (Peek(a + 12287) != 201 || Peek(a + 8192) != 0) { return 94; }
     while (i > 0) {

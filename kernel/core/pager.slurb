@@ -36,7 +36,8 @@ import Virtual.Owed;
 import Virtual.Info;
 import Virtual.Reserved;
 
-// Storage for 256 cold pages. Each has 1 KiB for compressed bytes.
+// Up to 8192 backing records at 0x51420000..0x5143ffff. The first
+// 256 have a 1 KiB compression buffer. Additional slots use disk.
 // A disk slot is reserved even when compression succeeds, since a
 // refaulted page might become incompressible on the next write.
 // Without swap every compressed page retains one full backing credit.
@@ -60,15 +61,42 @@ int RecordStall(int began) {
     if (delta > 0) { SetCell(17, Stalls() % 1000000000 + delta); }
     return 0;
 }
-int Slot() {
+// Cell 18 is zero until an administrator sets the active limit. The
+// adapter alone decides which sectors the boot device has granted us.
+int SwapLimit() => Cell(18) == 0 ? SwapSlots() : Cell(18) - 1;
+int ResizeSwap(int pages) {
+    if (pages < 0 || pages > SwapSlots()) { return -1; }
+    let limit = SwapLimit();
+    let mut id = pages + 1;
+    while (id <= limit) {
+        // A reserved slot includes a compressed page or the resident
+        // working frame. Removing its backing would break a RAM promise.
+        let r = Row(id);
+        if (Get32(r) != 0 && Get32(r + 12) != 0) { return -2; }
+        id += 1;
+    }
+    SetCell(18, pages + 1);
+    return 0;
+}
+int FindFree(int cursor, int first, int count) {
     let mut i = 0;
-    while (i < 256) {
-        let id = Cell(11) % 256 + 1;
-        SetCell(11, id);
-        if (Get32(Row(id)) == 0) { return id; }
+    while (i < count) {
+        let id = Cell(cursor) % count + 1;
+        SetCell(cursor, id);
+        if (Get32(Row(first + id)) == 0) { return first + id; }
         i += 1;
     }
     return -1;
+}
+int Slot() {
+    let limit = SwapLimit();
+    let n = limit < 256 ? limit : 256;
+    let id = FindFree(11, 0, n);
+    if (id > 0) { return id; }
+    // With less than 1 MiB enabled, the rest of the compression
+    // cache remains usable against full, non-speculative RAM credits.
+    if (limit < 256) { return FindFree(19, n, 256 - n); }
+    return FindFree(20, 256, limit - 256);
 }
 
 // Bounded byte runs. Reject the page as soon as a 1 KiB slot cannot
@@ -107,9 +135,9 @@ int Unpack(int page, int id, int used) {
     return i == 4096 ? 0 : -1;
 }
 int Store(int id, int page) {
-    let n = Pack(page, id);
+    let n = id <= 256 ? Pack(page, id) : 0;
     if (n == 0) {
-        if (id > SwapSlots() || SwapOut(id - 1, page) != 0) { return -1; }
+        if (id > SwapLimit() || SwapOut(id - 1, page) != 0) { return -1; }
         SetCell(13, OnDisk() + 1);
         SetCell(14, Writes() % 1000000000 + 1);
     } else {
@@ -149,7 +177,7 @@ int PageOut(int p, int v) {
     if (tag != 2 && tag != 3) { return 0; }
     let id = Slot();
     if (id < 0 || Store(id, page) != 0) { return 0; }
-    let secured = id <= SwapSlots() ? 1 : 0;
+    let secured = id <= SwapLimit() ? 1 : 0;
     Set32(Row(id), p + 1);
     Set32(Row(id) + 4, v);
     Set32(Row(id) + 12, secured);
@@ -198,7 +226,7 @@ int Load(int p, int v, int write) {
     let tag = PageTag(p, v);
     if (Mapping(p, v) != 0 || (tag == 13 && write != 0)) { return -1; }
     let id = Index(p, v);
-    if (id < 1 || id > 256 || Get32(Row(id)) != p + 1 || Get32(Row(id) + 4) != v) { return -1; }
+    if (id < 1 || id > 8192 || Get32(Row(id)) != p + 1 || Get32(Row(id) + 4) != v) { return -1; }
     let began = Clock();
     let secured = Get32(Row(id) + 12);
     let rotate = secured == 1 && Backed(p) > 1 && Available() == 0;

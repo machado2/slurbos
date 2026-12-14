@@ -78,7 +78,7 @@ int Command(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
-        Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
+        Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace\n");
         Print("account waits timers iostat ledger balance deposit N bench ipcbench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
@@ -99,6 +99,8 @@ int Command(int length) {
     if (Matches(length, "trace") == 1) { return 10; }
     if (Matches(length, "hello") == 1) { return 11; }
     if (Matches(length, "mem") == 1) { return 12; }
+    if (Matches(length, "swap") == 1) { return 52; }
+    if (length > 5 && Matches(5, "swap ") == 1) { return Request(53, 5, length - 5); }
     if (Matches(length, "vmstat") == 1) { return 13; }
     if (Matches(length, "pagecheck") == 1) { return 14; }
     if (Matches(length, "memcheck") == 1) { return 15; }

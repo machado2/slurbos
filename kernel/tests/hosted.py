@@ -53,8 +53,17 @@ def corpus():
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
     # Keep an unrelated service alive across repeated faults, slot
     # reuse and reclamation, then check every accounting counter.
-    capacity = b"256" if b"swap 0/256 " in subprocess.check_output(
+    capacity = b"8192" if b"swap 0/8192 " in subprocess.check_output(
         [build.SHELL], input=b"vmstat\nhalt\n", timeout=5) else b"0"
+    maximum = int(capacity)
+    commands, replies = bytearray(), bytearray(BANNER)
+    for amount in (0, 1, 2, 3, 256, 257, 8192, 8193, maximum):
+        command = f"swap {amount}\n".encode()
+        commands.extend(command + b"pagecheck\n")
+        response = (f"swap {amount}/{maximum} pages enabled\n".encode() if amount <= maximum
+                    else b"invalid swap size\n")
+        replies.extend(command + response + b"> pagecheck\npaging ok\n> ")
+    session(bytes(commands) + b"pages\nhalt\n", bytes(replies) + b"pages\n65520 pages free\n> halt\nhalted\n")
     session(b"pagecheck\npagecheck\npages\nhalt\n", BANNER +
             b"pagecheck\npaging ok\n> pagecheck\npaging ok\n> pages\n65520 pages free\n> halt\nhalted\n")
     session(b"pages\nserve\n" + 200 * b"memcheck\n" + b"call 7\nstop\nvmstat\npages\nhalt\n",
