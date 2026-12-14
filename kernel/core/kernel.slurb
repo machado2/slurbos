@@ -432,8 +432,8 @@ int Dispatch(int op, int length, int size) {
         let cores = Bench(4000);
         if (cores < 0) { return Print("bench failed\n"); }
         Print("one cpu "); Decimal(Get32(13588)); Print(" ticks");
-        if (cores == 2) {
-            Print(", two cpus "); Decimal(Get32(13592));
+        if (cores > 1) {
+            Print(", "); Decimal(cores); Print(" cpus "); Decimal(Get32(13592));
             Print(" ticks, remote "); Decimal(Get32(13700));
             Print(" local "); Decimal(Get32(13704));
         }

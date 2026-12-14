@@ -215,7 +215,9 @@ def disk_session(folder, send, capture, second, smp, mib):
               ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus|8 cpus), (\d+) given away\n")),
               ("pages", pages)]
     if smp:
-        steps.append(("bench", re.compile(r"one cpu (\d+) ticks, two cpus (\d+) ticks, remote 2000 local 2000\n")))
+        local = 4000 // smp
+        steps.append(("bench", re.compile(rf"one cpu (\d+) ticks, {smp} cpus (\d+) ticks, "
+                                          rf"remote {4000 - local} local {local}\n")))
     else:
         steps.append(("bench", re.compile(r"one cpu \d+ ticks\n")))
     # An executable installed in a file on the first boot is found on the
@@ -269,7 +271,7 @@ def disk_session(folder, send, capture, second, smp, mib):
             text, match = settle(log, expected, reply)
             expected += text
             if command == "bench" and smp and not int(match.group(2)) < int(match.group(1)):
-                raise AssertionError(f"two CPUs were not faster: {text!r}")
+                raise AssertionError(f"{smp} CPUs were not faster: {text!r}")
             if command == "ram" and not 16 <= int(match.group(3)) <= int(match.group(1)) <= MEMORY:
                 raise AssertionError(f"implausible physical memory: {text!r}")
             if command == "pages":

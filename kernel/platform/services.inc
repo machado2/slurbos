@@ -322,14 +322,14 @@ api EndPart,0
 api Cores,0
     mov eax,1
     ret
-api Submit,1
+api Submit,11
     jmp invalid
-api Collect,0
+api Collect,1
     jmp invalid
 api CpuId,0
     xor eax,eax
     ret
-api WorkCpu,0
+api WorkCpu,1
     jmp invalid
 ; One processor: nothing runs a process elsewhere.
 api Dispatch,111

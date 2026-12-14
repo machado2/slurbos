@@ -146,63 +146,72 @@ int ProbeService() {
     return 0;
 }
 
-// Compare one CPU with two on the same digest workload. Work is placed on
-// the second CPU while its queue is free and on the submitting CPU
-// otherwise. The second CPU only computes; each completion is consumed on
-// the CPU that submitted it, which the probe checks by APIC ID. Ticks at
-// 13588 (one CPU) and 13592 (two CPUs), placements at 13700 (remote) and
-// 13704 (local).
-int Bench(int n) {
-    if (Request(16384, 0, 0) < 0 || n < 2) { return -1; }
+// One immutable request per round. Each processor checks the same
+// number of digests. Always drain every accepted batch before returning,
+// even after a mismatch or a partial submission.
+int Round(int cpus, int count, int expected, int probe) {
     let owner = CpuId();
-    let t0 = Clock();
-    let mut i = 0;
-    while (i < n) {
-        if (Compute() < 0) { return -1; }
-        i += 1;
+    let mut next = 1;
+    let mut ok = 1;
+    while (next < cpus) {
+        if (Submit(next, count) != 0) { ok = 0; break; }
+        if (probe == 1 && Submit(next, 1) != -1) { ok = 0; }
+        next += 1;
     }
+    let mut j = 0;
+    while (j < count) {
+        if (Compute() != expected) { ok = 0; }
+        j += 1;
+    }
+    while (next > 1) {
+        next -= 1;
+        if (Collect(next) != expected || WorkCpu(next) != next || CpuId() != owner) { ok = 0; }
+        if (probe == 1 && Collect(next) != -1) { ok = 0; }
+    }
+    return ok == 1 ? 0 : -1;
+}
+
+// Compare one CPU and all online CPUs on the same digest workload.
+// A batch of up to 50 per worker amortizes the interrupt. The submitter
+// computes its own share and the tail when n is not a multiple of cpus.
+int Bench(int n) {
+    let checksum = Request(16384, 0, 0);
+    if (checksum < 0) { return -1; }
+    let expected = (Get32(13416) << 16) | checksum;
+    if (n < 2) { return -1; }
+    let cpus = Cores();
+    let t0 = Clock();
+    if (Round(1, n, expected, 0) != 0) { return -1; }
     Set32(13588, Elapsed(Clock(), t0));
     Set32(13700, 0);
     Set32(13704, 0);
-    if (Cores() == 1) { return 1; }
+    if (cpus == 1) { return 1; }
     let t1 = Clock();
-    i = 0;
-    while (i < n) {
-        // One IPI hands the second CPU a batch of 50; the submitter computes
-        // the matching 50 meanwhile.
-        if (i + 100 <= n && Submit(50) == 0) {
-            let local = Compute();
-            let mut k = 1;
-            while (k < 50) {
-                if (Compute() != local) { return -1; }
-                k += 1;
-            }
-            let remote = Collect();
-            if (remote != local || CpuId() != owner || WorkCpu() == owner) { return -1; }
-            Set32(13700, Get32(13700) + 50);
-            Set32(13704, Get32(13704) + 50);
-            i += 100;
-        } else {
-            if (Compute() < 0) { return -1; }
-            Set32(13704, Get32(13704) + 1);
-            i += 1;
-        }
+    let mut left = n;
+    while (left >= cpus) {
+        let count = left / cpus > 50 ? 50 : left / cpus;
+        if (Round(cpus, count, expected, 0) != 0) { return -1; }
+        left -= cpus * count;
     }
+    if (Round(1, left, expected, 0) != 0) { return -1; }
     Set32(13592, Elapsed(Clock(), t1));
-    return 2;
+    Set32(13704, n / cpus + left);
+    Set32(13700, n - Get32(13704));
+    return cpus;
 }
 
-// Same input, two independent computations. Keep the request immutable
-// until both the local and remote reader have completed.
 int ProbeCores() {
-    if (Cores() == 1) { return 1; }
-    if (Request(16384, 0, 0) < 0) { return -1; }
+    let cpus = Cores();
+    if (cpus == 1) { return 1; }
+    let checksum = Request(16384, 0, 0);
+    if (checksum < 0) { return -1; }
+    let expected = (Get32(13416) << 16) | checksum;
+    if (Submit(0, 1) != -1 || Submit(cpus, 1) != -1 ||
+        Submit(1, 0) != -1 || Submit(1, 1001) != -1 || Collect(0) != -1 || WorkCpu(cpus) != -1) { return -1; }
     let mut i = 0;
     while (i < 32) {
-        if (Submit(1) != 0 || Submit(1) != -1) { return -1; }
-        let local = Compute();
-        if (Collect() != local || Collect() != -1) { return -1; }
+        if (Round(cpus, 1, expected, 1) != 0) { return -1; }
         i += 1;
     }
-    return Cores();
+    return cpus;
 }

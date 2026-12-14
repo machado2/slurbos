@@ -1,6 +1,6 @@
 ; VMware xAPIC profile, BSP 0 and a bounded array of application processors.
 ; Each worker owns its own mailbox, address space root, TSS, gates and
-; stacks. Only worker 1 runs the optional digest batch.
+; stacks. One cache line per worker also holds its digest batch.
 META
     db "-Digest.Compute 0",10
 extern sl_Digest.Compute
@@ -12,11 +12,6 @@ online: resd 1
 wanted: resd 1
 last_ticks: resd 1
 alignb 64
-work_state: resd 1                     ; 0 idle, 1 submitted, 2 complete, 3 stop
-work_result: resd 1
-work_cpu: resd 1                       ; APIC ID of the CPU that ran the work
-work_count: resd 1                     ; digests left in the submitted batch
-alignb 64
 run_state: resb 64 * WORKERS          ; idle, dispatched, running, stopped
 run_slot equ run_state+4
 run_quantum equ run_state+8
@@ -24,6 +19,10 @@ run_event equ run_state+12
 run_began equ run_state+16
 run_ticks equ run_state+20
 run_forwarded equ run_state+24        ; quantum interrupts issued by BSP
+work_state equ run_state+32           ; 0 idle, 1 submitted, 2 complete, 3 stop
+work_result equ run_state+36
+work_cpu equ run_state+40             ; APIC ID of the worker
+work_count equ run_state+44
 section .text
 
 section .text
@@ -201,12 +200,10 @@ worker_%1:
     mov dword [online],%1+1
 .loop:
     cli
-    cmp dword [work_state],3
+    cmp dword [work_state + %1*64],3
     je halt
-%if %1 = 0
-    cmp dword [work_state],1
+    cmp dword [work_state + %1*64],1
     je .work
-%endif
     cmp dword [run_state + %1*64],1
     je .run
     sti
@@ -221,28 +218,26 @@ worker_%1:
     mov [run_ticks + %1*64],eax
     mov dword [run_state + %1*64],3
     jmp .loop
-%if %1 = 0
 .work:
     mov rax,[lapic]
     mov eax,[rax+0x20]
     shr eax,24
-    mov [work_cpu],eax
+    mov [work_cpu + %1*64],eax
     call sl_Digest.Compute
-    mov [work_result],eax
+    mov [work_result + %1*64],eax
     ; Every digest of a batch reads the same request. Report -1 if any
     ; repetition disagrees with the first.
 .repeat:
-    dec dword [work_count]
+    dec dword [work_count + %1*64]
     jz .finish
     call sl_Digest.Compute
-    cmp eax,[work_result]
+    cmp eax,[work_result + %1*64]
     je .repeat
-    mov dword [work_result],-1
+    mov dword [work_result + %1*64],-1
     jmp .repeat
 .finish:
-    mov dword [work_state],2
+    mov dword [work_state + %1*64],2
     jmp .loop
-%endif
 ; Enter the dispatched slot on this processor. Returns the event in eax
 ; when the process traps: 0 a system call, 1 the end of its quantum, 2 a
 ; page fault, -1 another fault or an unusable slot.
@@ -330,8 +325,6 @@ worker_%1:
 
 ; The caller sends at most one IPI per completion. Wait for the previous
 ; local delivery to finish before publishing another destination.
-send_ipi:
-    mov r8d,1
 send_to:
     ; Serialize the two ICR writes against timer forwarding on this CPU.
     pushfq
@@ -388,11 +381,14 @@ start_ap:
     ret
 
 stop_ap:
-    mov dword [work_state],3
     mov r8d,[online]
 .loop:
     test r8d,r8d
     jz .done
+    lea eax,[r8-1]
+    shl eax,6
+    lea rdx,[work_state]
+    mov dword [rdx+rax],3
     mov eax,0x40
     call send_to
     dec r8d
@@ -405,20 +401,36 @@ api Cores,0
     inc eax
     ret
 
-api Submit,1
-    cmp dword [online],0
-    je invalid
-    cmp dword [work_state],0
+; Given a one-based CPU in r8d, return its mailbox in rdx. The BSP
+; is the only producer. It reuses the slot only after reading the result.
+%macro MAILBOX 0
+    test r8d,r8d
+    jz invalid
+    cmp r8d,[online]
+    ja invalid
+    lea eax,[r8-1]
+    shl eax,6
+    lea rdx,[run_state]
+    add rdx,rax
+%endmacro
+
+api Submit,11
+    mov r8d,[ARG2]
+    MAILBOX
+    cmp dword [rdx],0
+    jne invalid
+    cmp dword [rdx+32],0
     jne invalid
     mov eax,[ARG1]
     cmp eax,1
     jl invalid
     cmp eax,1000
     jg invalid
-    mov [work_count],eax
-    mov dword [work_state],1
+    mov [rdx+44],eax
+    mov dword [rdx+40],0
+    mov dword [rdx+32],1
     mov eax,0x40
-    call send_ipi
+    call send_to
     xor eax,eax
     ret
 
@@ -433,14 +445,9 @@ api Dispatch,111
     shr rdx,47
     jnz invalid
     mov r8d,[ARG1]
-    test r8d,r8d
-    jz invalid
-    cmp r8d,[online]
-    ja invalid
-    lea eax,[r8-1]
-    shl eax,6
-    lea rdx,[run_state]
-    add rdx,rax
+    MAILBOX
+    cmp dword [rdx+32],0
+    jne invalid
     cmp dword [rdx],0
     jne invalid
     mov ecx,[ARG3]
@@ -537,18 +544,20 @@ api CpuId,0
     xor eax,eax
     ret
 
-api WorkCpu,0
-    cmp dword [online],0
-    je invalid
-    mov eax,[work_cpu]
+api WorkCpu,1
+    mov r8d,[ARG1]
+    MAILBOX
+    mov eax,[rdx+40]
     ret
 
-api Collect,0
-    cmp dword [work_state],0
+api Collect,1
+    mov r8d,[ARG1]
+    MAILBOX
+    cmp dword [rdx+32],0
     je invalid
     mov ecx,[ticks]
 .wait:
-    cmp dword [work_state],2
+    cmp dword [rdx+32],2
     je .done
     mov eax,[ticks]
     sub eax,ecx
@@ -557,8 +566,8 @@ api Collect,0
     pause
     jmp .wait
 .done:
-    mov eax,[work_result]
-    mov dword [work_state],0
+    mov eax,[rdx+36]
+    mov dword [rdx+32],0
     ret
 .timeout:
     ; Do not reuse the shared request while the reader may still run.
