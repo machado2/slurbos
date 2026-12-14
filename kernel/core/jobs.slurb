@@ -40,6 +40,8 @@ import Processes.Unpin;
 import Processes.NextJob;
 import Processes.Run;
 import Waits.TimerHead;
+import Waits.History;
+import Waits.Step;
 import Processes.Collect;
 import Processes.State;
 
@@ -54,6 +56,47 @@ import Processes.State;
 int Finish(int p) {
     if (p < 0) { return p; }
     return Collect(p);
+}
+
+// Three isolated adders wait for each other. No supervisor pin or timer
+// can resolve the cycle. Stopping the first process must wake the others
+// by EOF, and the saved chain must still be usable after collection.
+int WaitChain() {
+    let free = Count(0);
+    let active = Get32(35164);
+    let job = NextJob();
+    let a = Spawn(6, job);
+    let b = Spawn(6, job);
+    let c = Spawn(6, job);
+    let x = Create();
+    let y = Create();
+    let z = Create();
+    let mut result = -1;
+    if (a >= 0 && b >= 0 && c >= 0 && x >= 0 && y >= 0 && z >= 0) {
+        if (Grant(a, 2, 2, 1, x) == 0 && Grant(a, 3, 2, 2, z) == 0 &&
+            Grant(b, 2, 2, 1, y) == 0 && Grant(b, 3, 2, 2, x) == 0 &&
+            Grant(c, 2, 2, 1, z) == 0 && Grant(c, 3, 2, 2, y) == 0) { result = 0; }
+    }
+    if (x >= 0) { Unpin(x); }
+    if (y >= 0) { Unpin(y); }
+    if (z >= 0) { Unpin(z); }
+    if (result == 0) { result = Run(job, 1); }
+    let left = Finish(a);
+    let middle = Finish(b);
+    let right = Finish(c);
+    if (result != -5 || left != -5 || middle != 0 || right != 0) { return 1; }
+    if (Count(0) != free || Get32(35164) != active || Get32(35088) != 1) { return 2; }
+    if (Get32(History() + 4) != 3 || Get32(History() + 8) != a) { return 3; }
+    if (Get32(Step(0)) != a || Get32(Step(1)) != b || Get32(Step(2)) != c) { return 4; }
+    let mut i = 0;
+    while (i < 3) {
+        let r = Step(i);
+        if (Get32(r + 4) != 6 || Get32(r + 8) != job || Get32(r + 12) == 0 ||
+            Get32(r + 16) != 2 || Get32(r + 20) != (i == 0 ? x : (i == 1 ? y : z)) ||
+            Get32(r + 32) == 0 || Get32(r + 36) != 0 || Get32(r + 40) == 0) { return 5; }
+        i += 1;
+    }
+    return 0;
 }
 
 // Exercise timeouts on both directions, then rendezvous and close

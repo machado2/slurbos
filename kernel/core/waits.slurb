@@ -8,7 +8,11 @@ import Platform.Clock;
 // Links store a slot plus one. The deadline list is sorted, stable on
 // equal deadlines, with constant-time head checks and cancellation.
 // Node: timer prev, next, deadline, armed, channel prev, next, queue,
-// start tick, reason. Channel lists each contain a head and a tail.
+// start tick, reason, wait id. Channel lists each contain a head and a tail.
+// The following 4 KiB hold the last wait chain. No payloads are copied.
+// Header: next id, length, terminal process or negative reason.
+int History() => 0x515a4000;
+int Step(int n) => History() + 64 + n * 48;
 int Node(int p) => 0x51590000 + p * 64;
 int List(int c, int reason) => 0x515a0000 + c * 16 + (reason - 2) * 8;
 int First(int c, int reason) => Get32(List(c, reason)) - 1;
@@ -48,6 +52,9 @@ int BeginWait(int p, int reason, int c, int duration) {
     let a = Node(p);
     Set32(a + 28, Now());
     Set32(a + 32, reason);
+    let id = Get32(History()) % 1000000000 + 1;
+    Set32(History(), id);
+    Set32(a + 36, id);
     Set32(35164, Get32(35164) + 1);
     if (reason == 2 || reason == 3) {
         let q = List(c, reason);

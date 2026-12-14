@@ -22,6 +22,9 @@ import Processes.Row;
 import Tools.Compile;
 import Tools.SelfHost;
 import Jobs.Tasks;
+import Jobs.WaitChain;
+import Waits.History;
+import Waits.Step;
 import Jobs.Timers;
 import Jobs.Handles;
 import Jobs.Fair;
@@ -182,6 +185,32 @@ int ReadCommand(int cr) {
     return reply;
 }
 
+int ExplainWait() {
+    let mut j = 0;
+    while (j < Get32(History() + 4)) {
+        let a = Step(j);
+        Print("wait "); Decimal(Get32(a + 12));
+        Print(" job "); Decimal(Get32(a + 8));
+        Print(" process "); Decimal(Get32(a));
+        Print(" program "); Decimal(Get32(a + 4));
+        if (Get32(a + 16) == 2) { Print(" receive "); } else { Print(" send "); }
+        Decimal(Get32(a + 20));
+        Print(" queued "); Decimal(Get32(a + 36));
+        Print(" age "); Decimal(Get32(a + 24));
+        Print(" ticks, CPU "); Decimal(Get32(a + 28));
+        Print(" pages "); Decimal(Get32(a + 32));
+        Print(" dispatches "); Decimal(Get32(a + 40));
+        Write(10);
+        j += 1;
+    }
+    let last = Get32(History() + 8);
+    if (last == -1) { return Print("matching endpoint held outside the process table\n"); }
+    if (last == -2) { return Print("multiple possible peers\n"); }
+    if (last == -3) { return Print("wait chain truncated at 16 processes\n"); }
+    Print("cycle to process "); Decimal(last);
+    return Write(10);
+}
+
 int Dispatch(int op, int length, int size) {
     if (op == 0) { return 0; }
     if (op == 10) {  // trace
@@ -318,6 +347,12 @@ int Dispatch(int op, int length, int size) {
         Print(" damaged "); Decimal(Get32(13540));
         return Write(10);
     }
+    if (op == 55) {  // waitchain
+        let outcome = WaitChain();
+        if (outcome == 0) { return Print("wait cycle resolved, all three processes reclaimed\n"); }
+        Print("wait cycle failed "); Decimal(outcome);
+        return Write(10);
+    }
     if (op == 24) {  // waits
         // The last job that ended with processes still blocked: nothing
         // outside a job can complete its channels, so they were stopped.
@@ -329,10 +364,14 @@ int Dispatch(int op, int length, int size) {
             else { Print(" sending on channel "); }
             Decimal(Get32(35104));
             Write(10);
+            ExplainWait();
         }
         // Requests are synchronous, so the shell itself is the only waiter.
         // Explain the last request that did not complete.
-        if (Get32(13568) == 0) { return Print("no stalled requests\n"); }
+        if (Get32(13568) == 0) {
+            if (Get32(35088) > 0) { return 0; }
+            return Print("no stalled requests\n");
+        }
         Print("shell waited on request "); Decimal(Get32(13568));
         Print(" for "); Decimal(Get32(13576));
         Print(" ticks\nrequest "); Decimal(Get32(13568));

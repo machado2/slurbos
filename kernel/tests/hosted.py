@@ -166,7 +166,8 @@ def corpus():
             BANNER + b"tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n"
             b"> handles\nsealed\nhandles ok\n"
             b"> waits\n1 stalled, first process 0 program 5 receiving on channel 1\n"
-            b"no stalled requests\n> fair\nrequires guest\n> isolate\nrequires guest\n"
+            b"wait 7 job 9 process 0 program 5 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 2\n"
+            b"matching endpoint held outside the process table\n> fair\nrequires guest\n> isolate\nrequires guest\n"
             b"> tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n"
             b"> account\nprogram 5 runs 4 ticks 0 pages 4 status 0\n"
             b"program 6 runs 2 ticks 0 pages 4 status 0\n"
@@ -174,6 +175,13 @@ def corpus():
             b"program 9 runs 5 ticks 0 pages 4 status 1\n"
             b"disk reads 1055 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
             b"> stats\nruns 15 last ticks 0 pages free 65520\n> ram\nrequires guest\n> halt\nhalted\n")
+    session(b"serve\nwaitchain\nwaits\ncall 7\nstop\npages\nhalt\n",
+            BANNER + b"serve\nserving\n> waitchain\nwait cycle resolved, all three processes reclaimed\n"
+            b"> waits\n1 stalled, first process 1 program 6 receiving on channel 1\n"
+            b"wait 2 job 4 process 1 program 6 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n"
+            b"wait 3 job 4 process 2 program 6 receive 2 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n"
+            b"wait 4 job 4 process 3 program 6 receive 3 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n"
+            b"cycle to process 1\n> call 7\ntotal 7\n> stop\nservice ended 0\n> pages\n65520 pages free\n> halt\nhalted\n")
     # Programs come from the boot volume through the loader, which refuses
     # every malformed executable, or from a file an executable was installed
     # in. A process grows its heap as far as it may, four hold more pages

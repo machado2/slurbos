@@ -115,6 +115,10 @@ import Waits.First;
 import Waits.Elapsed;
 import Waits.Earlier;
 import Processes.Run;
+import Processes.WaitPeer;
+import Processes.TraceWait;
+import Waits.History;
+import Waits.Step;
 import Processes.Poke;
 import Processes.Budget;
 import Processes.ConsoleText;
@@ -537,6 +541,42 @@ int ViewChecks(int id, int size) {
     return 0;
 }
 
+// Snapshot a resident ring before any participant has been stopped.
+// A second process holding the same right makes its peer ambiguous.
+// Two handles held by one process do not. Do not walk past the limit.
+int WaitChecks() {
+    let pages = Count(0);
+    let job = NextJob();
+    let mut i = 0;
+    while (i < 18) {
+        if (Spawn(6, job) != i || Create() != i) { return 1; }
+        i += 1;
+    }
+    i = 0;
+    while (i < 18) {
+        if (Grant(i, 2, 2, 1, i) != 0 || Grant(i, 3, 2, 2, (i + 17) % 18) != 0) { return 2; }
+        i += 1;
+    }
+    if (Grant(1, 4, 2, 2, 0) != 0 || Grant(4, 4, 2, 2, 0) != 0) { return 3; }
+    while (i > 0) { i -= 1; Unpin(i); }
+    Set32(History(), 999999999);
+    if (Run(0, 0) != 0 || Get32(35164) != 18 || Get32(History()) != 17) { return 4; }
+    WaitTick();
+    TraceWait(0, 18);
+    if (Get32(History() + 4) != 1 || Get32(History() + 8) != -2) { return 5; }
+    if (Get32(Step(0) + 12) != 1000000000 || Get32(Step(0) + 24) != 1) { return 6; }
+    Drop(4, 4);
+    if (WaitPeer(0, 2, 18) != 1 || WaitPeer(0, 3, 18) != 0) { return 7; }
+    if (Run(job, 0) != -5 || Get32(35164) != 0) { return 8; }
+    if (Get32(History() + 4) != 16 || Get32(History() + 8) != -3) { return 9; }
+    if (Get32(Step(15)) != 15 || Get32(Step(1) + 12) != 1) { return 10; }
+    while (i < 18) {
+        if (Collect(i) != (i == 0 ? -5 : 0)) { return 11; }
+        i += 1;
+    }
+    return Count(0) == pages ? 0 : 12;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -544,6 +584,8 @@ int KernelMain() {
     if (WaitEvent(3, 2) != 0 || Clock() != 4 || WaitEvent(-1, 0) != 0) { return 3; }
     let deadlines = DeadlineChecks();
     if (deadlines != 0) { return 180 + deadlines; }
+    let waits = WaitChecks();
+    if (waits != 0) { return 60 + waits; }
     let broker = BrokerChecks();
     if (broker != 0) { return 200 + broker; }
     if (Execute(0, 0) != -2) { return 4; }

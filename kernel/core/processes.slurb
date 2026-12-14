@@ -60,6 +60,9 @@ import Waits.First;
 import Waits.Late;
 import Waits.TimerHead;
 import Waits.Elapsed;
+import Waits.History;
+import Waits.Step;
+import Waits.Node;
 import Platform.Write;
 import Platform.Read;
 import Platform.Cores;
@@ -954,6 +957,63 @@ int TakeReady() {
     return p;
 }
 
+// Once the last runnable thread stops and all deadlines and I/O have
+// drained, a channel wait depends on its complementary right. Follow a
+// process only when it owns every copy of that right. A supervisor pin
+// or a handle in transit is not evidence that a given peer must reply.
+int WaitPeer(int c, int state, int limit) {
+    let right = state == 2 ? 2 : 1;
+    let mut remaining = Get32(Queue(c) + (state == 2 ? 8 : 12));
+    let mut peer = -1;
+    let mut p = 0;
+    while (p < limit && remaining > 0) {
+        if (State(p) == 2 || State(p) == 3) {
+            let mut h = 0;
+            while (h < 16) {
+                if (Lookup(p, h, 2, right) == c) {
+                    if (peer >= 0 && peer != p) { return -2; }
+                    peer = p;
+                    remaining -= 1;
+                }
+                h += 1;
+            }
+        }
+        p += 1;
+    }
+    return remaining == 0 ? peer : -1;
+}
+// Save evidence before Stop drops handles and wakes peers. Capture the
+// first chain at a single clock reading. Records survive process reuse.
+int TraceWait(int first, int limit) {
+    let now = Clock();
+    let mut p = first;
+    let mut n = 0;
+    while (p >= 0) {
+        let mut j = 0;
+        while (j < n && Get32(Step(j)) != p) { j += 1; }
+        if (j < n) { break; }
+        if (n == 16) { p = -3; break; }
+        let r = Record(p);
+        let a = Step(n);
+        let c = Get32(r + 24);
+        Set32(a, p);
+        Set32(a + 4, Get32(r + 4));
+        Set32(a + 8, Get32(r + 36));
+        Set32(a + 12, Get32(Node(p) + 36));
+        Set32(a + 16, State(p));
+        Set32(a + 20, c);
+        Set32(a + 24, Elapsed(now, Get32(Node(p) + 28)));
+        Set32(a + 28, Used(p));
+        Set32(a + 32, Held(p));
+        Set32(a + 36, Get32(Queue(c) + 4));
+        Set32(a + 40, Get32(r + 32));
+        n += 1;
+        p = WaitPeer(c, State(p), limit);
+    }
+    Set32(History() + 4, n);
+    return Set32(History() + 8, p);
+}
+
 // Run every ready process in turn, two timer ticks at a time, until none
 // is ready. With a second processor, one more ready process runs there at
 // the same time; its system calls are still handled here. Processes of
@@ -1015,7 +1075,8 @@ int Run(int job, int background) {
             while (p < limit) {
                 let state = State(p);
                 if ((state == 2 || state == 3) && Get32(Record(p) + 36) == job) {
-                    if (stuck == 0) {
+                    if (stalled + stuck == 0) {
+                        TraceWait(p, limit);
                         Set32(35092, p);
                         Set32(35096, Get32(Record(p) + 4));
                         Set32(35100, state);

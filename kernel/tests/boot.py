@@ -179,6 +179,13 @@ def disk_session(folder, send, capture, second, smp, mib):
     steps += [("tasks", "ping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok"),
               ("timers", "timers ok"), ("handles", "sealed\nhandles ok"),
               ("waits", re.compile(r"1 stalled, first process \d program 5 receiving on channel 1\n"
+                                   r"wait \d+ job \d+ process \d+ program 5 receive 1 queued 0 age \d+ ticks, "
+                                   r"CPU \d+ pages \d+ dispatches \d+\nmatching endpoint held outside the process table\n"
+                                   r"shell waited on request [^\n]+\n[^\n]+\n[^\n]+\n")),
+              ("waitchain", "wait cycle resolved, all three processes reclaimed"),
+              ("waits", re.compile(r"1 stalled, first process 0 program 6 receiving on channel 0\n"
+                                   r"(?:wait \d+ job \d+ process \d+ program 6 receive \d+ queued 0 age \d+ ticks, "
+                                   r"CPU \d+ pages [1-9]\d* dispatches [1-9]\d*\n){3}cycle to process 0\n"
                                    r"shell waited on request [^\n]+\n[^\n]+\n[^\n]+\n")),
               ("fair", re.compile(r"fair after (\d+) preemptions\n")),
               ("ram", re.compile(r"ram (\d+) MiB free in (\d+) map entries, largest (\d+) MiB\n")),
