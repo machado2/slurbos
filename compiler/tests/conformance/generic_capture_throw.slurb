@@ -1,0 +1,21 @@
+//= caught drop 1 drop 2 done\n
+module Gen;
+enum Bad { Missing }
+class Tag : Drop {
+    public int N;
+    public Tag(int n) { N = n; }
+    public mut void Drop() { Print($"drop {N} "); }
+}
+int Raise<T>(in T x) { fail Bad.Missing; }
+fn() -> int Reader<T>(T x) => () => Raise(in x);
+fn() -> int Keep<A,B>(A a, B b) => () => Raise(in a) + Raise(in b);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    {
+        let call = Keep(Tag(1), [Tag(2)]);
+        let r = try call();
+        Print("caught ");
+    }
+    Print("done\n");
+    return 0;
+}

@@ -326,7 +326,9 @@ def fn_record(raw, types, definitions, graph, target):
     require(params == raw["parameters"], "signature of " + name)
     Reader(result, graph).reference()
     transfer = raw["transfer"]
-    require(type(transfer) is int and 0 <= transfer < (1 << 26) and
+    require(type(transfer) is int and 0 <= transfer < (1 << 42) and
+            ((transfer >> 26) & 255) < (1 << len(generic)) and
+            ((transfer >> 34) & 255) < (1 << len(generic)) and
             (transfer & 255) < (1 << len(generic)) and ((transfer >> 8) & 255) < (1 << len(params)) and
             ((transfer >> 17) & 255) < (1 << len(params)),
             "thread transfer contract of " + name)
@@ -598,6 +600,15 @@ def shapes(record, available=None):
     return out
 
 
+def transfer_mask(words):
+    """Join the two bounded compiler words into one public effect mask."""
+    require(len(words) in (1, 2), "transfer word count")
+    low = int(words[0])
+    high = int(words[1]) if len(words) == 2 else 0
+    require(0 <= low < 1 << 26 and 0 <= high < 1 << 16, "transfer word")
+    return low | high << 26
+
+
 def unit(host, package, assembly, contracts):
     """Build one record from resolved compiler output and object contracts."""
     module = contracts[0].split()[-1]
@@ -637,7 +648,7 @@ def unit(host, package, assembly, contracts):
             locals_by_node.setdefault(name, []).append(
                 dict(name=args[0], type=args[1], mutable=args[2] == "1"))
         elif key == "transfer":
-            transfers[name] = int(args[0])
+            transfers[name] = transfer_mask(args)
         elif key == "effect":
             effects[name] = args[0] == "1"
         elif key == "signature":

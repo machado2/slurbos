@@ -1,0 +1,11 @@
+//! thread-bound value stays on its thread
+module Gen;
+interface Value { int Read(); }
+[ThreadBound]
+class Data : Value { public Data() {} public int Read() => 1; }
+fn() -> int Make<T>(T x) where T : Value => () => x.Read();
+class Button { public fn() -> int On; public Button(fn() -> int f) { On=f; } }
+void Set<A,B>(ref Button p, A first, B b) where B : Value { p.On = Make(b); }
+int Check(Button b) => 0;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut p = Button(() => 2); Set(ref p, 8, Data()); let t = spawn Check(p); return 0; }

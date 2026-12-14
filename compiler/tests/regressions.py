@@ -537,6 +537,8 @@ public int Forward<A, B>(A ignored, B item) => Launch(item);
 [ThreadBound]
 class Panel { public int N; public Panel() { N = 4; } }
 public fn() -> int Create() { let p = Panel(); return () => p.N; }
+int Read<T>(in T item) => 9;
+public fn() -> int Capture<A,B>(A ignored, B item) => () => Read(in item);
 public int RunHere(fn() -> int f) => f();
 public int Submit(fn() -> int f) => RunAway(f);
 int RunAway(fn() -> int f) {
@@ -558,6 +560,7 @@ public class Worker<T> {
 import Jobs.Forward;
 import Jobs.Worker;
 import Jobs.Create;
+import Jobs.Capture;
 import Jobs.Submit;
 import Jobs.RunHere;
 [ThreadBound]
@@ -565,7 +568,7 @@ class Window { public Window() {} }
 [OnUnhandled(Std.ReportUnhandled)]
 int Main() {
     let w = Worker<int>();
-    Print($"{Forward(Window(), 5)} {w.Run(6)} {RunHere(Create())} {Submit(() => 2)}\n");
+    Print($"{Forward(Window(), 5)} {w.Run(6)} {RunHere(Create())} {Submit(() => 2)} {Submit(Capture(Window(), 3))} {RunHere(Capture(4, Window()))}\n");
     return 0;
 }"""
     put(provider, "lib.slurb", source)
@@ -575,9 +578,10 @@ int Main() {
         run(project, *DRIVER, "build")
         result = run(project, binary(project, project.name), SLURB_HEAP="count")
         expect("Only transferred arguments must cross threads in " + project.name,
-               result.stdout == b"init\n7 7 4 2\n" and result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
+               result.stdout == b"init\n7 7 4 2 9 9\n" and result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
         for variant in (client.replace(", 5)", ", Window())"),
                         client.replace("RunHere(Create())", "Submit(Create())"),
+                        client.replace("RunHere(Capture", "Submit(Capture"),
                         client.replace("RunHere(Create())", "LaunchLocal()").replace(
                             "[OnUnhandled", "int LaunchLocal() { let f = Create(); let t = spawn f(); return 1; }\n[OnUnhandled"),
                         client.replace("Worker<int>", "Worker<Window>").replace(".Run(6)", ".Run(Window())")):
@@ -593,7 +597,8 @@ int Main() {
     expect("Generic launch and forwarding in SLMD",
            masks["Jobs.Forward"] == 2 and masks["Jobs.Worker.Run"] == masks["Jobs.Launch"] == 1, masks)
     expect("Closure environment contracts in SLMD",
-           masks["Jobs.Create"] == 65536 and masks["Jobs.RunHere"] == 0 and masks["Jobs.Submit"] == 256, masks)
+           masks["Jobs.Create"] == 65536 and masks["Jobs.Capture"] == 2 << 26 and
+           masks["Jobs.RunHere"] == 0 and masks["Jobs.Submit"] == 256, masks)
     changed = source.replace("=> Launch(item);", "=> Launch(ignored);", 1)
     put(provider, "lib.slurb", changed)
     run(provider, *DRIVER, "build")

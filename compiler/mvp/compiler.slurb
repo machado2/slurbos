@@ -3064,6 +3064,7 @@ int Contract(int first) {
     return p + 1;
 }
 // #loans and #send share the form Owner.Name[$overload] mask.
+// #send has an additional word for generic captures in results and writes.
 int ReadContract(int p, int base, int limit) {
     let mut index = p;
     let n = Load(base);
@@ -3078,12 +3079,26 @@ int ReadContract(int p, int base, int limit) {
     while (At(index) != 32) { if (At(index) * (At(index) - 10) == 0) { Die("invalid driver record"); } index = index + 1; }
     index = index + 1;
     let mut mask = 0;
+    if (Digit(At(index)) == 0) { Die("invalid parameter mask"); }
     while (Digit(At(index)) == 1) {
         mask = mask * 10 + At(index) - 48;
         if (mask > limit) { Die("invalid parameter mask"); }
         index = index + 1;
     }
-    if (mask == 0) { Die("invalid parameter mask"); }
+    let mut extra = 0;
+    if (base == 2282000) {
+        if (At(index) == 32) {
+            index = index + 1;
+            if (Digit(At(index)) == 0) { Die("invalid parameter mask"); }
+            while (Digit(At(index)) == 1) {
+                extra = extra * 10 + At(index) - 48;
+                if (extra > 65535) { Die("invalid parameter mask"); }
+                index = index + 1;
+            }
+        }
+        Store(2265000 + n, extra);
+    }
+    if (mask + extra == 0) { Die("invalid parameter mask"); }
     if (At(index) != 10) { Die("invalid driver record"); }
     Store(rec + 2, mask);
     Store(base, n + 1);
@@ -3283,9 +3298,21 @@ int WriteFlow(int place, int source) {
         }
     }
     if (Node() != 0) { return FlowEdge(2811000 + Node(), 0, source, 0); }
-    return RequireTransfer(Node(), source, Load(1));
+    return RequireTransfer(TransferNode(), source, Load(1));
 }
-int Mutations(int to, int receiver, int loans, int count) {
+// The callee's bit j names a type in its own scope. Resolve that
+// bit to the corresponding actual type, even on a forward call.
+int GenericFlow(int target, int condition, int n, int bindings) {
+    let mut j = 0;
+    while (j < n) {
+        let mut source = Bit(j);
+        if (bindings != 0) { source = TransferType(Load(bindings + j)); }
+        FlowEdge(target, condition + j, source, 0);
+        j = j + 1;
+    }
+    return 0;
+}
+int Mutations(int to, int receiver, int loans, int count, int n, int bindings) {
     if (Load(62) != 0) { return 0; }
     let mut j = 0;
     let mut change = 0;
@@ -3299,6 +3326,7 @@ int Mutations(int to, int receiver, int loans, int count) {
             if (change == 0) {
                 change = NewFlow();
                 FlowEdge(change, 340001 + to, 65536, 0);
+                GenericFlow(change, 170001 + to * 16, n, bindings);
                 let mut p = 0;
                 while (p < count) {
                     let actual = Load(2264000 + (loans - 1035000) / 2 + p);
@@ -3312,6 +3340,10 @@ int Mutations(int to, int receiver, int loans, int count) {
     }
     return 0;
 }
+int TransferNode() {
+    if (Node() == 0) { return Load(2295207); }
+    return Node();
+}
 int RequireTransfer(int node, int mask, int pos) {
     if (mask == 0) { return 0; }
     if (Load(62) != 0) { return 0; }
@@ -3324,14 +3356,14 @@ int RequireTransfer(int node, int mask, int pos) {
     return 1;
 }
 int Crossing(int t, int pos) {
-    if (Load(62) == 0) { RequireTransfer(Node(), TransferType(t), pos); }
+    if (Load(62) == 0) { RequireTransfer(TransferNode(), TransferType(t), pos); }
     return 0;
 }
 // If the callee transfers one of its parameters, the corresponding
 // actual imposes its requirements on this caller. Keep the call site
 // for diagnostics even when the callee is recursive or declared later.
 int TransferEdge(int to, int parameter, int mask, int pos) {
-    return FlowEdge(Node(), to * 16 + parameter + 1, mask, pos);
+    return FlowEdge(TransferNode(), to * 16 + parameter + 1, mask, pos);
 }
 int ArgumentFlow(int to, int index, int declared, int mode, int pos) {
     let source = Load(2295201);
@@ -3339,7 +3371,7 @@ int ArgumentFlow(int to, int index, int declared, int mode, int pos) {
     Store(2263000 + Load(9) * 8 + index, 0);
     if (Ctor(declared) == 9) { Store(2263000 + Load(9) * 8 + index, 1); }
     if (source == 0) { return 0; }
-    if (mode == 2) { RequireTransfer(Node(), source, pos); }
+    if (mode == 2) { RequireTransfer(TransferNode(), source, pos); }
     if (to == 0) { return 0; }
     TransferEdge(to, 8 + index, source, pos);
     let mut bits = OpenTransfer(declared);
@@ -3351,15 +3383,20 @@ int ArgumentFlow(int to, int index, int declared, int mode, int pos) {
     }
     return 0;
 }
-int ResultFlow(int to, int t, int mode, int pos) {
+int ResultFlow(int to, int t, int mode, int pos, int n, int bindings) {
+    if (Load(62) != 0) { return 0; }
     if (Opaque(t) == 0) { return 0; }
-    if (mode == 2) { return RequireTransfer(Node(), 2800000 + to, pos); }
-    return NoteFlow(2800000 + to);
+    let cell = NewFlow();
+    FlowEdge(cell, 350001 + to, 65536, 0);
+    GenericFlow(cell, 370001 + to * 16, n, bindings);
+    if (mode == 2) { return RequireTransfer(TransferNode(), cell, pos); }
+    return NoteFlow(cell);
 }
 int SetContract(int node, int mask) {
+    let extra = Load(2295206);
     Store(2271000 + node, mask % 65536);
-    Store(2800000 + node, mask % 131072 - mask % 65536);
-    return Store(2811000 + node, mask / 131072 * 256);
+    Store(2800000 + node, mask % 131072 - mask % 65536 + extra % 256);
+    return Store(2811000 + node, mask / 131072 * 256 + extra / 256);
 }
 int GenericTransfer(int to, int n, int bindings, int pos) {
     let mut j = 0;
@@ -3370,6 +3407,7 @@ int GenericTransfer(int to, int n, int bindings, int pos) {
     return 0;
 }
 int ImportTransfer(int moduleName, int owner, int name, int index) {
+    Store(2295206, 0);
     let mut j = 0;
     while (j < Load(2282000)) {
         let item = 2282001 + j * 3;
@@ -3389,12 +3427,20 @@ int ImportTransfer(int moduleName, int owner, int name, int index) {
                     p = p + 1;
                     while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
                 }
-                if (At(p) == 32) { if (n == index) { return Load(item + 2); } }
+                if (At(p) == 32) { if (n == index) { Store(2295206, Load(2265000 + j)); return Load(item + 2); } }
             } }
         }
         j = j + 1;
     }
     return 0;
+}
+int FlowActive(int condition) {
+    if (condition < 0) { return 1; }
+    if (condition >= 370000) { return Load(2800000 + (condition - 370000) / 16) / Bit(condition % 16) % 2; }
+    if (condition >= 350000) { return Load(2800000 + condition - 350000) / 65536; }
+    if (condition >= 340000) { return Load(2811000 + condition - 340000) / 65536; }
+    if (condition >= 170000) { return Load(2811000 + (condition - 170000) / 16) / Bit(condition % 16) % 2; }
+    return Load(2271000 + condition / 16) / Bit(condition % 16) % 2;
 }
 int ResolveTransfers() {
     if (Load(2282000) > 0) {
@@ -3426,11 +3472,7 @@ int ResolveTransfers() {
         while (j < Load(2300000)) {
             let e = 2300001 + j * 4;
             let condition = Load(e + 1) - 1;
-            let mut active = 1;
-            if (condition >= 340000) { active = Load(2811000 + condition - 340000) / 65536; }
-            else { if (condition >= 170000) {
-                active = Load(2811000 + (condition - 170000) / 16) / Bit(condition % 16) % 2;
-            } else { if (condition >= 0) { active = Load(2271000 + condition / 16) / Bit(condition % 16) % 2; } } }
+            let active = FlowActive(condition);
             if (active == 1) {
                 let target = Load(e);
                 let mut mask = Load(e + 2);
@@ -3438,9 +3480,9 @@ int ResolveTransfers() {
                 if (target < 2800000) {
                     if (RequireTransfer(target, mask, Load(e + 3)) == 1) { changed = 1; }
                 } else {
-                    // Results inherit their inputs at the call. Export only
-                    // an environment created locally by the callee itself.
-                    if (target < 2811000) { mask = mask - mask % 65536; }
+                    // Argument environments already join the result at the
+                    // call. Retain local captures and open type dependencies.
+                    if (target < 2811000) { mask = mask - mask % 65536 + mask % 256; }
                     let merged = Combine(Load(target), mask);
                     if (merged != Load(target)) { Store(target, merged); changed = 1; }
                 }
@@ -3453,8 +3495,13 @@ int ResolveTransfers() {
 int TransferInfo(int node) {
     // The high nine bits describe environments written into caller
     // storage. Bit 25 is local, bits 17..24 select input positions.
-    let mask = Load(2271000 + node) + Load(2800000 + node) + Load(2811000 + node) / 256 * 131072;
-    if (mask != 0) { Out("; md transfer "); Num(node); Put(32); Num(mask); Put(10); }
+    let result = Load(2800000 + node);
+    let writes = Load(2811000 + node);
+    let mask = Load(2271000 + node) + result - result % 256 + writes / 256 * 131072;
+    let extra = result % 256 + writes % 256 * 256;
+    if (mask + extra != 0) {
+        Out("; md transfer "); Num(node); Put(32); Num(mask); Put(32); Num(extra); Put(10);
+    }
     return 0;
 }
 int Unsafe() {
@@ -4630,7 +4677,7 @@ int Submission(int pos) {
     if (Ctor(f) != 13) { Die("expected a callable"); }
     if (Arg2(f) != 0) { Die("a submitted callable takes no arguments"); }
     let result = Arg(f);
-    if (here == 0) { Crossing(result, pos); RequireTransfer(Node(), Load(2295201), pos); }
+    if (here == 0) { Crossing(result, pos); RequireTransfer(TransferNode(), Load(2295201), pos); }
     let pending = Load(38);
     Protect(f);
     Push();
@@ -4663,7 +4710,7 @@ int Submit(int f, int mode, int pos, int reporter, int pending, int count, int p
 int SpawnCallable(int i, int t, int reporter, int mode) {
     let pos = Load(1);
     if (mode == 2) {
-        RequireTransfer(Node(), Load(FlowSlot(i)), pos);
+        RequireTransfer(TransferNode(), Load(FlowSlot(i)), pos);
         if (Load(16504200 + (i - 2048) / 3) == 1) { Die("a submitted root must own its captures"); }
     }
     Name(); Need("(");
@@ -5175,7 +5222,7 @@ int Invoke(int name, int print, int mode) {
         if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
     }
     if (params != 0) { if (count != Load(params)) { Die("wrong argument count"); } }
-    if (f != 0) { Mutations(f, 0, loans, count); }
+    let supplied = count;
     if (generic > 0) {
         Store(54, bindings);
         InferBounds(GenericBounds(f), generic, bindings);
@@ -5190,7 +5237,10 @@ int Invoke(int name, int print, int mode) {
         GenericTransfer(f, generic, bindings, name);
         Store(53, depth);
     }
-    if (f != 0) { ResultFlow(f, Load(3150000 + f), mode, name); }
+    if (f != 0) {
+        Mutations(f, 0, loans, supplied, generic, bindings);
+        ResultFlow(f, Load(3150000 + f), mode, name, generic, bindings);
+    }
     if (mode != 0) {
         if (f == 0) { Die("unknown task function"); }
         if (mode == 2) { ThreadTarget(f); }
@@ -6435,14 +6485,21 @@ int GenericNames() { return GenericNamesFrom(0); }
 int GenericNamesFrom(int first) {
     let save = Load(1);
     Store(52, first);
-    if (Is("(") == 1) {
-        let mut parens = 0;
-        let mut going = 1;
-        while (going == 1) {
-            parens = parens + Is("(") - Is(")");
+    // Parentheses in the return type precede the declaration's own
+    // parameter list. This includes chained fn(A) -> fn(B) -> (T, U).
+    let mut prefix = 1;
+    while (prefix == 1) {
+        prefix = Take("fn");
+        if (Is("(") == 1) {
+            let mut parens = 1;
             Next();
-            if (parens == 0) { going = 0; }
+            while (parens > 0) {
+                if (At(Load(1)) == 0) { Die("unfinished return type"); }
+                parens = parens + Is("(") - Is(")");
+                Next();
+            }
         }
+        if (prefix == 1) { Need("->"); }
     }
     let mut depth = 0;
     let mut group = 0;
@@ -7062,7 +7119,7 @@ int IfaceArguments(int m, int own, int bindings) {
         while (more == 1) {
             if (count >= Load(m + 2)) { Die("wrong argument count"); }
             let actual = IfaceArgument(Load(m + 3 + count), own, bindings, loans + count * 2);
-            RequireTransfer(Node(), Load(2295201), Load(1));
+            RequireTransfer(TransferNode(), Load(2295201), Load(1));
             if (Is(",") == 1) { Protect(actual); }
             Push();
             count = count + 1;
@@ -7897,7 +7954,7 @@ int HashBodies() {
 // Lambda bodies compile after the enclosing definition from records at
 // 5610000: context, type, parameter count, body, capture count, then
 // four words per capture [name, local, type, owned] and parameter names.
-int LambdaRecord(int id) { return 5610000 + id * 88; }
+int LambdaRecord(int id) { return 5610000 + id * 94; }
 int LambdaAhead() {
     let save = Load(1);
     let mut depth = 0;
@@ -7914,6 +7971,58 @@ int LambdaAhead() {
     Store(0, save); Next();
     return found;
 }
+// Recreate the lexical type environment when delayed lambda bodies
+// are checked. Each parameter has a name, a 31-bit interface set and
+// two flags. Only the descriptors and witness pointers travel at runtime.
+int LambdaContext(int rec, int saving) {
+    if (saving == 1) { Store(rec, Load(52)); }
+    else { Store(52, Load(rec)); }
+    let mut total = Load(52);
+    let mut p = 0;
+    while (p < Load(52)) {
+        let flags = 4730000 + p * 4;
+        if (saving == 1) {
+            Store(rec + 64 + p, Load(4720000 + p));
+            Store(rec + 80 + p, Load(flags) + Load(flags + 1) * 2);
+        } else {
+            Store(4720000 + p, Load(rec + 64 + p));
+            Store(flags, Load(rec + 80 + p) % 2);
+            Store(flags + 1, Load(rec + 80 + p) / 2);
+        }
+        let mut mask = 0;
+        let mut q = 1;
+        while (q < 32) {
+            let item = 4731000 + p * 32 + q;
+            if (saving == 1) {
+                if (Load(item) == 1) { mask = mask + Bit(q - 1); }
+            } else { Store(item, Load(rec + 72 + p) / Bit(q - 1) % 2); }
+            total = total + Load(item);
+            q = q + 1;
+        }
+        if (saving == 1) { Store(rec + 72 + p, mask); }
+        p = p + 1;
+    }
+    return total;
+}
+// Parameter zero has the highest descriptor address, exactly as it
+// does in a stack frame. Tables follow the descriptor vector.
+int LambdaContextWords(int rec, int hidden, int saving) {
+    let mut j = 0;
+    while (j < hidden) {
+        let mut index = j;
+        if (j < Load(rec)) { index = Load(rec) - 1 - j; }
+        let offset = 16 + (Load(rec + 4) + index) * 8;
+        if (saving == 1) {
+            Out("mov rdx,"); Slot(Load(51) + j * 3); Put(10);
+            Out("mov [rax+"); Num(offset); Line("],rdx");
+        } else {
+            Out("mov rdx,[rax+"); Num(offset); Line("]");
+            Out("mov "); Slot(Load(51) + j * 3); Line(",rdx");
+        }
+        j = j + 1;
+    }
+    return 0;
+}
 int Lambda() {
     // Global 5499986: the local this lambda initializes, or -1 for a
     // temporary lent to an in parameter. Such a closure borrows.
@@ -7922,17 +8031,18 @@ int Lambda() {
     let mut t = Load(22);
     let mut open = 0;
     if (Ctor(t) != 13) { t = 0; open = 2; }
-    if (HasParam(t) == 1) {
+    if (Load(52) == 0) { if (HasParam(t) == 1) {
         // Outside generic code a parameter here is the callee's unbound
         // result, inferred from an expression body.
-        if (Load(52) > 0) { Die("lambda type cannot mention a type parameter"); }
         if (Arg2(t) != 0) { if (HasParam(Arg2(t)) == 1) { Die("cannot infer lambda parameter types"); } }
         open = 1;
-    }
+    } }
     let id = Load(60);
     if (id >= 4000) { Die("too many lambdas"); }
     Store(60, id + 1);
     let rec = LambdaRecord(id);
+    Store(rec + 88, TransferNode());
+    let hidden = LambdaContext(rec, 1);
     Store(rec + 1, t);
     Need("(");
     let mut list = Arg2(t);
@@ -7972,7 +8082,7 @@ int Lambda() {
     // sees the class's private members. Word 46: it captures the receiver.
     Store(rec + 46, 0);
     Store(rec + 47, 0);
-    if (Load(28) != 0) { if (Generic(Load(28)) == 0) { Store(rec + 47, Load(28)); } }
+    if (Load(28) != 0) { Store(rec + 47, Load(28)); }
     LambdaCaptures(rec);
     let mut lends = 0;
     if (bound == -1) { lends = 1; }
@@ -7984,8 +8094,9 @@ int Lambda() {
         NoteFlow(cell);
     } }
     let captures = Load(rec + 4);
-    Out("mov ecx,"); Num(16 + captures * 8); Put(10);
+    Out("mov ecx,"); Num(16 + (captures + hidden) * 8); Put(10);
     Line("call sl_allocate");
+    LambdaContextWords(rec, hidden, 1);
     Line("push rax"); Line("push rax");
     let mut owned = 0;
     let mut j = 0;
@@ -8005,7 +8116,6 @@ int Lambda() {
         } else {
             let ct = Load(i + 1);
             if (IsHandle(ct) == 1) { Die("closure cannot capture a handle"); }
-            if (HasParam(ct) == 1) { Die("closure cannot capture a value of a type parameter"); }
             Store(cap + 2, ct);
             let mut written = Load(rec + 45) / Bit(j) % 2;
             if (lends == 0) {
@@ -8346,6 +8456,8 @@ int LambdaBody(int id) {
     Store(5, 0); Store(6, 0); Store(7, 0); Store(38, 0);
     Store(12, result); Store(28, 0); Store(29, 0); Store(30, 0);
     Store(46, 0); Store(47, 0); Store(51, 0); Store(52, 0);
+    Store(2295207, Load(rec + 88));
+    let hidden = LambdaContext(rec, 0);
     Declare(-2, 7, 0);
     let mut list = Arg2(t);
     let mut p = 0;
@@ -8356,6 +8468,11 @@ int LambdaBody(int id) {
     }
     Out("sl_local "); LambdaName(id); Put(10);
     Parameters();
+    if (hidden > 0) {
+        HiddenParameters();
+        Out("mov rax,"); Slot(2048); Put(10);
+        LambdaContextWords(rec, hidden, 0);
+    }
     let mut j = 0;
     while (j < Load(rec + 4)) {
         let cap = rec + 5 + j * 4;
@@ -8420,6 +8537,14 @@ int LambdaBody(int id) {
     if (owned > 0) {
         LambdaName(id); Line("_drop:");
         Line("push rbp"); Line("mov rbp,rsp"); Line("push rax"); Line("push rax");
+        // Glue called after the enclosing frame has returned must use
+        // the closure's own descriptors, including on unwind.
+        Store(51, 0);
+        if (hidden > 0) {
+            Line("sub rsp,32");
+            Out("lea rdx,[rax+"); Num(8 + (Load(rec + 4) + Load(rec)) * 8); Line("]");
+            Line("mov [rbp-40],rdx");
+        }
         j = 0;
         while (j < Load(rec + 4)) {
             if (CaptureHeld(rec, j) == 1) {
@@ -8432,6 +8557,7 @@ int LambdaBody(int id) {
         Line("leave"); Line("ret");
     }
     Store(28, 0); Store(29, 0); Store(55, 0);
+    Store(51, 0); Store(52, 0); Store(2295207, 0);
     return 0;
 }
 // Call the closure in rax, or behind the loan in rax, after "(".
@@ -8454,7 +8580,7 @@ int ClosureInvoke(int t) {
             Store(slot, 0);
             let mut actual = Argument(expected, expected, 0, slot);
             // An indirect call has no statically known transfer contract.
-            RequireTransfer(Node(), Load(2295201), Load(1));
+            RequireTransfer(TransferNode(), Load(2295201), Load(1));
             actual = Coerce(actual, expected);
             Check(actual, expected);
             if (Is(",") == 1) { Protect(actual); }
@@ -8492,7 +8618,7 @@ int FunctionValue(int f, int name) {
     if (Load(GenericInfo(f)) > 0) { Die("generic function cannot be a value"); }
     let result = Load(3150000 + f);
     if (Borrows(result) == 1) { Die("function returning a borrow cannot be a value"); }
-    ResultFlow(f, result, 0, name);
+    ResultFlow(f, result, 0, name, 0, 0);
     let t = Intern(13, result, Signature(Params(f), 0));
     Line("mov ecx,16");
     Line("call sl_allocate");
@@ -10819,7 +10945,7 @@ int Simple() {
         if (error == 7) { Line("jmp sl_rethrow"); }
         else {
             Line("mov r8,rax");
-            RequireTransfer(Node(), Load(2295201), pos);
+            RequireTransfer(TransferNode(), Load(2295201), pos);
             RaisePayload(error, pos);
         }
         return 1;
@@ -12178,14 +12304,16 @@ int MethodCall(int kind, int name, int writable, int receiver) {
         if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
     }
     if (count != Load(params)) { Die("wrong argument count"); }
-    Mutations(MethodNode(m), receiver * Load(m + 2), loans, count);
+    let mut actuals = bindings;
+    if (instance + passed == 0) { actuals = 0; }
+    Mutations(MethodNode(m), receiver * Load(m + 2), loans, count, outer + own, actuals);
     if (passed > 0) {
         Store(54, bindings);
         count = count + Hidden(MethodInfo(m), MethodBoundsRecord(m), outer + own, bindings, -1);
     }
     Fallible();
     Edge(MethodNode(m));
-    ResultFlow(MethodNode(m), Load(m + 4), 0, name);
+    ResultFlow(MethodNode(m), Load(m + 4), 0, name, outer + own, actuals);
     if (instance + passed > 0) { GenericTransfer(MethodNode(m), outer + own, bindings, name); }
     else {
         let mut g = 0;

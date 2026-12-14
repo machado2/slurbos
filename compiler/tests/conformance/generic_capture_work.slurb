@@ -1,0 +1,21 @@
+//= 30 done\n
+module Gen;
+interface Value { int Read(); }
+class Data : Value { public int N; public Data(int n) { N=n; } public int Read() => N; }
+Thread<int> Schedule<T>(T x) where T : Value => Executor.Submit(() => x.Read() + 1);
+class Holder<T> where T : Value {
+    public T Item;
+    public Holder(T x) { Item = x; }
+    public int Read() {
+        let f = () => Item.Read();
+        return f();
+    }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let t = Schedule(Data(5));
+    let a = Holder<Data>(Data(24));
+    let r = wait t;
+    Print($"{r.OrPropagate() + a.Read()} done\n");
+    return 0;
+}

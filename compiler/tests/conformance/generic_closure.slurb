@@ -1,0 +1,28 @@
+//= 6 hi 8 true drop 8 drop 8 drop 6 done\n
+module Gen;
+interface Value { int Read(); }
+class Item : Value, Drop, Clone {
+    public int N;
+    public Item(int n) { N = n; }
+    public int Read() => N;
+    public Item Clone() => Item(N);
+    public mut void Drop() { Print($"drop {N} "); }
+}
+fn() -> int Reader<T>(T x) where T : Value => () => x.Read();
+fn() -> T Repeat<T>(T x) where T : Clone => () => x.Clone();
+fn(T) -> T Identity<T>() => (x) => x;
+fn() -> bool Same<T>(T x, T y) where T : Equatable => () => x == y;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    {
+        let read = Reader(Item(6));
+        let id = Identity<string>();
+        let copy = Repeat(Item(8));
+        let equal = Same(4, 4);
+        let n = copy();
+        let s = id("hi");
+        Print($"{read()} {s} {n.N} {equal()} ");
+    }
+    Print("done\n");
+    return 0;
+}

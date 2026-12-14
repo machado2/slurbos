@@ -1,0 +1,8 @@
+//! thread-bound value stays on its thread
+module Gen;
+interface Value { int Read(); }
+[ThreadBound]
+class Data : Value { public Data() {} public int Read() => 1; }
+Thread<int> Schedule<T>(T x) where T : Value => Executor.Submit(() => x.Read());
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = Schedule(Data()); return 0; }

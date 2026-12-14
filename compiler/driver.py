@@ -729,7 +729,7 @@ def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
                         if value and (wanted is None or name.partition("$")[0] in wanted)]
             records += [f"#loans {name} {mask}\n".encode() for name, mask in sorted(loans.items())
                         if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
-            records += [f"#send {name} {mask}\n".encode() for name, mask in sorted(transfers.items())
+            records += [f"#send {name} {mask % (1 << 26)} {mask >> 26}\n".encode() for name, mask in sorted(transfers.items())
                         if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
             data = b"".join(records) + text
             key = hashlib.sha256(b"slurb-cache-1\0" + compiler + data).hexdigest()
@@ -748,7 +748,7 @@ def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
                 missed.add(source)
             outputs.append(output)
             lines = output.decode("ascii").splitlines()
-            masks = {row[2]: int(row[3]) for line in lines if line.startswith("; md transfer ")
+            masks = {row[2]: slmd.transfer_mask(row[3:]) for line in lines if line.startswith("; md transfer ")
                      for row in [line[2:].split()]}
             for line in lines:
                 if line.startswith("sl_effect "):

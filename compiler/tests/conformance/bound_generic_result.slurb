@@ -1,0 +1,9 @@
+//! thread-bound value stays on its thread
+module Gen;
+interface Value { int Read(); }
+[ThreadBound]
+class Data : Value { public Data() {} public int Read() => 1; }
+fn() -> int Make<T>(T x) where T : Value => () => x.Read();
+fn() -> int Via<A,B>(A a, B b) where B : Value => Make(b);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let f = Via(7, Data()); let t = Executor.Submit(f); return 0; }
