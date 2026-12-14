@@ -4232,7 +4232,7 @@ int FieldMember(int kind, int field, int writable, int owner, int parent, int cu
         return written;
     }
     SetProjection(owner, path);
-    let value = FieldRead(kind, field, writable);
+    let value = FieldRead(kind, field, writable, 0);
     if (Take("(") == 1) { return ClosureInvoke(value); }
     if (owner != 0) { if (Loan(value) == 1) {
         if (deeper == 1) {
@@ -4418,7 +4418,30 @@ int LoanState(int j, int slot, int mode) {
     }
     return 0;
 }
+// One bit per field of the object under construction. The state rows
+// hold 128 locals each. Use their row number for the parallel field masks.
+// Save, restore and intersect at the same joins as the ownership state.
+int ConstructorState(int base, int mode) {
+    let fields = Class(Load(28));
+    let key = 2270100 + base % 100000 / 128;
+    let mut mask = 0;
+    let mut bit = 1;
+    let mut n = 0;
+    while (n < Load(fields + 1)) {
+        let mark = fields + 11 + n * 4;
+        if (mode == 0) { mask = mask + bit * Load(mark); }
+        if (mode == 1) { Store(mark, Load(key) / bit % 2); }
+        if (mode == 2) { if (Load(key) / bit % 2 == 0) { Store(mark, 0); } }
+        if (mode == 3) { Store(mark, 0); }
+        if (mode == 4) { if (Load(mark) == 0) { Die("uninitialized field"); } }
+        bit = bit * 2;
+        n = n + 1;
+    }
+    if (mode == 0) { Store(key, mask); }
+    return 0;
+}
 int StateCopy(int base, int mode) {
+    if (Load(30) == 1) { ConstructorState(base, mode); }
     let mut j = 0;
     let masks = 16100000 + base % 100000;
     while (j < Load(5)) {
@@ -9985,7 +10008,7 @@ int Atom() {
         Line("mov rax,[rbp-8]");
         // A loan of a field borrows from the receiver, the first local.
         SetOrigin(2048);
-        return FieldRead(Load(28), field, Load(29));
+        return FieldRead(Load(28), field, Load(29), 1);
     }
     return ReadPlace(i, pos);
 }
@@ -10621,7 +10644,12 @@ int ReturnValue() {
         Need(";");
         return 1;
     }
-    if (Load(30) == 1) { Die("early constructor return unsupported"); }
+    if (Load(30) == 1) {
+        if (Is(";") == 0) { Die("constructor cannot return a value"); }
+        FinishObject();
+        Next();
+        return 1;
+    }
     SetOrigin(-1);
     if (Is(";") == 1) { Check(5, Load(12)); }
     else {
@@ -11430,7 +11458,7 @@ int Simple() {
             Line("mov rax,[rbp-8]");
             if (Is(".") + Is("[") + Chain() > 0) {
                 SetOrigin(0);
-                if (ResultType(Postfix(FieldRead(Load(28), field, Load(29)))) == 1) { Die("discarded Result"); }
+                if (ResultType(Postfix(FieldRead(Load(28), field, Load(29), 1))) == 1) { Die("discarded Result"); }
                 Need(";"); return 0;
             }
             if (Load(29) == 0) { Die("field write needs mutable receiver"); }
@@ -12725,8 +12753,9 @@ int ObjectValue(int i, int kind) {
     return kind;
 }
 int Offset(int kind, int field) { return (field - Class(kind) - 8) * 2; }
-int FieldRead(int kind, int field, int writable) {
-    if (Load(30) == 1) {
+int FieldRead(int kind, int field, int writable, int implicit) {
+    // Reading a field of another instance does not read this receiver.
+    if (implicit * Load(30) == 1) {
         if (Load(field + 3) == 0) { Die("read before field initialization"); }
     }
     let t = Seen(kind, Load(field + 1));
@@ -12747,7 +12776,7 @@ int FieldWrite(int kind, int field, int implicit) {
     let ft0 = Seen(kind, Load(field + 1));
     if (compound == 1) {
         Next();
-        let current = FieldRead(kind, field, 0);
+        let current = FieldRead(kind, field, 0, implicit);
         if (IsInteger(current) + IsFloat(current) == 0) { Check(current, 1); }
         Push();
     } else { Need("="); }
@@ -12765,12 +12794,14 @@ int FieldWrite(int kind, int field, int implicit) {
         Line("pop rax"); Line("pop rdx");
     }
     Out("mov [rdx+"); Num(Offset(kind, field)); Line("],rax");
-    if (implicit == 1) {
-        if (Load(30) == 1) {
-            if (Load(9) == 1) { Store(field + 3, 1); }
-        }
-    }
+    if (implicit * Load(30) == 1) { Store(field + 3, 1); }
     return 5;
+}
+int FinishObject() {
+    ConstructorState(0, 4);
+    Joined(0);
+    DropScope(0, 0);
+    Line("mov rax,[rbp-8]"); return Line("sl_return");
 }
 int MemberDefinition(int k, int name, int result, int visible, int writable, int constructor) {
     let base = Class(k);
@@ -12870,14 +12901,10 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
     Store(40, Load(38));
     Body();
     if (constructor == 1) {
-        Block();
-        let mut n = 0;
-        while (n < Load(base + 1)) {
-            if (Load(base + 11 + n * 4) == 0) { Die("uninitialized field"); }
-            n = n + 1;
-        }
-        DropScope(0, 0);
-        Line("mov rax,[rbp-8]"); Line("sl_return");
+        // Each overload constructs a new object. Failed paths never publish
+        // the partial receiver. Early successful returns check at the exit.
+        ConstructorState(0, 3);
+        if (Block() == 0) { FinishObject(); }
         FunctionEnd(k);
         Store(51, 0);
     } else {

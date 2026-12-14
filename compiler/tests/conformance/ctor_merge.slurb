@@ -1,0 +1,5 @@
+//! uninitialized field
+module P;
+class Record { string s; public Record(bool ok) { if (ok) { s = "ok"; } } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

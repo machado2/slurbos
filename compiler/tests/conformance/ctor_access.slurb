@@ -1,0 +1,5 @@
+//! read before field initialization
+module P;
+class Record { int x; public Record(bool ok) { if (ok) { x = 1; } else { x += 1; } } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

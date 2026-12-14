@@ -1,0 +1,32 @@
+//= a1 a2 b3 z3 z2 z1\n
+module P;
+enum Bad { Missing }
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"z{N}"); if (N == 1) { Print("\n"); } else { Print(" "); } }
+}
+class Record {
+    public Token Value; public int Count; public string Label;
+    public Record(bool quick) {
+        if (quick) { Value = Token(1); } else { Value = Token(2); }
+        Count = Value.N;
+        if (quick) { Label = "a"; return; }
+        while (true) { Label = "a"; break; }
+    }
+    public Record(in Record other, int n) {
+        match n { 3 => { Label = "b"; }, _ => { fail Bad.Missing; } };
+        Value = Token(n);
+        Count = other.Count + 2;
+    }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let x = Record(true); let y = Record(false);
+    Print($"{x.Label}{x.Count} {y.Label}{y.Count} ");
+    {
+        let z = Record(in x, 3);
+        Print($"{z.Label}{z.Count} ");
+    }
+    return 0;
+}

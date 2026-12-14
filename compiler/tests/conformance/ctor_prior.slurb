@@ -1,0 +1,5 @@
+//! read before field initialization
+module P;
+class Item { string s; public Item(string x) { s=x; } public Item() { s = s; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

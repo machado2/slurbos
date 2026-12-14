@@ -1,0 +1,28 @@
+//= d1 d2 pair d3 d4 done\n
+module P;
+enum Bad { Stop }
+class Token : Drop {
+    int n;
+    public Token(int x) { n = x; }
+    public mut void Drop() { Print($"d{n} "); }
+}
+class Pair<A> : Drop {
+    A first; A second;
+    public Pair(A x, bool bad) {
+        if (bad) { first = x; fail Bad.Stop; }
+        fail Bad.Stop;
+    }
+    public Pair(A x, A y, bool flag) {
+        if (flag) { first = x; second = y; return; }
+        first = y; second = x;
+    }
+    public mut void Drop() { Print("pair "); }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = try Pair<Token>(Token(1), true);
+    let b = try Pair<Token>(Token(2), false);
+    { let c = Pair<Token>(Token(3), Token(4), true); }
+    Print("done\n");
+    return 0;
+}
