@@ -324,6 +324,48 @@ def publication(work):
                f"old client exit {prior.returncode} {prior.stderr.strip()!r}")
 
 
+def generic_moves(work):
+    source = """module Moves;
+class Duo<T> {
+    public T A;
+    public T B;
+    public Duo(T a, T b) { A = a; B = b; }
+}
+class Tag : Drop {
+    public string Name;
+    public Tag(string n) { Name = n; }
+    mut void Drop() { Print($"drop {Name}\\n"); }
+}
+T Take<T>(Duo<T> p, bool first) {
+    if (first) { return p.A; }
+    return p.B;
+}
+T Replace<T>(Duo<T> initial, T value) {
+    let mut p = initial;
+    let a: T = p.A;
+    p.A = value;
+    return p.A;
+}
+"""
+    put(work, "move.slurb", source + MAIN + """ {
+        let tag = Take(Duo<Tag>(Tag("a"), Tag("b")), false);
+        let other = Replace(Duo<Tag>(Tag("c"), Tag("d")), Tag("e"));
+        Print($"{tag.Name} {other.Name}\\n");
+        let name = Take(Duo<string>($"foo{1}", $"bar{2}"), true);
+        Print($"{name}\\n");
+        return Replace(Duo<int>(0, 2), 3) - 3;
+    }""")
+    run(work, *DRIVER, "build", "move.slurb")
+    result = run(work, binary(work, "move"), SLURB_HEAP="count", must_pass=False)
+    expect("Generic field moves drop each owner once", result.returncode == 0 and
+           result.stdout == b"drop a\ndrop c\ndrop d\nb e\nfoo1\ndrop e\ndrop b\n"
+           and result.stderr == b"heap live 0\n", (result.returncode, result.stdout, result.stderr[:150]))
+    put(work, "move.slurb", source.replace("    p.A = value;", "") + MAIN + " => 0;")
+    result = run(work, *DRIVER, "check", "move.slurb", must_pass=False)
+    expect("Generic field cannot move twice", result.returncode == 1 and
+           b"use after move" in result.stderr, result.stderr[:150])
+
+
 def semantics(work):
     for label, valid, code in [
         ("C3e Incomparable methods are ambiguous", False,
@@ -639,7 +681,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

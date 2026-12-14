@@ -3646,7 +3646,7 @@ int ClassMember(int kind, int writable, int owner) {
 // cleanup skips.
 int MoveField(int kind, int ordinal, int owner, int t) {
     if (Load(Class(kind) + 4) == 1) { Die("partial move from a value with custom destruction"); }
-    if (IsParam(t) == 1) { Die("cannot move a generic field"); }
+    // Parameter cleanup tests for a cleared slot before descriptor dispatch.
     if (ordinal >= 30) { Die("cannot move a later field"); }
     Access(owner, 1);
     CheckLoopMove(owner);
