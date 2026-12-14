@@ -951,7 +951,13 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, inferred_origins, imported_method_origins, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
-            probe(work)
+        probes = (provider_swap, generic_metadata, generic_errors, task_results, imported_loans,
+                  inferred_origins, imported_method_origins, transitive_metadata, publication,
+                  returned_places, reborrows, generic_moves, semantics, overloads, runtime,
+                  expanding_heap, shell_tests, core_tests)
+        for probe in probes:
+            project = work / probe.__name__
+            project.mkdir()
+            probe(project)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)
