@@ -156,7 +156,7 @@ def disk_session(folder, send, capture, second, smp, mib):
               ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
               ("stop", "service ended 0"), ("call 1", "no service"),
               ("swarm", re.compile(rf"(\d+) processes on {smp or 1} online\n")),
-              ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus), (\d+) given away\n")),
+              ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus|8 cpus), (\d+) given away\n")),
               ("pages", pages)]
     if smp:
         steps.append(("bench", re.compile(r"one cpu (\d+) ticks, two cpus (\d+) ticks, remote 2000 local 2000\n")))
@@ -312,7 +312,7 @@ if __name__ == "__main__":
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
-    parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4), help="vCPUs with --disk")
+    parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4, 8), help="vCPUs with --disk")
     parser.add_argument("--memory", type=int, choices=(256, 1024, 3072, 5120),
                         help="VMware RAM in MiB, including high physical frame tests")
     parser.add_argument("--disk-mib", type=int, choices=(16, 64, 128, 256),

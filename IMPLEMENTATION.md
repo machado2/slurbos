@@ -139,7 +139,7 @@ An [executable](kernel/core/loader.slurb) is a 32-byte header and a flat image: 
 
 On the hosts a process is a [coroutine](kernel/platform/hostproc.asm) over the same core, loader and system calls. A host process runs native code of the host, so the host runs only programs it has a twin of in its own boot volume, on the host's stack, without preemption, stack growth or fault containment. A VMware run with the state restore removed failed the register probe, so the probe detects a missing switch.
 
-With up to three worker CPUs, the scheduler places ready processes on idle workers in rotation while the boot processor runs another. Each worker enters the process, saves its context on a trap and publishes the result in a separate mailbox. The core still runs only on the first CPU, which handles every system call, fault and scheduling decision. `pair` reports how often a process was given away.
+With up to seven worker CPUs, the scheduler places ready processes on idle workers in rotation while the boot processor runs another. Each worker enters the process, saves its context on a trap and publishes the result in a separate mailbox. The core still runs only on the first CPU, which handles every system call, fault and scheduling decision. `pair` reports how often a process was given away.
 
 The shell remains privileged and runs each job until none of its processes is ready before it reads the next command. The current architecture uses one page directory per process and at most 1,024 concurrent processes. There are no user sessions, no DMA isolation and no support for untrusted applications.
 
@@ -156,6 +156,7 @@ python kernel/tests/boot.py vmware --disk
 python kernel/tests/boot.py vmware --disk --smp
 python kernel/tests/boot.py vmware --disk --smp 4
 python kernel/tests/boot.py vmware --disk --smp 4 --memory 5120
+python kernel/tests/boot.py vmware --disk --smp 8 --memory 1024
 python3 kernel/tests/boot.py virtualbox --interpreter
 ```
 
@@ -167,4 +168,4 @@ python3 kernel/tests/boot.py virtualbox --interpreter
 
 [Ledger](kernel/core/ledger.slurb) keeps a balance in a file. Waiting deposits are applied as one replacement, and every waiting client receives an explicit outcome: committed, not committed and safe to resubmit, or failed. The probe stops a replacement at each Storage commit step. Before dispatch the deposits are not committed, and their resubmission applies them once. After submission the outcome is unknown, so the ledger reopens the volume and reads the surviving generation. The balance survives a reboot of the disposable VMware disk. The ledger runs in the privileged kernel, because isolated processes have no disk rights.
 
-The [SMP adapter](kernel/platform/x86_64/smp.inc) supports the VMware xAPIC profile with zero-based IDs, one BSP and up to three workers. Each worker has its own kernel and trap stacks, saved context pointer, TSS, IDT, page-table root and dispatch mailbox. The BSP sends timer interrupts to running workers, validates completions and handles system calls and faults. Worker 1 also accepts batched digest requests. The scheduler uses two-tick round robin. Shared kernel policy remains serialized. General hardware discovery, more than four processors and migration of kernel tasks remain open. The desktop, installer and userland remain separate roadmap work.
+The [SMP adapter](kernel/platform/x86_64/smp.inc) supports the VMware xAPIC profile with zero-based IDs, one BSP and up to seven workers. Each worker has its own kernel and trap stacks, saved context pointer, TSS, IDT, page-table root and dispatch mailbox. The BSP sends timer interrupts to running workers, validates completions and handles system calls and faults. Worker 1 also accepts batched digest requests. The scheduler uses a FIFO of ready processes with two-tick quanta. Processes rejoin at the tail after a syscall, preemption or channel wakeup. Dispatch and requeue are constant-time after the initial job scan. Shared kernel policy remains serialized. General hardware discovery, more than eight processors and migration of kernel tasks remain open. The desktop, installer and userland remain separate roadmap work.

@@ -47,7 +47,8 @@ import Loader.Length;
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
 //     on the second processor
-//   4 program, 16 exit status, 20 ticks used, 24 channel waited on,
+//   4 program, 8 writable limit, 12 next ready slot plus one,
+//   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
 //   44 heap pages, 48 most stack pages, 52 most heap pages, 56 pages held,
 //   60 ticks used when its budget last began
@@ -338,7 +339,10 @@ int Wake(int c, int state) {
             let mut q = 0;
             let limit = Get32(35120);
             while (q < limit) {
-                if (State(q) == action && Get32(Record(q) + 24) == channel) { Service(q); }
+                if (State(q) == action && Get32(Record(q) + 24) == channel) {
+                    Service(q);
+                    if (State(q) == 1) { Ready(q); }
+                }
                 q += 1;
             }
         }
@@ -588,19 +592,28 @@ int Settle(int p, int event, int ticks, int background) {
     }
     else { Stop(p, -1); }
     if (State(p) != 4 && Get32(a + 20) - Get32(a + 60) >= Get32(a + 28)) { Stop(p, -1); }
+    if (State(p) == 1) { Ready(p); }
     if (background == 1 && Get32(35076) % 16 == 0) { Scrub(); }
     return 0;
 }
-// The next ready process after one, skipping another, or -1.
-int Pick(int after, int skip) {
-    let mut k = 1;
-    let limit = Get32(35120);
-    while (k <= limit) {
-        let p = (after + k) % limit;
-        if (State(p) == 1 && p != skip) { return p; }
-        k += 1;
-    }
-    return -1;
+// Intrusive FIFO on the scheduler CPU. The head and tail are slot
+// numbers plus one. Each runnable transition appends exactly once.
+// Remote workers publish completions and never modify these links.
+int Ready(int p) {
+    let tail = Get32(35128);
+    Set32(Record(p) + 12, 0);
+    if (tail == 0) { Set32(35124, p + 1); }
+    else { Set32(Record(tail - 1) + 12, p + 1); }
+    return Set32(35128, p + 1);
+}
+int Front() => Get32(35124) - 1;
+int TakeReady() {
+    let p = Front();
+    if (p < 0) { return -1; }
+    let link = Get32(Record(p) + 12);
+    Set32(35124, link);
+    if (link == 0) { Set32(35128, 0); }
+    return p;
 }
 
 // Run every ready process in turn, two timer ticks at a time, until none
@@ -614,9 +627,12 @@ int Pick(int after, int skip) {
 // the scheduler works.
 int Run(int job, int background) {
     let limit = Get32(35120);
+    Set32(35124, 0);
+    Set32(35128, 0);
     let mut p = 0;
     while (p < limit) {
         let a = Record(p);
+        if (State(p) == 1) { Ready(p); }
         if (State(p) != 0 && Get32(a + 36) != job) { Set32(a + 60, Get32(a + 20)); }
         p += 1;
     }
@@ -642,7 +658,7 @@ int Run(int job, int background) {
             Settle(finished, outcome % 8, RemoteTicks(), background);
             away -= 1;
         }
-        let chosen = Pick(Get32(35072), -1);
+        let chosen = TakeReady();
         if (chosen < 0) {
             if (away > 0) { continue; }
             let mut stuck = 0;
@@ -659,25 +675,24 @@ int Run(int job, int background) {
                     Stop(p, -5);
                     stuck += 1;
                     // Closing a blocked endpoint can make another runnable.
-                    if (Pick(Get32(35072), -1) >= 0) { break; }
+                    if (Front() >= 0) { break; }
                 }
                 p += 1;
             }
             stalled += stuck;
             if (stalled > 0) { Set32(35088, stalled); }
-            if (Pick(Get32(35072), -1) >= 0) { continue; }
+            if (Front() >= 0) { continue; }
             return stalled == 0 ? 0 : -5;
         }
         Set32(35072, chosen);
-        let mut cursor = chosen;
         while (away < workers) {
-            let other = Pick(cursor, chosen);
+            let other = Front();
             if (other < 0 || Dispatch(other, 2) != 0) { break; }
+            TakeReady();
             Set32(Record(other), 5);
             Set32(Record(other) + 32, Get32(Record(other) + 32) + 1);
             Set32(35108, Get32(35108) % 1000000 + 1);
             away += 1;
-            cursor = other;
             if (away > Get32(35116)) { Set32(35116, away); }
         }
         let a = Record(chosen);

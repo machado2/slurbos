@@ -1,4 +1,4 @@
-; VMware xAPIC profile, BSP 0 and up to three additional processors.
+; VMware xAPIC profile, BSP 0 and a bounded array of application processors.
 ; Each worker owns its own mailbox, address space root, TSS, gates and
 ; stacks. Only worker 1 runs the optional digest batch.
 META
@@ -29,7 +29,7 @@ section .text
 section .text
 
 ; Probe before the last firmware memory map. Restrict startup to a VM
-; with a zero-based package of two to four logical CPUs and an enabled legacy APIC.
+; with a zero-based package of up to WORKERS+1 logical CPUs and an enabled legacy APIC.
 reserve_ap:
     sub rsp,40
     mov eax,1
@@ -133,12 +133,12 @@ ap_entry:
     mov rax,[lapic]
     mov eax,[rax+0x20]
     shr eax,24
-    cmp eax,1
-    je worker_0
-    cmp eax,2
-    je worker_1
-    cmp eax,3
-    je worker_2
+%assign apid 0
+%rep WORKERS
+    cmp eax,apid+1
+    je worker_%[apid]
+%assign apid apid+1
+%endrep
     jmp halt
 
 ap_irq:
@@ -313,9 +313,11 @@ worker_%1:
     ret
 
 %endmacro
-WORKER 0
-WORKER 1
-WORKER 2
+%assign apid 0
+%rep WORKERS
+    WORKER %[apid]
+%assign apid apid+1
+%endrep
 
 ; The caller sends at most one IPI per completion. Wait for the previous
 ; local delivery to finish before publishing another destination.

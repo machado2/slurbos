@@ -1,5 +1,5 @@
 %define SLOTS 1024
-%define WORKERS 3
+%define WORKERS 7
 %define SPACE (1024 * 1024 * 1024)
 %define MAP_STRIDE (SPACE / 0x200000 * 8)
 %define FRAME_CELLS 4096
