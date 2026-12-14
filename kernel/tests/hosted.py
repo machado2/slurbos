@@ -50,6 +50,9 @@ def corpus():
     session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
             BANNER + b"disk\nram\n> pages\n65520 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
+    session(b"swarm\nswarm\npages\nhalt\n",
+            BANNER + b"swarm\n32 processes on 1 online\n> swarm\n32 processes on 1 online\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
     # Directory traversal, copy independence and append across a block boundary.
     chunk = b"x" * 96
     steps = [(b"mkdir docs", b""), (b"mkdir docs/a", b""), (b"write docs/a/x abc", b"")]

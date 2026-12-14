@@ -18,6 +18,7 @@ import Jobs.Tasks;
 import Jobs.Handles;
 import Jobs.Fair;
 import Jobs.Pair;
+import Jobs.Swarm;
 import Jobs.Heap;
 import Jobs.Fill;
 import Jobs.Deep;
@@ -113,7 +114,7 @@ int Dispatch(int length) {
         Print("help echo mem hello halt pages clock cores isolate service stats trace\n");
         Print("account waits ledger bench tasks handles fair ram\n");
         Print("programs run NAME install NAME which NAME loader heap fill deep\n");
-        Print("pair serve call N stop\n");
+        Print("pair swarm serve call N stop\n");
         Print("disk ls [PATH] mkdir PATH write PATH TEXT append PATH TEXT\n");
         return Print("cat PATH cp FROM TO rm PATH\n");
     }
@@ -328,6 +329,13 @@ int Dispatch(int length) {
         }
         Print("deep ok, stack "); Decimal(pages);
         return Print(pages == 1 ? " page\n" : " pages\n");
+    }
+    if (Matches(length, "swarm") == 1) {
+        let workers = Swarm();
+        if (workers == -1) { return Print("busy\n"); }
+        if (workers < 1) { return Print("swarm failed\n"); }
+        Print("32 processes on "); Decimal(workers);
+        return Print(" online\n");
     }
     if (Matches(length, "pair") == 1) {
         if (Info(2) != 3) { return Print("requires guest\n"); }

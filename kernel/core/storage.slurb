@@ -29,8 +29,7 @@ int Set32(int a, int n) {
 int Stage() => 0x50100000;
 int Size(int a) => Get32(a + 500);
 int Area(int block) {
-    if (block >= 32) { return 0x50000000 + block * 512; }
-    return block < 16 ? 16384 + block * 512 : 4096 + (block - 16) * 512;
+    return block < 16 ? 16384 + block * 512 : 0x50000000 + block * 512;
 }
 int Bank(int slot) => 0x50040000 + slot;
 int Active(int slot) => slot * 2 + Fetch(Bank(slot));

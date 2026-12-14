@@ -114,7 +114,7 @@ def disk_session(folder, send, capture, second, smp):
     log = folder / "COM1.log"
     wait_for(log, MARK + b"> ", 120)
     pages = re.compile(r"(\d+) pages free\n")
-    steps = [("cores", "2 online" if smp else "1 online"), ("disk", "ide"), ("pages", pages), ("isolate", "isolation ok"),
+    steps = [("cores", f"{smp or 1} online"), ("disk", "ide"), ("pages", pages), ("isolate", "isolation ok"),
              ("waits", "no stalled requests"), ("service", "service recovered")]
     # The interrupted digest request is explained across the shell, the
     # channel and the digest process. Accounting covers the processes run.
@@ -146,7 +146,8 @@ def disk_session(folder, send, capture, second, smp):
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
               ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
               ("stop", "service ended 0"), ("call 1", "no service"),
-              ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus), (\d+) given away\n")),
+              ("swarm", f"32 processes on {smp or 1} online"),
+              ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus), (\d+) given away\n")),
               ("pages", pages)]
     if smp:
         steps.append(("bench", re.compile(r"one cpu (\d+) ticks, two cpus (\d+) ticks, remote 2000 local 2000\n")))
@@ -191,7 +192,7 @@ def disk_session(folder, send, capture, second, smp):
                 raise AssertionError(f"the stack did not grow: {text!r}")
             if command == "pair":
                 ticks, given = int(match.group(1)), int(match.group(3))
-                shared = match.group(2) == "2 cpus" and ticks <= 30 and given > 0
+                shared = match.group(2) == f"{smp} cpus" and ticks <= 30 and given > 0
                 alone = match.group(2) == "1 cpu" and 38 <= ticks <= 50 and given == 0
                 if not (shared if smp else alone):
                     raise AssertionError(f"unexpected processor use: {text!r}")
@@ -220,8 +221,8 @@ def vmware(folder, extra, disk, smp):
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
     if smp:
-        config = vmx.read_text().replace('numvcpus = "1"', 'numvcpus = "2"')
-        vmx.write_text(config + '\ncpuid.coresPerSocket = "2"\n')
+        config = vmx.read_text().replace('numvcpus = "1"', f'numvcpus = "{smp}"')
+        vmx.write_text(config + f'\ncpuid.coresPerSocket = "{smp}"\n')
     if disk:
         scratch_disk(folder, vmx)
     for i in range(2 if disk else 1):
@@ -282,7 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
-    parser.add_argument("--smp", action="store_true", help="two-vCPU queue test with --disk")
+    parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4), help="vCPUs with --disk")
     args = parser.parse_args()
     if args.smp and not args.disk:
         parser.error("--smp requires --disk")

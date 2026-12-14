@@ -78,13 +78,10 @@ transfer:
     shl eax,9
     lea rdi,[work]
     add rdi,rax
-    cmp r9d,32
+    cmp r9d,16
     jae disk_io
     mov rdi,[arena]
     lea rdi,[rdi+rax+16384]
-    cmp r9d,16
-    jb disk_io
-    sub rdi,20480                     ; sectors 16..31 at 4096..12287
     jmp disk_io
 
 api Inspect,1

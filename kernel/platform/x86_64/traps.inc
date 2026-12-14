@@ -216,12 +216,25 @@ timer_irq:
     inc dword [ticks]
     mov al,0x20
     out 0x20,al
-    cmp dword [run_state],2
-    jne .local
+    cmp dword [online],0
+    je .local
     push rcx
     push rdx
+    push r8
+    xor r8d,r8d
+.forward:
+    mov ecx,r8d
+    shl ecx,6
+    lea rdx,[run_state]
+    inc r8d
+    cmp dword [rdx+rcx],2
+    jne .next
     mov eax,0x41
-    call send_ipi
+    call send_to
+.next:
+    cmp r8d,[online]
+    jb .forward
+    pop r8
     pop rdx
     pop rcx
 .local:

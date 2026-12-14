@@ -54,6 +54,11 @@ int KernelMain() {
         if (Replace(0, 2, 2, 1, 0, 0) != 0) { return 15; }
         i += 1;
     }
+    // The guest display scrolls through arena bytes 8192..10191 and
+    // stores cursor and keyboard state at 4096..4102, even during I/O.
+    Put(4096, 50);
+    Put(8192, 65);
+    if (Mount() != 0 || Fetch(4096) != 50 || Fetch(8192) != 65) { return 26; }
     // Use the final directory entry, cross both the old 4 KiB bound
     // and the 16-bit size boundary, then damage the newer generation.
     if (ReadPart(-1) != -1 || WritePart(32511) != -1) { return 18; }

@@ -14,8 +14,8 @@ next_table: resq 1
 ; PDPT entry names the directory of the process it runs.
 user_root: resq 1
 user_pd: resq 1
-user_root_ap: resq 1
-user_pd_ap: resq 1
+user_root_ap: resq WORKERS
+user_pd_ap: resq WORKERS
 video_base: resq 1
 video_size: resq 1
 
@@ -306,9 +306,13 @@ paging_init:
     call user_tree
     mov [user_root],rax
     mov [user_pd],rdx
+%assign ap 0
+%rep WORKERS
     call user_tree
-    mov [user_root_ap],rax
-    mov [user_pd_ap],rdx
+    mov [user_root_ap + 8*ap],rax
+    mov [user_pd_ap + 8*ap],rdx
+%assign ap ap+1
+%endrep
     mov rax,cr4
     btr rax,7                          ; invalidate global firmware translations
     mov cr4,rax

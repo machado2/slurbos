@@ -1,51 +1,35 @@
-; Optional two-vCPU xAPIC guest profile. The second processor owns a
-; single-entry queue for side-effect-free Slurb digest work. One entry runs
-; the digest a given number of times, so one IPI covers a batch. It also
-; runs one process at a time for the core: it enters the process, and when
-; the process traps it saves the context, records why and waits. The core
-; runs only on the first processor, which handles every system call, the
-; timer and storage. No shared scheduler stack.
+; VMware xAPIC profile, BSP 0 and up to three additional processors.
+; Each worker owns its own mailbox, address space root, TSS, gates and
+; stacks. Only worker 1 runs the optional digest batch.
 META
     db "-Digest.Compute 0",10
 extern sl_Digest.Compute
 section .bss
 alignb 16
-ap_stack: resb 32768
-ap_top:
 ap_page: resq 1
 lapic: resq 1
 online: resd 1
+wanted: resd 1
+last_ticks: resd 1
+next_worker: resd 1
 alignb 64
 work_state: resd 1                     ; 0 idle, 1 submitted, 2 complete, 3 stop
 work_result: resd 1
 work_cpu: resd 1                       ; APIC ID of the CPU that ran the work
 work_count: resd 1                     ; digests left in the submitted batch
-run_state: resd 1                      ; 0 idle, 1 dispatched, 2 running, 3 stopped
-run_slot: resd 1
-run_quantum: resd 1
-run_event: resd 1
-run_began: resd 1
-run_ticks: resd 1
-quantum_ap: resd 1
-alignb 16
-current_ap: resq 1
-resume_sp_ap: resq 1
-tss_ap: resb 104
-alignb 16
-ap_trap_stack: resb 32768
-ap_trap_top:
-idt_ap: resb 4096
-section .data
-align 8
-idtr_ap: dw 4095
-         dq idt_ap
-section .rdata
-align 8
-ap_handlers: dq ap_fault,ap_fault_code,ap_page_fault,ap_spurious,ap_irq,ap_tick,ap_system_call,ap_spurious
+alignb 64
+run_state: resb 64 * WORKERS          ; idle, dispatched, running, stopped
+run_slot equ run_state+4
+run_quantum equ run_state+8
+run_event equ run_state+12
+run_began equ run_state+16
+run_ticks equ run_state+20
+section .text
+
 section .text
 
 ; Probe before the last firmware memory map. Restrict startup to a VM
-; with a zero-based two-logical-CPU package and an enabled legacy APIC.
+; with a zero-based package of two to four logical CPUs and an enabled legacy APIC.
 reserve_ap:
     sub rsp,40
     mov eax,1
@@ -54,7 +38,11 @@ reserve_ap:
     jnc .done
     shr ebx,16
     cmp bx,2
-    jne .done
+    jb .done
+    cmp bx,WORKERS+1
+    ja .done
+    dec ebx
+    mov [wanted],ebx
     bt edx,9
     jnc .done
     mov ecx,0x1b
@@ -142,53 +130,98 @@ trampoline_end:
 bits 64
 
 ap_entry:
+    mov rax,[lapic]
+    mov eax,[rax+0x20]
+    shr eax,24
+    cmp eax,1
+    je worker_0
+    cmp eax,2
+    je worker_1
+    cmp eax,3
+    je worker_2
+    jmp halt
+
+ap_irq:
+    push rax
+    mov rax,[lapic]
+    mov dword [rax+0xb0],0
+    pop rax
+ap_spurious:
+    iretq
+
+; Distinct trap targets avoid relying on any user-controlled segment
+; register or shared current-process pointer to recover the saved context.
+%macro WORKER 1
+section .bss
+alignb 16
+%%ap_stack: resb 32768
+%%ap_top:
+%%quantum_ap: resd 1
+alignb 16
+%%current_ap: resq 1
+%%resume_sp_ap: resq 1
+%%tss_ap: resb 104
+alignb 16
+%%ap_trap_stack: resb 32768
+%%ap_trap_top:
+%%idt_ap: resb 4096
+section .data
+align 8
+%%idtr_ap: dw 4095
+         dq %%idt_ap
+section .rdata
+align 8
+%%ap_handlers: dq %%ap_fault,%%ap_fault_code,%%ap_page_fault,ap_spurious,ap_irq,%%ap_tick,%%ap_system_call,ap_spurious
+section .text
+worker_%1:
     mov ax,16
     mov ds,ax
     mov es,ax
     mov ss,ax
-    lea rsp,[ap_top]
+    lea rsp,[%%ap_top]
     ; The whole descriptor table, a task state and gates of its own: this
     ; processor takes traps from processes on its own trap stack.
     lgdt [gdtr]
-    lea rax,[ap_trap_top]
-    mov [tss_ap+4],rax
-    mov word [tss_ap+102],104
-    lea rax,[tss_ap]
-    lea rdi,[tss_ap_descriptor]
+    lea rax,[%%ap_trap_top]
+    mov [%%tss_ap+4],rax
+    mov word [%%tss_ap+102],104
+    lea rax,[%%tss_ap]
+    lea rdi,[tss_ap_descriptor+16*%1]
     call task_descriptor
-    mov ax,56
+    mov ax,56+16*%1
     ltr ax
-    lea rdi,[idt_ap]
-    lea rsi,[ap_handlers]
+    lea rdi,[%%idt_ap]
+    lea rsi,[%%ap_handlers]
     call install_gates
-    lidt [idtr_ap]
+    lidt [%%idtr_ap]
     fninit
     mov rax,[lapic]
     mov dword [rax+0xf0],0x1ff
     mov dword [rax+0x80],0
-    mov dword [online],1
+    mov dword [online],%1+1
 .loop:
     cli
     cmp dword [work_state],3
     je halt
+%if %1 = 0
     cmp dword [work_state],1
     je .work
-    cmp dword [run_state],1
+%endif
+    cmp dword [run_state + %1*64],1
     je .run
     sti
     hlt
     jmp .loop
 .run:
-    mov dword [run_state],2
+    mov dword [run_state + %1*64],2
+    call %%ap_run
+    mov [run_event + %1*64],eax
     mov eax,[ticks]
-    mov [run_began],eax
-    call ap_run
-    mov [run_event],eax
-    mov eax,[ticks]
-    sub eax,[run_began]
-    mov [run_ticks],eax
-    mov dword [run_state],3
+    sub eax,[run_began + %1*64]
+    mov [run_ticks + %1*64],eax
+    mov dword [run_state + %1*64],3
     jmp .loop
+%if %1 = 0
 .work:
     mov rax,[lapic]
     mov eax,[rax+0x20]
@@ -209,86 +242,89 @@ ap_entry:
 .finish:
     mov dword [work_state],2
     jmp .loop
-ap_irq:
-    push rax
-    mov rax,[lapic]
-    mov dword [rax+0xb0],0
-    pop rax
-ap_spurious:
-    iretq
-
+%endif
 ; Enter the dispatched slot on this processor. Returns the event in eax
 ; when the process traps: 0 a system call, 1 the end of its quantum, 2 a
 ; page fault, -1 another fault or an unusable slot.
-ap_run:
-    mov ecx,[run_slot]
+%%ap_run:
+    mov ecx,[run_slot + %1*64]
     call slot_table
     mov r9,rax
-    mov ecx,[run_slot]
+    mov ecx,[run_slot + %1*64]
     call context
     or r9,7
-    mov rsi,[user_pd_ap]
+    mov rsi,[user_pd_ap + %1*8]
     mov [rsi],r9
-    mov ecx,[run_quantum]
-    mov [quantum_ap],ecx
+    mov ecx,[run_quantum + %1*64]
+    mov [%%quantum_ap],ecx
     inc dword [rax+152]
-    mov [current_ap],rax
-    mov [resume_sp_ap],rsp
-    mov rcx,[user_root_ap]
+    mov [%%current_ap],rax
+    mov [%%resume_sp_ap],rsp
+    mov rcx,[user_root_ap + %1*8]
     mov cr3,rcx
     RESUME_USER
 
 ; The first processor's timer forwards each tick while a process runs here.
-ap_tick:
+%%ap_tick:
     push rax
     mov rax,[lapic]
     mov dword [rax+0xb0],0
     pop rax
     test byte [rsp+8],3
     jz .done
-    dec dword [quantum_ap]
+    dec dword [%%quantum_ap]
     jle .preempt
 .done:
     iretq
 .preempt:
-    SAVE_USER current_ap
+    SAVE_USER %%current_ap
     mov eax,1
-    jmp ap_leave
-ap_fault_code:
+    jmp %%ap_leave
+%%ap_fault_code:
     add rsp,8
-ap_fault:
+%%ap_fault:
     test byte [rsp+8],3
-    jz ap_kernel_fault
-    SAVE_USER current_ap
+    jz %%ap_kernel_fault
+    SAVE_USER %%current_ap
     mov eax,-1
-    jmp ap_leave
-ap_kernel_fault:
+    jmp %%ap_leave
+%%ap_kernel_fault:
     cld
     lea rsi,[bad_cpu]
     jmp fatal
-ap_page_fault:
+%%ap_page_fault:
     add rsp,8
     test byte [rsp+8],3
-    jz ap_kernel_fault
-    SAVE_USER current_ap
+    jz %%ap_kernel_fault
+    SAVE_USER %%current_ap
     mov rcx,cr2
     mov [rax+144],rcx
     mov eax,2
-    jmp ap_leave
-ap_system_call:
-    SAVE_USER current_ap
+    jmp %%ap_leave
+%%ap_system_call:
+    SAVE_USER %%current_ap
     xor eax,eax
-ap_leave:
+%%ap_leave:
     cld
     mov rcx,[root]
     mov cr3,rcx
-    mov qword [current_ap],0
-    mov rsp,[resume_sp_ap]
+    mov qword [%%current_ap],0
+    mov rsp,[%%resume_sp_ap]
     ret
+
+%endmacro
+WORKER 0
+WORKER 1
+WORKER 2
 
 ; The caller sends at most one IPI per completion. Wait for the previous
 ; local delivery to finish before publishing another destination.
 send_ipi:
+    mov r8d,1
+send_to:
+    ; Serialize the two ICR writes against timer forwarding on this CPU.
+    pushfq
+    cli
     mov rdx,[lapic]
     mov ecx,100000
 .wait:
@@ -296,43 +332,60 @@ send_ipi:
     jz .send
     pause
     loop .wait
+    popfq
     ret
 .send:
-    mov dword [rdx+0x310],0x01000000
+    mov ecx,r8d
+    shl ecx,24
+    mov [rdx+0x310],ecx
     mov [rdx+0x300],eax
+    popfq
     ret
 
 start_ap:
     cmp qword [ap_page],0
     je .done
+    mov r12d,1
+.start:
+    mov r8d,r12d
     mov eax,0xc500
-    call send_ipi
+    call send_to
     call sl_Platform.WaitTick
     call sl_Platform.WaitTick
     mov ebx,2
 .sipi:
+    mov r8d,r12d
     mov eax,[ap_page]
     shr eax,12
     or eax,0x600
-    call send_ipi
-    mov esi,5
+    call send_to
+    mov esi,10
 .await:
     call sl_Platform.WaitTick
-    cmp dword [online],1
-    je .done
+    cmp [online],r12d
+    je .ready
     dec esi
     jnz .await
     dec ebx
     jnz .sipi
+    ret
+.ready:
+    inc r12d
+    cmp r12d,[wanted]
+    jbe .start
 .done:
     ret
 
 stop_ap:
-    cmp dword [online],0
-    je .done
     mov dword [work_state],3
+    mov r8d,[online]
+.loop:
+    test r8d,r8d
+    jz .done
     mov eax,0x40
-    call send_ipi
+    call send_to
+    dec r8d
+    jmp .loop
 .done:
     ret
 
@@ -358,60 +411,85 @@ api Submit,1
     xor eax,eax
     ret
 
-; Dispatch(slot, quantum): run the slot on the second processor. Fails
-; without one, or while it still holds a process.
+; Dispatch to an idle worker, rotating the first candidate.
 api Dispatch,11
-    cmp dword [online],0
-    je invalid
-    cmp dword [run_state],0
-    jne invalid
-    mov eax,[ARG1]
-    cmp eax,1
+    cmp dword [ARG1],1
     jl invalid
-    mov [run_quantum],eax
     mov ecx,[ARG2]
     call context
     mov rdx,[rax+120]
     shr rdx,47
     jnz invalid
+    mov ecx,[online]
+    test ecx,ecx
+    jz invalid
+    mov r8d,[next_worker]
+    lea rdx,[run_state]
+.find:
+    cmp r8d,[online]
+    jb .check
+    xor r8d,r8d
+.check:
+    mov eax,r8d
+    shl eax,6
+    inc r8d
+    cmp dword [rdx+rax],0
+    je .found
+    loop .find
+    jmp invalid
+.found:
+    mov [next_worker],r8d
+    add rdx,rax
     mov ecx,[ARG2]
-    mov [run_slot],ecx
-    mov dword [run_state],1
+    mov [rdx+4],ecx
+    mov ecx,[ARG1]
+    mov [rdx+8],ecx
+    mov ecx,[ticks]
+    mov [rdx+16],ecx
+    mov dword [rdx],1
     mov eax,0x40
-    call send_ipi
+    call send_to
     xor eax,eax
     ret
 
-; Remote(): -2 when nothing was dispatched, -1 while the process still
-; runs, else its slot times eight plus why it stopped: 0 a system call,
-; 1 the end of its quantum, 2 a page fault, 3 another fault. Reading the
-; result frees the second processor for the next process.
+; Return one completed slot and event, or -3 if an outstanding worker
+; has stopped responding. Copy its accounting before reusing the mailbox.
 api Remote,0
-    mov eax,[run_state]
-    test eax,eax
-    jz .idle
+    mov ecx,[online]
+    lea rdx,[run_state]
+    test ecx,ecx
+    jz .busy
+.scan:
+    mov eax,[rdx]
     cmp eax,3
-    jne .busy
-    mov eax,[run_event]
-    cmp eax,-1
-    jne .code
-    mov eax,3
-.code:
-    mov ecx,[run_slot]
-    lea eax,[rax+rcx*8]
-    mov dword [run_state],0
-    ret
-.idle:
-    mov eax,-2
-    ret
+    je .take
+    test eax,eax
+    jz .next
+    mov eax,[ticks]
+    sub eax,[rdx+16]
+    cmp eax,500
+    ja .timeout
+.next:
+    add rdx,64
+    loop .scan
 .busy:
     pause
-    mov eax,-1
+    jmp invalid
+.timeout:
+    mov eax,-3
+    ret
+.take:
+    mov eax,[rdx+12]
+    and eax,3
+    mov ecx,[rdx+4]
+    lea eax,[rax+rcx*8]
+    mov ecx,[rdx+20]
+    mov [last_ticks],ecx
+    mov dword [rdx],0
     ret
 
-; Timer ticks the last collected process spent on the second processor.
 api RemoteTicks,0
-    mov eax,[run_ticks]
+    mov eax,[last_ticks]
     ret
 
 ; The local APIC ID of the calling CPU. The APIC is mapped only once the

@@ -4,6 +4,7 @@ import Platform.Put;
 import Platform.Fetch;
 import Platform.Image;
 import Platform.Clock;
+import Platform.Cores;
 import Memory.Count;
 import Storage.Get32;
 import Storage.Set32;
@@ -256,6 +257,39 @@ int Worker(int job, int pages, int seed, int allowed) {
     Poke(p, 2, seed);
     Allow(p, allowed);
     return p;
+}
+
+// Exercise every process slot, every channel, the last handle, and
+// independent heaps on all online workers. Never disturb a resident job.
+int Swarm() {
+    let mut i = 0;
+    while (i < 32) {
+        if (State(i) != 0) { return -1; }
+        i += 1;
+    }
+    let free = Count(0);
+    let job = NextJob();
+    let mut count = 0;
+    let mut ok = 1;
+    while (count < 32) {
+        let p = Worker(job, 6, count + 1, 10);
+        if (p < 0) { break; }
+        count += 1;
+        let c = Create();
+        if (c < 0) { break; }
+        if (Grant(p, 15, 2, 3, c) != 0 || Unpin(c) != 0) { ok = 0; }
+        if (Grant(p, 16, 2, 3, c) != -1) { ok = 0; }
+    }
+    if (count != 32 || Spawn(11, job) != -4 || Create() != -1) { ok = 0; }
+    Run(job, 0);
+    i = 0;
+    while (i < count) {
+        if (Held(i) != 9 || Peek(i, 4) != 6) { ok = 0; }
+        if (Collect(i) != 0) { ok = 0; }
+        i += 1;
+    }
+    if (Count(0) != free || Get32(35116) != Cores() - 1) { ok = 0; }
+    return ok == 1 ? Get32(35116) + 1 : -2;
 }
 
 // A process grows its heap to the most its executable allows and is
