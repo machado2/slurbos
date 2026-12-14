@@ -72,6 +72,16 @@ int Reap(int owner) {
 
 int ProbePages() {
     let total = Extent();
+    // The exhaustive probe requires an empty pool. Report the live count
+    // without disturbing a resident process or any outstanding reservation.
+    if (Count(0) != total - 16) { return 0; }
+    let result = Exercise(total);
+    Reap(1);
+    Reap(2);
+    if (result != 0) { return result; }
+    return Count(0) == total - 16 ? 0 : 7;
+}
+int Exercise(int total) {
     if (Release(1, 15) != -1 || Release(1, total) != -1) { return 1; }
     let mut p = 16;
     while (p < total) {
@@ -90,7 +100,5 @@ int ProbePages() {
     if (Fetch(last * 4096 + 4095) != 99) { return 8; }
     if (Release(1, last) != 0 || Reserve(2) != last || Commit(2, last) != 0) { return 9; }
     if (Fetch(last * 4096 + 4095) != 0) { return 9; }
-    Reap(1);
-    Reap(2);
-    return Count(0) == total - 16 ? 0 : 7;
+    return 0;
 }

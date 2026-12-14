@@ -1,7 +1,7 @@
 ; Common bounded platform services for the kernel (never the compiler).
 section .bss
 alignb 16
-ram_disk: resb 8192
+ram_disk: resb (32 + 32 * 8) * 512
 ticks: resd 1
 disk_mode: resb 1
 
@@ -62,7 +62,8 @@ api FlushDisk,0
     xor eax,eax
     ret
 
-; Each sector has exactly one staging buffer. No caller-supplied pointers.
+; 32 directory sectors. Preserve the original first 16 cache addresses.
+; Scrubbing and continuation transfers have separate fixed staging areas.
 api BlockRead,1
     xor r8d,r8d
     jmp transfer
@@ -70,13 +71,42 @@ api BlockRead,1
 api BlockWrite,1
     mov r8d,1
 transfer:
-    mov eax,[ARG1]
-    cmp eax,16
+    mov r9d,[ARG1]
+    cmp r9d,32
     jae invalid
-    mov r9d,eax
+    mov eax,r9d
     shl eax,9
     mov rdi,[arena]
     lea rdi,[rdi+rax+16384]
+    cmp r9d,16
+    jb disk_io
+    sub rdi,20480                     ; sectors 16..31 at 4096..12287
+    jmp disk_io
+
+api Inspect,1
+    mov r9d,[ARG1]
+    cmp r9d,32
+    jae invalid
+    xor r8d,r8d
+    mov rdi,[arena]
+    add rdi,35840
+    jmp disk_io
+
+api ReadPart,1
+    xor r8d,r8d
+    jmp part_transfer
+api WritePart,1
+    mov r8d,1
+part_transfer:
+    mov r9d,[ARG1]
+    cmp r9d,256
+    jae invalid
+    add r9d,32
+    mov rdi,[arena]
+    add rdi,36352
+disk_io:
+    mov eax,r9d
+    shl eax,9
 %if TARGET_ID = 3
     cmp byte [disk_mode],1
     je ata_transfer

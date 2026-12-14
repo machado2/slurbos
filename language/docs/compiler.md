@@ -54,6 +54,12 @@ A profile ID versions the descriptor layout, generic calling convention, sync/as
 
 Readers validate record bounds, schema/profile identity, required members, duplicate definitions or unresolved references, and consistency with actual native symbols before use. Invalid metadata produces an English diagnostic. Compare reachable contract graphs structurally, tracking already compared identity pairs for recursive types. Hashes may index candidate records. A matching hash alone never establishes compatibility. When a source dependency changes its compiled effect or borrow contract, invalidate affected callers and choose their entries again during rebuild. A binary-only incompatible client receives a diagnostic identifying what to rebuild.
 
+### Hosted stack16 metadata
+
+The application driver emits one schema 1 record per module with profile ID `slurb-stack16-linux-1` or `slurb-stack16-windows-1`. The `contracts` array retains the exact records used for startup validation. The library reader checks this projection against the provider section and verifies that public entries exist in the native export table. The bootstrap and freestanding kernel have separate profiles.
+
+The `typeGraph` table uses the compiler's type codes as local keys. A nominal reference ends at a qualified name. Class fields carry byte offsets, visibility and type codes in declaration order. Enum variants carry their tag and payload offsets. Function records include parameter, result and local types, native entries, suspension and returned-loan origin. A positive origin numbers a parameter from one, `all` denotes several possible lenders and zero denotes no parameter origin. Argument slots occupy 16 bytes in this profile. The stack16 implementation still represents some compound types and generic instantiations as backend codes, and does not yet expose every hidden argument or compare arbitrary recursive graphs across profiles.
+
 ## Hosted reference ABIs
 
 The full profiles are `slurb-sysv64-1` and `slurb-win64-1`. They use their platform calling conventions, little-endian data, eight-byte pointers and eight-byte native sizes. Both differ from the private seed ABIs. The runtime owns opaque call contexts, error occurrences and task state. The callee never unwinds the native stack for a recoverable failure.

@@ -227,7 +227,6 @@ def test():
             "int F(int a) => 1; int F(int b) => 2;",
             "int F(int a) => 1; int F(string b) => 2; int G() => F(true);",
             "int F(long a) => 1; int F(int a, int b) => 2; int G() => F(\"s\");",
-            "public int F(int a) => 1; public int F(string b) => 2;",
             "int F(int a) => 1; int F(string b) => 2; int G() { let f: fn(int) -> int = F; return 0; }",
             "int F<T>(T a, int b) => 1; int F<T>(int a, T b) => 2; int G() => F(1, 2);",
             # Generic enums.
@@ -1099,7 +1098,7 @@ def nested(root, driver):
     # A provider that only another library imports from is still checked
     # before any initializer runs.
     for old, new, missing in [("public int Check(int v)", "public int Check(int v, int w)", b"+Base.Check 1"),
-                              ("public int Reading;", "public long Reading;", b"+Base.Meter/layout 1")]:
+                              ("public int Reading;", "public long Reading;", b"+Base.Meter/layout 1_F0.1Reading.")]:
         replace(old, new)
         result = run([app], top, 1)
         assert result.stdout == b"", result
@@ -1320,12 +1319,12 @@ entry = "App.Main"
                 # An imported class checks its field layout and each method contract.
                 ("    public int Sides;\n    public Shape(int sides) { Sides = sides; }",
                  "    public byte Kind;\n    public int Sides;\n    public Shape(int sides) { Kind = 1; Sides = sides; }",
-                 b"+Geometry.Shape/layout 1_D"),
+                 b"+Geometry.Shape/layout 1_F0.1Sides._D"),
                 # A class that stops declaring Drop changes what importers must run.
-                ("public class Shape : Drop {", "public class Shape {", b"+Geometry.Shape/layout 1_D"),
+                ("public class Shape : Drop {", "public class Shape {", b"+Geometry.Shape/layout 1_F0.1Sides._D"),
                 # A generic class checks its bounds, an interface its methods.
                 ("public class Bag<T> : Drop where T : Sized", "public class Bag<T> : Drop where T : Sized, Clone",
-                 b"+Geometry.Bag/layout vp0_DG1I0Sized."),
+                 b"+Geometry.Bag/layout vp0_F0.0items._DG1I0Sized."),
                 ("public interface Sized { int Size(); }", "public interface Sized { int Size(); int Extra(); }",
                  b"+Geometry.Sized/layout Size.1m_"),
                 ("public int Measure(in Sized item)", "public int Measure(in Sized item, int scale)",

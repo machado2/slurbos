@@ -341,13 +341,13 @@ An implicit conversion between integer types is allowed when every source value 
 
 Integer division truncates toward zero. A zero divisor for division or remainder propagates `DivideByZero`. Dividing the minimum signed integer by −1 propagates `Overflow`. Its remainder by −1 is zero, which fits the result type. These rules apply in debug and release builds.
 
-Two strings compare equal with `==` exactly when they contain the same sequence of Unicode scalar values. Dictionaries use this rule for string keys by default. For example, U+00E9 and U+0065 followed by U+0301 are distinct keys. An application that wants canonically equivalent spellings to share a key can normalize to NFC on both insertion and lookup. Equal keys must have equal hashes. [Unicode normalization](https://www.unicode.org/reports/tr15/)
+Two strings compare equal with `==` exactly when they contain the same sequence of Unicode scalar values. Dictionaries use this rule for string keys by default. For example, U+00E9 and U+0065 followed by U+0301 are distinct keys. Equal keys must have equal hashes. Edition 0.1 preserves both spellings and provides no built-in normalization.
 
 A string slice borrows its source. Binding the slice with `let` or passing it to a read-only text operation can use that borrow directly. Where the expected type is an owned `string`, the slice converts automatically. This applies to a return value, a by-value string parameter, or an owned string field. The resulting string owns its text independently of the source. For a proper slice, the conversion copies the selected text so the rest of the source can be released. Returning a slice of a local as an owned `string` performs this conversion while the local is still alive. A return that promises a borrow still requires a surviving source.
 
 Safe `string` values contain valid Unicode. A `char` is one Unicode scalar value, including supplementary characters and excluding surrogate code points. The in-memory layout of an owned string remains an implementation choice.
 
-A bare string has no integer subscript. `text.Utf8Bytes()`, `text.Scalars()` and `text.Graphemes()` iterate encoded bytes, scalar values of type `char`, and extended grapheme clusters respectively. For U+0065 followed by U+0301, the three sequences contain three UTF-8 bytes, two scalars and one grapheme cluster. Locating the nth cluster can require scanning the text. [Unicode text segmentation](https://www.unicode.org/reports/tr29/)
+A bare string has no integer subscript. `text.Utf8Bytes()` iterates encoded bytes and `text.Scalars()` iterates scalar values of type `char`. U+0065 followed by U+0301 has three UTF-8 bytes and two scalars. Grapheme segmentation is outside edition 0.1.
 
 Slurb source files and the default text file APIs use UTF-8. `File.ReadText(path)` propagates `InvalidUtf8` with the zero-based file byte offset at the start of the first ill-formed sequence. In a source file the compiler reports the same location as a diagnostic. `File.ReadTextLossy(path)` replaces each maximal ill-formed subpart with U+FFFD and resumes decoding. Both readers propagate I/O failures normally. The compiler and both readers consume one optional leading UTF-8 BOM and preserve U+FEFF elsewhere. Offsets count from the beginning of the original file, including the BOM. `File.WriteText` emits UTF-8 without adding a BOM. `File.ReadBytes` preserves the exact byte sequence. [Unicode encoding forms](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/) · [Unicode BOM FAQ](https://www.unicode.org/faq/utf_bom.html)
 
@@ -375,7 +375,7 @@ Both borrowed modes prevent structural changes that could invalidate the iterato
 | --- | --- |
 | A text file contains `EF BB BF 41 C3 28` | Strict reading reports `InvalidUtf8` at original byte offset 4. Lossy reading yields `"A\uFFFD("`. Raw reading returns all six bytes |
 | A valid four-byte UTF-8 scalar crosses an I/O buffer boundary | Strict and lossy readers both decode the same scalar |
-| A string contains U+0065 followed by U+0301 | Scalar iteration yields two `char` values and grapheme iteration yields one cluster |
+| A string contains U+0065 followed by U+0301 | Scalar iteration yields two `char` values and byte iteration yields three bytes |
 | A task completes successfully just before a cancel request | Waiting returns the successful result. A task that exited because of cancellation instead yields `Err(Cancelled)` |
 | A task starts a child, then makes an ordinary call that reaches cancellable I/O | A request targeting the parent is visible to that I/O. The child and its own ordinary calls keep their independent cancellation state |
 | A cancel request arrives before or during a rollback's protected flush | The flush can suspend on the same task and finish. After success, the next unprotected cancellation check observes the pending request |

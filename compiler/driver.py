@@ -8,6 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ ROOT = next(folder for folder in Path(__file__).resolve().parents if (folder / "
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import build
+from compiler import metadata as slmd
 
 WINDOWS = build.seed.WINDOWS
 PROFILE = "windows-app" if WINDOWS else "linux-app"
@@ -87,7 +89,7 @@ def targets(path, selected, testing):
         yield name, sources, target.get("entry"), kind, native
 
 
-def dependencies(path, directory, chain=(), closure=None):
+def dependencies(path, directory, stage, built_targets, chain=(), closure=None):
     # Build each local dependency's shared library target, after that
     # package's own dependencies, and place the whole graph beside the
     # package's binaries, where they load it from. Returns the libraries of
@@ -112,19 +114,23 @@ def dependencies(path, directory, chain=(), closure=None):
         if identity in identities:
             raise ValueError(f"conflicting providers of package {identity}")
         identities[identity] = root
-        chosen = [t for t in other["target"] if t["name"] == spec["target"]]
-        if len(chosen) != 1 or chosen[0]["kind"] != "dll":
+        chosen = list(targets(root, spec["target"], False))
+        if len(chosen) != 1 or chosen[0][3] != "dll":
             raise ValueError(f"dependency {key}: {spec['target']!r} is not a shared library target")
-        sources = [root / source for source in chosen[0]["sources"]]
-        built = root / "build" / "slurb"
-        inner = {}
-        needed = dependencies(root, built, chain + (name,), inner)
-        compile_target(spec["target"], sources, None, built, "dll", "dll", needed, chosen[0].get("native", []))
-        library = library_file(spec['target'])
+        target, sources, _, _, native = chosen[0]
+        library = library_file(target)
+        if (root, target) not in built_targets:
+            built = Path(tempfile.mkdtemp(dir=stage))
+            inner = {}
+            needed = dependencies(root, built, stage, built_targets, chain + (name,), inner)
+            compile_target(target, sources, None, built, "dll", "dll", needed, native,
+                           root / "build/slurb/.cache", identity)
+            inner[library] = (identity, built / library)
+            built_targets[root, target] = inner
+        inner = built_targets[root, target]
         if library in libraries:
             raise ValueError(f"two dependencies provide {library}")
         libraries.append(library)
-        inner[library] = (identity, built / library)
         for file, (owner, origin) in inner.items():
             # One file name names one package target in the whole graph.
             known = closure.setdefault(file, (owner, origin))
@@ -186,12 +192,13 @@ def module_units(sources):
     return [Unit(files) for files in modules.values()]
 
 
-def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=()):
+def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=(), cache=None, package=None):
     # libraries lists the dependency file names, such as libreports.so or
     # reports.dll.
     # Never publish partial binaries. Classify the entry and imports using
     # compiler records, not by scanning comments or strings in user source.
     directory.mkdir(parents=True, exist_ok=True)
+    cache = cache or directory / ".cache"
     shared = kind == "dll"
     with tempfile.TemporaryDirectory(dir=directory, prefix=".slurb-") as temp:
         work = Path(temp)
@@ -209,7 +216,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         providers = [load_provider(directory / library, work) for library in libraries]
         sources = module_units(sources)
         prefix, effects, imports_of = records(sources, providers)
-        outputs = translate_all(sources, prefix, effects, imports_of, directory / ".cache")
+        outputs = translate_all(sources, prefix, effects, imports_of, cache)
         for index, source in enumerate(sources):
             asm = work / f"unit{index}.asm"
             asm.write_bytes(outputs[index])
@@ -272,13 +279,22 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         # The entry's result type and whether it takes the program arguments.
         symbol, entry_kind = next(iter(entries.items())) if entries else ("Platform.Abort", ["1"])
         if WINDOWS:
-            runtime = windows_runtime(directory / ".cache", work)
+            runtime = windows_runtime(cache, work)
         else:
             runtime = assemble(ROOT / "compiler/runtime/linux.asm", work / "runtime.o",
                                "-DENTRY=sl_" + symbol, *(["-DVOID_MAIN"] if entry_kind[0] == "5" else []),
                                *(["-DMAIN_ARGS"] if "args" in entry_kind else []))
         build.contracts(objects + [runtime], PROFILE,
                         [(provider["path"], provider["records"]) for provider in providers])
+        # The linker has checked the compact projection extracted by
+        # build.contracts. Retain the complete aligned unit in the image.
+        for obj, assembly in zip(objects, outputs):
+            contracts = metadata(obj).decode("ascii").splitlines()
+            record = slmd.unit(build.HOST, package or name, assembly, contracts)
+            payload = obj.with_suffix(".slmd")
+            payload.write_bytes(slmd.encode(record, build.HOST))
+            build.run("objcopy", "--update-section", f".slmeta={payload}",
+                      "--set-section-alignment", ".slmeta=8", obj)
         order = ordered(inits, units)
         if natives and not native:
             raise ValueError(f"{name}: native functions need native libraries in the target")
@@ -296,7 +312,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         if shared:
             return library(name, objects, own, order, directory, work, action, foreign, exported,
                            providers, imports, layouts)
-        objects.append(runtime)
+        objects.append(runtime_object(runtime, work))
         objects.append(startup(work, order, providers, imports, layouts, bool(handlers)))
         if action == "check":
             return 0
@@ -318,7 +334,6 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         os.replace(image, destination)
         if action == "test":
             return subprocess.run([destination]).returncode
-        print(destination)
         return 0
 
 
@@ -371,7 +386,7 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     starts = [f"    call sl_init.{provider['name']}" for provider in providers]
     starts += [f"    call sl_{module}.init" for module in inits]
     if shared:
-        blob = b"".join(metadata(obj, work) for obj in objects)
+        blob = b"".join(metadata(obj) for obj in objects)
         blob += b"".join(f"public {symbol}\n".encode() for symbol in sorted(public))
         lines += [f"section {PROVIDED} rdata align=8", "provided:"]
         lines += ["    db " + ",".join(str(b) for b in blob[i:i + 64]) for i in range(0, len(blob), 64)]
@@ -404,7 +419,7 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     if shared or providers:
         base = runtime_library(directory, work, runtime, systems)
     else:
-        base = [runtime, *systems]
+        base = [runtime_object(runtime, work), *systems]
     if shared:
         exports = [f"sl_{symbol}" for symbol in sorted(public)]
         exports += [f"sl_{part}.{name}" for part in ("provider", "verify", "init")]
@@ -414,8 +429,6 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
                   definition(work, library_file(name), exports), *base, *foreign)
         destination = directory / library_file(name)
         os.replace(image, destination)
-        if action == "build":
-            print(destination)
         return 0
     image = work / "program.exe"
     # Native entries marked public are exported from the executable too.
@@ -426,7 +439,6 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     os.replace(image, destination)
     if action == "test":
         return subprocess.run([destination]).returncode
-    print(destination)
     return 0
 
 
@@ -515,10 +527,16 @@ def runtime_library(directory, work, runtime, systems):
     return [destination]
 
 
-def metadata(obj, work):
-    section = work / (obj.name + ".slmeta")
-    build.run("objcopy", "-O", "binary", "-j", ".slmeta", obj, section)
-    return section.read_bytes().rstrip(b"\0")
+def runtime_object(runtime, work):
+    # The assembly adapter carries private link checks, never a Slurb unit.
+    output = work / "adapter.o"
+    build.run("objcopy", "--rename-section", ".slmeta=.slrt", runtime, output)
+    return output
+
+
+def metadata(obj):
+    # Reuse the exact projection already validated by build.contracts.
+    return obj.with_suffix(".slmeta").read_bytes().rstrip(b"\0")
 
 
 def library(name, objects, public, inits, directory, work, action, foreign=(), exported=(),
@@ -529,7 +547,7 @@ def library(name, objects, public, inits, directory, work, action, foreign=(), e
     # from against the contracts recorded here and then verifies those
     # libraries in turn, so the executable checks the whole graph before it
     # initializes any of it. Initialization runs once, dependencies first.
-    blob = b"".join(metadata(obj, work) for obj in objects)
+    blob = b"".join(metadata(obj) for obj in objects)
     blob += b"".join(f"public {symbol}\n".encode() for symbol in sorted(public))
     lines = ["bits 64", "default rel", "section .note.GNU-stack noalloc noexec nowrite progbits",
              "extern __start_sltrace, __stop_sltrace", "extern sl_check_provider"]
@@ -578,8 +596,6 @@ def library(name, objects, public, inits, directory, work, action, foreign=(), e
               "-soname", f"lib{name}.so", "--version-script", script, "-o", image, *objects, *needs, *foreign)
     destination = directory / f"lib{name}.so"
     os.replace(image, destination)
-    if action == "build":
-        print(destination)
     return 0
 
 
@@ -604,7 +620,7 @@ def translate_all(sources, prefix, effects, imports_of, cache):
             wanted = imports_of.get(source)
             records = [record for name, record in prefix if wanted is None or name in wanted]
             records += [f"#effect {name}\n".encode() for name, value in sorted(effects.items())
-                        if value and (wanted is None or name in wanted)]
+                        if value and (wanted is None or name.partition("$")[0] in wanted)]
             data = b"".join(records) + text
             key = hashlib.sha256(b"slurb-cache-1\0" + compiler + data).hexdigest()
             entry = cache / key
@@ -662,9 +678,9 @@ def records(sources, providers):
             for line in ask(b"#texts\n", source):
                 if line.startswith("class "):
                     _, name, text = line.split()
-                    classes[name] = bytes.fromhex(text)
+                    classes.setdefault(name, []).append(bytes.fromhex(text))
         declared = b"".join(f"#class {name} {len(text)}\n".encode() + text
-                            for name, text in sorted(classes.items()))
+                            for name, group in sorted(classes.items()) for text in group)
         for source in sources:
             imports_of[source] = set()
             for line in ask(declared + b"#exports\n", source):
@@ -677,8 +693,8 @@ def records(sources, providers):
     # arrives as its declaration text, which the importer reads like a local
     # declaration without compiling its method bodies.
     prefix = [(name, f"#import {name} {kind}\n".encode())
-              for name, kind in sorted(results.items()) if kind != "1"]
-    prefix += [(name, f"#class {name} {len(text)}\n".encode() + text) for name, text in sorted(classes.items())]
+              for name, kind in sorted(results.items()) if kind != "1" and name not in classes and "$" not in name]
+    prefix += [(name, f"#class {name} {len(text)}\n".encode() + text) for name, group in sorted(classes.items()) for text in group]
     return prefix, effects, imports_of
 
 
@@ -690,12 +706,17 @@ def load_provider(path, work):
     section = work / (path.name + ".provider")
     build.run("objcopy", "-O", "binary", "-j", PROVIDED, path, section)
     text = section.read_bytes().rstrip(b"\0").decode("ascii")
+    build.run("objcopy", "-O", "binary", "-j", ".slmeta", path, section)
+    units = slmd.decode(section.read_bytes(), build.HOST)
+    projection = [line for line in text.splitlines() if not line.startswith("public ")]
+    if sorted(projection) != sorted(line for unit in units.values() for line in unit["contracts"]):
+        raise ValueError(f"{path.name}: inconsistent startup contracts")
     records, public, headers, classes = [], set(), {}, {}
     module = None
     for line in text.splitlines():
         if line.startswith("="):
             name, _, declaration = line[1:].partition(" ")
-            classes[name] = bytes.fromhex(declaration)
+            classes.setdefault(name, []).append(bytes.fromhex(declaration))
         elif line.startswith("SLM1 "):
             module = line.split()[-1]
             headers[module] = line
@@ -706,6 +727,14 @@ def load_provider(path, work):
             records.append(line)
         else:
             raise ValueError(f"{path.name}: invalid library metadata")
+    if WINDOWS:
+        exports = pe_exports(path)
+    else:
+        listing = subprocess.run(["nm", "-D", "--defined-only", path], check=True, capture_output=True)
+        exports = {line.split()[-1] for line in listing.stdout.decode("ascii").splitlines() if line.strip()}
+    for symbol in public:
+        if "sl_" + symbol not in exports:
+            raise ValueError(f"{path.name}: missing native definition of {symbol}")
     return {"path": path, "name": library_name(path.name), "records": records, "public": public,
             "headers": headers, "file": path.name, "classes": classes}
 
@@ -782,6 +811,29 @@ def assemble(source, output, *defines):
     return output
 
 
+def publish(output, directory):
+    # Nothing in the previous installation changes until every target has
+    # succeeded. Keep backups for rollback if a destination is locked.
+    changed = []
+    backup = output.parent / "backup"
+    backup.mkdir()
+    try:
+        for source in sorted(output.iterdir()):
+            destination = directory / source.name
+            old = backup / source.name
+            if destination.exists():
+                shutil.copy2(destination, old)
+            os.replace(source, destination)
+            changed.append((destination, old))
+    except OSError:
+        for destination, old in reversed(changed):
+            if old.exists():
+                os.replace(old, destination)
+            else:
+                destination.unlink()
+        raise
+
+
 def main():
     if len(sys.argv) == 1 and not sys.stdin.isatty():
         if WINDOWS:
@@ -796,14 +848,25 @@ def main():
     directory = (path if path.is_dir() else path.parent) / "build" / "slurb"
     try:
         units = list(targets(path, args.target, args.command == "test"))
+        package = manifest(path)["package"]["name"] if path.is_dir() else path.stem
         if not units:
             raise ValueError("no matching target")
-        libraries = dependencies(path, directory)
-        for name, sources, entry, kind, native in units:
-            status = compile_target(name, sources, entry, directory, args.command, kind, libraries, native)
-            if status:
-                print(f"{name}: test exited with {status}", file=sys.stderr)
-                return 1
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".build-") as temp:
+            stage = Path(temp)
+            output = stage / "output"
+            libraries = dependencies(path, output, stage, {})
+            for name, sources, entry, kind, native in units:
+                status = compile_target(name, sources, entry, output, args.command, kind,
+                                        libraries, native, directory / ".cache", package)
+                if status:
+                    print(f"{name}: test exited with {status}", file=sys.stderr)
+                    return 1
+            if args.command != "check":
+                publish(output, directory)
+            if args.command == "build":
+                for name, _, _, kind, _ in units:
+                    print(directory / (library_file(name) if kind == "dll" else name + build.EXE))
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print(f"slurb: {error}", file=sys.stderr)
         return 1

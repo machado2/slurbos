@@ -1024,10 +1024,33 @@ int TypedLiteral(int t) {
 
 // Types: 1 int, 2 bool, 3 read-only string. A signature is the sequence
 // of parameter type digits. 4 char, 5 void, 6 byte.
+// File boundaries and imports are recorded in source order in pass zero.
+// Look up the use position so delayed bodies see their own file's imports.
+int InFile(int name, int owner) {
+    if (owner == 0) { return 1; }
+    if (Load(11) == 0) { return 1; }
+    if (name < Load(17)) { return 1; }
+    let mut i = Load(16547000);
+    while (i > 0) {
+        i = i - 1;
+        let entry = 16547001 + i * 2;
+        if (Load(entry) <= name) {
+            if (Load(entry + 1) == 0) { return 0; }
+            if (SameWord(Load(entry + 1), owner) * SameWord(Load(entry), name) == 1) { return 1; }
+        }
+    }
+    return 0;
+}
+int FileEntry(int name, int owner) {
+    let n = Load(16547000);
+    if (n >= 4096) { Die("too many files and imports"); }
+    Store(16547001 + n * 2, name); Store(16547002 + n * 2, owner);
+    return Store(16547000, n + 1);
+}
 int Function(int name) {
     let mut i = 64;
     while (i < 64 + Load(4) * 3) {
-        if (Same(name, Load(i)) == 1) { return i; }
+        if (Same(name, Load(i)) == 1) { if (InFile(name, Load(i + 1)) == 1) { return i; } }
         i = i + 3;
     }
     return 0;
@@ -1036,8 +1059,11 @@ int Bind(int name, int owner, int signature, int result) {
     if (Load(4) >= 512) { Die("too many functions"); }
     let earlier = Function(name);
     if (earlier != 0) {
-        // Module functions may overload; imports may not.
-        if (owner + Load(earlier + 1) != 0) { Die("duplicate function"); }
+        let from = Load(earlier + 1);
+        if (owner + from != 0) {
+            if (owner * from == 0) { Die("duplicate function"); }
+            if (SameWord(owner, from) == 0) { Die("duplicate function"); }
+        }
     }
     let i = 64 + Load(4) * 3;
     Store(16001000 + i, Overloads(name));
@@ -1083,6 +1109,10 @@ int Declare(int name, int kind, int writable) {
     }
     Store(5, Load(5) + 1);
     if (Load(5) > Load(6)) { Store(6, Load(5)); }
+    if (Load(11) == 2) { if (Node() != 0) { if (name >= 0) {
+        Out("; md local "); Num(Node()); Put(32); EmitName(name); Put(32);
+        TypeCode(kind); Put(32); Num(writable); Put(10);
+    } } }
     return i;
 }
 // Locals that need cleanup live in dedicated slots after the ordinary
@@ -3165,7 +3195,8 @@ int VectorOp(int kind, int i, int writable, int pos) {
             if (source != 0) { Move(source); }
             Line("mov edx,eax"); Line("pop rdi"); Line("pop rdi");
             Line("cmp edx,[rdi]"); Guard("ja", 3, pos);
-            Line("mov ecx,64"); Line("call sl_allocate");
+            ViewStorage(64);
+            if (source != 0) { Store(23, Root(source)); }
             Line("lea r8,[rax+8]"); Line("mov [rax],r8");
             Line("mov [r8],edx"); Line("mov [r8+8],edx");
             Line("mov r9,[rdi+16]"); Line("mov [r8+16],r9");
@@ -3241,6 +3272,15 @@ int VectorOp(int kind, int i, int writable, int pos) {
 // Lend a loan again. An exclusive slice stays marked as a slice (the
 // second argument of its loan type), so it never passes as a whole vector.
 int Relend(int t, int exclusive) { return Intern(8 + exclusive, Arg(t), exclusive * Arg2(t)); }
+// The loan owns no elements. Keep its descriptor in a dedicated cleanup
+// slot for the enclosing scope, including unwinding and early exits.
+int ViewStorage(int size) {
+    let held = Declare(-1, 8, 0);
+    Origin(held);
+    Out("mov ecx,"); Num(size); Put(10);
+    Line("call sl_allocate");
+    Out("mov "); Slot(held); return Line(",rax");
+}
 // Slice(first, end) lends a view: a fresh header over the same elements,
 // behind a cell, typed as a shared loan of the vector's type. SliceMut
 // lends an exclusive view, marked so that it cannot add or remove.
@@ -3261,8 +3301,7 @@ int VectorSlice(int kind, int i, int pos, int exclusive) {
     Line("pop rdi"); Line("pop rdi");
     Line("cmp r8d,edx"); Guard("ja", 3, pos);
     Line("cmp edx,[rdi]"); Guard("ja", 3, pos);
-    Line("mov ecx,32");
-    Line("call sl_allocate");
+    ViewStorage(32);
     Line("lea rcx,[rax+8]");
     Line("mov [rax],rcx");
     Line("sub edx,r8d");
@@ -3304,6 +3343,11 @@ int ReadPlace(int i, int pos) {
         return kind;
     }
     if (Loan(kind) == 1) {
+        let mut extra = Load(Lenders(i));
+        while (extra > 0) {
+            Origin(Load(Lenders(i) + extra) / 2);
+            extra = extra - 1;
+        }
         if (Load(Alias(i)) == 1) { if (Copyable(Arg(kind)) == 1) { if (Is(".") + Is("[") == 0) {
             if (Scalar64(Arg(kind)) == 1) { Line("mov rax,[rax]"); } else { Line("mov eax,[rax]"); }
             return Keep(Arg(kind));
@@ -3510,18 +3554,15 @@ int RecordOrigin(int i, int kind) {
         let owner = Load(23);
         if (owner >= i) { Die("loan outlives owner"); }
         Store(State(i) + 1, owner);
-        if (Exclusive(kind) == 1) { Store(State(i) + 2, 1); }
+        Store(State(i) + 2, Exclusive(kind));
+        Store(Lenders(i), 0);
         // The further owners a call may have borrowed the loan from.
         let mut j = 0;
         while (j < Load(16509100)) {
             let extra = Load(16509101 + j);
             if (extra != owner) {
                 if (extra >= i) { Die("loan outlives owner"); }
-                let n = Load(Lenders(i));
-                if (n < 11) {
-                    Store(Lenders(i) + n + 1, extra * 2 + Exclusive(kind));
-                    Store(Lenders(i), n + 1);
-                }
+                AddLender(i, extra * 2 + Exclusive(kind));
             }
             j = j + 1;
         }
@@ -3529,11 +3570,70 @@ int RecordOrigin(int i, int kind) {
     }
     return i;
 }
+// Preserve all possible origins at a control-flow join. Entries carry
+// the local index and a low bit for exclusive access.
+int AddLender(int i, int loan) {
+    let owner = loan / 2;
+    if (owner == 0) { return 0; }
+    let state = State(i);
+    if (Load(state + 1) == owner) {
+        if (loan % 2 == 1) { Store(state + 2, 1); }
+        return 0;
+    }
+    let lenders = Lenders(i);
+    let mut n = Load(lenders);
+    while (n > 0) {
+        if (Load(lenders + n) / 2 == owner) {
+            if (loan % 2 == 1) { Store(lenders + n, loan); }
+            return 0;
+        }
+        n = n - 1;
+    }
+    n = Load(lenders) + 1;
+    if (n > 11) { Die("too many loan origins"); }
+    Store(lenders + n, loan);
+    return Store(lenders, n);
+}
+// Parallel to the move and field masks, each snapshot has a primary
+// lender, an access bit and up to eleven additional lenders.
+int LoanState(int j, int slot, int mode) {
+    let i = 2048 + j * 3;
+    let state = State(i);
+    let lenders = Lenders(i);
+    let mut n = 0;
+    if (mode == 0) {
+        Store(slot, Load(state + 1));
+        Store(slot + 1, Load(state + 2));
+        while (n <= Load(lenders)) {
+            Store(slot + 2 + n, Load(lenders + n));
+            n = n + 1;
+        }
+    }
+    if (mode == 1) {
+        Store(state + 1, Load(slot));
+        Store(state + 2, Load(slot + 1));
+        while (n <= Load(slot + 2)) {
+            Store(lenders + n, Load(slot + 2 + n));
+            n = n + 1;
+        }
+    }
+    if (mode == 2) {
+        AddLender(i, Load(slot) * 2 + Load(slot + 1));
+        while (n < Load(slot + 2)) {
+            AddLender(i, Load(slot + 3 + n));
+            n = n + 1;
+        }
+    }
+    return 0;
+}
 int StateCopy(int base, int mode) {
     let mut j = 0;
     let masks = 16100000 + base % 100000;
     while (j < Load(5)) {
         let state = 1008000 + j * 3;
+        if (Borrows(Load(2049 + j * 3)) + Load(Lenders(2048 + j * 3)) > 0) {
+            LoanState(j, 13800000 + (base % 100000 + j) * 14, mode);
+        }
         if (mode == 0) { Store(base + j, Load(state)); Store(masks + j, Load(16007000 + j)); }
         if (mode == 1) { Store(state, Load(base + j)); Store(16007000 + j, Load(masks + j)); }
         if (mode == 2) { Store(16007000 + j, Either(Load(16007000 + j), Load(masks + j))); }
@@ -3628,7 +3728,7 @@ int Effects() {
     i = 0;
     while (i < Load(16535000)) {
         let f = Load(16535001 + i);
-        Out("sl_drive "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Put(44);
+        Out("sl_drive "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
         Num(Load(5000000 + f)); Put(10);
         i = i + 1;
     }
@@ -3640,10 +3740,10 @@ int Effects() {
         // An imported target gets its entry here, chosen by the effect
         // this module was compiled against.
         if (Load(f + 1) == 0) {
-            Out("sl_thread "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Put(44);
+            Out("sl_thread "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
             Num(Load(5000000 + f)); Put(10);
         } else {
-            Out("sl_thread "); EmitName(Load(f + 1)); Put(46); EmitName(Load(f)); Put(44);
+            Out("sl_thread "); EmitName(Load(f + 1)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
             Num(Load(5470000 + f)); Put(10);
         }
         i = i + 1;
@@ -3651,14 +3751,14 @@ int Effects() {
     i = 0;
     while (i < Load(5440000)) {
         let f = Load(5440001 + i);
-        Out("sl_effect "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Put(44);
+        Out("sl_effect "); EmitName(Load(3)); Put(46); EmitName(Load(f)); Suffix(f); Put(44);
         Num(Load(5000000 + f)); Put(10);
         i = i + 1;
     }
     let mut r = 64;
     while (r < 64 + Load(4) * 3) {
         if (Load(5480000 + r) == 1) {
-            Out("sl_uses "); EmitName(Load(r + 1)); Put(46); EmitName(Load(r)); Put(44);
+            Out("sl_uses "); EmitName(Load(r + 1)); Put(46); EmitName(Load(r)); Suffix(r); Put(44);
             Num(Load(5470000 + r)); Put(10);
         }
         r = r + 3;
@@ -3669,7 +3769,16 @@ int Effects() {
 int ImportEffect(int owner, int name) {
     let mut i = 0;
     while (i < Load(5490000)) {
-        if (SameWord(Load(5490001 + i * 2), owner) * SameWord(Load(5490002 + i * 2), name) == 1) { return 1; }
+        let mut p = Load(5490002 + i * 2);
+        if (SameWord(Load(5490001 + i * 2), owner) * SameWord(p, name) == 1) {
+            while (Ident(At(p)) == 1) { p = p + 1; }
+            let mut n = 0;
+            if (At(p) == 36) {
+                p = p + 1;
+                while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
+            }
+            if (n == Load(16001000 + 61 + Load(4) * 3)) { return 1; }
+        }
         i = i + 1;
     }
     return 0;
@@ -4080,6 +4189,7 @@ int Invoke(int name, int print, int mode) {
     let mut params = 0;
     if (f != 0) {
         if (Load(f + 1) == 0) { params = Params(f); }
+        if (Overloads(name) > 1) { params = Params(f); }
         if (Load(5498000 + f) == 1) { params = Params(f); }
     }
     let mut generic = 0;
@@ -4175,17 +4285,17 @@ int Invoke(int name, int print, int mode) {
                 if (Load(5498000 + f) == 0) { if (complex == 1) { Die("unsupported import argument"); } }
                 Store(5480000 + f, 1);
                 let target = Load(1004200 + f);
-                Out("sl_bind "); EmitName(origin); Put(46); EmitName(name); Put(44);
+                Out("sl_bind "); EmitName(origin); Put(46); EmitName(name); Suffix(f); Put(44);
                 if (Load(5498000 + f) == 1) { GenericCode(f); Put(44); TypeCode(target); }
                 else {
                     EmitSignature(16300000 + Load(9) * 8, count, sig);
                     if (target != 1) { Put(44); Num(target); }
                 }
                 Put(10);
-                Out("sl_address rdx,sl_"); EmitName(origin); Put(46); EmitName(name); Put(10);
+                Out("sl_address rdx,sl_"); EmitName(origin); Put(46); EmitName(name); Suffix(f); Put(10);
                 Out("mov ecx,"); Num(count); Put(10);
                 Out("mov r12d,"); Num(name); Put(10);
-                Out("lea r9,[rel thread@"); EmitName(origin); Put(46); EmitName(name); Line("]");
+                Out("lea r9,[rel thread@"); EmitName(origin); Put(46); EmitName(name); Suffix(f); Line("]");
                 if (reporter == 0) { Line("xor r11d,r11d"); }
                 else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
                 Line("call sl_spawn");
@@ -4220,7 +4330,7 @@ int Invoke(int name, int print, int mode) {
             Out("mov r8d,"); Num(mask); Put(10);
             Out("mov r9d,"); Num(form); Put(10);
             Out("mov r12d,"); Num(name); Put(10);
-            Out("sl_startasync "); EmitName(origin); Put(46); EmitName(name);
+            Out("sl_startasync "); EmitName(origin); Put(46); EmitName(name); Suffix(f);
             Put(44); EmitSignature(16300000 + Load(9) * 8, count, sig);
             if (imported != 1) { Put(44); Num(imported); }
             Put(10);
@@ -4228,12 +4338,12 @@ int Invoke(int name, int print, int mode) {
             Store(23, held); Store(26, locked);
             return 20000 + imported;
         }
-        Out("lea rdx,[rel sl_"); EmitName(Load(3)); Put(46); EmitName(name); Line("]");
+        Out("lea rdx,[rel sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Line("]");
         Out("mov ecx,"); Num(count); Put(10);
         Out("mov r12d,"); Num(name); Put(10);
         if (mode == 1) { Line("call sl_start"); }
         else {
-            Out("lea r9,[rel thread@"); EmitName(Load(3)); Put(46); EmitName(name); Line("]");
+            Out("lea r9,[rel thread@"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Line("]");
             if (reporter == 0) { Line("xor r11d,r11d"); }
             else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
             Line("call sl_spawn");
@@ -4259,7 +4369,7 @@ int Invoke(int name, int print, int mode) {
             Store(5480000 + f, 1);
             if (Load(5470000 + f) == 1) { Suspends(); }
             if (Load(5498000 + f) == 1) {
-                Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Put(44);
+                Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Suffix(f); Put(44);
                 GenericCode(f); Put(44); TypeCode(Load(1004200 + f));
             } else {
             // A borrowed result comes from the only borrowed argument; the
@@ -4279,14 +4389,14 @@ int Invoke(int name, int print, int mode) {
             let imported = Load(1004200 + f);
             Line("%ifdef APPLICATION");
             let frame = ReferenceCall(count, imported);
-            Out("sl_refcall "); EmitName(owner); Put(46); EmitName(name);
+            Out("sl_refcall "); EmitName(owner); Put(46); EmitName(name); Suffix(f);
             Put(44); EmitSignature(16300000 + Load(9) * 8, count, sig);
             if (imported != 1) { Put(44); Num(imported); }
             Put(10);
             if (imported != 5) { Line("mov rax,rsp"); RefLoad(imported); }
             Out("add rsp,"); Num(frame); Put(10);
             Line("%else");
-            Out("sl_import "); EmitName(owner); Put(46); EmitName(name);
+            Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Suffix(f);
             Put(44); EmitSignature(16300000 + Load(9) * 8, count, sig);
             if (imported != 1) { Put(44); Num(imported); }
             Put(10);
@@ -4437,7 +4547,7 @@ int Site(int pos) {
 int EnumIndex(int name) {
     let mut i = 0;
     while (i < Load(20)) {
-        if (Same(name, Load(1005800 + i * 3)) == 1) { return 20 + i; }
+        if (Same(name, Load(1005800 + i * 3)) == 1) { if (InFile(name, Load(16546000 + i)) == 1) { return 20 + i; } }
         i = i + 1;
     }
     return 0;
@@ -5573,7 +5683,7 @@ int IfaceBase(int i) { return 4900000 + i * 300; }
 int InterfaceIndex(int name) {
     let mut i = 1;
     while (i <= Load(4900000)) {
-        if (Load(16505040 + i) == 0) { if (Same(name, Load(IfaceBase(i))) == 1) { return i; } }
+        if (Load(16505040 + i) == 0) { if (Same(name, Load(IfaceBase(i))) == 1) { if (InFile(name, Load(4985000 + i)) == 1) { return i; } } }
         i = i + 1;
     }
     return 0;
@@ -6000,12 +6110,12 @@ int ParamMember(int t, int writable) {
     return result;
 }
 // Overloads: module functions sharing a name differ in arity or parameter
-// types. Later ones are emitted as Name@k, k from 16001000 + f.
+// types. Later ones are emitted as Name$k, k from 16001000 + f.
 int Overloads(int name) {
     let mut n = 0;
     let mut i = 64;
     while (i < 64 + Load(4) * 3) {
-        if (Same(name, Load(i)) == 1) { if (Load(i + 1) == 0) { n = n + 1; } }
+        if (Same(name, Load(i)) == 1) { if (InFile(name, Load(i + 1)) == 1) { n = n + 1; } }
         i = i + 3;
     }
     return n;
@@ -6013,8 +6123,35 @@ int Overloads(int name) {
 int Suffix(int f) {
     if (f == 0) { return 0; }
     if (Load(16001000 + f) == 0) { return 0; }
-    Put(64);
+    if (Load(16001000 + f) < 0) { Out("$p"); return Num(0 - Load(16001000 + f)); }
+    Put(36);
     return Num(Load(16001000 + f));
+}
+// Public overload numbers must be reproducible from just the published
+// declarations. Keep private overloads in a distinct symbol namespace.
+int NumberOverloads() {
+    let mut i = 64;
+    while (i < 64 + Load(4) * 3) {
+        let name = Load(i);
+        if (Load(i + 1) == 0) {
+            if (Overloads(name) > 1) {
+                let mut n = 0;
+                let mut j = 64;
+                while (j < i) {
+                    if (Same(name, Load(j)) == 1) { n = n + Load(16556000 + j); }
+                    j = j + 3;
+                }
+                if (Load(16556000 + i) == 1) { Store(16001000 + i, n); }
+                else { Store(16001000 + i, 0 - i); }
+            }
+        }
+        i = i + 3;
+    }
+    return 0;
+}
+int OverloadType(int t) {
+    if (Loan(t) == 1) { return Arg(t); }
+    return t;
 }
 // The module function with this name and the parameter types just parsed.
 int Defined(int name) {
@@ -6027,7 +6164,7 @@ int Defined(int name) {
                     let mut same = 1;
                     let mut p = 0;
                     while (p < Load(5)) {
-                        if (Load(params + 1 + p) != Load(2990001 + p)) { same = 0; }
+                        if (OverloadType(Load(params + 1 + p)) != OverloadType(Load(2990001 + p))) { same = 0; }
                         p = p + 1;
                     }
                     if (same == 1) { return i; }
@@ -6144,7 +6281,7 @@ int MethodDefined(int kind, int name) {
                 let mut same = 1;
                 let mut p = 0;
                 while (p < Load(5) - 1) {
-                    if (Load(params + 1 + p) != Load(2990001 + p)) { same = 0; }
+                    if (OverloadType(Load(params + 1 + p)) != OverloadType(Load(2990001 + p))) { same = 0; }
                     p = p + 1;
                 }
                 if (same == 1) { return i; }
@@ -6154,7 +6291,7 @@ int MethodDefined(int kind, int name) {
     }
     return 0;
 }
-// Later methods of one name are emitted as Name@k.
+// Later methods of one name are emitted as Name$k.
 int MethodSymbol(int kind, int m) {
     MemberName(kind, Load(m));
     let base = Class(kind);
@@ -6165,86 +6302,75 @@ int MethodSymbol(int kind, int m) {
         i = i + 6;
     }
     if (n == 0) { return 0; }
-    Put(64);
+    Put(36);
     return Num(n);
 }
-// The current token is the parenthesis that opens the arguments.
+// A winner must be at least as good on every argument. First select
+// a possible winner, then check it against all viable alternatives.
+int Viable(int f, int types, int count) {
+    let params = Params(f);
+    if (Load(params) != count) { return 0; }
+    let mut p = 0;
+    while (p < count) {
+        if (Fits(Load(types + p), Load(params + 1 + p)) == 0) { return 0; }
+        p = p + 1;
+    }
+    return 1;
+}
+int Better(int a, int b, int types, int count, int step) {
+    if (b == 0) { return 1; }
+    let mut better = 0;
+    let mut p = 0;
+    while (p < count) {
+        let x = Fits(Load(types + p), Load(Params(a) + 1 + p));
+        let y = Fits(Load(types + p), Load(Params(b) + 1 + p));
+        if (x < y) { return 0; }
+        if (x > y) { better = 1; }
+        p = p + 1;
+    }
+    if (better == 1) { return 1; }
+    if (step == 3) {
+        if (Load(GenericInfo(a)) == 0) { return Sign(Load(GenericInfo(b))); }
+    } else {
+        if (Load(MethodGenerics(a)) == 0) { return Sign(Load(MethodGenerics(b))); }
+    }
+    return 0;
+}
+int SelectOverload(int name, int first, int end, int step, int count) {
+    let types = 15980210 + Load(63) * 256;
+    let mut best = 0;
+    let mut pass = 0;
+    while (pass < 2) {
+        let mut i = first;
+        while (i < end) {
+            if (Same(name, Load(i)) == 1) {
+                let mut allowed = 1;
+                if (step == 3) { allowed = InFile(name, Load(i + 1)); }
+                if (allowed == 1) { if (Viable(i, types, count) == 1) {
+                    if (pass == 0) {
+                        if (Better(i, best, types, count, step) == 1) { best = i; }
+                    } else { if (best != i) {
+                        if (Better(best, i, types, count, step) == 0) { Die("ambiguous overloaded call"); }
+                    } }
+                } }
+            }
+            i = i + step;
+        }
+        if (best == 0) { Die("no overload matches the arguments"); }
+        pass = pass + 1;
+    }
+    return best;
+}
 int ResolveMethod(int kind, int name) {
     let open = Load(1);
     Next();
     let count = Survey();
     Store(0, open); Next();
-    let types = 15980210 + Load(63) * 256;
     let base = Class(kind);
-    let mut best = 0;
-    let mut score = -1;
-    let mut tied = 0;
-    let mut i = base + 104;
-    while (i < base + 104 + Load(base + 2) * 6) {
-        if (Same(Load(i), name) == 1) {
-            let params = Params(i);
-            if (Load(params) == count) {
-                let mut total = 0;
-                let mut p = 0;
-                while (p < count) {
-                    let fit = Fits(Load(types + p), Load(params + 1 + p));
-                    if (fit == 0) { total = -1000; }
-                    total = total + fit;
-                    p = p + 1;
-                }
-                if (total >= 0) {
-                    if (total > score) { best = i; score = total; tied = 0; }
-                    else { if (total == score) { tied = 1; } }
-                }
-            }
-        }
-        i = i + 6;
-    }
-    if (best == 0) { Die("no overload matches the arguments"); }
-    if (tied == 1) { Die("ambiguous overloaded call"); }
-    return best;
+    return SelectOverload(name, base + 104, base + 104 + Load(base + 2) * 6, 6, count);
 }
-// Pick the overload whose parameters fit the arguments best. A tie prefers
-// a nongeneric function.
 int Resolve(int name) {
-    let count = Survey();
-    let types = 15980210 + Load(63) * 256;
-    let mut best = 0;
-    let mut score = -1;
-    let mut tied = 0;
-    let mut i = 64;
-    while (i < 64 + Load(4) * 3) {
-        if (Same(name, Load(i)) == 1) {
-            if (Load(i + 1) == 0) {
-                let params = Params(i);
-                if (Load(params) == count) {
-                    let mut total = 0;
-                    let mut p = 0;
-                    while (p < count) {
-                        let fit = Fits(Load(types + p), Load(params + 1 + p));
-                        if (fit == 0) { total = -1000; }
-                        total = total + fit;
-                        p = p + 1;
-                    }
-                    if (total >= 0) {
-                        if (total > score) { best = i; score = total; tied = 0; }
-                        else {
-                            if (total == score) {
-                                let g = Load(GenericInfo(i));
-                                let h = Load(GenericInfo(best));
-                                if (g == 0) { if (h > 0) { best = i; } else { tied = 1; } }
-                                else { if (h > 0) { tied = 1; } }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        i = i + 3;
-    }
-    if (best == 0) { Die("no overload matches the arguments"); }
-    if (tied == 1) { Die("ambiguous overloaded call"); }
-    return best;
+    return SelectOverload(name, 64, 64 + Load(4) * 3, 3, Survey());
 }
 // Module storage: static let Name: T = constant; Records at 15950000
 // hold the name, type and initializer position; global 56 counts them.
@@ -6253,7 +6379,7 @@ int Global(int name) {
     let mut g = 0;
     while (g < Load(56)) {
         let rec = 15950000 + g * 4;
-        if (Same(name, Load(rec)) == 1) { return rec; }
+        if (Same(name, Load(rec)) == 1) { if (InFile(name, Load(16540000 + g)) == 1) { return rec; } }
         g = g + 1;
     }
     return 0;
@@ -7154,7 +7280,7 @@ int FunctionValue(int f, int name) {
 int Alloc(int n) {
     if (Load(44) == 0) { Store(44, 6000000); }
     let p = Load(44);
-    if (p + n >= 15000000) { Die("patterns too large"); }
+    if (p + n >= 13800000) { Die("patterns too large"); }
     Store(44, p + n);
     return p;
 }
@@ -8612,6 +8738,35 @@ int Condition(int end) {
     Line("test eax,eax");
     return Jump("jz", end);
 }
+// A conditional loop can fall through without entering. Other outgoing
+// edges are explicit breaks, continues and the reachable end of its body.
+// Save only locals that survive the edge, before their scope is dropped.
+int LoopEdge(int stop) {
+    if (Load(10) != Load(16558000)) { return 0; }
+    if (stop + Load(16558003) == 0) { return 0; }
+    let count = Load(5);
+    Store(5, Load(16558001));
+    let exit = Load(16558002);
+    if (Load(16558004) == 1) { StateCopy(exit, 2); }
+    StateCopy(exit, 0);
+    Store(16558004, 1);
+    return Store(5, count);
+}
+int LoopBlock(int infinite) {
+    Enter();
+    let saved = 16558100 + Load(9) * 5;
+    let mut n = 0;
+    while (n < 5) { Store(saved + n, Load(16558000 + n)); n = n + 1; }
+    let exit = 1010000 + Load(9) * 256;
+    Store(16558000, Load(10)); Store(16558001, Load(5));
+    Store(16558002, exit); Store(16558003, 1 - infinite); Store(16558004, 1 - infinite);
+    if (infinite == 0) { StateCopy(exit, 0); }
+    if (Block() == 0) { LoopEdge(0); }
+    if (Load(16558004) == 1) { StateCopy(exit, 1); }
+    n = 0;
+    while (n < 5) { Store(16558000 + n, Load(saved + n)); n = n + 1; }
+    return Leave();
+}
 int Branch() {
     Enter();
     let no = Fresh();
@@ -8766,7 +8921,7 @@ int Each() {
         Line("movzx eax,byte [rdx+rax+4]");
         Out("mov "); Slot(item); Line(",rax");
         Out("inc dword "); Slot(index); Put(10);
-        Block();
+        LoopBlock(0);
         Jump("jmp", top); Mark(end);
         Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
         if (root != 0) { if (locked == 0) { Store(State(root), 0); } }
@@ -8830,7 +8985,7 @@ int Each() {
     }
     Out("mov "); Slot(item); Line(",rax");
     Out("inc dword "); Slot(index); Put(10);
-    Block();
+    LoopBlock(0);
     Jump("jmp", top); Mark(end);
     if (copy == 1) { if (Shared(e) == 1) { DropLocal(item); } }
     Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
@@ -8904,7 +9059,7 @@ int Consume(int name, int owner, int vector, int temporary, int outside) {
     Line("mov rax,[rdx]"); Line("mov qword [rdx],0");
     Out("mov "); Slot(item); Line(",rax");
     Out("inc dword "); Slot(index); Put(10);
-    Block();
+    LoopBlock(0);
     DropLocal(item);
     Jump("jmp", top); Mark(end);
     Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
@@ -8956,7 +9111,7 @@ int Iterate(int name, int owner, int kind, int writable, int temporary, int root
     // holder before the cell loses this one; an owned item moves out.
     if (Load(11) == 2) { TakeItem(e); } else { Line("mov rax,[rax]"); }
     Out("mov "); Slot(item); Line(",rax");
-    Block();
+    LoopBlock(0);
     if (NeedsDrop(e) == 1) { DropLocal(item); }
     Jump("jmp", top); Mark(end);
     Store(State(owner), state);
@@ -9365,7 +9520,7 @@ int Simple() {
         Need(")");
         Line("test eax,eax");
         Jump("jz", end);
-        Block();
+        LoopBlock(infinite);
         Jump("jmp", top);
         Mark(end);
         Store(10, previous);
@@ -9378,6 +9533,7 @@ int Simple() {
         if (Load(10) == 0) { Die("outside loop"); }
         if (Load(14) + Load(25) > 0) { Die("loop exit inside capture unsupported"); }
         Joined(Load(24));
+        LoopEdge(Is("break"));
         DropScope(Load(24), 0);
         if (Is("break") == 1) { Store(13, 1); }
         Jump("jmp", Load(10) + Is("break"));
@@ -9541,6 +9697,7 @@ int Destructure() {
     Need(";");
     if (Ctor(value) != 2) { Die("expected a tuple"); }
     let origin = Load(23);
+    let origins = Load(16509100);
     let whole = Declare(-2, value, 0);
     Out("mov "); Slot(whole); Line(",rax");
     let mut node = value;
@@ -9556,7 +9713,7 @@ int Destructure() {
             if (Shared(value) == 1) { Keep(t); }
             let i = Declare(Load(names + index), t, Load(names + 8 + index));
             Out("mov "); Slot(i); Line(",rax");
-            if (Borrows(t) == 1) { Store(23, origin); RecordOrigin(i, t); }
+            if (Borrows(t) == 1) { Store(23, origin); Store(16509100, origins); RecordOrigin(i, t); }
         }
         node = Arg2(node);
         index = index + 1;
@@ -9772,7 +9929,7 @@ int Class(int kind) {
 int ClassType(int name) {
     let mut k = 60;
     while (k < 60 + Load(27)) {
-        if (Same(name, Load(Class(k))) == 1) { return k; }
+        if (Same(name, Load(Class(k))) == 1) { if (InFile(name, Load(5495000 + k - 60)) == 1) { return k; } }
         k = k + 1;
     }
     return 0;
@@ -9929,7 +10086,14 @@ int MemberCall(int kind, int m) {
 int Layout(int k) {
     let base = Class(k);
     let mut n = 0;
-    while (n < Load(base + 1)) { TypeCode(Load(base + 9 + n * 4)); n = n + 1; }
+    while (n < Load(base + 1)) {
+        let field = base + 8 + n * 4;
+        TypeCode(Load(field + 1));
+        // Offset, visibility and identity are ABI data even for same-type fields.
+        Out("_F"); Num(n * 8); Put(46); Num(Load(field + 2));
+        EmitName(Load(field)); Put(46);
+        n = n + 1;
+    }
     if (Load(base + 1) == 0) { Put(48); }
     // Conformances an importer's code depends on, then the type parameters.
     let flags = Load(base + 3) + Load(base + 4) + Load(base + 5) + Load(base + 6) + Load(16000000 + k - 60);
@@ -9954,6 +10118,7 @@ int InterfaceCode(int i) {
     let mut j = 0;
     while (j < Load(base + 1)) {
         let m = base + 2 + j * 12;
+        if (Load(m + 11) == 1) { Put(36); }
         EmitName(Load(m)); Put(46); TypeCode(Load(m + 1)); Put(109);
         let mut q = 0;
         while (q < Load(m + 2)) { TypeCode(Load(m + 3 + q)); q = q + 1; }
@@ -10000,7 +10165,7 @@ int ReferenceEntry(int f, int name) {
     let params = Params(f);
     let count = Load(params);
     Line("%ifdef APPLICATION");
-    Out("sl_reference_enter "); EmitName(Load(3)); Put(46); EmitName(name); Put(10);
+    Out("sl_reference_enter "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Put(10);
     let mut j = 0;
     while (j < count) {
         let t = Load(params + 1 + j);
@@ -10175,6 +10340,7 @@ int ImportHeader(int owner, int e) {
     }
     if (plain == 1) {
         Bind(name, owner, 0, result);
+        ParamSave(61 + Load(4) * 3, Load(5));
         Store(5470000 + 61 + Load(4) * 3, ImportEffect(owner, name));
         Store(52, 0); Store(5, 0); Store(6, 0); Store(7, 0);
         Store(0, save);
@@ -10304,9 +10470,99 @@ int ImportedDeclarations() {
     Store(0, save);
     return Next();
 }
+// Typed records for the application driver. These are emitted from the
+// same resolved entries used for lowering calls and constructing tables.
+int FunctionInfo(int f, int result, int borrowed) {
+    Put(32); Num(Node()); Put(32); TypeCode(result); Put(32);
+    if (borrowed < 0) { Out("all"); } else { Num(borrowed); }
+    let params = Params(f);
+    let mut i = 0;
+    while (i < Load(params)) {
+        Put(32); TypeCode(Load(params + i + 1));
+        i = i + 1;
+    }
+    return Put(10);
+}
+int EnumLayout(int e) {
+    let entry = 1005800 + e * 3;
+    Out("E"); Num(EnumParams(20 + e)); Num(Load(2986000 + e)); Num(Load(16507000 + e));
+    let mut i = 0;
+    while (i < Load(entry + 2)) {
+        let v = Load(entry + 1) + i;
+        let fields = 2900000 + v * 9;
+        Out("_V"); Num(i); Put(46); EmitName(Load(1006000 + v)); Put(46);
+        let mut j = 0;
+        while (j < Load(fields)) {
+            Put(36); TypeCode(Load(fields + 1 + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+int UnitInfo() {
+    let mut f = 64;
+    while (f < 64 + Load(4) * 3) {
+        if (Load(f + 1) == 0) {
+            Out("; md effect "); Num(f); Put(32); Num(Load(5000000 + f)); Put(10);
+        }
+        f = f + 3;
+    }
+    let mut k = 60;
+    while (k < 60 + Load(27)) {
+        if (ClassOwner(k) == 0) {
+            let base = Class(k);
+            Out("; md class "); EmitName(Load(base)); Put(32); Layout(k); Put(10);
+            let mut m = base + 104;
+            while (m < base + 104 + Load(base + 2) * 6) {
+                Out("; md effect "); Num(MethodNode(m)); Put(32); Num(Load(5000000 + MethodNode(m))); Put(10);
+                m = m + 6;
+            }
+            let mut i = 1;
+            while (i <= Load(4900000)) {
+                if (Load(5500000 + (k - 60) * 32 + i) == 1) {
+                    Out("; md implements "); EmitName(Load(base)); Put(32); EmitName(Load(IfaceBase(i)));
+                    let mut j = 0;
+                    while (j < Load(IfaceBase(i) + 1)) {
+                        Put(32); MethodSymbol(k, Method(k, Load(IfaceBase(i) + 2 + j * 12)));
+                        j = j + 1;
+                    }
+                    Put(10);
+                }
+                i = i + 1;
+            }
+        }
+        k = k + 1;
+    }
+    let mut g = 0;
+    while (g < Load(56)) {
+        if (Load(16540000 + g) == 0) {
+            Out("; md data "); EmitName(Load(15950000 + g * 4)); Put(32);
+            TypeCode(Load(15950001 + g * 4)); Put(32); Num(g); Put(32); Num(Load(15950003 + g * 4)); Put(10);
+        }
+        g = g + 1;
+    }
+    return 0;
+}
 // After pass 2: the layouts of public classes and of the imported classes
 // this module was compiled against.
 int Layouts() {
+    UnitInfo();
+    let mut e = 0;
+    while (e < Load(20)) {
+        let owner = Load(16546000 + e);
+        if (owner != 0) {
+            Out("sl_layout -"); EmitName(owner); Put(46);
+        } else {
+            if (Load(16546200 + e) == 1) {
+                Out("sl_layout +"); EmitName(Load(3)); Put(46);
+            } else { Out("; md enum "); }
+        }
+        EmitName(Load(1005800 + e * 3));
+        if (owner + Load(16546200 + e) == 0) { Put(32); } else { Put(44); }
+        EnumLayout(e); Put(10);
+        e = e + 1;
+    }
     let mut k = 0;
     while (k < Load(27)) {
         let owner = Load(5495000 + k);
@@ -10333,6 +10589,8 @@ int Layouts() {
             if (Load(4980000 + i) == 1) {
                 Out("sl_layout +"); EmitName(Load(3)); Put(46); EmitName(Load(IfaceBase(i))); Put(44);
                 InterfaceCode(i); Put(10);
+            } else {
+                Out("; md interface "); EmitName(Load(IfaceBase(i))); Put(32); InterfaceCode(i); Put(10);
             }
         }
         }
@@ -10642,6 +10900,8 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
     let chosen = MethodDefined(k, name);
     Store(5499990, MethodNode(chosen));
     if (Load(base + 4) == 1) { if (NamedDrop(name) == 1) { Synchronous(Node(), Load(1), 2); } }
+    Out("; md function "); MethodSymbol(k, chosen);
+    FunctionInfo(chosen, result, 0);
     Out("sl_export "); MethodSymbol(k, chosen); Put(44); MethodCode(chosen); Put(44); TypeCode(result); Put(10);
     let own = Load(52) - Generic(k) + Load(55) * Generic(k);
     // A generic method receives every descriptor and table as arguments.
@@ -11036,6 +11296,7 @@ int Definition() {
         }
         let bound = 61 + Load(4) * 3;
         ParamSave(bound, Load(5));
+        Store(16556000 + bound, visible);
         if (Defined(name) != bound) { Die("duplicate function"); }
         Store(2960000 + bound, borrowed);
         SaveGenerics(bound);
@@ -11062,8 +11323,7 @@ int Definition() {
         }
     }
     if (visible == 1) {
-        if (Overloads(name) > 1) { Die("public functions cannot be overloaded"); }
-        Out("; public "); EmitName(Load(3)); Put(46); EmitName(name); Put(10);
+        Out("; public "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(self); Put(10);
     }
     Store(5499990, self);
     if (visible == 1) {
@@ -11071,6 +11331,8 @@ int Definition() {
         Store(5440001 + Load(5440000), self);
         Store(5440000, Load(5440000) + 1);
     }
+    Out("; md function "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(self);
+    FunctionInfo(self, result, borrowed);
     Out("sl_export "); EmitName(Load(3)); Put(46); EmitName(name); Suffix(self); Put(44);
     if (visible * (1 - Referable(self)) > 0) { GenericCode(self); Put(44); TypeCode(result); }
     else { EmitSignature(16300800, Load(16300799), sig); Put(44); Num(result); }
@@ -11093,15 +11355,15 @@ int Definition() {
     if (visible == 1) { ReferenceEntry(self, name); }
     return 0;
 }
-// The import statements of one file. A module may span several files; each
-// repeats the module statement and lists its own imports, which this
-// profile makes visible to the whole module.
+// A new module statement starts a new file-local import scope.
 int Imports(int pass) {
+    if (pass == 0) { FileEntry(Load(1), 0); }
     while (Take("import") == 1) {
         let owner = Name();
         Need(".");
         let name = Name();
         Need(";");
+        if (pass == 0) { FileEntry(name, owner); }
         let imported = ImportedClass(owner, name);
         let mut again = 0;
         if (pass == 0) {
@@ -11127,7 +11389,12 @@ int Imports(int pass) {
             again = 1;
         } } }
         if (pass == 1) { if (again == 0) { if (imported != 0) { if (ClassText(Load(imported + 2)) + InterfaceText(Load(imported + 2)) + EnumText(Load(imported + 2)) == 0) {
-            ImportHeader(owner, imported);
+            let mut j = 0;
+            while (j < Load(5491000)) {
+                let e = 5491001 + j * 3;
+                if (SameWord(Load(e), owner) * SameWord(Load(e + 1), name) == 1) { ImportHeader(owner, e); }
+                j = j + 1;
+            }
         } } } }
         if (pass == 1) { if (imported == 0) {
             if (again == 0) {
@@ -11366,5 +11633,6 @@ int Main() {
     if (Load(16300902) == 1) { return 0; }
     Pass(1);
     if (Load(16300901) == 1) { return 0; }
+    NumberOverloads();
     return Pass(2);
 }

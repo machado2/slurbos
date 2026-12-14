@@ -1,7 +1,9 @@
 module Ledger;
 import Platform.Put;
 import Storage.Mount;
-import Storage.Replace;
+import Platform.Fetch;
+import Storage.Size;
+import Storage.SaveBalance;
 import Storage.Resolve;
 import Storage.OpenId;
 import Storage.Get32;
@@ -25,6 +27,7 @@ int Balance() {
     Name();
     let a = OpenId(Resolve(100, 6));
     if (a < 0) { return 0; }
+    if (Fetch(a + 15) != 1 || Size(a) != 4) { return -1; }
     return Get32(a + 48);
 }
 int Waiting() => Get32(13596);
@@ -51,8 +54,11 @@ int Serve(int interrupt) {
         i += 1;
     }
     Name();
-    Set32(120, old + total);
-    let result = Replace(100, 6, 120, 4, 0, interrupt);
+    let mut result = 3;
+    if (old >= 0 && old <= 2147483647 - total) {
+        Set32(120, old + total);
+        result = SaveBalance(interrupt);
+    }
     let mut outcome = 3;
     if (result == 0) { outcome = 1; }
     if (result == 6) { outcome = 2; }
@@ -78,6 +84,7 @@ int Serve(int interrupt) {
 // the reopened volume must hold the expected balance.
 int Probe() {
     let initial = Balance();
+    if (initial < 0 || initial > 2147483647 - 565) { return 6; }
     let mut expected = initial;
     let mut step = 0;
     while (step <= 4) {

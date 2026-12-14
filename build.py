@@ -228,6 +228,7 @@ def main():
     if args.test:
         from kernel.tests import hosted
         hosted.test(objects)
+        run(sys.executable, ROOT / "compiler/tests/regressions.py", cwd=ROOT)
     if not args.host_only:
         from kernel.image import iso
         EFI.mkdir(parents=True, exist_ok=True)

@@ -10,8 +10,7 @@ import Storage.Set32;
 import Storage.Replace;
 import Storage.Install;
 import Storage.Resolve;
-import Storage.OpenId;
-import Storage.Size;
+import Storage.ReadFile;
 import Loader.Check;
 import Loader.Locate;
 import Loader.Length;
@@ -118,11 +117,19 @@ int Tasks() {
 }
 
 // Stage a name and a value in bytes 100..119 of the shell line, which the
-// command no longer needs: the file "cap" holds "sealed".
+// command no longer needs. Pick a free name before creating the test file.
 int Sealed(int remove) {
     Put(100, 99);
     Put(101, 97);
-    Put(102, 112);
+    if (remove == 0) {
+        Put(102, 112);
+        let mut i = 0;
+        while (Resolve(100, 3) >= 0) {
+            if (i == 16) { return 2; }
+            Put(102, 65 + i);
+            i += 1;
+        }
+    }
     Put(110, 115);
     Put(111, 101);
     Put(112, 97);
@@ -358,6 +365,13 @@ int ProbeLoader() {
     return Count(0) == free ? 0 : 12;
 }
 
+// Validate the very same staged bytes for both which and run.
+int ProgramFile(int first, int n) {
+    if (Get32(13320) != 0) { return -1; }
+    let size = ReadFile(Resolve(first, n));
+    if (size < 32 || Check(1, 36864, size) != 0) { return -1; }
+    return size;
+}
 // Run the program the shell line names at an address, with the console.
 // A file of that name holding an executable comes first, then the boot
 // volume. Returns 0 once it ran, its status being the last one recorded,
@@ -366,10 +380,9 @@ int ProbeLoader() {
 int RunNamed(int first, int n) {
     let job = NextJob();
     let mut p = -7;
-    let id = Get32(13320) != 0 ? -1 : Resolve(first, n);
-    let file = id < 0 ? -1 : OpenId(id);
-    if (file >= 0 && Size(file) >= 32 && Get32(file + 48) == 0x31584c53) {
-        p = Launch(1, file + 48, Size(file), Twin(1, file + 48), job);
+    let size = ProgramFile(first, n);
+    if (size >= 0) {
+        p = Launch(1, 36864, size, Twin(1, 36864), job);
     } else {
         let program = Named(first, n);
         if (program >= 0) { p = Spawn(program, job); }
@@ -383,9 +396,7 @@ int RunNamed(int first, int n) {
 // Where a name's program would come from: 1 a file, 0 the boot volume,
 // -1 nowhere.
 int Where(int first, int n) {
-    let id = Get32(13320) != 0 ? -1 : Resolve(first, n);
-    let file = id < 0 ? -1 : OpenId(id);
-    if (file >= 0 && Size(file) >= 32 && Check(1, file + 48, Size(file)) == 0) { return 1; }
+    if (ProgramFile(first, n) >= 0) { return 1; }
     return Named(first, n) >= 0 ? 0 : -1;
 }
 // Copy a boot volume program into a file of its name. Returns the
@@ -396,7 +407,7 @@ int InstallNamed(int first, int n) {
     if (program < 0) { return -1; }
     let at = Locate(program);
     let size = Length(program);
-    if (size > 462) { return -2; }
+    if (size > 4096) { return -2; }
     let mut i = 0;
     while (i < size) {
         Put(36864 + i, Image(at + i));

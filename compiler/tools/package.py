@@ -26,7 +26,8 @@ import build
 
 NAME = f"slurb-0.1-{build.HOST}-x86_64"
 # The driver imports the build script for its paths and its contract check.
-SOURCES = ["build.py", "compiler/bootstrap/build.py", "compiler/driver.py", "compiler/mvp/profile.inc",
+SOURCES = ["build.py", "compiler/bootstrap/build.py", "compiler/driver.py", "compiler/metadata.py",
+           "compiler/mvp/profile.inc",
            "language/docs/specification.md"]
 FOLDERS = [("compiler/runtime", "*.asm"), ("compiler/runtime", "*.inc"), ("compiler/bootstrap/src", "*.inc"),
            ("compiler/examples", "*.slurb"), ("compiler/tools", "abi.py")]

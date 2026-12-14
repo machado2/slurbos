@@ -385,7 +385,7 @@ let lookup = try FindUser(id);
 | --- | --- |
 | D1–D3 | `public Report Build() { ... }` can be declared directly in a module. `module Reports;` and `import Reports.Build;` declare the module and import one public name into file scope. |
 | D4–D5 | `profile.DisplayName` reads a field. `profile.FetchAvatar()` calls a method that can suspend. `Profile(name, age)` invokes a constructor. |
-| D6–D7 | `Read("settings", 10)` passes positional arguments. `Unicode.Normalize(in text)` explicitly names the function. |
+| D6–D7 | `Read("settings", 10)` passes positional arguments. `Text.Scan(in text)` explicitly names the function. |
 | D8–D10 | A class declaring `Equatable` can use field-wise equality. `Sort<T>(ref Vector<T> items) where T : Comparable` uses shared generic code. `enum Token { Number(int value), End }` is a tagged union. |
 | D11–D13 | `foreach (item in values)` infers read-only borrowing, exclusive borrowing or consumption from how the body uses the item. For `"é"`, a UTF-8 byte count is two and a scalar count is one. Separate APIs can express those counts. See [integer overflow](#integer-overflow-d13) for arithmetic examples. |
 | D14–D16 | Lazy iterator methods express transformations. `typeOf<T>()` gives the concrete type identity even in shared generic code. A library can expose an ordinary subscription handle. |
@@ -428,13 +428,9 @@ let mut exact = Dictionary<string, int>();
 exact.Insert(composed, 1);
 exact.Insert(decomposed, 2);
 // exact.Count == 2
-
-let mut normalized = Dictionary<string, int>();
-normalized.Insert(composed.NormalizeNfc(), 1);
-let found = normalized.ContainsKey(decomposed.NormalizeNfc()); // true
 ```
 
-The first dictionary preserves both spellings. The second uses NFC consistently on insertion and lookup so either spelling finds the same entry.
+The dictionary preserves both spellings because the scalar sequences differ.
 
 ## Native linking and bootstrap
 

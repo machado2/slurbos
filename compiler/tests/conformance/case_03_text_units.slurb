@@ -1,11 +1,13 @@
-//= 2 101 769\n
+//= 3 2 101 769\n
 // Case: a string contains U+0065 followed by U+0301.
 module P;
 [OnUnhandled(Std.ReportUnhandled)]
 int Main() {
     let text = "e\u0301";
+    let mut bytes = 0;
+    foreach (octet in text.Utf8Bytes()) { bytes += 1; }
     let mut scalars = 0; let mut first = 0; let mut second = 0;
     foreach (c in text.Scalars()) { if (scalars == 0) { first = (int)c; } else { second = (int)c; } scalars += 1; }
-    Print($"{scalars} {first} {second}\n");
+    Print($"{bytes} {scalars} {first} {second}\n");
     return 0;
 }
