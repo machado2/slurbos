@@ -1,4 +1,4 @@
-"""Boot an isolated, diskless test VM, type shell.in and verify the COM1 transcript."""
+"""Boot an isolated VM from a saved ISO and verify its COM1 transcript."""
 import argparse
 from hashlib import sha256
 import os
@@ -243,7 +243,6 @@ def vmware(folder, extra, disk, smp, disk_mib=128):
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
     shutil.copyfile(VMX, vmx)
-    shutil.copyfile(ISO, folder / ISO.name)
 
     def send(command):
         for pos in range(0, len(command), 12):
@@ -302,7 +301,7 @@ def virtualbox(folder, extra, interpreter):
             folder / "COM1.log", *options)
         run(vbox, "storagectl", name, "--name", "IDE", "--add", "ide")
         run(vbox, "storageattach", name, "--storagectl", "IDE", "--type", "dvddrive",
-            "--port", "0", "--device", "0", "--medium", ISO)
+            "--port", "0", "--device", "0", "--medium", folder / ISO.name)
         run(vbox, "startvm", name, "--type", "headless")
         try:
             exercise(folder, "VirtualBox", send, lambda path: control("screenshotpng", path), extra)
@@ -315,6 +314,7 @@ def virtualbox(folder, extra, interpreter):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engine", choices=("vmware", "virtualbox"))
+    parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -334,8 +334,24 @@ if __name__ == "__main__":
         parser.error("--smp requires --disk")
     if args.disk and (args.engine != "vmware" or args.extra):
         parser.error("--disk requires vmware without --extra")
-    dest = Path(tempfile.mkdtemp(dir=ISO.parent.parent, prefix=args.engine + "-"))
-    (dest / "iso.sha256").write_text(sha256(ISO.read_bytes()).hexdigest() + "\n", encoding="ascii")
+    if not args.iso.is_file():
+        parser.error(f"missing ISO {args.iso}")
+    tools = (("vmrun", "VMware/VMware Workstation"), ("vmcli", "VMware/VMware Workstation"))
+    if args.engine == "virtualbox":
+        tools = (("VBoxManage", "Oracle/VirtualBox"),)
+    for name, directory in tools:
+        try:
+            binary(name, directory)
+        except FileNotFoundError:
+            parser.error(f"{name} is unavailable for {args.engine}")
+    # Both engines boot exactly the bytes recorded in the test directory.
+    # The source image may be replaced by a concurrent build.
+    output = ROOT / "build"
+    output.mkdir(exist_ok=True)
+    dest = Path(tempfile.mkdtemp(dir=output, prefix=args.engine + "-"))
+    image = dest / ISO.name
+    shutil.copyfile(args.iso, image)
+    (dest / "iso.sha256").write_text(sha256(image.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
         vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128)
     else:

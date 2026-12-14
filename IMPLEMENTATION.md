@@ -92,7 +92,7 @@ The original five commands and reference transcript remain stable. Use `help all
 | `heap`, `fill`, `deep` | Grow a process's heap to its limit and one page beyond. Hold four 448-page heaps at once, more pages than the arena has. Recurse until the stack has grown by faults, and stop a recursion without end at the stack's limit. |
 | `serve`, `call N`, `stop` | Start a service that outlives the command, send it a request from a new process through a channel it was handed, and end it. |
 | `pair`, `swarm` | Measure two CPU-bound jobs or fill every configured slot, heap-check each worker, verify channel exhaustion and check reclamation. |
-| `disk`, `ls [PATH]`, `mkdir`, `write`, `append`, `cp`, `cat`, `rm` | Use `volume` for the format and capacity. V4 supports 127-byte paths and up to 2,048 entries. Ordinary files share the free sector pool. |
+| `disk`, `ls [PATH]`, `mkdir`, `write`, `append`, `cp`, `cmp`, `cat`, `rm` | Use `volume` for the format and capacity. V4 supports 127-byte paths and up to 2,048 entries. Ordinary files share the free sector pool. |
 | `clock`, `stats`, `trace` | Inspect ticks, process runs, free pages and recent checksum requests. The hosted clock advances only on waits. |
 | `isolate` | In the guest, exercise a missing console grant, a privileged operation, a malformed syscall and a guard-page access. Check that process pages return to the pool. |
 | `tasks` | Run a client and a service that exchange three requests over two channels. Then run two floating-point workers at once. In the guest, also run two probes that hold values in vector registers, on the x87 stack and in the rounding mode while the timer switches between them. |
@@ -159,8 +159,11 @@ python kernel/tests/boot.py vmware --disk --smp
 python kernel/tests/boot.py vmware --disk --smp 4
 python kernel/tests/boot.py vmware --disk --smp 4 --memory 5120
 python kernel/tests/boot.py vmware --disk --smp 8 --memory 1024
+python kernel/tests/boot.py vmware --iso build/uefi/SlurbOS.iso --disk --smp 8 --memory 5120
 python3 kernel/tests/boot.py virtualbox --interpreter
 ```
+
+Pass `--iso PATH` to either engine to test a particular build. Each run saves the booted ISO and its SHA-256 digest alongside the transcript under `build/`.
 
 ### Service and CPU limits
 
