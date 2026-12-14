@@ -193,6 +193,8 @@ import Platform.Fetch;
 import Platform.Put;
 import Platform.Byte;
 import Platform.Extent;
+import Platform.FrameRead;
+import Platform.FrameWrite;
 int Fib(int n) {
     if (n < 2) { return n; }
     return Fib(n - 1) + Fib(n - 2);
@@ -201,7 +203,9 @@ int KernelMain() {
     if (Main() != 0) { return 1; }
     if (Main() != 0) { return 2; }
     if (Put(-1, 0) != -1) { return 3; }
-    if (Fetch(Extent() * 4096) != -1 || Fetch(4194304) != 0) { return 4; }
+    if (FrameRead(Extent(), 0) != -1 || Fetch(4194304) != -1) { return 4; }
+    if (FrameRead(1024, 0) != 0 || FrameWrite(1024, 4095, 42) != 0) { return 9; }
+    if (FrameWrite(1024, 4096, 88) != -1 || FrameRead(1024, 4095) != 42 || FrameRead(1025, 0) != 0) { return 10; }
     if (Put(0, 256) != -1) { return 5; }
     if (Byte("a", 1) != -1) { return 6; }
     let mut sum = 0;

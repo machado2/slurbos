@@ -18,6 +18,9 @@ import Platform.Dispatch;
 import Platform.Remote;
 import Platform.RemoteTicks;
 import Memory.Reserve;
+import Memory.FrameWord;
+import Platform.FrameWrite;
+import Platform.FrameRead;
 import Memory.Commit;
 import Memory.Release;
 import Memory.Reap;
@@ -222,8 +225,8 @@ int Spare(int p) {
 }
 int Budget(int p, int ticks) => Set32(Record(p) + 28, ticks);
 int Allow(int p, int pages) => Set32(Record(p) + 40, pages);
-int Poke(int p, int i, int value) => Put(Mapped(p, 32) * 4096 + i, value);
-int Peek(int p, int i) => Fetch(Mapped(p, 32) * 4096 + i);
+int Poke(int p, int i, int value) => FrameWrite(Mapped(p, 32), i, value);
+int Peek(int p, int i) => FrameRead(Mapped(p, 32), i);
 int Used(int p) => Get32(Record(p) + 20);
 int Held(int p) => Get32(Record(p) + 56);
 // Stack pages the process holds.
@@ -237,7 +240,7 @@ int Depth(int p) {
     return n;
 }
 
-// The arena address of a range in the process's address space, or -1. The
+// The pool frame backing a range in the process's address space, or -1. The
 // image is never writable and no range crosses a page. A stack page not
 // yet touched is added, as a fault there would add it.
 int Translate(int p, int offset, int length, int write) {
@@ -246,7 +249,7 @@ int Translate(int p, int offset, int length, int write) {
     let v = offset / 4096;
     if (v >= 32768 || (write != 0 && (v < 16 || v >= Get32(Record(p) + 8)))) { return -1; }
     if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
-    return Mapped(p, v) * 4096 + offset % 4096;
+    return Mapped(p, v);
 }
 int Stop(int p, int status) {
     Set32(Record(p), 4);
@@ -300,7 +303,8 @@ int Deliver(int p, int moved) {
     let c = Lookup(p, Reg(p, 1), 2, 2);
     let n = Reg(p, 3);
     if (c < 0 || n < 0 || n > 64) { return Stop(p, -2); }
-    let source = Translate(p, Reg(p, 2), n, 0);
+    let offset = Reg(p, 2);
+    let source = Translate(p, offset, n, 0);
     if (source < 0) { return Stop(p, -2); }
     if (moved != 0) {
         if (moved < 1 || moved > 15 || moved == Reg(p, 1) || Fetch(Entry(p, moved)) == 0) { return Stop(p, -2); }
@@ -319,7 +323,7 @@ int Deliver(int p, int moved) {
     Set32(m, n);
     Set32(m + 4, p);
     let mut i = 0;
-    while (i < n) { Put(m + 8 + i, Fetch(source + i)); i += 1; }
+    while (i < n) { Put(m + 8 + i, FrameRead(source, offset % 4096 + i)); i += 1; }
     Set32(m + 72, 0);
     Set32(m + 76, 0);
     if (moved != 0) {
@@ -348,12 +352,13 @@ int Service(int p) {
     if (number == 0) { return Stop(p, Reg(p, 5)); }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
-        let text = Translate(p, Reg(p, 2), 4, 0);
+        let offset = Reg(p, 2);
+        let text = Translate(p, offset, 4, 0);
         if (text < 0) { return Stop(p, -2); }
-        let n = Get32(text);
+        let n = FrameWord(text, offset % 4096);
         if (n < 0 || n > 4092 || Translate(p, Reg(p, 2), n + 4, 0) < 0) { return Stop(p, -2); }
         let mut i = 0;
-        while (i < n) { Write(Fetch(text + 4 + i)); i += 1; }
+        while (i < n) { Write(FrameRead(text, offset % 4096 + 4 + i)); i += 1; }
         return Reply(p, 0);
     }
     if (number == 2) { return Deliver(p, 0); }
@@ -361,7 +366,8 @@ int Service(int p) {
         let c = Lookup(p, Reg(p, 1), 2, 1);
         let cap = Reg(p, 3);
         if (c < 0 || cap < 0 || cap > 64) { return Stop(p, -2); }
-        let target = Translate(p, Reg(p, 2), cap, 1);
+        let offset = Reg(p, 2);
+        let target = Translate(p, offset, cap, 1);
         if (target < 0) { return Stop(p, -2); }
         let ch = Queue(c);
         let count = Get32(ch + 4);
@@ -386,7 +392,7 @@ int Service(int p) {
             Set32(h + 4, Get32(m + 76));
         }
         let mut i = 0;
-        while (i < n) { Put(target + i, Fetch(m + 8 + i)); i += 1; }
+        while (i < n) { FrameWrite(target, offset % 4096 + i, Fetch(m + 8 + i)); i += 1; }
         Set32(ch, (Get32(ch) + 1) % 4);
         Set32(ch + 4, count - 1);
         Reply(p, n + landed * 256);
@@ -398,7 +404,8 @@ int Service(int p) {
         let id = Lookup(p, Reg(p, 1), 3, 1);
         let cap = Reg(p, 3);
         if (id < 0 || cap < 0 || cap > 4096) { return Stop(p, -2); }
-        let target = Translate(p, Reg(p, 2), cap, 1);
+        let offset = Reg(p, 2);
+        let target = Translate(p, offset, cap, 1);
         if (target < 0) { return Stop(p, -2); }
         let file = OpenId(id);
         if (file < 0) { return Reply(p, -1); }
@@ -406,7 +413,7 @@ int Service(int p) {
         if (n > cap) { return Stop(p, -2); }
         if (ReadFile(id) != n) { return Reply(p, -1); }
         let mut i = 0;
-        while (i < n) { Put(target + i, Fetch(0x50100000 + i)); i += 1; }
+        while (i < n) { FrameWrite(target, offset % 4096 + i, Fetch(0x50100000 + i)); i += 1; }
         return Reply(p, n);
     }
     if (number == 7) {

@@ -5,7 +5,7 @@
 section .data
 bad_mapping: db "fatal: mappings",10,0
 section .bss
-; Space for the capped pool, fragmented range boundaries and devices.
+; Conventional RAM uses large leaves except at fragmented boundaries.
 %define TABLE_COUNT 1536
 tables: resb (TABLE_COUNT + 1) * 4096
 root: resq 1
@@ -57,6 +57,24 @@ map_range:
     shr rsi,cl
     and esi,511
     lea rsi,[rdx+rsi*8]
+    ; For an aligned interior of a conventional run, map a full
+    ; 2 MiB leaf. Never widen a partial range or an existing table.
+    cmp r11d,21
+    jne .ordinary
+    test r10b,0x80
+    jz .ordinary
+    test r8d,0x1fffff
+    jnz .ordinary
+    lea rax,[r8+0x200000]
+    cmp rax,r9
+    ja .ordinary
+    test byte [rsi],1
+    jnz .ordinary
+    or r8,r10
+    mov [rsi],r8
+    mov r8,rax
+    jmp .page
+.ordinary:
     mov rdx,[rsi]
     test dl,1
     jnz .present
@@ -74,6 +92,7 @@ map_range:
     and eax,511
     mov rsi,r8
     or rsi,r10
+    btr rsi,7                          ; 4 KiB leaf, default PAT
     mov [rdx+rax*8],rsi
     add r8,4096
     jmp .page
@@ -144,7 +163,8 @@ claim_extension:
     lea r12,[memory_map]
     mov r13,[map_length]
     add r13,r12
-    lea r14,[physical]
+    lea r14,[slabs]
+    xor r15d,r15d
 .next:
     lea rax,[r12+40]
     cmp rax,r13
@@ -161,31 +181,53 @@ claim_extension:
     shl r9,12
     add r9,r8
     jc mapping_error
-    mov rax,r9
-    shr rax,39
-    jnz .skip
+    mov rax,USER_BASE
+    cmp r9,rax
+    cmova r9,rax
     mov eax,0x100000
     cmp r8,rax
     cmovb r8,rax
     cmp r8,r9
     jae .skip
+    ; After ExitBootServices the firmware identity map is still live.
+    ; Carve out each slab before admitting any frame that it describes.
+    ; A partial slab continues across descriptors, even one-page runs.
     mov eax,[extent]
-    mov ecx,MAX_PAGES
-    sub ecx,eax
-    jz .done
-    shl rcx,12
-    add rcx,r8
-    cmp r9,rcx
-    cmova r9,rcx
     mov rdx,r8
 .page:
-    mov [r14+rax*8],rdx
+    cmp eax,IDENTITY_PAGES
+    jae .mapped
+    test al,al
+    jnz .frame
+    mov ecx,eax
+    shr ecx,8
+    cmp dword [r14+rcx*4],0
+    jne .frame
+    mov r15,rdx
+    mov rsi,rdx
+    shr rsi,12
+    mov [r14+rcx*4],esi
+    mov rdi,rdx
+    mov ecx,512
+    push rax
+    xor eax,eax
+    rep stosq
+    pop rax
+    jmp .advance
+.frame:
+    mov rsi,rdx
+    shr rsi,12
+    movzx ecx,al
+    shl ecx,4
+    mov [r15+rcx+12],esi
     inc eax
+.advance:
     add rdx,4096
     cmp rdx,r9
     jb .page
+.mapped:
     mov [extent],eax
-    mov r10d,3
+    mov r10d,0x83
     bts r10,NX
     call map_range
 .skip:
@@ -298,7 +340,8 @@ paging_init:
     mov r9,[video_size]
     add r9,r8
     jc mapping_error
-    or r10,0x18
+    mov r10d,0x1b
+    bts r10,NX
     call map_range
 
     call map_ap

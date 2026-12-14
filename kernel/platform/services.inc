@@ -11,8 +11,7 @@ api ClearPage,1
     jb invalid
     cmp eax,[extent]
     jae invalid
-    shl eax,12
-    call locate
+    call frame_address
     mov rdi,rdx
     xor eax,eax
     mov ecx,512

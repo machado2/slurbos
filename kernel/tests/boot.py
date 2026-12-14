@@ -192,7 +192,7 @@ def disk_session(folder, send, capture, second, smp):
                 # Every count of free pages is the same, and the pool
                 # reaches beyond the arena's 1,008 pages.
                 free = free or int(match.group(1))
-                if not 1008 < free == int(match.group(1)) <= 262128:
+                if not max(1008, (MEMORY - 256) * 256) < free == int(match.group(1)) <= MEMORY * 256:
                     raise AssertionError(f"unexpected page pool: {text!r}")
             if command == "fill" and int(match.group(1)) != free:
                 raise AssertionError(f"unexpected page pool: {text!r}")
@@ -228,8 +228,10 @@ def vmware(folder, extra, disk, smp):
     def capture(path):
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
+    config = re.sub(r'memsize = "[0-9]+"', f'memsize = "{MEMORY}"', vmx.read_text())
+    vmx.write_text(config)
     if smp:
-        config = vmx.read_text().replace('numvcpus = "1"', f'numvcpus = "{smp}"')
+        config = config.replace('numvcpus = "1"', f'numvcpus = "{smp}"')
         vmx.write_text(config + f'\ncpuid.coresPerSocket = "{smp}"\n')
     if disk:
         scratch_disk(folder, vmx)
@@ -292,7 +294,13 @@ if __name__ == "__main__":
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
     parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4), help="vCPUs with --disk")
+    parser.add_argument("--memory", type=int, choices=(256, 1024, 3072, 5120),
+                        help="VMware RAM in MiB, including high physical frame tests")
     args = parser.parse_args()
+    if args.memory:
+        if args.engine != "vmware":
+            parser.error("--memory requires VMware")
+        MEMORY = args.memory
     if args.smp and not args.disk:
         parser.error("--smp requires --disk")
     if args.disk and (args.engine != "vmware" or args.extra):

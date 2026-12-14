@@ -3,6 +3,8 @@ import Platform.Extent;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.ClearPage;
+import Platform.FrameRead;
+import Platform.FrameWrite;
 import Platform.Cell;
 import Platform.SetCell;
 
@@ -10,7 +12,21 @@ import Platform.SetCell;
 // 128 + owner and 256 + owner hold its count and list head. Each frame
 // has an owner (bit 7 means not yet resident), next and previous link.
 // A released frame reuses its next link. Zero is never a valid frame.
-int Slot(int p) => 512 + p * 3;
+// The fourth word belongs to the adapter and holds the physical PFN.
+int Slot(int p) => 4096 + p * 4;
+int FrameWord(int page, int offset) {
+    return FrameRead(page, offset) | (FrameRead(page, offset + 1) << 8) |
+           (FrameRead(page, offset + 2) << 16) | (FrameRead(page, offset + 3) << 24);
+}
+int StoreWord(int page, int offset, int value) {
+    if (offset < 0 || offset > 4092) { return -1; }
+    let mut i = 0;
+    while (i < 4) {
+        if (FrameWrite(page, offset + i, (value >> (8 * i)) & 255) != 0) { return -1; }
+        i += 1;
+    }
+    return 0;
+}
 int Count(int owner) {
     if (owner < 0 || owner > 127) { return -1; }
     return owner == 0 ? Extent() - 16 - Cell(2) : Cell(128 + owner);
@@ -99,14 +115,14 @@ int Exercise(int total) {
     let mut edge = 65536;
     while (edge < total - 1) {
         if (Commit(1, edge - 1) != 0 || Commit(1, edge) != 0) { return 10; }
-        Put(edge * 4096 - 1, 42);
-        if (Fetch(edge * 4096) != 0 || Fetch(edge * 4096 - 1) != 42) { return 11; }
+        FrameWrite(edge - 1, 4095, 42);
+        if (FrameRead(edge, 0) != 0 || FrameRead(edge - 1, 4095) != 42) { return 11; }
         edge += 65536;
     }
     let last = total - 1;
-    if (Commit(1, last) != 0 || Fetch(last * 4096) != 0 || Put(last * 4096 + 4095, 99) != 0) { return 8; }
-    if (Fetch(last * 4096 + 4095) != 99) { return 8; }
+    if (Commit(1, last) != 0 || FrameRead(last, 0) != 0 || FrameWrite(last, 4095, 99) != 0) { return 8; }
+    if (FrameRead(last, 4095) != 99) { return 8; }
     if (Release(1, last) != 0 || Reserve(2) != last || Commit(2, last) != 0) { return 9; }
-    if (Fetch(last * 4096 + 4095) != 0) { return 9; }
+    if (FrameRead(last, 4095) != 0) { return 9; }
     return 0;
 }

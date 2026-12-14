@@ -1,7 +1,7 @@
 module Loader;
 import Platform.Image;
 import Platform.Fetch;
-import Platform.Put;
+import Platform.FrameWrite;
 import Processes.Attach;
 import Processes.Limits;
 
@@ -72,7 +72,7 @@ int Load(int p, int kind, int base) {
         if (page < 0) { return -4; }
         let mut i = 0;
         while (i < 4096 && v * 4096 + i < size) {
-            Put(page * 4096 + i, Byte(kind, base, 32 + v * 4096 + i));
+            FrameWrite(page, i, Byte(kind, base, 32 + v * 4096 + i));
             i += 1;
         }
         v += 1;

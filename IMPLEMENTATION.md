@@ -127,7 +127,7 @@ The [two-pass assembler and linker](kernel/core/assembler.slurb) accepts the fre
 
 ### Memory, traps and storage
 
-The guest uses the 4 MiB boot arena and conventional runs above 1 MiB in the final firmware map. A frame index resolves each physical page independently, up to 262,144 frames (1 GiB total). The hosts use 256 MiB. The first 16 arena pages remain reserved. [Memory](kernel/core/memory.slurb) uses a free list, per-owner lists and counts. Charging, freeing and querying a count take constant time. Retiring an owner visits only its frames. Committing a charge clears the frame. The [guest](kernel/platform/x86_64/paging.inc) builds four-level mappings for its PE sections, arena, extension, framebuffer and optional AP startup resources. Kernel text is read-only. Data and user stacks are non-executable. `ram` reads the final firmware map and reports conventional memory and what boot services released: the total, the number of map entries and the largest entry. Physical addresses stay private to the adapter.
+The guest uses the 4 MiB boot arena and conventional runs above 1 MiB in the final firmware map. The adapter takes one metadata page for every 256 frames from the conventional runs themselves. A two-level index resolves a frame number and an in-page offset without narrowing a physical byte address to a signed int. The supervisor identity window covers physical addresses below 512 GiB. The interior of an aligned conventional run uses 2 MiB mappings and partial boundaries use 4 KiB mappings. A 5 GiB VMware run exercised the final frame and every 65,536-frame boundary. Firmware fragmentation is still subject to the boot map and page table limits. The hosts use 256 MiB. The first 16 arena pages remain reserved. [Memory](kernel/core/memory.slurb) uses a free list, per-owner lists and counts. Charging, freeing and querying a count take constant time. Retiring an owner visits only its frames. Committing a charge clears the frame. The [guest](kernel/platform/x86_64/paging.inc) builds four-level mappings for its PE sections, arena, extension, framebuffer and optional AP startup resources. Kernel text is read-only. Data and user stacks are non-executable. `ram` reads the final firmware map and reports conventional memory and what boot services released: the total, the number of map entries and the largest entry. Physical addresses stay private to the adapter.
 
 The [guest entry](kernel/platform/x86_64/traps.inc) uses a TSS, an interrupt gate for system calls, a legacy PIC and a roughly 100 Hz PIT. Keyboard polling sleeps between ticks. The guest enables x87 and SSE state itself on every processor.
 
@@ -153,6 +153,7 @@ python kernel/tests/boot.py vmware --extra
 python kernel/tests/boot.py vmware --disk
 python kernel/tests/boot.py vmware --disk --smp
 python kernel/tests/boot.py vmware --disk --smp 4
+python kernel/tests/boot.py vmware --disk --smp 4 --memory 5120
 python3 kernel/tests/boot.py virtualbox --interpreter
 ```
 

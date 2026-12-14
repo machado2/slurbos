@@ -16,8 +16,10 @@ import Storage.OpenId;
 import Storage.ReadFile;
 import Storage.Record;
 import Storage.ResultMessage;
-import Storage.Get32;
-import Storage.Set32;
+import Memory.FrameWord;
+import Memory.StoreWord;
+import Platform.FrameRead;
+import Platform.FrameWrite;
 import Processes.NextJob;
 import Processes.Spawn;
 import Processes.Attach;
@@ -39,9 +41,8 @@ int Transfer(int p, int offset, int size, int writing) {
         if (page <= 0) { return -1; }
         let mut j = 0;
         while (j < 4096 && i < size) {
-            let at = page * 4096 + j;
-            if (writing == 1) { Put(at, Fetch(Stage() + i)); }
-            else { Put(Stage() + i, Fetch(at)); }
+            if (writing == 1) { FrameWrite(page, j, Fetch(Stage() + i)); }
+            else { Put(Stage() + i, FrameRead(page, j)); }
             i += 1;
             j += 1;
         }
@@ -60,12 +61,12 @@ int Invoke(int size, int replacement) {
         if (Attach(p, v, 2) < 0) { Collect(p); return -2; }
         v += 1;
     }
-    let control = Mapped(p, 0x4040) * 4096;
-    Set32(control, size);
+    let control = Mapped(p, 0x4040);
+    StoreWord(control, 0, size);
     if (Transfer(p, 0x4041000, size, 1) != 0) { Collect(p); return -2; }
     Run(job, 0);
     if (State(p) != 4) { Collect(p); return -2; }
-    let length = Get32(control + 8);
+    let length = FrameWord(control, 8);
     if (length < 0 || length > 4194304 || Transfer(p, 0x4141000, length, 0) != 0) {
         Collect(p);
         return -2;

@@ -377,8 +377,7 @@ api Map,1111
     jb invalid
     cmp eax,[extent]
     jae invalid
-    shl eax,12
-    call locate
+    call frame_address
     mov rcx,rdx
     or rcx,5                           ; present, user, read only, executable
     cmp dword [ARG1],1

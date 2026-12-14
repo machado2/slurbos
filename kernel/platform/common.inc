@@ -63,27 +63,121 @@ alignb 16
 %define WORK_BASE 0x50000000
 %define WORK_SIZE 0xd00000
 work: resb WORK_SIZE
-cells: resd 3 * MAX_PAGES + 512
+%if TARGET_ID = 3
+; Firmware-backed metadata, a 4 KiB slab per 256 frames. The directory
+; stores 4 KiB page numbers, covering the supervisor identity window.
+slabs: resd IDENTITY_PAGES / 256
+cells: resd FRAME_CELLS + 4 * (ARENA_SIZE / 4096)
+%else
+cells: resd FRAME_CELLS + 4 * ((ARENA_SIZE + EXTENSION_MAX) / 4096)
+%endif
 global maps
 maps: resb SLOTS * MAP_STRIDE
+
+; Resolve a private metadata word. The physical frame number lives in
+; word three of each record and is inaccessible through the core API.
+section .text
+cell_address:
+    cmp eax,FRAME_CELLS
+    jb .fixed
+    test eax,3
+    jz .valid
+    mov edx,eax
+    and edx,3
+    cmp edx,3
+    je .bad
+.valid:
+    mov edx,eax
+    sub edx,FRAME_CELLS
+    shr edx,2
+    cmp edx,[extent]
+    jae .bad
 %if TARGET_ID = 3
-physical: resq MAX_PAGES
+    cmp edx,ARENA_SIZE/4096
+    jb .fixed
+    shr edx,8
+    lea rcx,[slabs]
+    mov edx,[rcx+rdx*4]
+    shl rdx,12
+    and eax,1023
+    lea rdx,[rdx+rax*4]
+    ret
 %endif
+.fixed:
+    lea rdx,[cells]
+    lea rdx,[rdx+rax*4]
+    ret
+.bad:
+    add rsp,8
+    jmp invalid
 
 api Cell,1
     mov eax,[ARG1]
-    cmp eax,3 * MAX_PAGES + 512
-    jae invalid
-    lea rdx,[cells]
-    mov eax,[rdx+rax*4]
+    call cell_address
+    mov eax,[rdx]
     ret
 api SetCell,11
     mov eax,[ARG2]
-    cmp eax,3 * MAX_PAGES + 512
-    jae invalid
-    lea rdx,[cells]
+    call cell_address
     mov ecx,[ARG1]
-    mov [rdx+rax*4],ecx
+    mov [rdx],ecx
+    xor eax,eax
+    ret
+
+; Resolve a validated frame index in eax to its native base in rdx.
+; Never form a byte address in a Slurb int.
+frame_address:
+    cmp eax,ARENA_SIZE/4096
+    jae .more
+    mov edx,eax
+    shl rdx,12
+    add rdx,[arena]
+    ret
+.more:
+%if TARGET_ID = 3
+    lea rdx,[slabs]
+    mov ecx,eax
+    shr ecx,8
+    mov edx,[rdx+rcx*4]
+    shl rdx,12
+    movzx ecx,al
+    shl ecx,4
+    mov edx,[rdx+rcx+12]
+    shl rdx,12
+%else
+    mov edx,eax
+    sub edx,ARENA_SIZE/4096
+    shl rdx,12
+    add rdx,[extension]
+%endif
+    ret
+
+api FrameRead,11
+    mov eax,[ARG2]
+    cmp eax,16
+    jb invalid
+    cmp eax,[extent]
+    jae invalid
+    call frame_address
+    mov ecx,[ARG1]
+    cmp ecx,4096
+    jae invalid
+    movzx eax,byte [rdx+rcx]
+    ret
+api FrameWrite,111
+    mov eax,[ARG3]
+    cmp eax,16
+    jb invalid
+    cmp eax,[extent]
+    jae invalid
+    call frame_address
+    mov ecx,[ARG2]
+    cmp ecx,4096
+    jae invalid
+    mov eax,[ARG1]
+    cmp eax,255
+    ja invalid
+    mov [rdx+rcx],al
     xor eax,eax
     ret
 
@@ -100,7 +194,7 @@ api Mapping,11
     mov eax,[rdx+rcx*4]
     ret
 
-; The address of byte eax of the arena or its extension in rdx. An offset
+; The address of byte eax of the arena or private workspace in rdx. An offset
 ; outside both returns the invalid result from the caller. Keeps all else.
 locate:
     cmp eax,ARENA_SIZE
@@ -110,30 +204,11 @@ locate:
     ret
 .beyond:
     cmp eax,WORK_BASE
-    jb .pool
+    jb .outside
     cmp eax,WORK_BASE+WORK_SIZE
     jae .outside
     lea rdx,[work]
     lea rdx,[rdx+rax-WORK_BASE]
-    ret
-.pool:
-    mov edx,[extent]
-    shl rdx,12
-    cmp rax,rdx
-    jae .outside
-%if TARGET_ID = 3
-    push rax
-    lea rdx,[physical]
-    shr eax,12
-    mov rdx,[rdx+rax*8]
-    mov eax,[rsp]
-    and eax,4095
-    add rdx,rax
-    pop rax
-%else
-    mov rdx,[extension]
-    lea rdx,[rdx+rax-ARENA_SIZE]
-%endif
     ret
 .outside:
     add rsp,8
