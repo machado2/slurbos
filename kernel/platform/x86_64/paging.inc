@@ -5,11 +5,15 @@
 section .data
 bad_mapping: db "fatal: mappings",10,0
 section .bss
-tables: resb 65 * 4096
+tables: resb 129 * 4096
 root: resq 1
 next_table: resq 1
+; Each processor enters processes through a tree of its own, whose one
+; directory entry names the page table of the process it runs.
 user_root: resq 1
-user_pt: resq 1
+user_pd: resq 1
+user_root_ap: resq 1
+user_pd_ap: resq 1
 video_base: resq 1
 video_size: resq 1
 
@@ -21,7 +25,7 @@ mapping_error:
 
 new_table:
     mov rax,[next_table]
-    lea rcx,[tables + 64*4096]
+    lea rcx,[tables + 128*4096]
     cmp rax,rcx
     ja mapping_error
     add qword [next_table],4096
@@ -76,6 +80,128 @@ map_range:
 
 ; The final firmware map must describe every allocatable page as loader
 ; data. Never add conventional or firmware pages to the allocator by guess.
+; Ram(field): physical memory in the map the firmware returned at exit.
+; 0 free MiB, 1 free map entries, 2 the largest entry in MiB. Free means
+; conventional memory and what boot services released. The loader's own
+; entries hold the kernel image and the arena. Addresses stay private.
+api Ram,1
+    lea rsi,[memory_map]
+    mov rcx,[map_length]
+    add rcx,rsi
+    cmp qword [desc_size],40
+    jb invalid
+    xor r8d,r8d
+    xor r9d,r9d
+    xor r10d,r10d
+.next:
+    lea rax,[rsi+40]
+    cmp rax,rcx
+    ja .done
+    mov eax,[rsi]
+    cmp eax,7                           ; conventional
+    je .free
+    cmp eax,3                           ; boot services code
+    je .free
+    cmp eax,4                           ; boot services data
+    jne .skip
+.free:
+    mov rax,[rsi+24]
+    add r8,rax
+    inc r9d
+    cmp rax,r10
+    cmova r10,rax
+.skip:
+    add rsi,[desc_size]
+    jmp .next
+.done:
+    mov eax,[ARG1]
+    cmp eax,2
+    ja invalid
+    je .largest
+    cmp eax,1
+    je .entries
+    mov rax,r8
+    shr rax,8                           ; 4 KiB pages to MiB
+    jmp .clamp
+.largest:
+    mov rax,r10
+    shr rax,8
+.clamp:
+    mov edx,0x7fffffff
+    cmp rax,rdx
+    cmova rax,rdx
+    ret
+.entries:
+    mov eax,r9d
+    ret
+
+; The extension: the start of the largest run of conventional memory in
+; the final firmware map, above the first megabyte and inside the range
+; the kernel maps. Nothing else owns it once boot services have ended.
+; Without such a run the pool is the arena alone.
+claim_extension:
+    lea rsi,[memory_map]
+    mov rcx,[map_length]
+    add rcx,rsi
+    xor r8d,r8d                         ; pages of the best run
+    xor r9d,r9d                         ; its address
+.next:
+    lea rax,[rsi+40]
+    cmp rax,rcx
+    ja .chosen
+    cmp dword [rsi],7
+    jne .skip
+    mov rax,[rsi+8]
+    cmp rax,0x100000
+    jb .skip
+    mov rdx,[rsi+24]
+    mov rdi,rdx
+    shl rdi,12
+    add rdi,rax
+    jc .skip
+    mov r10,rdi
+    shr r10,38
+    jnz .skip
+    cmp rdx,r8
+    jbe .skip
+    mov r8,rdx
+    mov r9,rax
+.skip:
+    add rsi,[desc_size]
+    jmp .next
+.chosen:
+    cmp r8,EXTENSION_MAX / 4096
+    jbe .size
+    mov r8d,EXTENSION_MAX / 4096
+.size:
+    test r8,r8
+    jz .done
+    mov [extension],r9
+    lea eax,[r8+ARENA_SIZE/4096]
+    mov [extent],eax
+.done:
+    ret
+
+; A process tree: supervisor mappings shared at PML4[0] and one directory
+; at slot 1, absent from the kernel tree. Returns the root in rax and the
+; directory in rdx.
+user_tree:
+    call new_table
+    mov r12,rax
+    mov rdx,[root]
+    mov rdx,[rdx]
+    mov [rax],rdx
+    call new_table
+    lea rdx,[rax+7]
+    mov [r12+8],rdx
+    mov r13,rax
+    call new_table
+    lea rdx,[rax+7]
+    mov [r13],rdx
+    mov rdx,rax
+    mov rax,r12
+    ret
+
 verify_arena:
     mov rcx,[desc_size]
     cmp rcx,40
@@ -112,6 +238,7 @@ verify_arena:
 
 paging_init:
     call verify_arena
+    call claim_extension
     mov eax,0x80000001
     cpuid
     bt edx,20
@@ -158,6 +285,15 @@ paging_init:
     mov r10d,3
     bts r10,NX
     call map_range
+    mov r8,[extension]
+    test r8,r8
+    jz .video
+    mov r9d,[extent]
+    sub r9d,ARENA_SIZE / 4096
+    shl r9,12
+    add r9,r8
+    call map_range
+.video:
     mov r8,[video_base]
     mov r9,[video_size]
     add r9,r8
@@ -167,23 +303,12 @@ paging_init:
 
     call map_ap
 
-    ; The process tree shares supervisor-only mappings at PML4[0].
-    ; Slot 1 has a single leaf table. It is absent in the kernel tree.
-    call new_table
+    call user_tree
     mov [user_root],rax
-    mov rdx,[root]
-    mov rdx,[rdx]
-    mov [rax],rdx
-    lea rsi,[rax+8]
-    mov ebx,3
-.user:
-    call new_table
-    lea rdx,[rax+7]
-    mov [rsi],rdx
-    mov rsi,rax
-    dec ebx
-    jnz .user
-    mov [user_pt],rax
+    mov [user_pd],rdx
+    call user_tree
+    mov [user_root_ap],rax
+    mov [user_pd_ap],rdx
     mov rax,cr4
     btr rax,7                          ; invalidate global firmware translations
     mov cr4,rax

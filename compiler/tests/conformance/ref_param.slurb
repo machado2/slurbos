@@ -1,0 +1,5 @@
+//= 5\n
+module P;
+void Zero(ref int x) { *x = 5; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut v = 1; Zero(ref v); Print($"{v}\n"); return 0; }

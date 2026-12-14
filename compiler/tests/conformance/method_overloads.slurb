@@ -1,0 +1,10 @@
+//= 3 6 ab\n
+module P;
+class Calc {
+    public Calc() { }
+    public int Add(int a, int b) => a + b;
+    public int Add(int a, int b, int c) => a + b + c;
+    public string Add(string a, string b) => $"{a}{b}";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = Calc(); Print($"{c.Add(1, 2)} {c.Add(1, 2, 3)} {c.Add("a", "b")}\n"); return 0; }

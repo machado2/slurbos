@@ -1,0 +1,8 @@
+//= done\n
+// Case: assigning a result to _ explicitly discards it.
+module P;
+enum E { Bad }
+Result<int> F() => Ok(1);
+int G() { fail E.Bad; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { _ = F(); _ = try G(); Print("done\n"); return 0; }

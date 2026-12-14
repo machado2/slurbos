@@ -1,0 +1,6 @@
+//= 3\n
+module P;
+/* a block
+   comment */ int F() => /* inline */ 3;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{F()}\n"); return 0; }

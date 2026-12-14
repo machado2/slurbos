@@ -1,0 +1,12 @@
+//= -2147483648 overflow 5\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let big = 2147483647;
+    let w = WrappingAdd(big, 1);
+    let t = TryAdd(big, 1);
+    let label = match t { Ok(_) => "ok", Err(e) => e.Is<Overflow>() ? "overflow" : "other" };
+    let fine = TryAdd(2, 3).OrPropagate();
+    Print($"{w} {label} {fine}\n");
+    return 0;
+}

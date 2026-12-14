@@ -1,0 +1,8 @@
+//= custom thread\n
+//# 0
+module P;
+enum E { Bad }
+void Work() { fail E.Bad; }
+void Report(in UnhandledError error) { Print($"custom {error.Entry}\n"); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = spawn(onUnhandled: Report) Work(); Timer.Sleep(50); return 0; }

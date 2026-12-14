@@ -1,0 +1,17 @@
+//= 0 3 x 2\n
+module P;
+Vector<T> Empty<T>() => Vector<T>();
+T First<T>(Vector<T> items, T fallback) where T : Clone { if (items.Count == 0) { return fallback; } return items[0].Clone(); }
+(A, B) Pair<A, B>(A a, B b) => (a, b);
+T? Maybe<T>(bool yes, T v) { if (yes) { return Some(v); } return None; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v: Vector<int> = Empty();
+    let f = First(Vector<int>(), 3);
+    let p = Pair("x", 2);
+    let (s, n) = p;
+    let m: string? = Maybe(false, "q");
+    if (m != None) { return 1; }
+    Print($"{v.Count} {f} {s} {n}\n");
+    return 0;
+}

@@ -1,0 +1,23 @@
+//= lost dup true\n
+module P;
+enum DuplicateKey { Found }
+enum ConnectionLost { Dropped }
+void Write() { fail DuplicateKey.Found; }
+void Rollback() { fail ConnectionLost.Dropped; }
+void Save() {
+    let r = try Write();
+    r catch (error) => { Rollback(); };
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let outcome = try Save();
+    match outcome {
+        Ok() => { Print("ok\n"); },
+        Err(error) => {
+            let primary = error.Is<ConnectionLost>() ? "lost" : "other";
+            let prior = match error.Context { Some(c) => c.Is<DuplicateKey>() ? "dup" : "wrong", None => "none" };
+            Print($"{primary} {prior} {error.Trace.Count > 0}\n");
+        }
+    };
+    return 0;
+}

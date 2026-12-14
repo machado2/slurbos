@@ -1,0 +1,6 @@
+//= 5 none\n
+module P;
+enum Maybe<T> { Just(T value), Nothing }
+string Show(in Maybe<int> m) => match m { Maybe.Just(v) => $"{v}", Maybe.Nothing => "none" };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let a: Maybe<int> = Maybe.Just(5); let b: Maybe<int> = Maybe.Nothing; Print($"{Show(in a)} {Show(in b)}\n"); return 0; }

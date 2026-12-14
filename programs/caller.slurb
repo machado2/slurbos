@@ -1,0 +1,48 @@
+module Caller;
+import User.Channel;
+import User.Share;
+import User.Pass;
+import User.Receive;
+import User.Close;
+import User.Get;
+import User.Set;
+
+// A client of the counter service. Handle 2 sends requests. The client
+// makes a channel of its own, keeps the receiving end and passes a handle
+// that can only send along with its request: the service replies through
+// a channel that did not exist when either of them started.
+int Digit(int d) {
+    if (d == 0) { return Print("0"); }
+    if (d == 1) { return Print("1"); }
+    if (d == 2) { return Print("2"); }
+    if (d == 3) { return Print("3"); }
+    if (d == 4) { return Print("4"); }
+    if (d == 5) { return Print("5"); }
+    if (d == 6) { return Print("6"); }
+    if (d == 7) { return Print("7"); }
+    if (d == 8) { return Print("8"); }
+    return Print("9");
+}
+int Decimal(int n) {
+    if (n >= 10) { Decimal(n / 10); }
+    return Digit(n % 10);
+}
+
+int Main() {
+    let amount = Get(0);
+    let mine = Channel();
+    if (mine < 0) { return 1; }
+    let theirs = Share(mine, 2);
+    if (theirs < 0) { return 2; }
+    // A handle cannot gain rights it was not shared with.
+    if (Share(theirs, 1) != -1) { return 6; }
+    Set(0, amount);
+    if (Pass(2, 1, theirs) != 0) { return 3; }
+    // The handle moved: it is no longer this process's to close.
+    if (Close(theirs) != -1) { return 4; }
+    if (Receive(mine) != 1) { return 5; }
+    Print("total ");
+    Decimal(Get(0));
+    Print("\n");
+    return 0;
+}

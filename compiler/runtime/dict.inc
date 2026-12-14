@@ -195,9 +195,9 @@ grow:
     mov [r8+4],eax
     lea rcx,[rcx+rcx*2]
     shl rcx,3
-    push rsi
+    push rsi                        ; the old array, released at the end
     call sl_allocate
-    pop rsi
+    mov rsi,[rsp]
     mov [r8+8],rax
 .each:
     test r10d,r10d
@@ -227,16 +227,19 @@ grow:
     dec r10d
     jmp .each
 .done:
-    ret
+    pop rax
+    jmp sl_free
 
-; Remove key rdx. Return its value in rax with edx 1, or edx 0. The rest
-; of the probe cluster is reinserted so lookups never stop early.
+; Remove key rdx. Return its value in rax and the stored key in rcx with
+; edx 1, or edx 0. The rest of the probe cluster is reinserted so lookups
+; never stop early.
 sl_dict_remove:
     mov r8,rax
     mov r10,rcx
     call probe
     test eax,eax
     jz .missing
+    push qword [rdi+8]
     mov r9,[rdi+16]
     dec dword [r8]
     mov ecx,[r8+4]
@@ -271,6 +274,7 @@ sl_dict_remove:
     mov [rsi+16],r10
     jmp .next
 .finish:
+    pop rcx
     mov rax,r9
     mov edx,1
     ret

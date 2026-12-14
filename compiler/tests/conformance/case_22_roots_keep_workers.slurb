@@ -1,0 +1,19 @@
+//= true true true\n
+// Case: two independent roots begin on different workers.
+module P;
+long Stays() {
+    let before = Thread.CurrentId();
+    Timer.Sleep(10);
+    File.WriteText("case22.txt", "x");
+    if (Thread.CurrentId() != before) { return 0; }
+    return before;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Executor.Submit(() => Stays());
+    let b = Executor.Submit(() => Stays());
+    let ra = wait a; let rb = wait b;
+    let ia = ra.OrPropagate(); let ib = rb.OrPropagate();
+    Print($"{ia != 0} {ib != 0} {ia != ib}\n");
+    return 0;
+}

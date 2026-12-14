@@ -1,0 +1,15 @@
+//= err ok 3\n
+module P;
+enum E { Bad }
+int A(int n) { if (n == 0) { fail E.Bad; } return n; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let r = try { A(1); A(0) };
+    let t = try { A(1); A(2) + 1 };
+    let first = match r { Ok(_) => "ok", Err(_) => "err" };
+    let second = match t { Ok(v) => v, Err(_) => 0 };
+    let u = try { A(1); };
+    let third = match u { Ok() => "ok", Err(_) => "err" };
+    Print($"{first} {third} {second}\n");
+    return 0;
+}

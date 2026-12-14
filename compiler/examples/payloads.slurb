@@ -1,0 +1,43 @@
+module Payloads;
+
+// A class is an error type like an enum: it is raised, matched with Is and
+// As, and its fields carry the details.
+class Rejected {
+    public string Reason;
+    public int Code;
+    public Rejected(string reason, int code) { Reason = reason; Code = code; }
+}
+class Tracked : Drop {
+    public string Name;
+    public Tracked(string name) { Name = name; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+enum Minor { Odd }
+
+int Check(int n) {
+    let guard = Tracked($"guard{n}");
+    if (n == 1) { fail Rejected("too small", n); }
+    if (n == 2) { fail Minor.Odd; }
+    return n;
+}
+string Explain(AnyError error) {
+    if (error.Is<Minor>()) { return "minor"; }
+    return match error.As<Rejected>() {
+        Some(rejected) => $"rejected {rejected.Reason} {rejected.Code}",
+        None => "other",
+    };
+}
+string Describe(int n) {
+    let outcome = try Check(n);
+    return match outcome { Ok(value) => $"ok {value}", Err(error) => Explain(error) };
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Describe(1)}\n");
+    Print($"{Describe(2)}\n");
+    let fine = try Check(3);
+    let value = fine catch (error) => 0;
+    Print($"{value}\n");
+    fail Rejected("escaped", 4);
+}

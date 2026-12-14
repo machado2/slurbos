@@ -1,0 +1,5 @@
+//! payload prevents Hashable derivation
+module P;
+enum Shape : Hashable { Dot, Path(Vector<int> points) }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

@@ -1,0 +1,5 @@
+//! 
+module P;
+int F() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { try F(); return 0; }

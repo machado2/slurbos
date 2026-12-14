@@ -1,0 +1,7 @@
+//! use after move
+// Case: an owning value is moved and its original binding read.
+module P;
+class Res { public int V; public Res(int v) { V = v; } }
+void Take(Res r) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let r = Res(1); Take(r); return r.V; }

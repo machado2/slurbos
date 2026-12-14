@@ -1,0 +1,124 @@
+module Loader;
+import Platform.Image;
+import Platform.Fetch;
+import Platform.Put;
+import Processes.Attach;
+import Processes.Limits;
+
+// An executable is a 32-byte header and a flat image that runs from the
+// bottom of a process's address space:
+//   0 "SLX1", 4 total length, 8 entry offset, 12 image length,
+//   16 most stack pages, 20 most heap pages, 24 and 26 two 16-bit sums
+//   over bytes 4..23 and the image, 28 zero.
+// The boot volume the kernel embeds starts with "SLPK", a count and one
+// 24-byte entry per program: a 16-byte name, an offset and a length. A
+// source is a kind and a base: kind 0 reads the boot volume, kind 1 the
+// arena, where a file's sector is staged.
+int Byte(int kind, int base, int i) => kind == 0 ? Image(base + i) : Fetch(base + i);
+int Half(int kind, int base, int i) {
+    let low = Byte(kind, base, i);
+    let high = Byte(kind, base, i + 1);
+    if (low < 0 || high < 0) { return -1; }
+    return low | (high << 8);
+}
+// A 32-bit field that must fit a positive int, or -1.
+int Word(int kind, int base, int i) {
+    let low = Half(kind, base, i);
+    let high = Half(kind, base, i + 2);
+    if (low < 0 || high < 0 || high > 32767) { return -1; }
+    return low | (high << 16);
+}
+
+// Whether the bytes at a source, at most limit of them, are a well-formed
+// executable: 0, or -10 not an executable, -11 inconsistent sizes, -12
+// demands beyond what a process may have, -13 damaged.
+int Check(int kind, int base, int limit) {
+    if (limit < 32) { return -10; }
+    if (Byte(kind, base, 0) != 83 || Byte(kind, base, 1) != 76) { return -10; }
+    if (Byte(kind, base, 2) != 88 || Byte(kind, base, 3) != 49) { return -10; }
+    let total = Word(kind, base, 4);
+    let entry = Word(kind, base, 8);
+    let size = Word(kind, base, 12);
+    if (size < 1 || size > 65536 || total != size + 32 || total > limit) { return -11; }
+    if (entry < 0 || entry >= size) { return -11; }
+    let stack = Word(kind, base, 16);
+    let heap = Word(kind, base, 20);
+    if (stack < 1 || stack > 16 || heap < 0 || heap > 448 || Word(kind, base, 28) != 0) { return -12; }
+    let mut a = 1;
+    let mut b = 0;
+    let mut i = 4;
+    while (i < total) {
+        if (i == 24) { i = 32; }
+        a = (a + Byte(kind, base, i)) % 65521;
+        b = (b + a) % 65521;
+        i += 1;
+    }
+    if (a != Half(kind, base, 24) || b != Half(kind, base, 26)) { return -13; }
+    return 0;
+}
+
+// Give process p a checked executable: its image, read-only and
+// executable from address zero, a page for its message buffer and the top
+// page of its stack. Returns the entry offset, or -4 without pages.
+int Load(int p, int kind, int base) {
+    let size = Word(kind, base, 12);
+    let mut v = 0;
+    while (v * 4096 < size) {
+        let page = Attach(p, v, 1);
+        if (page < 0) { return -4; }
+        let mut i = 0;
+        while (i < 4096 && v * 4096 + i < size) {
+            Put(page * 4096 + i, Byte(kind, base, 32 + v * 4096 + i));
+            i += 1;
+        }
+        v += 1;
+    }
+    if (Attach(p, 32, 2) < 0 || Attach(p, 63, 2) < 0) { return -4; }
+    Limits(p, Word(kind, base, 16), Word(kind, base, 20));
+    return Word(kind, base, 8);
+}
+
+// The boot volume.
+int Programs() {
+    if (Image(0) != 83 || Image(1) != 76 || Image(2) != 80 || Image(3) != 75) { return 0; }
+    let count = Word(0, 0, 4);
+    return count < 0 || count > 64 ? 0 : count;
+}
+// Where a program's executable starts in the volume and how long it is.
+int Locate(int program) {
+    if (program < 0 || program >= Programs()) { return -1; }
+    return Word(0, 8 + program * 24, 16);
+}
+int Length(int program) {
+    if (program < 0 || program >= Programs()) { return -1; }
+    return Word(0, 8 + program * 24, 20);
+}
+// A byte of a program's name, zero past its end.
+int Letter(int program, int i) => i > 15 ? 0 : Image(8 + program * 24 + i);
+// The program whose name is the n bytes at an arena address, or -1.
+int Named(int first, int n) {
+    if (n < 1 || n > 16) { return -1; }
+    let count = Programs();
+    let mut program = 0;
+    while (program < count) {
+        let mut i = 0;
+        while (i < n && Letter(program, i) == Fetch(first + i)) { i += 1; }
+        if (i == n && Letter(program, n) == 0) { return program; }
+        program += 1;
+    }
+    return -1;
+}
+// The boot volume's program with the same header as an executable read
+// from elsewhere, or -1: a host can run only what it has a twin of.
+int Twin(int kind, int base) {
+    let count = Programs();
+    let mut program = 0;
+    while (program < count) {
+        let at = Locate(program);
+        let mut i = 4;
+        while (i < 28 && Byte(0, at, i) == Byte(kind, base, i)) { i += 1; }
+        if (i == 28) { return program; }
+        program += 1;
+    }
+    return -1;
+}

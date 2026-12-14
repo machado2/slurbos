@@ -15,7 +15,8 @@ align 8
 gdt:    dq 0,0x00af9a000000ffff,0x00cf92000000ffff
         dq 0x00cff2000000ffff,0x00affa000000ffff
 tss_descriptor: dq 0,0
-gdtr:   dw 55
+tss_ap_descriptor: dq 0,0
+gdtr:   dw 71
         dq gdt
 idtr:   dw 4095
         dq idt

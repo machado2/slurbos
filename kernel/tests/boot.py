@@ -15,6 +15,7 @@ ROOT = HERE.parents[1]
 ISO = ROOT / "build/uefi/SlurbOS.iso"
 VMX = HERE.parent / "image/SlurbOS.vmx"
 MARK = b"SlurbOS kernel\n"
+MEMORY = int(re.search(r'memsize = "(\d+)"', VMX.read_text()).group(1))
 INPUT = (HERE / "shell.in").read_bytes()
 GOLDEN = (HERE / "shell.out").read_bytes()
 
@@ -112,27 +113,59 @@ def settle(log, expected, pattern, timeout=30):
 def disk_session(folder, send, capture, second, smp):
     log = folder / "COM1.log"
     wait_for(log, MARK + b"> ", 120)
-    steps = [("cores", "2 online" if smp else "1 online"), ("disk", "ide"), ("pages", "1008 pages free"), ("isolate", "isolation ok"),
+    pages = re.compile(r"(\d+) pages free\n")
+    steps = [("cores", "2 online" if smp else "1 online"), ("disk", "ide"), ("pages", pages), ("isolate", "isolation ok"),
              ("waits", "no stalled requests"), ("service", "service recovered")]
     # The interrupted digest request is explained across the shell, the
     # channel and the digest process. Accounting covers the processes run.
     steps += [("waits", re.compile(r"shell waited on request (\d+) for \d+ ticks\nrequest \1 waited on the digest "
                                    r"process, generation \d+\nthe digest was terminated before replying\n")),
-              ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 2 status -2\n(program [123] runs 1 ticks \d+ "
-                                     r"pages 2 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 2 status \d+\n"
+              ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 3 status -2\n(program [123] runs 1 ticks \d+ "
+                                     r"pages 3 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 3 status \d+\n"
                                      r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
               ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}")]
+    # Processes: a client and a service over channels and two preempted
+    # floating-point workers, handle and right checks with a stalled client
+    # explained, and two spinners sharing the processor by timer.
+    steps += [("tasks", "ping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok"),
+              ("handles", "sealed\nhandles ok"),
+              ("waits", re.compile(r"1 stalled, first process \d program 5 receiving on channel 1\n"
+                                   r"shell waited on request [^\n]+\n[^\n]+\n[^\n]+\n")),
+              ("fair", re.compile(r"fair after (\d+) preemptions\n")),
+              ("ram", re.compile(r"ram (\d+) MiB free in (\d+) map entries, largest (\d+) MiB\n")),
+              ("pages", pages)]
+    # The loader refuses malformed executables. A heap grows to its limit,
+    # four heaps hold more pages together than the arena has, and a stack
+    # grows by faults until it meets its limit. A resident service answers
+    # the callers of two jobs through handles they pass it. Two processes
+    # that never call the kernel take half the time on two processors.
+    steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
+                           "counter caller"),
+              ("loader", "loader ok"), ("heap", "heap ok"),
+              ("fill", re.compile(r"fill 1804 pages resident of (\d+)\n")),
+              ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
+              ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
+              ("stop", "service ended 0"), ("call 1", "no service"),
+              ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus), (\d+) given away\n")),
+              ("pages", pages)]
     if smp:
         steps.append(("bench", re.compile(r"one cpu (\d+) ticks, two cpus (\d+) ticks, remote 2000 local 2000\n")))
     else:
         steps.append(("bench", re.compile(r"one cpu \d+ ticks\n")))
+    # An executable installed in a file on the first boot is found on the
+    # disk and loaded from it on the second.
     if second:
-        steps += [("cat note", "after"), ("rm note", ""), ("cat note", "not found")]
+        steps += [("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
+                  ("which hello", "disk"), ("run hello", "Hello, world!"), ("rm hello", ""),
+                  ("which hello", "boot"), ("run hello", "Hello, world!")]
     else:
         steps += [("write note before", ""), ("cat note", "before"),
-                  ("write note after", ""), ("ls", "ledger\nnote")]
+                  ("write note after", ""), ("which hello", "boot"), ("install hello", ""),
+                  ("which hello", "disk"), ("cat hello", "executable"), ("run hello", "Hello, world!"),
+                  ("ls", "ledger\nnote\nhello")]
     steps += [("hello", "Hello, world!"), ("halt", "halted")]
     expected = MARK + b"> "
+    free = 0
     for command, reply in steps:
         send(command)
         expected += (command + "\n").encode()
@@ -141,6 +174,24 @@ def disk_session(folder, send, capture, second, smp):
             expected += text
             if command == "bench" and smp and not int(match.group(2)) < int(match.group(1)):
                 raise AssertionError(f"two CPUs were not faster: {text!r}")
+            if command == "ram" and not 16 <= int(match.group(3)) <= int(match.group(1)) <= MEMORY:
+                raise AssertionError(f"implausible physical memory: {text!r}")
+            if command == "pages":
+                # Every count of free pages is the same, and the pool
+                # reaches beyond the arena's 1,008 pages.
+                free = free or int(match.group(1))
+                if not 1008 < free == int(match.group(1)) <= 16368:
+                    raise AssertionError(f"unexpected page pool: {text!r}")
+            if command == "fill" and int(match.group(1)) != free:
+                raise AssertionError(f"unexpected page pool: {text!r}")
+            if command == "deep" and not 2 <= int(match.group(1)) <= 16:
+                raise AssertionError(f"the stack did not grow: {text!r}")
+            if command == "pair":
+                ticks, given = int(match.group(1)), int(match.group(3))
+                shared = match.group(2) == "2 cpus" and ticks <= 30 and given > 0
+                alone = match.group(2) == "1 cpu" and 38 <= ticks <= 50 and given == 0
+                if not (shared if smp else alone):
+                    raise AssertionError(f"unexpected processor use: {text!r}")
             continue
         expected += (reply + "\n" if reply else "").encode()
         if command != "halt":

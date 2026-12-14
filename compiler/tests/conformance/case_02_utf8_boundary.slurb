@@ -1,0 +1,28 @@
+//= true true 4 4\n
+// Case: a valid four-byte scalar crosses an I/O buffer boundary.
+module P;
+bool Check(int lead) {
+    let mut bytes = Vector<byte>();
+    let mut i = 0;
+    while (i < lead) { bytes.Add((byte)0x78); i += 1; }
+    bytes.Add((byte)0xF0); bytes.Add((byte)0x9F); bytes.Add((byte)0x98); bytes.Add((byte)0xBA);
+    bytes.Add((byte)0x21);
+    File.WriteBytes("case02.bin", bytes);
+    let strict = File.ReadText("case02.bin");
+    let lossy = File.ReadTextLossy("case02.bin");
+    if (strict != lossy) { return false; }
+    if (strict.Utf8Bytes().Count != lead + 5) { return false; }
+    return strict.EndsWith("\u{1F63A}!");
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut all = true;
+    let mut lead = 4090;
+    while (lead < 4100) { if (!Check(lead)) { all = false; } lead += 1; }
+    let mut wide = true;
+    lead = 65530;
+    while (lead < 65540) { if (!Check(lead)) { wide = false; } lead += 1; }
+    let cat = "\u{1F63A}";
+    Print($"{all} {wide} {cat.Utf8Bytes().Count} {"😺".Utf8Bytes().Count}\n");
+    return 0;
+}

@@ -1,0 +1,9 @@
+//= 1 2\n
+module P;
+[ThreadBound]
+class Window { public int Id; public Window(int id) { Id = id; } }
+class Frame { public Window W; public Frame() { W = Window(2); } }
+int Show(Window w) => w.Id;
+int Inner(Frame f) => f.W.Id;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = start Show(Window(1)); let r = wait h; let g = start Inner(Frame()); let s = wait g; Print($"{r.OrPropagate()} {s.OrPropagate()}\n"); return 0; }

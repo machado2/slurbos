@@ -1,0 +1,6 @@
+//! 
+module P;
+enum E { Bad }
+int A(int n) { if (n == 0) { fail E.Bad; } return n; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { try A(0); return 0; }

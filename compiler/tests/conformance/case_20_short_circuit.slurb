@@ -1,0 +1,14 @@
+//= false true none\n
+// Case: the right operand is an async call under a false &&.
+module P;
+static let ran: Mutex<string> = Mutex("none");
+bool Right() { Timer.Sleep(1); *ran.Lock() = "ran"; return true; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut no = false;
+    let mut yes = true;
+    let a = no && Right();
+    let b = yes || Right();
+    Print($"{a} {b} {*ran.Lock()}\n");
+    return 0;
+}

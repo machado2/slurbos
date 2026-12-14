@@ -1,0 +1,4 @@
+//# 134
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let r = try { panic("stop"); }; Print("after\n"); return 0; }

@@ -1,0 +1,12 @@
+//= 6 3\n
+module P;
+int Sum(in Vector<int> items) { let mut s = 0; foreach (x in items) { s += *x; Task.Yield(); } return s; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3];
+    let h = start Sum(in items);
+    let r = wait h;
+    items.Add(4);
+    Print($"{r.OrPropagate()} {items.Count - 1}\n");
+    return 0;
+}

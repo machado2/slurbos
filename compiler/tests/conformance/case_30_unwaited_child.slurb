@@ -1,0 +1,6 @@
+//! wait
+// Case: a reachable scope exit leaves a task started with start without an explicit wait.
+module P;
+int Work() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = start Work(); return 0; }

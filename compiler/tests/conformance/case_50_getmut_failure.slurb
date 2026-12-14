@@ -1,0 +1,18 @@
+//= kept spare close spare close a 
+// Case: GetMut(index) fails before a replacement file is moved.
+module P;
+class FileLike : Drop { public string Name; public FileLike(string n) { Name = n; } public mut void Drop() { Print($"close {Name} "); } }
+void Replace(ref Vector<FileLike> files, int at, FileLike spare) {
+    let slot = try files.GetMut(at);
+    match slot {
+        Ok(place) => { *place = spare; },
+        Err(e) => { Print($"kept {spare.Name} "); },
+    };
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut files = Vector<FileLike>();
+    files.Add(FileLike("a"));
+    Replace(ref files, 4, FileLike("spare"));
+    return 0;
+}

@@ -1,0 +1,29 @@
+//= drop a 7 fallback 2 raised Low drop b cloned 1 9\n
+module P;
+enum Fault { Low, High }
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+Result<int, Fault> Level(int n) { if (n < 0) { return Err(Fault.Low); } if (n > 9) { return Err(Fault.High); } return Ok(n); }
+Result<Res, string> Open(bool ok) { if (ok) { return Ok(Res("a")); } return Err("closed"); }
+Result<Vector<int>, Res> Items(bool ok) { if (ok) { return Ok([1, 2]); } return Err(Res("b")); }
+Result<long, int> Wide() => Ok(9);
+Result<Vector<int>, string> Lists() => Ok([1, 2]);
+int Use() { let r = Level(-1); return r.OrPropagate(); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    { let held = Open(true); }
+    let seven = Level(7) catch (f) => 0;
+    let text = match Open(false) { Ok(_) => "open", Err(m) => m == "closed" ? "fallback" : "other" };
+    let two = Level(20) catch (f) => match f { Fault.Low => 1, Fault.High => 2 };
+    let raised = try Use();
+    let label = match raised { Ok(_) => "none", Err(e) => e.Is<Fault>() ? "raised" : "other" };
+    let which = match raised { Ok(_) => "none", Err(e) => match e.As<Fault>() { Some(Fault.Low) => "Low", _ => "?" } };
+    Print($"{seven} {text} {two} {label} {which} ");
+    { let failed = Items(false); }
+    let source = Lists();
+    let copy = source.Clone();
+    let size = match copy { Ok(v) => v.Count, Err(_) => 0 };
+    let first = match source { Ok(v) => v[0], Err(_) => 0 };
+    let wide = match Wide() { Ok(v) => v, Err(_) => (long)0 };
+    Print($"cloned {first} {wide}\n");
+    return size - 2;
+}

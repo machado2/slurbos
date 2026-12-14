@@ -1,0 +1,6 @@
+//! scoped task handle
+module P;
+int Work() => 1;
+Task<int> Leak() { let h = start Work(); return h; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = Leak(); let r = wait h; return 0; }

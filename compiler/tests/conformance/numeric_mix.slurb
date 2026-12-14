@@ -1,0 +1,15 @@
+//= 5000000001 3 bounds overflow div\n
+module P;
+string Kind(AnyError e) => e.Is<BoundsError>() ? "bounds" : e.Is<Overflow>() ? "overflow" : e.Is<DivideByZero>() ? "div" : "other";
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = 1; let b = (long)5000000000; let u = (uint)1; let s = (short)2;
+    let sum = a + b; let mixed = u + s;
+    let width = 40; let zero = 0; let nan = 0.0 / 0.0;
+    let sh = try (a << width); let cast = try ((int)nan); let div = try (a / zero);
+    let k1 = match sh { Ok(_) => "ok", Err(e) => Kind(e) };
+    let k2 = match cast { Ok(_) => "ok", Err(e) => Kind(e) };
+    let k3 = match div { Ok(_) => "ok", Err(e) => Kind(e) };
+    Print($"{sum} {mixed} {k1} {k2} {k3}\n");
+    return 0;
+}

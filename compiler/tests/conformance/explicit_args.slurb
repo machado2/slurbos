@@ -1,0 +1,6 @@
+//= 3 0\n
+module P;
+T Identity<T>(T v) => v;
+Vector<T> Empty<T>() => Vector<T>();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let e = Empty<int>(); Print($"{Identity<int>(3)} {e.Count}\n"); return 0; }

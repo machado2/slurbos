@@ -1,0 +1,7 @@
+//! needs sync
+// Case: without sync a callback pointer names a body that cannot suspend.
+module P;
+extern "native" void qsort(void* items, ulong count, ulong size, void* order);
+extern "native" int Order(int* a, int* b) { Timer.Sleep(1); return *a - *b; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { unsafe { qsort((void*)0, 0, 4, Order); } return 0; }

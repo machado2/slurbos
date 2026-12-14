@@ -1,0 +1,13 @@
+//= overflow 255\n
+// Case: an integer variable containing 256 is cast to byte.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut n = 255;
+    let fits = (byte)n;
+    n += 1;
+    let cast = try (byte)n;
+    let label = match cast { Ok(b) => "fits", Err(e) => e.Is<Overflow>() ? "overflow" : "other" };
+    Print($"{label} {(int)fits}\n");
+    return 0;
+}

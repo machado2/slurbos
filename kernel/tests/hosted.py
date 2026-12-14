@@ -48,7 +48,7 @@ def corpus():
             BANNER + full + b"\n" + full[5:] + b"\n> " + full + b"\nline too long\n"
             b"> hello\n" + GREETING + b"> halt\nhalted\n")
     session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
-            BANNER + b"disk\nram\n> pages\n1008 pages free\n> write note sample text\n"
+            BANNER + b"disk\nram\n> pages\n16368 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
     # K10-K12 on the host: accounting, the explanation of a stalled request,
     # ledger recovery at each commit step and the one-CPU bench. The hosted
@@ -63,6 +63,48 @@ def corpus():
             b"> ledger\nledger recovered at 4 commit steps, balance 1130\n"
             b"> bench\none cpu 0 ticks\n> write a b\n"
             b"> account\ndisk reads 280 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
+    # Processes on the host are coroutines over the same core: a client and
+    # a service exchange messages over channels, two floating-point workers
+    # take turns, every handle check is enforced and a client left without
+    # its service is reported. Preemption and faults need the guest.
+    session(b"tasks\nhandles\nwaits\nfair\nisolate\ntasks\naccount\nstats\nram\nhalt\n",
+            BANNER + b"tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n"
+            b"> handles\nsealed\nhandles ok\n"
+            b"> waits\n1 stalled, first process 0 program 5 receiving on channel 1\n"
+            b"no stalled requests\n> fair\nrequires guest\n> isolate\nrequires guest\n"
+            b"> tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n"
+            b"> account\nprogram 5 runs 4 ticks 0 pages 3 status 0\n"
+            b"program 6 runs 2 ticks 0 pages 3 status 0\n"
+            b"program 8 runs 4 ticks 0 pages 3 status 0\n"
+            b"program 9 runs 5 ticks 0 pages 3 status 1\n"
+            b"disk reads 47 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
+            b"> stats\nruns 15 last ticks 0 pages free 16368\n> ram\nrequires guest\n> halt\nhalted\n")
+    # Programs come from the boot volume through the loader, which refuses
+    # every malformed executable, or from a file an executable was installed
+    # in. A process grows its heap as far as it may, four hold more pages
+    # together than the arena has, and a resident service answers callers
+    # of two jobs through handles they pass it. Stack growth by faults and
+    # the second processor need the guest.
+    session(b"programs\nloader\nheap\nfill\ndeep\nserve\ncall 5\nhello\ncall 7\nserve\nstop\ncall 1\nstop\n"
+            b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
+            b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
+            BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
+            b"counter caller\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"> fill\nfill 1804 pages resident of 16368\n> deep\ndeep ok, stack 1 page\n"
+            b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
+            b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
+            b"> which hello\nboot\n> install hello\n> which hello\ndisk\n> ls\nhello\n"
+            b"> cat hello\nexecutable\n> run hello\nHello, world!\n> run ping\nexit -2\n"
+            b"> run nope\nnot found\n> run spin\ncannot run here\n> install ping\ntoo large\n"
+            b"> rm hello\n> which hello\nboot\n> pair\nrequires guest\n"
+            b"> account\nprogram 0 runs 3 ticks 0 pages 3 status 0\n"
+            b"program 5 runs 1 ticks 0 pages 3 status -2\n"
+            b"program 11 runs 6 ticks 0 pages 451 status 0\n"
+            b"program 12 runs 1 ticks 0 pages 3 status 0\n"
+            b"program 13 runs 1 ticks 0 pages 3 status 0\n"
+            b"program 14 runs 2 ticks 0 pages 3 status 0\n"
+            b"disk reads 185 writes 2 flushes 2\nscrub checked 169 damaged 0\n"
+            b"> stats\nruns 14 last ticks 0 pages free 16368\n> halt\nhalted\n")
     session(b"", BANNER + b"\nfatal: EOF before halt\n", 1)
     session(b"hel", BANNER + b"hel\nfatal: EOF before halt\n", 1)
     # No reader on the other end of the pipe.
@@ -106,6 +148,7 @@ import Hello.Main;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.Byte;
+import Platform.Extent;
 int Fib(int n) {
     if (n < 2) { return n; }
     return Fib(n - 1) + Fib(n - 2);
@@ -114,7 +157,7 @@ int KernelMain() {
     if (Main() != 0) { return 1; }
     if (Main() != 0) { return 2; }
     if (Put(-1, 0) != -1) { return 3; }
-    if (Fetch(4194304) != -1) { return 4; }
+    if (Fetch(Extent() * 4096) != -1 || Fetch(4194304) != 0) { return 4; }
     if (Put(0, 256) != -1) { return 5; }
     if (Byte("a", 1) != -1) { return 6; }
     let mut sum = 0;

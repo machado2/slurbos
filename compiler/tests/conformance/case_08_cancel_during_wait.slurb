@@ -1,0 +1,21 @@
+//= child:6 parent-pending:true\n
+// Case: a parent receives a cancellation request during wait child.
+module P;
+int Child(in Vector<int> items) { let mut s = 0; foreach (x in items) { Timer.Sleep(2); s += *x; } return s; }
+string Parent() {
+    let items = [1, 2, 3];
+    let child = start Child(in items);
+    let result = wait child;
+    let after = try Cancellation.Check();
+    let pending = match after { Ok() => false, Err(e) => e.Is<Cancelled>() };
+    return $"child:{result.OrPropagate()} parent-pending:{pending}";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let parent = start Parent();
+    Task.Yield();
+    parent.RequestCancel();
+    let text = wait parent;
+    Print($"{text.OrPropagate()}\n");
+    return 0;
+}

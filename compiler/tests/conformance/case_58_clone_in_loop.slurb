@@ -1,0 +1,14 @@
+//= 2 2\n
+// Case: a loop passes an explicit clone to an owning parameter and later reads the vector.
+module P;
+class Note : Clone { public string Text; public Note(string t) { Text = t; } }
+void Keep(ref Vector<Note> kept, Note n) { kept.Add(n); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut notes = Vector<Note>();
+    notes.Add(Note("a")); notes.Add(Note("b"));
+    let mut kept = Vector<Note>();
+    foreach (n in notes) { Keep(ref kept, n.Clone()); }
+    Print($"{notes.Count} {kept.Count}\n");
+    return 0;
+}

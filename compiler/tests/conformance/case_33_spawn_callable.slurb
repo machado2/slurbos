@@ -1,0 +1,21 @@
+//= 5 6 true true\n
+// Case: spawn invokes a callable that can select either a synchronous or a suspending target.
+module P;
+long Quick() => Thread.CurrentId();
+long Slow() { Timer.Sleep(2); Task.Yield(); return Thread.CurrentId(); }
+int Run(fn() -> long target, int tag) {
+    let t = spawn target();
+    let r = wait t;
+    let id = r.OrPropagate();
+    return id != Thread.CurrentId() ? tag : 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut n = 1;
+    let first = n == 1 ? Quick : Slow;
+    let second = n == 2 ? Quick : Slow;
+    let a = Run(first, 5);
+    let b = Run(second, 6);
+    Print($"{a} {b} {a == 5} {b == 6}\n");
+    return 0;
+}

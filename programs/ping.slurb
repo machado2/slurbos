@@ -1,0 +1,42 @@
+module Ping;
+import User.Send;
+import User.Receive;
+import User.Get;
+import User.Set;
+
+// A client: handle 2 sends requests, handle 3 receives replies.
+int Digit(int d) {
+    if (d == 0) { return Print("0"); }
+    if (d == 1) { return Print("1"); }
+    if (d == 2) { return Print("2"); }
+    if (d == 3) { return Print("3"); }
+    if (d == 4) { return Print("4"); }
+    if (d == 5) { return Print("5"); }
+    if (d == 6) { return Print("6"); }
+    if (d == 7) { return Print("7"); }
+    if (d == 8) { return Print("8"); }
+    return Print("9");
+}
+int Decimal(int n) {
+    if (n >= 10) { Decimal(n / 10); }
+    return Digit(n % 10);
+}
+
+int Main() {
+    let mut i = 1;
+    while (i <= 3) {
+        Set(0, i);
+        Set(1, i * 2);
+        Set(2, i * 3);
+        if (Send(2, 3) != 0) { return 1; }
+        if (Receive(3) != 1) { return 2; }
+        Print("ping ");
+        Decimal(i);
+        Print(" sum ");
+        Decimal(Get(0));
+        Print("\n");
+        i += 1;
+    }
+    // An empty message asks the service to stop.
+    return Send(2, 0);
+}

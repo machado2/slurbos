@@ -4,14 +4,28 @@
 ;   48 next ready task, 56 stack mapping, 64 arguments, 192 runtime call
 ;   site, 200 saved stack pointer, 208 protection depth, 212 thread
 ;   outcome state (1 failed, 2 abandoned), 216 linked cancellation token,
-;   224 thread entry.
+;   224 thread entry, 232 the handler a thread reports an abandoned failure
+;   to (zero for the executable's), 248 detached: no task waits for this one.
+; Thread outcome state 4 marks a thread that finished. A record goes back
+; to the heap when its handle is waited. A detached task's record is
+; released by the next task to run, and the record of an abandoned thread
+; once the thread has left it.
+; The handle of a child started through an asynchronous reference entry
+; has no stack. It holds the call storage instead: 64 argument copies,
+; 232 success storage, 240 error slot, 248 storage form of the result.
 ; A local child runs on its own stack and the thread that started it. It
 ; switches only when a task waits, yields, sleeps or waits for a descriptor.
 ; An executor holds its thread's ready queue and readiness descriptor:
 ;   0 head, 8 tail, 24 epoll descriptor plus one, 32 pending waits, 40 TID,
-;   48 task of the last native call, 56 next executor, 64 scheduler flag.
+;   48 task of the last native call, 56 next executor, 64 scheduler flag,
+;   72 a finished detached task, released by the next task to run.
+; A thread's executor is kept in the list when the thread ends, with TID
+; zero, and serves the next thread that starts.
+; On Windows an executor also holds the bounds of its thread's own stack,
+; 80 the base and 88 the limit, which the thread block names while a task
+; without a mapped stack runs.
 %define TASK_BYTES 256
-%define EXEC_BYTES 80
+%define EXEC_BYTES 96
 %define STACK_BYTES (1024 * 1024)
 section .bss
 alignb 16
@@ -19,21 +33,65 @@ main_task: resb TASK_BYTES
 main_exec: resb EXEC_BYTES
 section .data
 executors: dq main_exec
+graveyard: dq 0                        ; abandoned threads that finished
 section .rodata
 deadlock: db "panic: deadlock, every task is waiting",10,0
 plain: db "panic: suspension in a thread without an executor",10,0
 foreign: db "panic: native callback on a thread without a Slurb task",10,0
 section .text
 global sl_start,sl_spawn,sl_wait,sl_join,sl_yield,sl_abandon,sl_native_resume
+global sl_start_async,sl_async_enter
 global sl_thread_plain,sl_thread_exec,sl_cancelled,sl_cancel_with,sl_cancel_protect
+global sl_sync_drive
+
+; Windows finds the stack a thread runs on through its thread block when
+; it delivers an exception, so a task switch names the stack of the task
+; it enters there. native_bounds records the bounds of the thread's own
+; stack in the executor in the given register. Other systems need neither.
+%macro native_bounds 1
+    %ifdef WINDOWS
+        push rcx
+        mov rcx,[gs:abs 8]
+        mov [%1+80],rcx
+        mov rcx,[gs:abs 16]
+        mov [%1+88],rcx
+        pop rcx
+    %endif
+%endmacro
+; Leaving the task in r13 for the one in rax. Clobbers rcx and r8.
+%macro adopt_stack 0
+    %ifdef WINDOWS
+        mov rcx,[r13+32]
+        cmp qword [r13+56],0
+        jne %%mapped
+        mov r8,[gs:abs 16]
+        mov [rcx+88],r8                ; the thread's own stack may have grown
+%%mapped:
+        mov r8,[rax+56]
+        test r8,r8
+        jz %%own
+        add r8,4096
+        mov [gs:abs 16],r8
+        add r8,STACK_BYTES-4096
+        mov [gs:abs 8],r8
+        jmp %%named
+%%own:
+        mov r8,[rcx+80]
+        mov [gs:abs 8],r8
+        mov r8,[rcx+88]
+        mov [gs:abs 16],r8
+%%named:
+    %endif
+%endmacro
 
 ; Called once by _start with r13 at the main task.
 tasks_init:
     lea rax,[main_exec]
     mov [r13+32],rax
     mov byte [rax+64],1
+    native_bounds rax
     mov eax,186
-    syscall
+    system
     mov [main_exec+40],eax
     ret
 
@@ -61,7 +119,7 @@ map_stack:
     mov r8,-1
     xor r9d,r9d
     mov eax,9
-    syscall
+    system
     test rax,rax
     js .done
     push rax
@@ -69,16 +127,21 @@ map_stack:
     mov esi,4096
     xor edx,edx
     mov eax,10
-    syscall
+    system
     pop rax
 .done:
     ret
 
 ; start: enqueue the child on the current thread and return its handle.
+sl_start_root:
+    prepare
+    mov byte [rax+250],1
+    jmp sl_start.mapped
 sl_start:
     mov r10,[rsp]
     mov [r13+192],r10
     prepare
+.mapped:
     push rax
     call map_stack
     test rax,rax
@@ -109,9 +172,29 @@ sl_start:
     jmp io_error
 
 task_start:
+    call reap
     mov rax,r13
     xor ebp,ebp
     call run_task
+    cmp byte [r13+250],0
+    je .scoped
+    ; An independent root that failed after it was abandoned reports now.
+    mov rax,[r13+16]
+    mov rax,[rax+8]
+    test rax,rax
+    jz .scoped
+    or dword [r13+212],1
+    test dword [r13+212],2
+    jz .scoped
+    mov rdx,[r13+232]
+    lea rcx,[entry_thread]
+    call unhandled
+.scoped:
+    cmp byte [r13+248],0
+    je .joined
+    mov rdx,[r13+32]
+    mov [rdx+72],r13
+.joined:
     mov rax,[r13+40]
     test rax,rax
     jz .gone
@@ -157,6 +240,7 @@ suspend:
 .switch:
     cmp rax,r13
     je .same
+    adopt_stack
     push rbp
     push rbx
     push r12
@@ -172,6 +256,7 @@ suspend:
     pop r12
     pop rbx
     pop rbp
+    jmp reap
 .same:
     ret
 .plain:
@@ -179,6 +264,44 @@ suspend:
     call message
     mov edi,134
     jmp exit
+
+; Release the stack, outcome cell and record a finished detached task
+; left behind. It runs on the stack of the next task. Preserves rsi, rdi
+; and r8-r10.
+; Release the outcome cell in rax that nobody waits for. A failure's
+; occurrence goes with it; a value that owns storage is not known here.
+drop_outcome:
+    test rax,rax
+    jz .none
+    push rax
+    mov rax,[rax+8]
+    call sl_release_error
+    pop rax
+    jmp sl_free
+.none:
+    ret
+reap:
+    mov rdx,[r13+32]
+    mov rax,[rdx+72]
+    test rax,rax
+    jz .none
+    mov qword [rdx+72],0
+    push rdi
+    push rsi
+    push rax
+    mov rdi,[rax+56]
+    mov esi,STACK_BYTES
+    mov eax,11
+    system
+    mov rdx,[rsp]
+    mov rax,[rdx+16]
+    call drop_outcome
+    pop rax
+    call sl_release
+    pop rsi
+    pop rdi
+.none:
+    ret
 
 ; No task is ready: wait for a registered descriptor. rdx is the executor
 ; and is preserved.
@@ -194,7 +317,7 @@ idle:
     mov edx,8
     mov r10,-1
     mov eax,232
-    syscall
+    system
     mov rdx,[rsp+96]
     cmp eax,-4
     je .wait
@@ -243,7 +366,7 @@ wait_fd:
     push rsi
     mov edi,0x80000
     mov eax,291
-    syscall
+    system
     pop rsi
     pop rdi
     test eax,eax
@@ -261,7 +384,7 @@ wait_fd:
     mov esi,1
     mov r10,rsp
     mov eax,233
-    syscall
+    system
     test eax,eax
     js .registered
     inc qword [rbx+32]
@@ -272,7 +395,7 @@ wait_fd:
     mov edx,[rsp+48]
     xor r10d,r10d
     mov eax,233
-    syscall
+    system
     xor eax,eax
 .registered:
     add rsp,16
@@ -305,21 +428,279 @@ sl_wait:
     call suspend
     pop rax
 .done:
-    push rax
     mov rdi,[rax+56]
+    test rdi,rdi
+    jz .released
+    push rax
     mov esi,STACK_BYTES
     mov eax,11
-    syscall
+    system
     pop rax
-    mov rax,[rax+16]
+.released:
+    ; The handle is consumed: its record and the call storage of an
+    ; asynchronous child go back. The outcome belongs to the waiter. A
+    ; cancellation token made in the task holds the record a while longer.
+    mov rdx,rax
+    mov rax,[rdx+224]
+    call sl_free
+    mov rax,rdx
+    mov rdx,[rdx+16]
+    call sl_release
+    mov rax,rdx
+    ret
+
+; start on an imported function: rdx is its asynchronous reference entry,
+; ecx the argument count, r8d a bit per borrowed argument, r9d the storage
+; form of the result. The handle owns the call storage until completion.
+sl_start_async:
+    mov r10,[rsp]
+    mov [r13+192],r10
+    push rbx
+    mov r10d,ecx
+    mov r11d,r8d
+    mov ecx,TASK_BYTES
+    call sl_allocate
+    mov rbx,rax
+    mov [rbx+248],r9d
+    mov rcx,[r13+32]
+    mov [rbx+32],rcx
+    lea rsi,[rsp+16]
+    lea rdi,[rbx+64]
+    mov ecx,r10d
+    shl ecx,4
+    rep movsb
+    lea ecx,[r10*8+8]
+    call sl_allocate
+    mov [rbx+224],rax
+    xor ecx,ecx
+.slot:
+    cmp ecx,r10d
+    jae .enter
+    mov esi,r10d                       ; the first argument is the highest
+    sub esi,ecx
+    dec esi
+    shl esi,4
+    lea rdi,[rbx+64+rsi]
+    bt r11d,ecx
+    jnc .owned
+    mov rdi,[rdi]                      ; a borrow passes its referent
+.owned:
+    mov [rax+rcx*8],rdi
+    inc ecx
+    jmp .slot
+.enter:
+    mov r10,rdx
+%ifdef WINDOWS
+    ; The Windows convention: four registers, then the error slot and the
+    ; continuation above 32 bytes the callee may use.
+    mov rcx,r13
+    mov rdx,rax
+    xor r8d,r8d
+    lea r9,[rbx+232]
+    lea r11,[rbx+240]
+    lea rax,[async_done]
+    push rax
+    push rbx
+    push r11
+    sub rsp,32
+    call r10
+    add rsp,56
+%else
+    mov rdi,r13
+    mov rsi,rax
+    xor edx,edx
+    lea rcx,[rbx+232]
+    lea r8,[rbx+240]
+    lea rax,[async_done]
+    push rax
+    push rbx
+    call r10
+    add rsp,16
+%endif
+    mov rax,rbx
+    pop rbx
+    ret
+
+; The continuation of such a child, entered with the platform convention
+; on its thread: publish the outcome and wake the task that waits for it.
+async_done:
+    push rbx
+%ifdef WINDOWS
+    mov rbx,rcx
+%else
+    mov rbx,rdi
+%endif
+    mov rax,[rbx+240]
+    test rax,rax
+    jnz .failed
+    mov ecx,[rbx+248]
+    mov rax,[rbx+232]
+    cmp ecx,6
+    je .whole
+    mov eax,eax
+    cmp ecx,5
+    je .whole
+    cmp ecx,1
+    jne .signed_byte
+    movzx eax,al
+.signed_byte:
+    cmp ecx,2
+    jne .word
+    movsx eax,al
+.word:
+    cmp ecx,3
+    jne .signed_word
+    movzx eax,ax
+.signed_word:
+    cmp ecx,4
+    jne .whole
+    movsx eax,ax
+.whole:
+    call sl_success
+    jmp .publish
+.failed:
+    call sl_failure
+.publish:
+    mov [rbx+16],rax
+    mov rax,[rbx+40]
+    test rax,rax
+    jz .done
+    call make_ready
+.done:
+    pop rbx
+    ret
+
+; The asynchronous reference entry of the sync entry in rax: call context
+; rdi, slots rsi, generic rdx, success storage rcx, error slot r8 and the
+; continuation at [rsp+8]. Queue a detached task of the caller's thread
+; that runs the sync entry and resumes the continuation, and return. With
+; no stack for the task, complete at once with the error.
+sl_async_enter:
+    push rbx
+    push r12
+    push r13
+    mov r12,rax
+%ifdef WINDOWS
+    mov r13,rcx
+    mov ecx,TASK_BYTES
+    call sl_allocate
+    mov rbx,rax
+    lea rax,[async_body]
+    mov [rbx],rax
+    mov qword [rbx+8],0
+    mov [rbx+64],r12
+    mov [rbx+72],rdx
+    mov [rbx+80],r8
+    mov [rbx+88],r9
+    mov rax,[rsp+64]
+    mov [rbx+96],rax
+    mov rax,[rsp+72]
+    mov [rbx+104],rax
+    mov rax,[rsp+80]
+    mov [rbx+112],rax
+%else
+    mov r13,rdi
+    push rcx
+    mov ecx,TASK_BYTES
+    call sl_allocate
+    pop rcx
+    mov rbx,rax
+    lea rax,[async_body]
+    mov [rbx],rax
+    mov qword [rbx+8],0
+    mov [rbx+64],r12
+    mov [rbx+72],rsi
+    mov [rbx+80],rdx
+    mov [rbx+88],rcx
+    mov [rbx+96],r8
+    mov rax,[rsp+32]
+    mov [rbx+104],rax
+    mov rax,[rsp+40]
+    mov [rbx+112],rax
+%endif
+    mov rax,[r13+32]
+    mov [rbx+32],rax
+    mov byte [rbx+248],1
+    call map_stack
+    test rax,rax
+    js .failed
+    mov [rbx+56],rax
+    lea rdx,[rax+STACK_BYTES-72]
+    mov [rbx+200],rdx
+    xor ecx,ecx
+    mov [rdx],rcx
+    mov [rdx+8],rcx
+    mov [rdx+16],rbx
+    mov [rdx+24],rcx
+    mov [rdx+32],rcx
+    mov [rdx+40],rcx
+    lea rcx,[task_start]
+    mov [rdx+48],rcx
+    mov rax,rbx
+    call make_ready
+    jmp .return
+.failed:
+    mov r8d,eax
+    neg r8d
+    mov eax,4
+    xor edx,edx
+    xor r9d,r9d
+    xor r11d,r11d
+    call occurrence
+    mov rcx,[rbx+96]
+    mov [rcx],rax
+%ifdef WINDOWS
+    mov rcx,[rbx+104]
+    sub rsp,40
+    call [rbx+112]
+    add rsp,40
+%else
+    mov rdi,[rbx+104]
+    call [rbx+112]
+%endif
+.return:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; The task behind an asynchronous entry. The sync entry stores the value
+; or the error before the continuation runs.
+async_body:
+%ifdef WINDOWS
+    sub rsp,56
+    mov rcx,r13
+    mov rdx,[r13+72]
+    mov r8,[r13+80]
+    mov r9,[r13+88]
+    mov rax,[r13+96]
+    mov [rsp+32],rax
+    call [r13+64]
+    mov rcx,[r13+104]
+    call [r13+112]
+    add rsp,56
+%else
+    sub rsp,8
+    mov rdi,r13
+    mov rsi,[r13+72]
+    mov rdx,[r13+80]
+    mov rcx,[r13+88]
+    mov r8,[r13+96]
+    call [r13+64]
+    mov rdi,[r13+104]
+    call [r13+112]
+    add rsp,8
+%endif
+    xor eax,eax
     ret
 
 ; spawn: r9 is the thread entry the compiler selected for the target.
 sl_spawn:
     mov r10,[rsp]
     mov [r13+192],r10
+    call reap_threads
     prepare
     mov [rax+224],r9
+    mov [rax+232],r11
     push r13
     mov r13,rax
     call map_stack
@@ -332,7 +713,7 @@ sl_spawn:
     ; VM, FS, FILES, SIGHAND, THREAD, SYSVSEM, PARENT_SETTID, CHILD_CLEARTID
     mov edi,0x350f00
     mov eax,56
-    syscall
+    system
     test rax,rax
     jz .child
     js .release
@@ -346,7 +727,7 @@ sl_spawn:
     call [r13+224]
     xor edi,edi
     mov eax,60
-    syscall
+    system
     ud2
 .release:
     push rax
@@ -360,7 +741,7 @@ release_stack:
     mov rdi,[r13+56]
     mov esi,STACK_BYTES
     mov eax,11
-    syscall
+    system
     ret
 
 ; Thread entries. A target proven synchronous gets the plain entry, which
@@ -371,19 +752,34 @@ sl_thread_exec:
 sl_thread_plain:
     xor edx,edx
 thread_entry:
+    movzx r8d,dl
+    mov eax,186
+    system
+    mov esi,eax
+    ; Take over the executor of a thread that ended, if there is one.
+    mov rdi,[executors]
+.seek:
+    test rdi,rdi
+    jz .fresh
+    xor eax,eax
+    lock cmpxchg [rdi+40],esi
+    je .mine
+    mov rdi,[rdi+56]
+    jmp .seek
+.fresh:
     mov ecx,EXEC_BYTES
     call sl_allocate
-    mov [rax+64],dl
-    mov [r13+32],rax
     mov rdi,rax
-    mov eax,186
-    syscall
-    mov [rdi+40],eax
+    mov [rdi+40],esi
     mov rax,[executors]
 .publish:
     mov [rdi+56],rax
     lock cmpxchg [executors],rdi
     jne .publish
+.mine:
+    mov [rdi+64],r8b
+    mov [r13+32],rdi
+    native_bounds rdi
     mov rax,r13
     call run_task
     mov rax,[r13+16]
@@ -395,8 +791,95 @@ thread_entry:
     jz .ok
     mov rax,[r13+16]
     mov rax,[rax+8]
-    call print_report
+    mov rdx,[r13+232]
+    lea rcx,[entry_thread]
+    call unhandled
 .ok:
+    ; Leave the executor empty for the next thread: release what a
+    ; detached task left, close the readiness descriptor, clear the TID.
+    call reap
+    mov rbx,[r13+32]
+    mov edi,[rbx+24]
+    test edi,edi
+    jz .closed
+    dec edi
+    mov eax,3
+    system
+.closed:
+    xor eax,eax
+    mov [rbx],rax
+    mov [rbx+8],rax
+    mov [rbx+24],eax
+    mov [rbx+32],rax
+    mov [rbx+48],rax
+    mov [rbx+72],rax
+    mov [rbx+40],eax
+    ; A thread abandoned before it finished leaves its record to the
+    ; next spawn or abandon, which runs after the thread is gone.
+    mov eax,4
+    lock xadd [r13+212],eax
+    test eax,2
+    jz .kept
+    mov rdi,r13
+    call bury
+.kept:
+    ret
+
+; Link the thread record in rdi into the graveyard. Clobbers rax.
+bury:
+    mov rax,[graveyard]
+.again:
+    mov [rdi+48],rax
+    lock cmpxchg [graveyard],rdi
+    jne .again
+    ret
+
+; Release abandoned threads that have ended: the kernel clears a record's
+; TID when its thread is gone. Preserves every register.
+reap_threads:
+    cmp qword [graveyard],0
+    jne .some
+    ret
+.some:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r11
+    xor ebx,ebx
+    xchg rbx,[graveyard]
+.next:
+    test rbx,rbx
+    jz .done
+    mov rdx,rbx
+    mov rbx,[rbx+48]
+    cmp dword [rdx+28],0
+    je .gone
+    mov rdi,rdx
+    call bury
+    jmp .next
+.gone:
+    push rdx
+    mov rdi,[rdx+56]
+    mov esi,STACK_BYTES
+    mov eax,11
+    system
+    pop rdx
+    mov rax,[rdx+16]
+    call drop_outcome
+    mov rax,rdx
+    call sl_release
+    jmp .next
+.done:
+    pop r11
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
     ret
 
 ; A thread handle dropped without wait. Report a failure once, whether the
@@ -404,13 +887,32 @@ thread_entry:
 sl_abandon:
     test rax,rax
     jz .done
+    call reap_threads
     mov edx,2
     lock xadd [rax+212],edx
+    xor ecx,ecx
+    xor r8d,r8d
     test edx,1
+    jz .quiet
+    mov r8,[rax+232]
+    mov rcx,[rax+16]
+    mov rcx,[rcx+8]
+.quiet:
+    test edx,4
+    jz .running
+    push rcx
+    push r8
+    mov rdi,rax
+    call bury
+    pop r8
+    pop rcx
+.running:
+    test rcx,rcx
     jz .done
-    mov rax,[rax+16]
-    mov rax,[rax+8]
-    jmp print_report
+    mov rax,rcx
+    mov rdx,r8
+    lea rcx,[entry_thread]
+    jmp unhandled
 .done:
     ret
 
@@ -425,11 +927,16 @@ sl_join:
     xor esi,esi                        ; FUTEX_WAIT, kernel clears and wakes
     xor r10d,r10d
     mov eax,202
-    syscall
+    xchg r13,[rsp]                     ; the waiting task suspends, not its thread
+    call blocking
+    xchg r13,[rsp]
     jmp .wait
 .done:
     call release_stack
-    mov rax,[r13+16]
+    mov rdx,[r13+16]
+    mov rax,r13
+    call sl_release
+    mov rax,rdx
     pop r13
     ret
 
@@ -468,6 +975,97 @@ run_task:
     pop rbp
     ret
 
+; The blocking entry of a callback that may suspend. rdx is the Slurb
+; function and ecx its argument count; the arguments lie above the return
+; address, as for sl_start. The callback runs as a task of the calling
+; thread and is driven here until its value is available. The thread's
+; other tasks and their pending waits are set aside meanwhile, so only the
+; callback, the tasks it starts and the completions they wait for run.
+sl_sync_drive:
+    push rdx
+    push rcx
+    mov ecx,80
+    call sl_allocate
+    pop rcx
+    pop rdx
+    pop qword [rax]                    ; the return address
+    mov [rax+8],rbx
+    mov rbx,rax
+    mov rax,[r13+32]
+    mov r8,[rax]
+    mov [rbx+16],r8
+    mov r8,[rax+8]
+    mov [rbx+24],r8
+    mov r8d,[rax+24]
+    mov [rbx+32],r8
+    mov r8,[rax+32]
+    mov [rbx+40],r8
+    mov r8,[rax+48]
+    mov [rbx+48],r8
+    movzx r8d,byte [rax+64]
+    mov [rbx+56],r8
+    xor r8d,r8d
+    mov [rax],r8
+    mov [rax+8],r8
+    mov [rax+24],r8d
+    mov [rax+32],r8
+    mov byte [rax+64],1
+    call sl_start
+    call sl_wait
+    mov [rbx+64],rax
+    ; Tasks the callback left behind finish before the native caller runs.
+.drain:
+    mov rdx,[r13+32]
+    cmp qword [rdx],0
+    jne .others
+    cmp qword [rdx+32],0
+    je .restore
+    call idle
+    jmp .drain
+.others:
+    mov rax,r13
+    call make_ready
+    call suspend
+    jmp .drain
+.restore:
+    mov rdx,[r13+32]
+    mov edi,[rdx+24]
+    test edi,edi
+    jz .closed
+    dec edi
+    mov eax,3
+    system
+    mov rdx,[r13+32]
+.closed:
+    mov r8,[rbx+16]
+    mov [rdx],r8
+    mov r8,[rbx+24]
+    mov [rdx+8],r8
+    mov r8,[rbx+32]
+    mov [rdx+24],r8d
+    mov r8,[rbx+40]
+    mov [rdx+32],r8
+    mov r8,[rbx+48]
+    mov [rdx+48],r8
+    mov r8,[rbx+56]
+    mov [rdx+64],r8b
+    mov r9,[rbx+64]
+    push qword [rbx]
+    mov rax,rbx
+    mov rbx,[rbx+8]
+    push r9
+    call sl_free
+    pop rax
+    cmp qword [rax+8],0
+    jne .failed
+    mov rax,[rax]
+    ret
+.failed:
+    ; No capture encloses a native boundary: the failure is reported there.
+    mov rax,[rax+8]
+    add rsp,8
+    jmp sl_rethrow
+
 ; Native calls record their task at [executor+48]. A callback finds the
 ; current thread's executor and resumes that task in r13. Keeps the
 ; argument registers.
@@ -475,7 +1073,7 @@ sl_native_resume:
     push rcx
     push r11
     mov eax,186
-    syscall
+    system
     mov r13,[rel executors]
 .find:
     test r13,r13
@@ -568,7 +1166,309 @@ cancel_call:
     mov rax,[rbp]
     mov rax,[rax+16]
     call [rax+8]
+    mov rax,[rbp]
+    mov rax,[rax+16]
+    call sl_free                       ; the closure itself
     pop rcx
     pop rax
     pop rbp
+    ret
+
+; Blocking system calls. A call that may block its thread, such as file
+; I/O or waiting for another thread, runs on a worker thread while the
+; calling task is suspended, so the other tasks of its thread keep running.
+; The completion wakes the task on its own thread through an event
+; descriptor registered with that thread's executor. A thread without
+; another ready or waiting task makes the call itself.
+; A job is queued on its task's stack: 0 next, 8 system call, 16 rdi,
+; 24 rsi, 32 rdx, 40 r10, 48 result, 56 event descriptor.
+%define WORKER_LIMIT 32
+%ifdef WINDOWS
+    %define WORKER_STACK (256 * 1024)  ; opening a file converts its path there
+%else
+    %define WORKER_STACK (64 * 1024)
+%endif
+section .bss
+alignb 8
+job_head: resq 1
+job_tail: resq 1
+job_lock: resd 1
+job_signal: resd 1                  ; changes on every submission
+job_count: resd 1                   ; queued jobs
+workers: resd 1                     ; started workers
+resting: resd 1                     ; workers waiting for a job
+section .text
+%macro job_acquire 0
+%%spin:
+    mov ecx,1
+    xchg ecx,[job_lock]
+    test ecx,ecx
+    jz %%held
+    pause
+    jmp %%spin
+%%held:
+%endmacro
+%macro job_release 0
+    mov dword [job_lock],0
+%endmacro
+
+; System call eax with rdi, rsi, rdx and r10. Result in rax. Preserves what
+; a system call preserves. r13 is the calling task.
+blocking:
+    push rbx
+    mov rbx,[r13+32]
+    cmp byte [rbx+64],0
+    je .direct
+    mov rcx,[rbx]
+    or rcx,[rbx+32]
+    jz .direct
+    push r8
+    push r9
+    push r10
+    push rdi
+    push rsi
+    push rdx
+    sub rsp,64
+    mov [rsp+8],rax
+    mov [rsp+16],rdi
+    mov [rsp+24],rsi
+    mov [rsp+32],rdx
+    mov [rsp+40],r10
+    xor edi,edi
+    mov esi,0x80800                    ; EFD_CLOEXEC | EFD_NONBLOCK
+    mov eax,290
+    system
+    test eax,eax
+    js .inline
+    mov [rsp+56],rax
+    mov qword [rsp],0
+    job_acquire
+    mov rax,[job_tail]
+    test rax,rax
+    jz .first
+    mov [rax],rsp
+    jmp .last
+.first:
+    mov [job_head],rsp
+.last:
+    mov [job_tail],rsp
+    inc dword [job_signal]
+    inc dword [job_count]
+    xor eax,eax
+    mov ecx,[job_count]
+    cmp ecx,[resting]
+    jbe .enough
+    cmp dword [workers],WORKER_LIMIT
+    jae .enough
+    inc dword [workers]
+    mov eax,1
+.enough:
+    job_release
+    test eax,eax
+    jz .wake
+    call start_worker
+.wake:
+    lea rdi,[job_signal]
+    mov esi,1                          ; FUTEX_WAKE
+    mov edx,1
+    mov eax,202
+    system
+    mov edi,[rsp+56]
+    mov esi,1                          ; EPOLLIN
+    call wait_fd
+    test eax,eax
+    jns .complete
+.poll:                                 ; no readiness registration: poll
+    mov edi,[rsp+56]
+    lea rsi,[rsp]
+    mov edx,8
+    xor eax,eax
+    system
+    cmp rax,8
+    je .complete
+    mov eax,24                         ; sched_yield
+    system
+    jmp .poll
+.complete:
+    mov edi,[rsp+56]
+    mov eax,3
+    system
+    mov rax,[rsp+48]
+    add rsp,64
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r10
+    pop r9
+    pop r8
+    pop rbx
+    ret
+.inline:
+    mov rax,[rsp+8]
+    add rsp,64
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r10
+    pop r9
+    pop r8
+.direct:
+    pop rbx
+    system
+    ret
+
+; Start one worker thread. Without memory or a thread the job waits for a
+; worker that is already running; with none at all, start_worker retries
+; on the next submission.
+start_worker:
+    xor edi,edi
+    mov esi,WORKER_STACK
+    mov edx,3
+    mov r10d,0x22
+    mov r8,-1
+    xor r9d,r9d
+    mov eax,9
+    system
+    test rax,rax
+    js .failed
+    lea rsi,[rax+WORKER_STACK]
+    mov edi,0x50f00                    ; VM, FS, FILES, SIGHAND, THREAD, SYSVSEM
+    xor edx,edx
+    xor r10d,r10d
+    xor r8d,r8d
+    mov eax,56
+    system
+    test rax,rax
+    jz worker
+    js .failed
+    ret
+.failed:
+    lock dec dword [workers]
+    ret
+
+worker:
+    job_acquire
+    mov rbx,[job_head]
+    test rbx,rbx
+    jz .rest
+    mov rax,[rbx]
+    mov [job_head],rax
+    test rax,rax
+    jnz .taken
+    mov [job_tail],rax
+.taken:
+    dec dword [job_count]
+    job_release
+    mov rax,[rbx+8]
+    mov rdi,[rbx+16]
+    mov rsi,[rbx+24]
+    mov rdx,[rbx+32]
+    mov r10,[rbx+40]
+    system
+    mov [rbx+48],rax
+    mov edi,[rbx+56]                   ; the record is the task's from here on
+    push 1
+    mov rsi,rsp
+    mov edx,8
+    mov eax,1
+    system
+    pop rax
+    jmp worker
+.rest:
+    mov edx,[job_signal]
+    inc dword [resting]
+    job_release
+    lea rdi,[job_signal]
+    xor esi,esi                        ; FUTEX_WAIT
+    xor r10d,r10d
+    mov eax,202
+    system
+    job_acquire
+    dec dword [resting]
+    job_release
+    jmp worker
+
+; Executor.SubmitLocal: start an independent root on the current thread.
+; Its handle may be awaited once or abandoned.
+global sl_submit_local,sl_abandon_local
+sl_submit_local:
+    pop r10
+    mov [r13+192],r10
+    push r10
+    jmp sl_start_root
+sl_abandon_local:
+    test rax,rax
+    jz .done
+    or dword [rax+212],2
+    cmp qword [rax+16],0
+    jne .finished
+    mov byte [rax+248],1               ; its stack is reaped when it completes
+    ret
+.finished:
+    push rbx
+    mov rbx,rax
+    mov rdi,[rbx+56]
+    test rdi,rdi
+    jz .unmapped
+    mov esi,STACK_BYTES
+    mov eax,11
+    system
+.unmapped:
+    mov rax,[rbx+16]
+    mov rcx,[rax+8]
+    call sl_free
+    mov rdx,[rbx+232]
+    mov rax,rbx
+    call sl_release
+    mov rax,rcx
+    pop rbx
+    test rax,rax
+    jz .done
+    lea rcx,[entry_thread]
+    jmp unhandled
+.done:
+    ret
+
+; A mutex is [state][value]: state 0 is free, 1 held and 2 held with
+; waiters. Lock blocks the calling thread and returns the mutex in rax.
+global sl_mutex_lock,sl_mutex_unlock
+sl_mutex_lock:
+    mov rdi,rax
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [rdi],edx
+    jz .held
+.contend:
+    mov eax,2
+    xchg [rdi],eax
+    test eax,eax
+    jz .held
+    push rdi
+    push rdi
+    xor esi,esi                        ; FUTEX_WAIT while the state is 2
+    mov edx,2
+    xor r10d,r10d
+    mov eax,202
+    system
+    pop rdi
+    pop rdi
+    jmp .contend
+.held:
+    mov rax,rdi
+    ret
+
+; Release the mutex in rax and wake one waiter. A null guard is ignored.
+sl_mutex_unlock:
+    test rax,rax
+    jz .done
+    mov rdi,rax
+    xor eax,eax
+    xchg [rdi],eax
+    cmp eax,2
+    jne .done
+    mov esi,1                          ; FUTEX_WAKE
+    mov edx,1
+    mov eax,202
+    system
+.done:
     ret

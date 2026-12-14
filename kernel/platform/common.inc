@@ -2,6 +2,9 @@
 ; the implementation site so link checks see the selected object's contract.
 %include "profile.inc"
 %define ARENA_SIZE (4 * 1024 * 1024)
+; Pages beyond the arena come from a separate extension the adapter finds.
+; The core sees one run of pages: the arena first, the extension after it.
+%define EXTENSION_MAX (60 * 1024 * 1024)
 %define ARG1 rsp+8
 %define ARG2 rsp+24
 %define ARG3 rsp+40
@@ -22,6 +25,7 @@ META
     %define ENTRY sl_Kernel.KernelMain
 %endif
 extern ENTRY
+global arena, extension, extent
 
 section .data
 align 8
@@ -30,6 +34,8 @@ boot: dd 1,32,TARGET_ID,3
 arena: dq 0
 capacity: dd ARENA_SIZE,0
 saved_sp: dq 0
+extension: dq 0
+extent: dd ARENA_SIZE / 4096,0          ; pages in the arena and the extension
 
 api Length,3
     mov rax,[ARG1]
@@ -49,6 +55,30 @@ invalid:
     ret
 
 %ifndef COMPILER
+; The address of byte eax of the arena or its extension in rdx. An offset
+; outside both returns the invalid result from the caller. Keeps all else.
+locate:
+    cmp eax,ARENA_SIZE
+    jae .beyond
+    mov rdx,[arena]
+    add rdx,rax
+    ret
+.beyond:
+    mov edx,[extent]
+    shl rdx,12
+    cmp rax,rdx
+    jae .outside
+    mov rdx,[extension]
+    lea rdx,[rdx+rax-ARENA_SIZE]
+    ret
+.outside:
+    add rsp,8
+    jmp invalid
+
+api Extent,0
+    mov eax,[extent]
+    ret
+
 api Info,1
     ; Never expose a native pointer, even for an invalid field number.
     cmp qword [arena],0
@@ -66,21 +96,17 @@ api Info,1
 
 api Fetch,1
     mov eax,[ARG1]
-    cmp eax,[capacity]
-    jae invalid
-    mov rdx,[arena]
-    movzx eax,byte [rdx+rax]
+    call locate
+    movzx eax,byte [rdx]
     ret
 
 api Put,11
     mov eax,[ARG2]
-    cmp eax,[capacity]
-    jae invalid
+    call locate
     mov ecx,[ARG1]
     cmp ecx,255
     ja invalid
-    mov rdx,[arena]
-    mov [rdx+rax],cl
+    mov [rdx],cl
     xor eax,eax
     ret
 

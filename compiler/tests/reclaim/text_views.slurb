@@ -1,0 +1,17 @@
+//~ steady
+module P;
+int Round(int i) {
+    let text = $"é{i}";
+    let slice = text.Before("1");
+    let bytes = text.Utf8Bytes();
+    let part = bytes.Slice(0, 1);
+    return slice.Count + bytes.Count + part.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

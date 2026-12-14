@@ -1,0 +1,27 @@
+//= 2 true false true true true false 5705032703 false\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut d = Dictionary<long, int>();
+    d.Insert(5000000000, 1);
+    d.Insert(705032704, 2);
+    d.Insert(-1, 3);
+    d.Insert(5000000000, 4);
+    let mut u = Dictionary<ulong, string>();
+    u.Insert(18446744073709551615, "max");
+    let mut t = Dictionary<(long, int), int>();
+    let big: long = 5000000000;
+    let low: long = 705032704;
+    t.Insert((big, 1), 9);
+    let a = d.ContainsKey(5000000000);
+    let b = d.ContainsKey(705032705);
+    let c = d.ContainsKey(-1);
+    let e = u.ContainsKey(18446744073709551615);
+    let f = t.ContainsKey((big, 1));
+    let g = t.ContainsKey((low, 1));
+    let mut sum: long = 0;
+    foreach (k in d.Keys()) { sum += k; }
+    d.Remove(-1);
+    Print($"{d.Count} {a} {b} {c} {e} {f} {g} {sum} {d.ContainsKey(-1)}\n");
+    return 0;
+}

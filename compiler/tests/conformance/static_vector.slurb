@@ -1,0 +1,10 @@
+//= 2 b\n
+module P;
+static let Names: Mutex<Vector<string>> = Mutex<Vector<string>>(Vector<string>());
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut g = Names.Lock();
+    g.Add("a"); g.Add("b");
+    Print($"{g.Count} {g[1]}\n");
+    return 0;
+}

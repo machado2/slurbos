@@ -1,0 +1,6 @@
+//= done\n
+module P;
+enum E { Bad }
+int A(int n) { if (n == 0) { fail E.Bad; } return n; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { _ = try A(0); _ = A(1); Print("done\n"); return 0; }

@@ -1,0 +1,24 @@
+//= 2 1 7 ab! 3 9\n
+module P;
+class Inner { public int Depth; public Vector<int> Items; public Inner() { Depth = 3; Items = [1]; } }
+class Two { public int X; public int Y; public string Name; public Inner In; public Two() { X = 1; Y = 2; Name = "ab"; In = Inner(); } }
+void Swap(ref int a, ref int b) { let t = *a; *a = *b; *b = t; }
+void Bump(ref int a, in int by) { *a += *by; }
+void Shout(ref string s) { *s = $"{*s}!"; }
+void Grow(ref Vector<int> v, in int n) { v.Add(*n * 3); }
+void Both(ref Two t) { Swap(ref t.X, ref t.Y); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut t = Two();
+    Both(ref t);
+    Swap(ref t.X, ref t.Y);
+    Swap(ref t.X, ref t.Y);
+    let six = 6;
+    Bump(ref t.In.Depth, in six);
+    Bump(ref t.In.Depth, in t.X);
+    Bump(ref t.In.Depth, in t.Y);
+    Shout(ref t.Name);
+    Grow(ref t.In.Items, in t.In.Depth);
+    Print($"{t.X} {t.Y} {t.In.Depth - 5} {t.Name} {t.Y + t.X} {t.In.Items[1] / 4}\n");
+    return 0;
+}

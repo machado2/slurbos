@@ -1,0 +1,4 @@
+//# 134
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Assert(1 == 1); let r = try { Assert(1 == 2); }; Print("after\n"); return 0; }

@@ -1,0 +1,9 @@
+//= 7 3 1\n
+module P;
+class Counter { int n; public Counter() { n = 0; }
+    public static Counter Starting(int at) { let mut c = Counter(); c.n = at; return c; }
+    public static int Twice(int v) => v * 2 + 1;
+    public mut int Bump() { n += 1; return n; }
+    public static int Consume(Counter c) => c.n; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = Counter.Starting(2); let b = c.Bump(); Print($"{Counter.Twice(3)} {b} {Counter.Consume(Counter()) + 1}\n"); return 0; }

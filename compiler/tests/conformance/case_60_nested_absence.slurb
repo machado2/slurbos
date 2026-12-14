@@ -1,0 +1,16 @@
+//= inner-none fallback:false 4\n
+// Case: the left operand of ?? is Some(None) and the fallback could suspend.
+module P;
+static let ran: Mutex<bool> = Mutex(false);
+int? Fallback() { Timer.Sleep(1); *ran.Lock() = true; return Some(9); }
+int?? Nested() => Some(None);
+int?? Absent() => None;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let inner = Nested() ?? Fallback();
+    let label = match inner { Some(v) => "some", None => "inner-none" };
+    let seen = *ran.Lock();
+    let other = (Absent() ?? Some(4)) ?? 0;
+    Print($"{label} fallback:{seen} {other}\n");
+    return 0;
+}

@@ -1,0 +1,13 @@
+//= 6 true\n
+module P;
+interface Sized { int Size(); }
+class Leaf : Sized { public Leaf() {} public int Size() => 3; }
+class Both<T> : Sized where T : Sized { public T A; public T B; public Both(T a, T b) { A = a; B = b; } public int Size() => A.Size() + B.Size(); }
+class Wrap<T> : Equatable { public T V; public Wrap(T v) { V = v; } }
+int Measure<S>(in S s) where S : Sized => s.Size();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let b = Both<Leaf>(Leaf(), Leaf());
+    Print($"{Measure(in b)} {Wrap<int>(1) == Wrap<int>(1)}\n");
+    return 0;
+}

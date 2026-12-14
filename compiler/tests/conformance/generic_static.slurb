@@ -1,0 +1,11 @@
+//= 0 7\n
+module P;
+class Stack<T> {
+    Vector<T> items;
+    Stack(Vector<T> v) { items = v; }
+    public static Stack<T> Empty() => Stack<T>(Vector<T>());
+    public int Count() => items.Count;
+}
+class Util { public static T Pick<T>(T a, T b) => b; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let s = Stack<int>.Empty(); Print($"{s.Count()} {Util.Pick(1, 7)}\n"); return 0; }

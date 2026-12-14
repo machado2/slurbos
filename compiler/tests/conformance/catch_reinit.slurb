@@ -1,0 +1,14 @@
+//! use after move
+module P;
+enum E { Bad }
+class Res { public int V; public Res(int v) { V = v; } }
+void Take(Res r) {}
+int Risky() { fail E.Bad; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut r = Res(1);
+    Take(r);
+    let outcome = try Risky();
+    let n = outcome catch (e) => { r = Res(2); 5 };
+    return r.V + n;
+}

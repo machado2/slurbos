@@ -1,0 +1,27 @@
+module Counter;
+import User.Receive;
+import User.Send;
+import User.Close;
+import User.Get;
+import User.Set;
+
+// A service that outlives the jobs it serves. Handle 2 receives requests.
+// Each is one byte and brings a handle to reply through. The service adds
+// the byte to a total it keeps for as long as it runs, replies with the
+// total and gives the handle up. It ends when nobody is left who could
+// send it a request.
+int Main() {
+    let mut total = 0;
+    while (true) {
+        let got = Receive(2);
+        if (got < 0) { return 0; }
+        let reply = got / 256;
+        if (reply == 0 || got % 256 != 1) { return 1; }
+        total = (total + Get(0)) & 255;
+        Set(0, total);
+        // A caller that went away closed its end: there is nobody to tell.
+        Send(reply, 1);
+        if (Close(reply) != 0) { return 2; }
+    }
+    return 0;
+}

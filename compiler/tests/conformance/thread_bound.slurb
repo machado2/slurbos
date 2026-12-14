@@ -1,0 +1,7 @@
+//! thread-bound value stays
+module P;
+[ThreadBound]
+class Window { public int Id; public Window() { Id = 1; } }
+int Show(Window w) => w.Id;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let w = Window(); let h = spawn Show(w); let r = wait h; return 0; }

@@ -1,0 +1,7 @@
+//! type does not conform to the interface
+module P;
+interface Sink<T> { mut void Put(T item); }
+class Ints : Sink<int> { int n; public Ints() { n = 0; } public mut void Put(int item) { n += item; } }
+void Use(ref Sink<string> s) { s.Put("x"); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut i = Ints(); Use(ref i); return 0; }

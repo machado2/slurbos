@@ -1,0 +1,14 @@
+//= true true true true 3 -3 true true 0\n
+module P;
+bool Narrow() { let c = try (byte)300; return match c { Ok(v) => false, Err(e) => true }; }
+bool Bad(Result<int> r) => match r { Ok(v) => false, Err(e) => true };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let nan = 0.0 / 0.0; let inf = 1.0 / 0.0;
+    let a = try (int)nan; let b = try (int)inf; let d = try (1 << 40);
+    let lo = -2147483648;
+    let e = try (lo / -1);
+    let r = lo % -1;
+    Print($"{Bad(a)} {Bad(b)} {Narrow()} {Bad(d)} {(int)3.9} {(int)-3.9} {Bad(e)} {nan != nan} {r}\n");
+    return 0;
+}

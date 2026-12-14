@@ -1,0 +1,11 @@
+//= 1 2 30 40\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3, 4];
+    let whole = items.SliceMut(0, 4);
+    let (left, right) = whole.SplitAtMut(2);
+    right.Set(0, 30); right.Set(1, 40);
+    Print($"{left[0]} {left[1]} {items[2]} {items[3]}\n");
+    return 0;
+}

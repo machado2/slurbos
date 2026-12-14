@@ -1,0 +1,5 @@
+//! 
+module P;
+class Holder { in string Text; public Holder(in string t) { Text = t; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let s = "a"; let h = Holder(in s); return 0; }

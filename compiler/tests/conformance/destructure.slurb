@@ -1,0 +1,14 @@
+//= drop x 1 b 3 2\n
+module P;
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+(int, string) Pair() => (1, "b");
+(Vector<int>, Res) Owned() => ([1, 2, 3], Res("x"));
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let (a, b) = Pair();
+    let (mut items, _) = Owned();
+    Print($"{a} {b} {items.Count} ");
+    items.RemoveAt(0);
+    Print($"{items.Count}\n");
+    return 0;
+}

@@ -1,0 +1,26 @@
+//~ steady
+module P;
+int Round(int i) {
+    let mut d = Dictionary<string, string>();
+    d.Insert($"k{i}", $"v{i}");
+    d.Insert("fixed", "one");
+    d.Insert($"k{i}", $"w{i}");
+    let has = d.ContainsKey($"k{i}");
+    let got = d.Get("fixed") ?? "none";
+    let missing = d.Get($"zz{i}") ?? $"none{i}";
+    let keys = d.Keys();
+    let removed = d.Remove("fixed");
+    let e = d.Clone();
+    let mut n = keys.Count + e.Count;
+    if (has) { n += 1; }
+    match removed { Some(text) => { n += text.Count; }, None => {}, };
+    return n + got.Count + missing.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

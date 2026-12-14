@@ -1,0 +1,14 @@
+//= 2 3 9 1\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3];
+    let mut n = items[1];
+    let first = *n;
+    n = items[2];
+    let second = *n;
+    let mut owned = items[0].Copy();
+    owned = 9;
+    Print($"{first} {second} {owned} {items[0]}\n");
+    return 0;
+}

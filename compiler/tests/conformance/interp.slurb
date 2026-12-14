@@ -1,0 +1,4 @@
+//= x true 1.5 -3 9 a\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = 'x'; let b = true; let d = 1.5; let s = (sbyte)-3; let u = (ulong)9; Print($"{c} {b} {d} {s} {u} {"a"}\n"); return 0; }

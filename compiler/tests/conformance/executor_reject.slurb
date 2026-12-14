@@ -1,0 +1,11 @@
+//! immutable local
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = 0;
+    let add = () => { total += 1; };
+    add();
+    let h = Executor.Submit(add);
+    _ = wait h;
+    return total;
+}

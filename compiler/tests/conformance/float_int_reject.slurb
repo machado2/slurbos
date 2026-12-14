@@ -1,0 +1,4 @@
+//! 
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let a = 1; let b = 2.0; let c = a + b; return 0; }

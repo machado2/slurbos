@@ -1,0 +1,27 @@
+//= io pending:true\n
+// Case: a protected undo write fails while cancellation is pending.
+module P;
+int Undo() { File.WriteText("missing-dir/undo.log", "x"); return 1; }
+string Work() {
+    let mut i = 0;
+    while (i < 2000) {
+        let step = try Timer.Sleep(1);
+        let stop = match step { Ok() => false, Err(e) => true };
+        if (stop) { i = 5000; }
+        i += 1;
+    }
+    let undone = try Cancellation.Protect(() => Undo());
+    let kind = match undone { Ok(v) => "wrote", Err(e) => e.Is<IoError>() ? "io" : "other" };
+    let after = try Cancellation.Check();
+    let pending = match after { Ok() => false, Err(e) => e.Is<Cancelled>() };
+    return $"{kind} pending:{pending}";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = start Work();
+    Task.Yield();
+    h.RequestCancel();
+    let r = wait h;
+    Print($"{r.OrPropagate()}\n");
+    return 0;
+}

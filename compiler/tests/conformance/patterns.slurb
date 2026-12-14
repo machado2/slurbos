@@ -1,0 +1,11 @@
+//= zero pair big small other nested 7\n
+module P;
+enum Shape { Dot, Line(int length), Pair(int a, int b) }
+string Name(int n) => match n { 0 => "zero", 1 | 2 => "small", _ => "other" };
+string Two((int, int) p) => match p { (0, 0) => "origin", (x, y) if x > 10 => "big", (_, _) => "pair" };
+int Deep(Shape? s) => match s { Some(Shape.Line(n)) => n, Some(Shape.Pair(a, b)) => a + b, Some(Shape.Dot) | None => 0 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Name(0)} {Two((1, 2))} {Two((11, 2))} {Name(2)} {Name(9)} nested {Deep(Some(Shape.Pair(3, 4)))}\n");
+    return 0;
+}

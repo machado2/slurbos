@@ -1,0 +1,11 @@
+//= 3 2\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let text = "e\u0301";
+    let mut bytes = 0; let mut scalars = 0;
+    foreach (b in text.Utf8Bytes()) { bytes += 1; }
+    foreach (c in text.Scalars()) { scalars += 1; }
+    Print($"{bytes} {scalars}\n");
+    return 0;
+}

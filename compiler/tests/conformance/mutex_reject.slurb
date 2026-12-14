@@ -1,0 +1,10 @@
+//! conflicting live loan
+module P;
+void Take(Mutex<int> m) { }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let m = Mutex<int>(1);
+    let g = m.Lock();
+    Take(m);
+    return *g;
+}

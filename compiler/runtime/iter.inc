@@ -1,6 +1,7 @@
 ; Lazy iterators. An Iterator<T> is a heap object: [0] next and [8] drop
 ; entries, each taking the object in rax, then [16] the source (an object
-; or another iterator), [24] a closure, [32] a method or glue, [40] a mode.
+; or another iterator), [24] a closure, [32] a method or glue, [40] a mode,
+; [48] a routine that reads an item out of its cell.
 ; Next returns an option: zero for None, else a cell holding the item.
 global sl_iter_class_next,sl_iter_class_drop,sl_iter_map_next,sl_iter_map_drop,sl_iter_filter_next
 
@@ -15,11 +16,17 @@ sl_iter_class_next:
     ret
 
 sl_iter_class_drop:
+    push rax
+    push rax
     mov rcx,[rax+40]
     mov rax,[rax+16]
-    jmp rcx
+    call rcx
+    pop rax
+    pop rax
+    jmp sl_free
 
-; Map: [16] the source iterator, [24] fn(T) -> U.
+; Map: [16] the source iterator, [24] fn(T) -> U, [48] a routine that takes
+; the item out of the cell in rax and gives the cell up.
 sl_iter_map_next:
     push rax
     push rax
@@ -28,11 +35,13 @@ sl_iter_map_next:
     test rax,rax
     jz .done
     mov rdx,[rsp]
+    call [rdx+48]
+    mov rdx,[rsp]
     mov rcx,[rdx+24]
     push rcx
     push rcx
-    push qword [rax]
-    push qword [rax]
+    push rax
+    push rax
     mov rax,[rsp+16]
     call [rax]
     add rsp,32
@@ -55,13 +64,18 @@ sl_iter_map_drop:
     test rax,rax
     jz .done
     call [rax+8]
+    mov rax,[rsp]
+    mov rax,[rax+24]
+    call sl_free
 .done:
-    add rsp,16
-    ret
+    pop rax
+    pop rax
+    jmp sl_free
 
-; Filter: [16] the source, [24] the predicate. With [40] zero the predicate
-; takes a copy of the item; otherwise it borrows the item and a rejected
-; item is dropped with the glue at [32].
+; Filter: [16] the source, [24] the predicate, [32] the glue of an item's
+; cell. With [40] set the predicate borrows the item; otherwise it takes a
+; copy that the routine at [48] reads out of the cell in rax. A rejected
+; item goes with its cell.
 sl_iter_filter_next:
     push rax
     push rax
@@ -74,18 +88,16 @@ sl_iter_filter_next:
     push rax
     push rax
     mov rdx,[rsp+16]
+    cmp qword [rdx+40],1
+    je .lend
+    call [rdx+48]
+.lend:
+    mov rdx,[rsp+16]
     mov rcx,[rdx+24]
     push rcx
     push rcx
-    cmp qword [rdx+40],0
-    jne .borrow
-    push qword [rax]
-    push qword [rax]
-    jmp .call
-.borrow:
     push rax
     push rax
-.call:
     mov rax,[rsp+16]
     call [rax]
     add rsp,32
@@ -94,9 +106,7 @@ sl_iter_filter_next:
     test eax,eax
     jnz .keep
     mov rdx,[rsp]
-    cmp qword [rdx+40],0
-    je .again
-    mov rax,[rcx]
+    mov rax,rcx
     call [rdx+32]
     jmp .again
 .keep:

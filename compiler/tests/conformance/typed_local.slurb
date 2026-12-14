@@ -1,0 +1,4 @@
+//= 3 ab true\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { int x = 3; string s = "ab"; bool b = true; Print($"{x} {s} {b}\n"); return 0; }

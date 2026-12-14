@@ -1,0 +1,16 @@
+//= bounds bounds 3\n
+// Case: an indexed read falls outside the collection.
+module P;
+int Deep(in Vector<int> items, int i) => *items[i];
+int Outer(in Vector<int> items, int i) => Deep(in items, i) + 1;
+string Kind(Result<int> r) => match r { Ok(v) => "ok", Err(e) => e.Is<BoundsError>() ? "bounds" : "other" };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let items = [1, 2];
+    let mut at = 2;
+    let high = try Outer(in items, at);
+    at = -1;
+    let low = try Outer(in items, at);
+    Print($"{Kind(high)} {Kind(low)} {Outer(in items, 1)}\n");
+    return 0;
+}

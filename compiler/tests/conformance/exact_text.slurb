@@ -1,0 +1,11 @@
+//= false 2\n
+// Text equality and string keys compare scalars exactly.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = "e\u0301"; let b = "\u00E9";
+    let mut d = Dictionary<string, int>();
+    d.Insert(a, 1); d.Insert(b, 2);
+    Print($"{a == b} {d.Count}\n");
+    return 0;
+}

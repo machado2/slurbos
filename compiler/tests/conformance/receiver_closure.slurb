@@ -1,0 +1,9 @@
+//= 8 414 4 28\n
+module P;
+class C { int x; Vector<int> items; public C(int v) { x = v; items = [1, 2]; } public int Get() => x;
+ public int Run() { let f = () => x + Get() + items.Count; return f(); }
+ public mut int Grow() { let add = (int n) => { items.Add(n); x += n; }; add(5); add(6); return items.Count * 100 + x; }
+ public int Text() { let f = () => $"{x}-{items.Count}"; return f().Count; }
+ public int Nested() { let f = () => { let g = () => x * 2; return g(); }; return f(); } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = C(3); Print($"{c.Run()} {c.Grow()} {c.Text()} {c.Nested()}\n"); return 0; }

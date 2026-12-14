@@ -1,0 +1,15 @@
+//= 6 3\n
+module P;
+interface Source<T> { mut T? Next(); }
+class Count : Source<int> {
+    int n; public Count(int limit) { n = limit; }
+    public mut int? Next() { if (n == 0) { return None; } n -= 1; return Some(n + 1); }
+}
+int Drain<S>(ref S source) where S : Source<int> {
+    let mut total = 0; let mut more = true;
+    while (more) { match source.Next() { Some(v) => { total += v; }, None => { more = false; } }; }
+    return total;
+}
+int First(ref Source<int> s) => match s.Next() { Some(v) => v, None => 0 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = Count(3); let mut d = Count(3); Print($"{Drain(ref c)} {First(ref d)}\n"); return 0; }

@@ -1,0 +1,19 @@
+//= main-first true child 9\n
+// Case: a local child has CPU work before its first suspension.
+module P;
+static let order: Mutex<string> = Mutex("");
+long Child(long parent) {
+    { let mut log = order.Lock(); *log = $"{*log}child"; }
+    if (Thread.CurrentId() != parent) { return 0; }
+    return 9;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = start Child(Thread.CurrentId());
+    let before = *order.Lock() == "";
+    *order.Lock() = "main-first ";
+    let r = wait h;
+    let text = *order.Lock();
+    Print($"{text.Before(" ")} {before} {text.After(" ")} {r.OrPropagate()}\n");
+    return 0;
+}

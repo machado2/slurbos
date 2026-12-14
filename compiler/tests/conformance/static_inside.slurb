@@ -1,0 +1,13 @@
+//= 2 1 x\n
+module P;
+class Stack<T> where T : Clone {
+    Vector<T> items;
+    Stack(Vector<T> v) { items = v; }
+    public static Stack<T> Empty() => Stack<T>(Vector<T>());
+    public static Stack<T> Of(T one) { let mut s = Stack.Empty(); s.Push(one.Clone()); s.Push(one); return s; }
+    public mut void Push(T v) { items.Add(v); }
+    public int Count() => items.Count;
+    public static U First<U>(U a, U b) => a;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let s = Stack<string>.Of("x"); Print($"{s.Count()} {Stack<int>.First(1, 2)} {Stack<int>.First("x", "y")}\n"); return 0; }

@@ -1,0 +1,7 @@
+//= seen Main\n
+//# 1
+module P;
+enum E { Bad }
+void Report(in UnhandledError error) { Print($"seen {error.Entry}\n"); }
+[OnUnhandled(Report)]
+void Main() { fail E.Bad; }

@@ -1,0 +1,26 @@
+module Wave;
+import User.Get;
+import User.Ticks;
+import User.Yield;
+
+// Sums in floating point for twenty ticks or a number of rounds, whichever
+// ends first, and checks every round against integer arithmetic. The
+// buffer holds a seed, the round limit and whether to yield after a round.
+int Main() {
+    let seed = Get(0);
+    let limit = Get(1) * 256 + Get(2);
+    let begin = Ticks();
+    let mut rounds = 0;
+    while (rounds < limit && Ticks() - begin < 20) {
+        let mut sum = 0.0;
+        let mut i = 0;
+        while (i < 20000) {
+            sum = sum + (double)(seed + i);
+            i += 1;
+        }
+        if ((int)(sum / 1000.0) != (20000 * seed + 199990000) / 1000) { return 1; }
+        rounds += 1;
+        if (Get(3) == 1) { Yield(); }
+    }
+    return 0;
+}

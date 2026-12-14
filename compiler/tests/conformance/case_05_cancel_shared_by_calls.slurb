@@ -1,0 +1,22 @@
+//= child:5 parent:cancelled\n
+// Case: a task starts a child, then an ordinary call reaches cancellable I/O.
+module P;
+int Child() { let mut i = 0; while (i < 5) { Timer.Sleep(2); i += 1; } return i; }
+int Io() { let mut i = 0; while (i < 2000) { Timer.Sleep(1); i += 1; } return i; }
+int Deep() => Io();
+string Parent() {
+    let child = start Child();
+    let mine = try Deep();
+    let result = wait child;
+    let label = match mine { Ok(v) => "ran", Err(e) => e.Is<Cancelled>() ? "cancelled" : "other" };
+    return $"child:{result.OrPropagate()} parent:{label}";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let parent = start Parent();
+    Task.Yield();
+    parent.RequestCancel();
+    let text = wait parent;
+    Print($"{text.OrPropagate()}\n");
+    return 0;
+}

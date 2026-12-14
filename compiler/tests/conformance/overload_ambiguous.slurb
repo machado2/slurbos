@@ -1,0 +1,5 @@
+//! ambiguous
+module P;
+int F(long a, int b) => 1; int F(int a, long b) => 2;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return F(1, 2); }

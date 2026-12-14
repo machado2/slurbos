@@ -1,0 +1,7 @@
+//! Drop must be synchronous
+// Case: a cleanup hook calls a function that may suspend.
+module P;
+void Settle() { Timer.Sleep(1); }
+class Res : Drop { public Res() {} public mut void Drop() { Settle(); } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let r = Res(); return 0; }

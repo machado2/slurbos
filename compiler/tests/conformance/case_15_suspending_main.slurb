@@ -1,0 +1,13 @@
+//= before after 3\n
+// Case: an async Main suspends and later returns.
+module P;
+int Later() { Timer.Sleep(5); return 3; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print("before ");
+    Timer.Sleep(5);
+    let h = start Later();
+    let r = wait h;
+    Print($"after {r.OrPropagate()}\n");
+    return 0;
+}

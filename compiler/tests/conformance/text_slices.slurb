@@ -1,0 +1,14 @@
+//= key value key= true 5 whole \n
+module P;
+class Entry { public string Key; public Entry(string k) { Key = k; } }
+string Left(string line) => line.Before("=");
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let line = "key=value";
+    let e = Entry(line.Before("="));
+    let after = line.After("=");
+    let whole = "whole".Before("=");
+    let empty = "abc".Before("");
+    Print($"{e.Key} {after} {Left(line)}= {line.Contains("y=v")} {after.Count} {whole} {empty}\n");
+    return 0;
+}

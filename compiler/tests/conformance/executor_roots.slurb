@@ -1,0 +1,28 @@
+//= 12 hi 3 drop cap drop cap2 7\n
+module P;
+enum Oops { Bad }
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+int Fails() { fail Oops.Bad; }
+Thread<int> Make(int n) => Executor.Submit(() => n * 3);
+Root<int> Local(int n) => Executor.SubmitLocal(() => n + 1);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = Make(4);
+    let r = wait h;
+    let text = "hi";
+    let t = Executor.Submit(() => $"{text}");
+    let rt = wait t;
+    let l = Local(2);
+    let rl = wait l;
+    Print($"{r.OrPropagate()} {rt.OrPropagate()} {rl.OrPropagate()} ");
+    let cap = Res("cap");
+    let owned = Executor.SubmitLocal(() => cap.Name.Count);
+    let ro = wait owned;
+    let cap2 = Res("cap2");
+    let f = Executor.Submit(() => Fails() + cap2.Name.Count);
+    let rf = wait f;
+    let failed = match rf { Ok(v) => 0, Err(e) => 4 };
+    Executor.SubmitLocal(() => { Print("never "); });
+    Print($"{ro.OrPropagate() + failed}\n");
+    return 0;
+}

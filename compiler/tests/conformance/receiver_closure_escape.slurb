@@ -1,0 +1,5 @@
+//! an escaping closure cannot use the fields or methods of its object
+module P;
+class C { int x; public C(int v) { x = v; } public fn() -> int Leak() { return () => x; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = C(3); let f = c.Leak(); Print($"{f()}\n"); return 0; }

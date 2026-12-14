@@ -1,0 +1,12 @@
+//! conflicting
+// Case: a loop edits a field while another shared loan of the vector is still live.
+module P;
+class Report { public int Total; public Report(int t) { Total = t; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut reports = Vector<Report>();
+    reports.Add(Report(10));
+    let first = reports[0];
+    foreach (r in reports) { r.Total += 1; }
+    return first.Total;
+}

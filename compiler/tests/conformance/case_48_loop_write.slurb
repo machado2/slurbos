@@ -1,0 +1,5 @@
+//= 0 0 0\n
+// Case: a foreach over a mutable vector of integers uses *item = 0.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut items = [1, 2, 3]; foreach (item in items) { *item = 0; } Print($"{items[0]} {items[1]} {items[2]}\n"); return 0; }

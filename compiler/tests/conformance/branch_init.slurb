@@ -1,0 +1,6 @@
+//! use after move
+module P;
+class Res { public Res() {} }
+void Take(Res r) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let r = Res(); if (true) { Take(r); } Take(r); return 0; }

@@ -1,54 +1,583 @@
 module Processes;
-import Hello.Main;
 import Platform.Info;
-import Platform.User;
+import Platform.Prepare;
+import Platform.Map;
+import Platform.Start;
+import Platform.Enter;
+import Platform.Reg;
+import Platform.Reply;
+import Platform.Fault;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.Clock;
 import Platform.WaitTick;
+import Platform.Write;
+import Platform.Cores;
+import Platform.Dispatch;
+import Platform.Remote;
+import Platform.RemoteTicks;
 import Memory.Reserve;
 import Memory.Commit;
+import Memory.Release;
 import Memory.Reap;
 import Memory.Count;
 import Storage.Set32;
 import Storage.Get32;
+import Storage.Scrub;
+import Storage.OpenId;
+import Storage.Size;
+import Loader.Check;
+import Loader.Load;
+import Loader.Locate;
+import Loader.Length;
 
-// The console right belongs to the active process, never to its image.
-// The platform returns only after retiring the user mappings.
-int Execute(int program, int rights) {
-    let owner = program + 1;
-    let code = Reserve(owner);
-    let stack = Reserve(owner);
-    if (Commit(owner, code) != 0 || Commit(owner, stack) != 0) {
-        Reap(owner);
-        return -4;
+// Process table: eight records of 128 bytes at 32768.
+//   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
+//     on the second processor
+//   4 program, 16 exit status, 20 ticks used, 24 channel waited on,
+//   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
+//   44 heap pages, 48 most stack pages, 52 most heap pages, 56 pages held,
+//   60 ticks used when its budget last began
+//   64 eight handles of eight bytes: kind (1 console, 2 channel, 3 file),
+//      rights (1 read or receive, 2 write or send) and a 32-bit object
+// Page maps: 512 two-byte entries per process at 57344, the pool page
+//   behind each page of its address space, zero where it has none.
+// Channels: eight records of 336 bytes at 24576: 0 first message, 4 count,
+//   8 holders of the send right, 12 holders of the receive right, then
+//   four messages of 80 bytes: length, sender, 64 bytes and a handle in
+//   transit (kind, rights and object). A channel with no holder is free.
+// Scheduler at 35072: last process run, decisions, preemptions, last job,
+//   then the last stalled process at 35088: count, process, program,
+//   state and channel; 35108 processes given to the second processor,
+//   35112 stack pages added on a fault.
+// A process sees 2 MiB: its image, read-only, in the first 64 KiB, its
+// message buffer page at 128 KiB, a stack that ends at 256 KiB and grows
+// down a page at a time when it faults there, and a heap above that which
+// grows when it asks. The platform keeps registers and mappings; every
+// decision is made here.
+int Record(int p) => 32768 + p * 128;
+int State(int p) => Get32(Record(p));
+int Queue(int c) => 24576 + c * 336;
+int Get16(int a) => Fetch(a) | (Fetch(a + 1) << 8);
+int Mapped(int p, int v) => Get16(57344 + p * 1024 + v * 2);
+int NextJob() {
+    let job = Get32(35084) % 1000000 + 1;
+    Set32(35084, job);
+    return job;
+}
+
+// Give process p a zeroed page at page v of its address space: mode 1
+// read-only code, 2 data. Returns the pool page, or -1 when the page is
+// taken, the process holds all it may, or the pool is empty.
+int Attach(int p, int v, int mode) {
+    let a = Record(p);
+    if (v < 0 || v > 511 || Mapped(p, v) != 0) { return -1; }
+    if (Get32(a + 56) >= Get32(a + 40)) { return -1; }
+    let owner = 16 + p;
+    let page = Reserve(owner);
+    if (page < 0) { return -1; }
+    if (Commit(owner, page) != 0 || Map(p, v, page, mode) != 0) {
+        Release(owner, page);
+        return -1;
     }
-    if (program == 4 && rights == 2) {
-        let mut i = 0;
-        while (i < 516) {
-            Put(stack * 4096 + i, Fetch(14336 + i));
-            i += 1;
+    Put(57344 + p * 1024 + v * 2, page & 255);
+    Put(57345 + p * 1024 + v * 2, page >> 8);
+    Set32(a + 56, Get32(a + 56) + 1);
+    return page;
+}
+int Detach(int p, int v) {
+    let page = Mapped(p, v);
+    if (page == 0) { return -1; }
+    Map(p, v, 0, 0);
+    Release(16 + p, page);
+    Put(57344 + p * 1024 + v * 2, 0);
+    Put(57345 + p * 1024 + v * 2, 0);
+    return Set32(Record(p) + 56, Get32(Record(p) + 56) - 1);
+}
+int Limits(int p, int stack, int heap) {
+    Set32(Record(p) + 48, stack);
+    return Set32(Record(p) + 52, heap);
+}
+// A stack grows where it is touched, down to its limit.
+int GrowStack(int p, int v) {
+    if (v > 63 || v < 64 - Get32(Record(p) + 48)) { return -1; }
+    if (Attach(p, v, 2) < 0) { return -1; }
+    Set32(35112, Get32(35112) % 1000000 + 1);
+    return 0;
+}
+
+// Create a process in a job from an executable at a source the loader
+// reads: kind 0 the boot volume, kind 1 the arena. The program is its
+// number in the boot volume, which a host needs to find its twin. Returns
+// the slot, -3 when the platform cannot run the program, -4 without a
+// free slot or pages, or the loader's verdict on a malformed executable.
+int Launch(int kind, int base, int limit, int program, int job) {
+    let verdict = Check(kind, base, limit);
+    if (verdict != 0) { return verdict; }
+    let mut p = 0;
+    while (p < 8 && State(p) != 0) { p += 1; }
+    if (p == 8) { return -4; }
+    let a = Record(p);
+    let mut i = 0;
+    while (i < 128) { Put(a + i, 0); i += 1; }
+    i = 0;
+    while (i < 1024) { Put(57344 + p * 1024 + i, 0); i += 1; }
+    Set32(a + 40, 32);
+    if (Prepare(p) != 0) { return -4; }
+    let entry = Load(p, kind, base);
+    if (entry < 0) {
+        Reap(16 + p);
+        return entry;
+    }
+    if (Start(p, program, entry) != 0) {
+        Reap(16 + p);
+        return -3;
+    }
+    Set32(a, 1);
+    Set32(a + 4, program);
+    Set32(a + 28, 100);
+    Set32(a + 36, job);
+    return p;
+}
+int Spawn(int program, int job) {
+    let at = Locate(program);
+    if (at < 0) { return -3; }
+    return Launch(0, at, Length(program), program, job);
+}
+
+// Channels. The kernel creates one holding both ends itself, grants the
+// ends to processes and lets go. Whoever holds a right keeps the channel
+// alive; a queued message keeps the channel alive that a handle it
+// carries names.
+int Create() {
+    let mut c = 0;
+    while (c < 8 && Get32(Queue(c) + 8) + Get32(Queue(c) + 12) != 0) { c += 1; }
+    if (c == 8) { return -1; }
+    Set32(Queue(c), 0);
+    Set32(Queue(c) + 4, 0);
+    Set32(Queue(c) + 8, 1);
+    return Set32(Queue(c) + 12, 1) == 0 ? c : -1;
+}
+// One more (delta 1) or one fewer holder of rights on a channel. When an
+// end loses its last holder, those blocked on the other end learn that it
+// closed. When both are gone the queue is dropped with what it carried.
+int Hold(int c, int rights, int delta) {
+    if (c < 0 || c > 7) { return -1; }
+    let ch = Queue(c);
+    if ((rights & 2) != 0) { Set32(ch + 8, Get32(ch + 8) + delta); }
+    if ((rights & 1) != 0) { Set32(ch + 12, Get32(ch + 12) + delta); }
+    if (delta > 0) { return 0; }
+    if (Get32(ch + 8) + Get32(ch + 12) == 0) {
+        while (Get32(ch + 4) > 0) {
+            let m = ch + 16 + Get32(ch) * 80;
+            Set32(ch, (Get32(ch) + 1) % 4);
+            Set32(ch + 4, Get32(ch + 4) - 1);
+            if (Fetch(m + 72) == 2) { Hold(Get32(m + 76), Fetch(m + 73), -1); }
         }
+        return 0;
     }
-    let before = Clock();
-    let mut status = -3;
-    if (Info(2) == 3) { status = User(program, rights, code, stack); }
-    else if (program == 0) { status = rights == 1 ? Main() : -2; }
-    // Accounting per program at 13440 + 16 * program: runs, ticks, the
-    // most pages resident at exit and the last status.
-    let pages = Count(owner);
-    if (Reap(owner) != 0) { return -4; }
-    if (program >= 0 && program <= 4) {
-        let row = 13440 + program * 16;
+    Wake(c, 2);
+    return Wake(c, 3);
+}
+int Unpin(int c) => Hold(c, 3, -1);
+
+// A handle is an index into the process's own table. Nothing a process
+// passes can name an object it was not granted.
+int Entry(int p, int handle) => Record(p) + 64 + handle * 8;
+int Drop(int p, int handle) {
+    if (handle < 0 || handle > 7) { return -1; }
+    let h = Entry(p, handle);
+    let kind = Fetch(h);
+    if (kind == 0) { return -1; }
+    let rights = Fetch(h + 1);
+    let object = Get32(h + 4);
+    Put(h, 0);
+    Put(h + 1, 0);
+    Set32(h + 4, 0);
+    if (kind == 2) { Hold(object, rights, -1); }
+    return 0;
+}
+int Grant(int p, int handle, int kind, int rights, int object) {
+    if (p < 0 || p > 7 || handle < 0 || handle > 7) { return -1; }
+    Drop(p, handle);
+    let h = Entry(p, handle);
+    Put(h, kind);
+    Put(h + 1, rights);
+    Set32(h + 4, object);
+    if (kind == 2) { Hold(object, rights, 1); }
+    return 0;
+}
+int Lookup(int p, int handle, int kind, int rights) {
+    if (handle < 0 || handle > 7) { return -1; }
+    let h = Entry(p, handle);
+    if (Fetch(h) != kind || (Fetch(h + 1) & rights) != rights) { return -1; }
+    return Get32(h + 4);
+}
+// A free handle of the process, never handle zero, or -1.
+int Spare(int p) {
+    let mut handle = 1;
+    while (handle < 8 && Fetch(Entry(p, handle)) != 0) { handle += 1; }
+    return handle == 8 ? -1 : handle;
+}
+int Budget(int p, int ticks) => Set32(Record(p) + 28, ticks);
+int Allow(int p, int pages) => Set32(Record(p) + 40, pages);
+int Poke(int p, int i, int value) => Put(Mapped(p, 32) * 4096 + i, value);
+int Peek(int p, int i) => Fetch(Mapped(p, 32) * 4096 + i);
+int Used(int p) => Get32(Record(p) + 20);
+int Held(int p) => Get32(Record(p) + 56);
+// Stack pages the process holds.
+int Depth(int p) {
+    let mut n = 0;
+    let mut v = 48;
+    while (v < 64) {
+        if (Mapped(p, v) != 0) { n += 1; }
+        v += 1;
+    }
+    return n;
+}
+
+// The arena address of a range in the process's address space, or -1. The
+// image is never writable and no range crosses a page. A stack page not
+// yet touched is added, as a fault there would add it.
+int Translate(int p, int offset, int length, int write) {
+    if (offset < 0 || length < 0 || length > 4096) { return -1; }
+    if (offset % 4096 + length > 4096) { return -1; }
+    let v = offset / 4096;
+    if (v > 511 || (write != 0 && v < 16)) { return -1; }
+    if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
+    return Mapped(p, v) * 4096 + offset % 4096;
+}
+int Stop(int p, int status) {
+    Set32(Record(p), 4);
+    return Set32(Record(p) + 16, status);
+}
+
+// Retry the pending call of every process blocked on a channel.
+int Wake(int c, int state) {
+    let mut q = 0;
+    while (q < 8) {
+        if (State(q) == state && Get32(Record(q) + 24) == c) { Service(q); }
+        q += 1;
+    }
+    return 0;
+}
+
+// Send the first n bytes at a process address through a channel handle,
+// with one of the sender's handles moving along when moved is not zero.
+int Deliver(int p, int moved) {
+    let a = Record(p);
+    let c = Lookup(p, Reg(p, 1), 2, 2);
+    let n = Reg(p, 3);
+    if (c < 0 || n < 0 || n > 64) { return Stop(p, -2); }
+    let source = Translate(p, Reg(p, 2), n, 0);
+    if (source < 0) { return Stop(p, -2); }
+    if (moved != 0) {
+        if (moved < 1 || moved > 7 || moved == Reg(p, 1) || Fetch(Entry(p, moved)) == 0) { return Stop(p, -2); }
+    }
+    let ch = Queue(c);
+    // Nobody can ever receive it.
+    if (Get32(ch + 12) == 0) { return Reply(p, -1); }
+    let count = Get32(ch + 4);
+    if (count == 4) {
+        Set32(a, 3);
+        return Set32(a + 24, c);
+    }
+    let m = ch + 16 + ((Get32(ch) + count) % 4) * 80;
+    Set32(m, n);
+    Set32(m + 4, p);
+    let mut i = 0;
+    while (i < n) { Put(m + 8 + i, Fetch(source + i)); i += 1; }
+    Set32(m + 72, 0);
+    Set32(m + 76, 0);
+    if (moved != 0) {
+        // The message now holds what the handle held.
+        let h = Entry(p, moved);
+        Put(m + 72, Fetch(h));
+        Put(m + 73, Fetch(h + 1));
+        Set32(m + 76, Get32(h + 4));
+        Put(h, 0);
+        Put(h + 1, 0);
+        Set32(h + 4, 0);
+    }
+    Set32(ch + 4, count + 1);
+    Reply(p, 0);
+    return Wake(c, 2);
+}
+
+// Handle the system call a process is stopped in. A call that cannot
+// complete yet leaves the process blocked with its arguments in place and
+// is retried when the channel changes. A call without the handle, right or
+// memory it needs ends the process with status -2.
+int Service(int p) {
+    let a = Record(p);
+    let number = Reg(p, 0);
+    Set32(a, 1);
+    if (number == 0) { return Stop(p, Reg(p, 5)); }
+    if (number == 1) {
+        if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
+        let text = Translate(p, Reg(p, 2), 4, 0);
+        if (text < 0) { return Stop(p, -2); }
+        let n = Get32(text);
+        if (n < 0 || n > 4092 || Translate(p, Reg(p, 2), n + 4, 0) < 0) { return Stop(p, -2); }
+        let mut i = 0;
+        while (i < n) { Write(Fetch(text + 4 + i)); i += 1; }
+        return Reply(p, 0);
+    }
+    if (number == 2) { return Deliver(p, 0); }
+    if (number == 3) {
+        let c = Lookup(p, Reg(p, 1), 2, 1);
+        let cap = Reg(p, 3);
+        if (c < 0 || cap < 0 || cap > 64) { return Stop(p, -2); }
+        let target = Translate(p, Reg(p, 2), cap, 1);
+        if (target < 0) { return Stop(p, -2); }
+        let ch = Queue(c);
+        let count = Get32(ch + 4);
+        if (count == 0) {
+            // Nobody can ever send.
+            if (Get32(ch + 8) == 0) { return Reply(p, -1); }
+            Set32(a, 2);
+            return Set32(a + 24, c);
+        }
+        let m = ch + 16 + Get32(ch) * 80;
+        let n = Get32(m);
+        if (n > cap) { return Stop(p, -2); }
+        // A handle in transit lands in a free handle of the receiver,
+        // whose number comes back above the length.
+        let mut landed = 0;
+        if (Fetch(m + 72) != 0) {
+            landed = Spare(p);
+            if (landed < 0) { return Stop(p, -2); }
+            let h = Entry(p, landed);
+            Put(h, Fetch(m + 72));
+            Put(h + 1, Fetch(m + 73));
+            Set32(h + 4, Get32(m + 76));
+        }
+        let mut i = 0;
+        while (i < n) { Put(target + i, Fetch(m + 8 + i)); i += 1; }
+        Set32(ch, (Get32(ch) + 1) % 4);
+        Set32(ch + 4, count - 1);
+        Reply(p, n + landed * 256);
+        return Wake(c, 3);
+    }
+    if (number == 4) { return Reply(p, 0); }
+    if (number == 5) { return Reply(p, Clock()); }
+    if (number == 6) {
+        let id = Lookup(p, Reg(p, 1), 3, 1);
+        let cap = Reg(p, 3);
+        if (id < 0 || cap < 0 || cap > 512) { return Stop(p, -2); }
+        let target = Translate(p, Reg(p, 2), cap, 1);
+        if (target < 0) { return Stop(p, -2); }
+        let file = OpenId(id);
+        if (file < 0) { return Reply(p, -1); }
+        let n = Size(file);
+        if (n > cap) { return Stop(p, -2); }
+        let mut i = 0;
+        while (i < n) { Put(target + i, Fetch(file + 48 + i)); i += 1; }
+        return Reply(p, n);
+    }
+    if (number == 7) {
+        // Grow the heap by whole pages. The reply is where they begin.
+        let n = Reg(p, 3);
+        let heap = Get32(a + 44);
+        if (n < 0 || n > 448 || heap + n > Get32(a + 52)) { return Reply(p, -1); }
+        let mut i = 0;
+        while (i < n && Attach(p, 64 + heap + i, 2) >= 0) { i += 1; }
+        if (i < n) {
+            while (i > 0) {
+                i -= 1;
+                Detach(p, 64 + heap + i);
+            }
+            return Reply(p, -1);
+        }
+        Set32(a + 44, heap + n);
+        return Reply(p, (64 + heap) * 4096);
+    }
+    if (number == 8) {
+        // A new channel, both ends in one handle.
+        let handle = Spare(p);
+        let c = handle < 0 ? -1 : Create();
+        if (c < 0) { return Reply(p, -1); }
+        Grant(p, handle, 2, 3, c);
+        Unpin(c);
+        return Reply(p, handle);
+    }
+    if (number == 9) {
+        // A second handle to the same object with no more rights.
+        let handle = Reg(p, 1);
+        let rights = Reg(p, 3);
+        if (handle < 1 || handle > 7 || rights < 1 || rights > 3) { return Reply(p, -1); }
+        let h = Entry(p, handle);
+        let spare = Spare(p);
+        if (Fetch(h) == 0 || (Fetch(h + 1) & rights) != rights || spare < 0) { return Reply(p, -1); }
+        Grant(p, spare, Fetch(h), rights, Get32(h + 4));
+        return Reply(p, spare);
+    }
+    if (number == 10) {
+        Reply(p, 0);
+        if (Drop(p, Reg(p, 1)) != 0) { Reply(p, -1); }
+        return 0;
+    }
+    if (number == 11) { return Deliver(p, Reg(p, 4)); }
+    return Stop(p, -2);
+}
+
+// What became of a process after it ran: 0 a system call, 1 the end of
+// its quantum, 2 a page fault, anything else a fault that ends it. A
+// process that used its tick budget stops with status -1, like one that
+// faults.
+int Settle(int p, int event, int ticks, int background) {
+    let a = Record(p);
+    Set32(a, 1);
+    Set32(a + 20, Get32(a + 20) + ticks);
+    Set32(35076, Get32(35076) % 1000000 + 1);
+    if (event == 0) { Service(p); }
+    else if (event == 1) { Set32(35080, Get32(35080) % 1000000 + 1); }
+    else if (event == 2) {
+        let spot = Fault(p);
+        if (spot < 0 || GrowStack(p, spot / 4096) != 0) { Stop(p, -1); }
+    }
+    else { Stop(p, -1); }
+    if (State(p) != 4 && Get32(a + 20) - Get32(a + 60) >= Get32(a + 28)) { Stop(p, -1); }
+    if (background == 1 && Get32(35076) % 16 == 0) { Scrub(); }
+    return 0;
+}
+// The next ready process after one, skipping another, or -1.
+int Pick(int after, int skip) {
+    let mut k = 1;
+    while (k <= 8) {
+        let p = (after + k) % 8;
+        if (State(p) == 1 && p != skip) { return p; }
+        k += 1;
+    }
+    return -1;
+}
+
+// Run every ready process in turn, two timer ticks at a time, until none
+// is ready. With a second processor, one more ready process runs there at
+// the same time; its system calls are still handled here. Processes of
+// the given job that are still blocked then can never continue, since
+// nothing is left to wake them: they stop with status -5 and the first is
+// recorded for the wait diagnostics. Processes of other jobs stay as they
+// are, blocked until a later run wakes them, and each run gives them a
+// fresh tick budget. With background set, storage scrubbing advances as
+// the scheduler works.
+int Run(int job, int background) {
+    let mut p = 0;
+    while (p < 8) {
+        let a = Record(p);
+        if (State(p) != 0 && Get32(a + 36) != job) { Set32(a + 60, Get32(a + 20)); }
+        p += 1;
+    }
+    let mut away = -1;
+    let mut since = 0;
+    while (true) {
+        if (away >= 0) {
+            let outcome = Remote();
+            if (outcome >= 0) {
+                Settle(away, outcome % 8, RemoteTicks(), background);
+                away = -1;
+            } else if (Clock() - since > 500) {
+                // The second processor never gave the process back.
+                Print("fatal: second processor\n");
+                while (true) { WaitTick(); }
+            }
+        }
+        let chosen = Pick(Get32(35072), -1);
+        if (chosen < 0) {
+            if (away >= 0) { continue; }
+            let mut stuck = 0;
+            p = 0;
+            while (p < 8) {
+                let state = State(p);
+                if ((state == 2 || state == 3) && Get32(Record(p) + 36) == job) {
+                    if (stuck == 0) {
+                        Set32(35092, p);
+                        Set32(35096, Get32(Record(p) + 4));
+                        Set32(35100, state);
+                        Set32(35104, Get32(Record(p) + 24));
+                    }
+                    Stop(p, -5);
+                    stuck += 1;
+                }
+                p += 1;
+            }
+            if (stuck > 0) { Set32(35088, stuck); }
+            return stuck == 0 ? 0 : -5;
+        }
+        Set32(35072, chosen);
+        if (away < 0 && Cores() > 1) {
+            let other = Pick(chosen, chosen);
+            if (other >= 0 && Dispatch(other, 2) == 0) {
+                Set32(Record(other), 5);
+                Set32(Record(other) + 32, Get32(Record(other) + 32) + 1);
+                Set32(35108, Get32(35108) % 1000000 + 1);
+                away = other;
+                since = Clock();
+            }
+        }
+        let a = Record(chosen);
+        Set32(a + 32, Get32(a + 32) + 1);
+        let before = Clock();
+        let event = Enter(chosen, 2);
+        Settle(chosen, event, Clock() - before, background);
+    }
+    return 0;
+}
+
+// Accounting per program: runs, ticks, the most pages resident at exit and
+// the last status. Programs 0..4 at 13440, later ones at 35200.
+int Row(int program) {
+    if (program <= 4) { return 13440 + program * 16; }
+    return 35200 + (program - 5) * 16;
+}
+
+// Retire a process: close its handles, account it, release its pages and
+// free its slot. Returns its status.
+int Collect(int p) {
+    if (p < 0 || p > 7 || State(p) == 0) { return -4; }
+    let a = Record(p);
+    let program = Get32(a + 4);
+    let status = Get32(a + 16);
+    let ticks = Get32(a + 20);
+    Set32(a, 4);
+    let mut handle = 0;
+    while (handle < 8) {
+        Drop(p, handle);
+        handle += 1;
+    }
+    let pages = Count(16 + p);
+    let left = Reap(16 + p);
+    Set32(a, 0);
+    if (program >= 0 && program <= 20) {
+        let row = Row(program);
         Set32(row, Get32(row) + 1);
-        Set32(row + 4, Get32(row + 4) + Clock() - before);
+        Set32(row + 4, Get32(row + 4) + ticks);
         if (pages > Get32(row + 8)) { Set32(row + 8, pages); }
         Set32(row + 12, status);
     }
     Set32(13400, Get32(13400) + 1);
-    Set32(13404, Clock() - before);
+    Set32(13404, ticks);
     Set32(13408, status);
-    return status;
+    return left != 0 ? -4 : status;
+}
+
+// Run one program to completion as a job of its own. Right 1 grants the
+// console as handle 1. The digest receives the pending request in its
+// message buffer and replies with its exit status.
+int Execute(int program, int rights) {
+    let job = NextJob();
+    let p = Spawn(program, job);
+    if (p < 0) { return p; }
+    if (rights == 1) { Grant(p, 1, 1, 2, 0); }
+    if (program == 4 && rights == 2) {
+        let mut i = 0;
+        while (i < 516) {
+            Poke(p, i, Fetch(14336 + i));
+            i += 1;
+        }
+    }
+    Run(job, program == 4 ? 0 : 1);
+    return Collect(p);
 }
 
 // Deadlines use the same 100 Hz clock on all platforms. Observe an already
@@ -70,7 +599,8 @@ int ProbeClock() {
 }
 int ProbeUser() {
     if (Info(2) != 3) { return Print("requires guest\n"); }
+    let free = Count(0);
     if (Execute(0, 0) != -2 || Execute(1, 0) != -1 || Execute(2, 1) != -2 ||
-        Execute(3, 0) != -1 || Count(0) != 1008) { return Print("isolation failed\n"); }
+        Execute(3, 0) != -1 || Count(0) != free) { return Print("isolation failed\n"); }
     return Print("isolation ok\n");
 }

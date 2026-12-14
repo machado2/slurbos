@@ -1,0 +1,11 @@
+//= 42\n
+module P;
+extern "native" long* malloc(long size);
+extern "native" void free(long* p);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v = (long)0;
+    unsafe { let p = malloc(8); *p = 42; v = *p; free(p); }
+    Print($"{v}\n");
+    return 0;
+}

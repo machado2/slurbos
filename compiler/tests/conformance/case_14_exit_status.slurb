@@ -1,0 +1,13 @@
+//= leaving\n
+//# 7
+// Case: Main returns 7 while a held thread is parked and an executor has pending work.
+module P;
+int Parked() { Timer.Sleep(60000); Print("woke\n"); return 0; }
+int Pending() { Print("ran pending\n"); return 0; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let thread = spawn Parked();
+    let queued = Executor.SubmitLocal(() => Pending());
+    Print("leaving\n");
+    return 7;
+}

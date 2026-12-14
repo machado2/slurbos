@@ -1,0 +1,6 @@
+//= 0\n
+// Case: *x = 0 on a ref int parameter writes to the caller's integer.
+module P;
+void Clear(ref int x) { *x = 0; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut n = 5; Clear(ref n); Print($"{n}\n"); return 0; }

@@ -1,0 +1,38 @@
+//= 6 3 3 4 10 5 drop inner 2 9 drop kept 
+module P;
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+class Counter { public int N; public Counter() { N = 0; } public mut void Bump() { N += 1; } }
+int Twice(in fn(int) -> int f, int x) => f(f(x));
+void Each(in Vector<int> items, in fn(int) -> void f) { foreach (v in items) { f(v); } }
+fn(int) -> int Adder(int n) { let add = (int x) => x + n; return add; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = 0;
+    let items = [1, 2, 3];
+    let add = (int x) => { total += x; };
+    add(1); add(2); add(3);
+    let count = () => items.Count;
+    let n = count();
+    Print($"{total} {n} {items.Count} ");
+    let mut counter = Counter();
+    let bump = () => { counter.Bump(); counter.Bump(); };
+    bump(); bump();
+    Print($"{counter.N} ");
+    let mut sum = 0;
+    Each(in items, (v) => { sum += v; });
+    Each(items, (v) => { sum += v - v; });
+    let step = 4;
+    Print($"{sum + step} {Twice((x) => x + step / 4 - 1 + 1, 3)} ");
+    {
+        let inner = Res("inner");
+        let show = () => inner.Name.Count;
+        if (show() != 5) { return 1; }
+    }
+    let mut grown = [1];
+    let push = (int v) => { grown.Add(v); };
+    push(5);
+    let kept = Res("kept");
+    let plus = Adder(8);
+    Print($"{grown.Count} {plus(1)} ");
+    return 0;
+}

@@ -1,0 +1,5 @@
+//! 
+module P;
+class Tool { public Tool() { } public void Both(ref int a, ref int b) { *a = 1; *b = 2; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = Tool(); let mut n = 0; t.Both(ref n, ref n); return 0; }

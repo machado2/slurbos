@@ -1,0 +1,43 @@
+//~ steady
+module P;
+class Point : Copy, Hashable, Equatable { public int X; public int Y; public Point(int x, int y) { X = x; Y = y; } public int Sum() => X + Y; }
+class Tag : Copy { public string Name; public int At; public Tag(string n, Point p) { Name = n; At = p.X; } }
+class Shape { public Point Corner; public Tag Label; public Shape(Point c, Tag t) { Corner = c; Label = t; } }
+int Take(Point p) => p.X;
+int Read(in Point p) => p.Y;
+int Round(int i) {
+    let a = Point(i, 2);
+    let mut b = a;
+    b.X = 7;
+    let t = Tag($"t{i}", a);
+    let u = t;
+    let mut s = Shape(b, u);
+    s.Corner.X = 9;
+    let c = s.Corner;
+    let l = s.Label;
+    let mut v = [a, b];
+    v.Add(c);
+    let d = v[1].Copy();
+    let o: Point? = Some(a);
+    let e = o ?? b;
+    let n = match o { Some(p) => p.Sum(), None => 0 };
+    let mut m = Dictionary<Point, Tag>();
+    m.Insert(a, t);
+    m.Insert(a, l);
+    let g = m.Get(a) ?? u;
+    let keys = m.Keys();
+    let mut same = 0;
+    if (a == b) { same = 1; }
+    if (Point(1, 2) == a) { same += 1; }
+    let (p1, p2) = (a, d);
+    let w = v.Clone();
+    return Take(a) + Read(in a) + c.X + d.Y + e.X + n + g.Name.Count + keys.Count + same + p1.X + p2.Y + w.Count + s.Corner.Sum();
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

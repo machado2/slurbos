@@ -1,0 +1,28 @@
+//= callback callback sorted 12 true\n
+// Case: a foreign caller invokes a synchronous entry point for a suspending callback.
+module P;
+extern "native" void qsort(void* items, ulong count, ulong size, void* order);
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+static let thread: Mutex<long> = Mutex(0);
+extern "native" int Order(int* a, int* b) {
+    Timer.Sleep(2);
+    Print("callback ");
+    *thread.Lock() = Thread.CurrentId();
+    return *a - *b;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut sorted = "";
+    unsafe {
+        let items = (int*)malloc(8);
+        *items = 2;
+        *(items + 1) = 1;
+        qsort((void*)items, 2, 4, sync Order);
+        qsort((void*)items, 2, 4, sync Order);
+        sorted = $"{*items}{*(items + 1)}";
+        free((void*)items);
+    }
+    Print($"sorted {sorted} {*thread.Lock() == Thread.CurrentId()}\n");
+    return 0;
+}

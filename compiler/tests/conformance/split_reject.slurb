@@ -1,0 +1,10 @@
+//! use after move
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3, 4];
+    let whole = items.SliceMut(0, 4);
+    let (left, right) = whole.SplitAtMut(2);
+    whole.Set(0, 9);
+    return left[0] + right[0];
+}

@@ -1,0 +1,5 @@
+//! 
+module P;
+int Work() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = start Work(); let pair = (h, 1); return 0; }

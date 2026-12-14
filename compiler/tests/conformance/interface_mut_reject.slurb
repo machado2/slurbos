@@ -1,0 +1,7 @@
+//! method requires mutable receiver
+module P;
+interface Sink<T> { mut void Put(T item); }
+class Ints : Sink<int> { int n; public Ints() { n = 0; } public mut void Put(int item) { n += item; } }
+void Use(in Sink<int> s) { s.Put(1); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut i = Ints(); Use(in i); return 0; }

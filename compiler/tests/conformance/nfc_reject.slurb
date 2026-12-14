@@ -1,0 +1,4 @@
+//! NormalizeNfc() is not supported
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let a = "e\u0301"; Print(a.NormalizeNfc()); return 0; }

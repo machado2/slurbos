@@ -1,0 +1,11 @@
+//= ok-err\n
+module P;
+enum E { Bad }
+int Child() { Task.Yield(); fail E.Bad; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = start Child();
+    let r = try wait h;
+    Print(match r { Ok(inner) => match inner { Ok(_) => "ok-ok\n", Err(_) => "ok-err\n" }, Err(_) => "err\n" });
+    return 0;
+}

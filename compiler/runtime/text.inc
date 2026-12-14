@@ -216,7 +216,7 @@ sl_text_before:
     mov ecx,r10d
     jmp new_text
 .whole:
-    ret
+    jmp sl_retain                      ; the receiver itself, held once more
 
 sl_text_after:
     call find
@@ -312,6 +312,10 @@ sl_text_split:
     mov ecx,24
     call sl_allocate
     mov r14,rax
+    ; The vector holds the receiver once more when it becomes an element.
+    ; The remainders in between belong to the loop.
+    mov rax,r12
+    call sl_retain
     cmp dword [r13],0
     jne .loop
     mov rax,r12
@@ -332,7 +336,8 @@ sl_text_split:
     mov rax,r12
     mov rdx,r13
     call sl_text_after
-    mov r12,rax
+    xchg r12,rax
+    call sl_release
     jmp .loop
 .last:
     mov rax,r12

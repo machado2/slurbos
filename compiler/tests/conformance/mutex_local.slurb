@@ -1,0 +1,25 @@
+//= 3 2 ab 7 5\ndrop held 
+module P;
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+class Shared { public Mutex<Vector<int>> Items; public Shared() { Items = Mutex<Vector<int>>(Vector<int>()); } }
+void Bump(ref int n) { *n += 1; }
+static let Log: Mutex<string> = Mutex<string>("");
+void Note(string s) { let mut g = Log.Lock(); *g = $"{*g}{s}"; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let m = Mutex<int>(1);
+    { let mut g = m.Lock(); *g += 1; Bump(ref g); }
+    let seen = *m.Lock();
+    let s = Shared();
+    s.Items.Lock().Add(4);
+    s.Items.Lock().Add(5);
+    let mut n = 0;
+    while (s.Items.Lock().Count < 7) { s.Items.Lock().Add(n); n += 1; }
+    Note("a"); Note("b");
+    let text = Log.Lock().Clone();
+    Print($"{seen} {2} {text} {s.Items.Lock().Count} ");
+    let held = Mutex<Res>(Res("held"));
+    { let g = held.Lock(); if (g.Name != "held") { return 1; } }
+    Print($"{n}\n");
+    return 0;
+}

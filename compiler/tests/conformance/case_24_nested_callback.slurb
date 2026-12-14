@@ -1,0 +1,36 @@
+//= reader callback returned unrelated 3\n
+// Case: a nested callback starts and waits for a local file reader while another root is ready.
+module P;
+extern "native" void qsort(void* items, ulong count, ulong size, void* order);
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+static let log: Mutex<string> = Mutex("");
+void Note(string s) { let mut g = log.Lock(); *g = $"{*g}{s} "; }
+int Reader() { let text = File.ReadText("case24.txt"); Note("reader"); return text.Count; }
+extern "native" int Order(int* a, int* b) {
+    let reader = start Reader();
+    let n = wait reader;
+    Note("callback");
+    return *a - *b + n.OrPropagate() - 3;
+}
+int Unrelated() { Note("unrelated"); return 3; }
+int Sort() {
+    let other = start Unrelated();
+    unsafe {
+        let items = (int*)malloc(8);
+        *items = 1;
+        *(items + 1) = 2;
+        qsort((void*)items, 2, 4, sync Order);
+        free((void*)items);
+    }
+    _ = try Note("returned");
+    let r = wait other;
+    return r.OrPropagate();
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    File.WriteText("case24.txt", "abc");
+    let n = Sort();
+    Print($"{*log.Lock()}{n}\n");
+    return 0;
+}

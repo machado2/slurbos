@@ -2,6 +2,8 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
+import re
+import struct
 import subprocess
 import sys
 
@@ -17,6 +19,15 @@ PLATFORM = ROOT / "kernel/platform"
 EXE = seed.EXE
 SLURB = OUT / ("slurb" + EXE if seed.WINDOWS else "stage3")
 SHELL = OUT / ("slurbos" + EXE)
+# The boot volume in program order: name, entry (None for a machine-code
+# probe), and the most stack and heap pages the program may come to hold.
+PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", None, 1, 0),
+            ("guard", None, 16, 0), ("digest", "Digest.Compute", 4, 0), ("ping", "Ping.Main", 4, 0),
+            ("adder", "Adder.Main", 4, 0), ("spin", "Spin.Main", 4, 0), ("wave", "Wave.Main", 4, 0),
+            ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 448),
+            ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
+            ("caller", "Caller.Main", 4, 0))
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller")
 
 
 def run(*args, **options):
@@ -121,6 +132,7 @@ def bootstrap(test):
         driver = OUT / "slurb"
         driver.write_bytes((ROOT / "compiler/driver.py").read_bytes().replace(b"\r\n", b"\n"))
         driver.chmod(0o755)
+    # conformance: stages
     print(f"Slurb stages 2 and 3 agree ({HOST}).", flush=True)
 
 
@@ -129,25 +141,70 @@ def module(source, name, target):
     return assemble(translate(SLURB, source, folder / (name + ".asm")), name, target)
 
 
+def executable(image, stack, heap):
+    """A flat image behind the header the kernel's loader checks: the
+    magic, the total length, the entry, the image length, the page limits,
+    two 16-bit sums over all of that and the image, and a reserved word."""
+    if not 0 < len(image) <= 65536:
+        raise ValueError("an image holds between one byte and 64 KiB")
+    fields = struct.pack("<5I", 32 + len(image), 0, len(image), stack, heap)
+    a, b = 1, 0
+    for byte in fields + image:
+        a = (a + byte) % 65521
+        b = (b + a) % 65521
+    return b"SLX1" + fields + struct.pack("<HHI", a, b, 0) + image
+
+
+def volume(folder):
+    """Assemble every program as a flat image for the process address space
+    and pack the executables, with a directory of names, into the boot
+    volume the kernel embeds."""
+    native = PLATFORM / "x86_64"
+    files = []
+    for name, entry, stack, heap in PROGRAMS:
+        binary = folder / (name + ".bin")
+        if entry:
+            # An image carries the stubs of the calls its module makes.
+            source = (folder / (name + ".asm")).read_text(encoding="ascii")
+            calls = sorted(set(re.findall(r"\b(?:User|Console|Channel)\.(\w+)", source)))
+            run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
+                "-DTARGET='user-x64'", "-DENTRY=sl_" + entry, f"-DSOURCE='{name}.asm'",
+                *("-DUSE_" + call for call in calls), "-o", binary, native / "user.asm", cwd=folder)
+        else:
+            run("nasm", "-Werror", "-f", "bin", "-DPROBE=" + name, "-o", binary, native / "probes.asm",
+                cwd=folder)
+        files.append((name.encode("ascii"), executable(binary.read_bytes(), stack, heap)))
+    offset = 8 + 24 * len(files)
+    directory = b"SLPK" + struct.pack("<I", len(files))
+    for name, data in files:
+        directory += name.ljust(16, b"\0") + struct.pack("<2I", offset, len(data))
+        offset += len(data)
+    (folder / "programs.pak").write_bytes(directory + b"".join(data for name, data in files))
+
+
 def system(target):
     guest = target == "uefi"
     adapter = PLATFORM / ("x86_64" if guest else target) / "entry.asm"
-    hello = module(ROOT / "programs/hello.slurb", "hello", target)
-    digest = module(ROOT / "programs/digest.slurb", "digest", target)
-    if guest:
-        for image, options in (("hello", []), ("digest", ["-DSERVICE"])):
-            binary = EFI / (image + ".bin")
-            run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
-                "-DTARGET='user-x64'", *options, "-o", binary, adapter.parent / "user.asm", cwd=EFI)
-            if binary.stat().st_size > 4096:
-                raise ValueError(f"isolated {image} exceeds its code page")
+    # User programs. Every kernel embeds them as executables in its boot
+    # volume and loads them the same way. The guest runs what it loaded in
+    # ring 3. A host has no such boundary: it links each program too and
+    # runs that twin as a coroutine, except the spinner and the probes,
+    # which only a timer or a fault can stop.
+    programs = {name: module(ROOT / "programs" / (name + ".slurb"), name, target)
+                for name, entry, stack, heap in PROGRAMS if entry}
+    volume(EFI if guest else OUT)
+    # Hosted order: platform, console, the core with its process support,
+    # the shell and last the greeting, which link tests replace.
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    for name in ("console", "memory", "storage", "processes", "channel", "ledger", "kernel"):
-        objects.append(module(ROOT / "kernel/core" / (name + ".slurb"), name, target))
-    objects.insert(-1, digest)
-    objects.append(hello)
+    core = ["console", "memory", "storage", "loader", "processes", "jobs", "channel", "ledger", "kernel"]
+    objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in core]
+    objects.insert(-1, programs["digest"])
+    if not guest:
+        objects[2:2] = [assemble(PLATFORM / "hostproc.asm", "hostproc", target),
+                        *(programs[name] for name in HOSTED)]
+        objects.append(programs["hello"])
     output = EFI / "BOOTX64.EFI" if guest else SHELL
     link(output, objects, target)
     return objects

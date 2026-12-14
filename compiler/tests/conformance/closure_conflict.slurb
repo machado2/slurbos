@@ -1,0 +1,10 @@
+//! conflicting use of a captured local
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = 0;
+    let add = (int x) => { total += x; };
+    total = 5;
+    add(1);
+    return total;
+}

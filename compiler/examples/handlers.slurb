@@ -1,0 +1,44 @@
+module Handlers;
+
+enum Fault { Disk(int), Lost }
+
+int Backup(int code) {
+    if (code > 0) { fail Fault.Disk(code); }
+    return 0;
+}
+int Refresh() {
+    fail Fault.Lost;
+}
+// A thread's own handler: the executable's handler does not see its error.
+void Quiet(in UnhandledError failure) {
+    let kind = failure.Error.Is<Fault>() ? "fault" : "other";
+    Print($"quiet {failure.Entry} {kind}\n");
+}
+// The executable's handler inspects the typed error, then adds the
+// standard report.
+void Report(in UnhandledError failure) {
+    Print($"report {failure.Entry}\n");
+    match failure.Error.As<Fault>() {
+        Some(fault) => match fault {
+            Fault.Disk(code) => Print($"disk {code}\n"),
+            Fault.Lost => Print("lost\n"),
+        },
+        None => Print("unknown\n"),
+    }
+    Std.ReportUnhandled(failure);
+}
+
+[OnUnhandled(Report)]
+int Main() {
+    // An abandoned thread reports once, to its own handler or to the
+    // executable's. A joined failure reaches the local catch instead.
+    spawn(onUnhandled: Quiet) Backup(3);
+    Timer.Sleep(30);
+    spawn Backup(5);
+    Timer.Sleep(30);
+    let worker = spawn Refresh();
+    let outcome = wait worker;
+    let status = outcome catch (error) => 9;
+    Print($"joined {status}\n");
+    fail Fault.Disk(7);
+}

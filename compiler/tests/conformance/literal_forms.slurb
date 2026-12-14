@@ -1,0 +1,14 @@
+//= 255 5 1000000 -2147483648 4294967296 18446744073709551615 A 128512 0 9 1.5 2\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = 0xFF; let b = 0b101; let c = 1_000_000;
+    let lo = -2147483648;
+    let big = 4294967296;
+    let huge = 18446744073709551615;
+    let ch = '\u0041'; let face = '\u{1F600}'; let zero = '\0'; let tab = '\t';
+    let f: float = 1.5;
+    let d = 2e0;
+    Print($"{a} {b} {c} {lo} {big} {huge} {ch} {(int)face} {(int)zero} {(int)tab} {f} {d}\n");
+    return 0;
+}

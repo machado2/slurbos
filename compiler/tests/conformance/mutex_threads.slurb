@@ -1,0 +1,11 @@
+//= 4000\n
+module P;
+static let total: Mutex<int> = Mutex(0);
+int Count(int n) { let mut i = 0; while (i < n) { *total.Lock() += 1; i += 1; } return 0; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = spawn Count(1000); let b = spawn Count(1000); let c = spawn Count(1000); let d = spawn Count(1000);
+    let ra = wait a; let rb = wait b; let rc = wait c; let rd = wait d;
+    Print($"{*total.Lock()}\n");
+    return 0;
+}

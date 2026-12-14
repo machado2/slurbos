@@ -1,0 +1,5 @@
+//= 6\n
+module P;
+class C { int x; public C(int v) { x = v; } int Hidden() => x; public int Sum(in C o) { let f = () => o.Hidden() + o.x; return f(); } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = C(3); Print($"{c.Sum(in c)}\n"); return 0; }

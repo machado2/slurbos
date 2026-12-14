@@ -1,8 +1,8 @@
 # Slurb and SlurbOS
 
-**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. The Linux driver checks, builds and tests standalone programs and package targets, including Slurb shared libraries that executables check before running any of their code. The current profile includes checked arithmetic on all eight integer types, IEEE `float` and `double`, classes, enums with payloads, tuples, options, results, vectors, boxes and dictionaries, exhaustive pattern matching, loans with borrow checking, deterministic Drop hooks, Clone and derived equality, generic functions, classes, enums and methods with shared bodies, interfaces, closures, lazy iterator adapters, mutable slices, partial moves, overloads, module initializers, strings, text slices and byte buffers, correctly rounded number parsing and printing, error capture with logical traces, local children, OS threads and raw native calls in unsafe code. The [implementation report](IMPLEMENTATION.md) lists the remaining gaps against [Slurb 0.1](language/docs/specification.md).
+**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. The driver checks, builds and tests standalone programs and package targets on Linux and Windows, including Slurb shared libraries that executables check before running any of their code. The current profile includes checked arithmetic on all eight integer types, IEEE `float` and `double`, classes, enums with payloads, tuples, options, results, vectors, boxes and dictionaries, exhaustive pattern matching, loans with borrow checking, deterministic Drop hooks, Clone and derived equality, generic functions, classes, enums and methods with shared bodies, interfaces, closures, lazy iterator adapters, mutable slices, partial moves, overloads, module initializers, strings, text slices and byte buffers, correctly rounded number parsing and printing, error capture with logical traces, local children, OS threads and raw native calls in unsafe code. The [implementation report](IMPLEMENTATION.md) lists the remaining gaps against [Slurb 0.1](language/docs/specification.md).
 
-**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. The same Slurb core also runs as a process on Windows and Linux. In the guest, Hello and a checksum worker run in user mode. The kernel manages page tables, timers, a bounded page pool and a small filesystem. A second virtual CPU can process a fixed work queue on the supported VMware configuration. See the [verification report](kernel/tests/evidence/native/README.md) and [long-term roadmap](ROADMAP.md).
+**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. The same Slurb core also runs as a process on Windows and Linux. In the guest, programs loaded from a boot volume or from files run as user-mode processes with their own stacks, heaps, handles and channels. The kernel manages page tables, timers, a page pool and a small filesystem. A second virtual CPU can process a work queue and run one process at a time on the supported VMware configuration. See the [verification report](kernel/tests/evidence/native/README.md) and [long-term roadmap](ROADMAP.md).
 
 ## Run SlurbOS
 
@@ -45,6 +45,8 @@ programs/build/slurb/hello
 ```
 
 The [examples](compiler/examples) also cover file copying, concurrent reads, cancellation, integer loans and vector operations.
+
+On Windows the same driver builds PE executables and DLLs: `python compiler/driver.py build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
 
 ## Test the assembly seed separately
 

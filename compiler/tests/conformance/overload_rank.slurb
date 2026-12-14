@@ -1,0 +1,10 @@
+//= int long text generic exact\n
+module P;
+string F(int a) => "int"; string F(long a) => "long"; string F(string a) => "text";
+string G<T>(T a) => "generic"; string G(int a) => "exact";
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let l: long = 5;
+    Print($"{F(1)} {F(l)} {F("s")} {G("x")} {G(1)}\n");
+    return 0;
+}

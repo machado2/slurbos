@@ -1,0 +1,18 @@
+//= 3 4 3 drop b drop b 
+module P;
+class Res : Drop, Clone { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } public Res Clone() => Res(Name); }
+class Tree { public int V; public Box<Tree>? Left; public Tree(int v) { V = v; Left = None; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let b = Box.Allocate(3);
+    let mut c = b.Clone();
+    *c += 1;
+    let moved = b;
+    let mut t = Tree(1);
+    t.Left = Some(Box.Allocate(Tree(2)));
+    let depth = match t.Left { Some(l) => l.V + 1, None => 0 };
+    Print($"{*moved} {*c} {depth} ");
+    let r = Box.Allocate(Res("b"));
+    let r2 = r.Clone();
+    return 0;
+}

@@ -1,0 +1,6 @@
+//! mutable
+// Case: a plain local is used as the receiver of a mutating method.
+module P;
+class Counter { int n; public Counter() { n = 0; } public mut void Bump() { n += 1; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = Counter(); c.Bump(); return 0; }

@@ -1,0 +1,16 @@
+//= 5 2 7\n
+module P;
+enum E { Bad }
+class Res { public int V; public Res(int v) { V = v; } }
+void Take(Res r) {}
+int Risky() { fail E.Bad; }
+int Fine() => 7;
+int Early(Res r) { let n = (try Risky()) catch (e) => { Take(r); return 5; }; return r.V + n; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut r = Res(1);
+    let n = (try Risky()) catch (e) => { r = Res(2); 5 };
+    let m = (try Fine()) catch (e) => { r = Res(3); 6 };
+    Print($"{n} {r.V} {m}\n");
+    return Early(Res(9)) - 5;
+}

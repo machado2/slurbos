@@ -1,0 +1,22 @@
+//= 7 9 ab 2\n
+module P;
+class Pair { public int A; public string B; public Pair(int a, string b) { A = a; B = b; }
+    public in string Name() => B;
+    public mut ref int Slot() => A; }
+in int Larger(in int a, in int b) { if (*a > *b) { return a; } return b; }
+in string First(in Vector<string> items) => items[0];
+void Swap(ref int a, ref int b) { let t = *a; *a = *b; *b = t; }
+class Two { public int X; public int Y; public Two() { X = 1; Y = 2; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let x = 7; let y = 3;
+    let big = Larger(in x, in y);
+    let mut p = Pair(8, "ab");
+    let s = p.Slot();
+    *s += 1;
+    let names = ["ab", "cd"];
+    let mut t = Two();
+    Swap(ref t.X, ref t.Y);
+    Print($"{*big} {p.A} {First(in names)} {t.X}\n");
+    return 0;
+}

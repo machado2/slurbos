@@ -1,0 +1,5 @@
+//! 
+module P;
+class Bad : Copy { public Vector<int> V; public Bad() { V = [1]; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

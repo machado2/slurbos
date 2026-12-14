@@ -1,0 +1,5 @@
+//! conflicting live loan
+module P;
+class C { Vector<int> items; public C() { items = [1]; } public mut int Bad() { let first = items[0]; let add = () => { items.Add(2); }; add(); return first; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = C(); Print($"{c.Bad()}\n"); return 0; }

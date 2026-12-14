@@ -1,0 +1,5 @@
+//! 
+// Case: plain item = 0 is rejected at the immutable iteration binding.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut items = [1, 2, 3]; foreach (item in items) { item = 0; } return 0; }

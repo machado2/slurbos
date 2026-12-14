@@ -1,0 +1,17 @@
+module Spin;
+import User.Set;
+
+// Never calls the kernel. Progress is published in the message buffer,
+// which the kernel reads after stopping the process.
+int Main() {
+    let mut n = 0;
+    while (true) {
+        n = (n + 1) & 0x3fffffff;
+        if ((n & 1023) == 0) {
+            Set(0, (n >> 10) & 255);
+            Set(1, (n >> 18) & 255);
+            Set(2, (n >> 26) & 15);
+        }
+    }
+    return 0;
+}

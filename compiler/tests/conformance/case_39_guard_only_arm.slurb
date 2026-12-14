@@ -1,0 +1,7 @@
+//! exhaust
+// Case: a match covers one enum variant only with a guard.
+module P;
+enum Item { Num(int n), Other }
+int F(Item i) => match i { Item.Num(n) if n > 0 => 1, Item.Other => 2 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return F(Item.Other); }

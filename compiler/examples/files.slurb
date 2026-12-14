@@ -1,0 +1,48 @@
+module Files;
+
+// A file operation that may block runs on an I/O worker thread while the
+// other tasks of its thread keep running. Opening a FIFO for reading
+// completes only once a writer opens it, and here the writer is another
+// task of the same thread.
+int Reader() {
+    let text = File.ReadText("gate");
+    Print($"read {text}\n");
+    return 1;
+}
+int Writer() {
+    File.WriteText("gate", "through");
+    return 2;
+}
+long Slow(int ms) {
+    Timer.Sleep(ms);
+    return Thread.CurrentId();
+}
+int Tick(int n) {
+    Print($"tick {n}\n");
+    return n;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let before = Thread.CurrentId();
+    let reader = start Reader();
+    let writer = start Writer();
+    let a = wait reader;
+    let b = wait writer;
+
+    // Waiting for a thread suspends the task, not its thread.
+    let thread = spawn Slow(30);
+    let tick = start Tick(3);
+    let id = wait thread;
+    let c = wait tick;
+
+    // A failure on the worker is raised in the task that asked.
+    let later = start Tick(4);
+    let missing = try File.ReadText("absent");
+    let d = wait later;
+    let message = missing catch (e) => e.Is<IoError>() ? "io error" : "other";
+
+    let sum = a.OrPropagate() + b.OrPropagate() + c.OrPropagate() + d.OrPropagate();
+    Print($"{message} {sum} {id.OrPropagate() != before} {Thread.CurrentId() == before}\n");
+    return 0;
+}

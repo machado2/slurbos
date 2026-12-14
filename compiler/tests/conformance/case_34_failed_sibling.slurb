@@ -1,0 +1,16 @@
+//= failed:true sibling:5\n
+// Case: a child returns an error while a sibling is running.
+module P;
+enum E { Bad }
+int Fails() { Task.Yield(); fail E.Bad; }
+int Sibling() { let mut i = 0; while (i < 5) { Timer.Sleep(1); Cancellation.Check(); i += 1; } return i; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let bad = start Fails();
+    let good = start Sibling();
+    let rb = wait bad;
+    let failed = match rb { Ok(v) => false, Err(e) => e.Is<E>() };
+    let rg = wait good;
+    Print($"failed:{failed} sibling:{rg.OrPropagate()}\n");
+    return 0;
+}

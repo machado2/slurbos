@@ -1,0 +1,7 @@
+//! 
+// Case: the same loop writes through a vector passed by in.
+module P;
+class Report { public int Total; public Report(int t) { Total = t; } }
+void Raise(in Vector<Report> reports) { foreach (r in reports) { r.Total += 1; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut reports = Vector<Report>(); Raise(in reports); return 0; }

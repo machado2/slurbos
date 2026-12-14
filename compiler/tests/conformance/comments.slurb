@@ -1,0 +1,10 @@
+//= {x} 😀 é\n
+module P;
+/* block
+   comment */
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let x = 1; /* inline */
+    Print($"{{x}} \u{1F600} \u00E9\n");
+    return x - 1;
+}

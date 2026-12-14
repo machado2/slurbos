@@ -1,0 +1,8 @@
+//! thread-bound value stays
+module P;
+[ThreadBound]
+class Window { public int Id; public Window() { Id = 1; } }
+class Frame { public Window W; public Frame() { W = Window(); } }
+int Inner(Frame f) => f.W.Id;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = spawn Inner(Frame()); let r = wait h; return 0; }

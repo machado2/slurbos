@@ -1,0 +1,14 @@
+//= 2 4 6 none 12 4\n
+module P;
+class Up { int n; public Up() { n = 0; } public mut int? Next() { if (n >= 3) { return None; } n += 1; return Some(n); } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut doubled = Up().Map((x) => x * 2);
+    let a = doubled.Next() ?? 0; let b = doubled.Next() ?? 0; let c = doubled.Next() ?? 0;
+    let d = match doubled.Next() { Some(v) => "some", None => "none" };
+    let mut sum = 0;
+    foreach (v in Up().Map((x) => x * 2)) { sum += v; }
+    let kept = Up().Filter((x) => x != 2).Map((x) => x + 1).Collect();
+    Print($"{a} {b} {c} {d} {sum} {kept[1]}\n");
+    return 0;
+}

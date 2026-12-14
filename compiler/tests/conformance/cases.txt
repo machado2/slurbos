@@ -1,0 +1,144 @@
+# Where the specification is checked. edition.py verifies this file: every
+# behavioral case of language/docs/language.md and every section of
+# language/docs/specification.md names at least one fixture of this folder
+# or a tagged test ("# conformance: tag" in the test sources), and every
+# fixture is named here.
+
+# Behavioral cases, numbered in the order of the table.
+# A text file contains `EF BB BF 41 C3 28`
+case 1: case_01_utf8_file
+# A valid four-byte UTF-8 scalar crosses an I/O buffer boundary
+case 2: case_02_utf8_boundary
+# A string contains U+0065 followed by U+0301
+case 3: case_03_text_units
+# A task completes successfully just before a cancel request
+case 4: case_04_cancel_after_success
+# A task starts a child, then makes an ordinary call that reaches cancellable I/O
+case 5: case_05_cancel_shared_by_calls
+# A cancel request arrives before or during a rollback's protected flush
+case 6: case_06_protected_flush
+# A protected undo write fails while cancellation is pending
+case 7: case_07_protected_failure
+# A parent receives a cancellation request during `wait child`
+case 8: case_08_cancel_during_wait
+# A cleanup hook calls a library function whose metadata says it may suspend
+case 9: case_09_suspending_drop
+# An integer variable containing 256 is cast to `byte`
+case 10: case_10_narrowing_cast
+# A signed minimum integer is divided by −1 or used as the dividend in remainder by −1
+case 11: case_11_minimum_division
+# A source file moves between directories in the same package and retains its module declaration
+case 12: edition:moved
+# A local child has CPU work before its first suspension, or completes without suspending
+case 13: case_13_child_starts_later
+# `Main` returns 7 while a globally held thread is parked and an executor has pending work
+case 14: case_14_exit_status
+# An async `Main` suspends and later returns
+case 15: case_15_suspending_main
+# A signed 32-bit counter at its maximum executes `count += 1`
+case 16: case_16_counter_overflow
+# A call is recompiled after an optimization proves it cannot fail
+case 17: case_17_infallible_contract
+# The same runtime operands are passed to `TryAdd` or `WrappingAdd`
+case 18: case_18_explicit_arithmetic
+# `Left()` and `Right()` both suspend in a normal argument list
+case 19: case_19_argument_order
+# The right operand is an async call under a false `&&`
+case 20: case_20_short_circuit
+# A function reaches a suspending leaf through ordinary calls in other modules
+case 21: edition:effects-across-modules
+# Two independent roots begin on different workers
+case 22: case_22_roots_keep_workers
+# A foreign caller invokes a valid synchronous entry point for a suspending Slurb callback
+case 23: case_23_plain_callback_suspends case_23_sync_entry
+# A nested callback starts and waits for a local file reader while another root is ready on the same thread
+case 24: case_24_nested_callback
+# An ordinary Slurb caller invokes the same callback
+case 25: case_25_callback_called_directly
+# A local child owns a thread-bound resource
+case 26: case_26_thread_bound_child
+# That resource is sent to a different thread
+case 27: case_27_thread_bound_transfer
+# An implicitly awaited call retains an exclusive borrow into live, stable caller storage
+case 28: case_28_awaited_exclusive_borrow
+# A local child holds an exclusive borrow into live, stable owner storage
+case 29: case_29_child_exclusive_borrow case_29_child_exclusive_conflict
+# A reachable scope exit leaves a task started with `start` without an explicit wait
+case 30: case_30_unwaited_child
+# `spawn` invokes a function that cannot suspend or need a scheduler
+case 31: case_31_spawn_synchronous
+# `spawn` invokes a function that can suspend
+case 32: case_32_spawn_suspending
+# `spawn` invokes a callable that can select either a synchronous or a suspending target
+case 33: case_33_spawn_callable
+# A child returns an error while a sibling is running
+case 34: case_34_failed_sibling
+# A join handle is waited on twice
+case 35: case_35_double_wait
+# An owning value is moved and its original binding read
+case 36: case_36_moved_binding case_36_reinitialized_binding
+# A plain local is used as the receiver of a mutating method
+case 37: case_37_plain_receiver
+# A mutable owner writes a visible field after construction
+case 38: case_38_field_write
+# A match covers one enum variant only with a guard
+case 39: case_39_guard_only_arm
+# A nullable local is dereferenced before a proof of presence
+case 40: case_40_unproven_option
+# A function propagates a recoverable failure after acquiring an owned resource
+case 41: case_41_drop_on_failure
+# A `try` block calls two operations that can signal different typed errors
+case 42: case_42_try_block_first_failure
+# A call returning a result appears as a bare expression statement
+case 43: case_43_bare_result case_43_discarded_result
+# An indexed read falls outside the collection
+case 44: case_44_bounds
+# An indexed read of a `Copy` element is assigned to a `let mut` binding
+case 45: case_45_copy_element_loan
+# A `ref int x` parameter is used in `x = 0` and `*x = 0`
+case 46: case_46_ref_parameter case_46_ref_parameter_rebind
+# A mutable local holding a shared loan is assigned another compatible shared loan
+case 47: case_47_rebound_loan
+# A `foreach` over a mutable vector of integers uses `*item = 0`
+case 48: case_48_loop_rebind case_48_loop_write
+# `Set(index, file)` receives an invalid index and an owned file
+case 49: case_49_set_out_of_range
+# `GetMut(index)` fails before a replacement file is moved
+case 50: case_50_getmut_failure
+# A shared element loan is used after a call that may reallocate its vector
+case 51: case_51_loan_across_growth
+# A loop writes a report field through a vector passed by `ref`
+case 52: case_52_loop_through_ref
+# The same loop writes through a vector passed by `in`
+case 53: case_53_loop_through_in
+# A loop edits a field while another shared loan of the vector is still live
+case 54: case_54_loop_with_live_loan
+# A read-only loop is the last use of an owned vector
+case 55: case_55_read_only_last_use
+# A conditional arm transfers a noncopyable element and no element meets the condition
+case 56: case_56_conditional_transfer
+# A vector is used after a loop that transfers an original element
+case 57: case_57_vector_after_transfer
+# A loop passes an explicit clone to an owning parameter and later reads the vector
+case 58: case_58_clone_in_loop
+# A consuming loop exits after its first element
+case 59: case_59_consuming_loop_exit
+# A fallback could suspend and the left operand of `??` is `Some(None)`
+case 60: case_60_nested_absence
+# `user?.Nickname` with an optional nickname
+case 61: case_61_optional_member
+# `user?.Send(BuildMessage())` with an absent user
+case 62: case_62_optional_call
+
+# Sections of the specification.
+section A complete program: void_main main_fails no_handler handler_return handler_fails edition:entry
+section Source and expressions: comments block_comment literals literal_forms interp conditional conditional_conformance loops branch_init typed_local discard patterns alternatives alt_reject guards guard_exhaust match_arms_move match_reinit match_borrow destructure lambda_block closure_modes closure_once closure_borrow closure_conflict closure_escape closure_private receiver_closure receiver_closure_escape receiver_closure_conflict own_method own_method_reject assert typeof private static_class_member static_inside static_vector method_args method_overloads overload_ambiguous overload_rank explicit_args edition:corpus
+section Values, numbers and text: numeric_mix numeric_promotion numeric_reject conversions float_int_reject wrapping text_units text_slices exact_text nfc_reject graphemes_reject split split_reject before equality copy_class copy_reject edition:corpus
+section Ownership, access and cleanup: loans loan_decay loan_outlives returned_loans method_loans field_borrow field_conflict field_places ref_param ref_rebind param_rebind in_temp reinit_after_move drop_partial_move partial_construction foreach_modes foreach_moved box box_clone scoped_borrow scoped_borrow_conflict scoped_escape scoped_overwrite scoped_aggregate catch_reinit edition:reclaim edition:steady edition:corpus
+section Interfaces, generics and collections: generic_enum generic_infer generic_interface generic_interface2 generic_iterator generic_static interface_arg_reject interface_generic_method interface_mut_reject iterator_direct hashable hashable_enum_key hashable_reject long_keys vector_ops vector_set slice_views option_layers optional_chain edition:corpus
+section Recoverable errors and their context: bare_result bare_try try_block try_forms try_wait catch_flow context context_chain result_explicit result_typed panic edition:handlers edition:corpus
+section Tasks, threads and the process: cancel cancel_scopes executor executor_reject executor_roots mutex mutex_local mutex_reject mutex_threads spawn_handler start_fallible_args start_unwaited thread_bound thread_bound_nested thread_bound_ok threads unjoined_failure wait_twice edition:suspension edition:effects-across-modules
+section Native modules and foreign calls: pointers pointer_transfer case_23_sync_entry case_23_plain_callback_suspends case_24_nested_callback case_25_callback_called_directly edition:native
+section Package and compiler tools: edition:packages edition:across edition:moved edition:nested edition:libraries edition:abi edition:package edition:stages edition:clean
+section Standard library boundary: before box box_clone vector_ops mutex text_slices slice_views iterator_direct executor edition:files
+section Acceptance: edition:stages edition:corpus edition:clean edition:mapping

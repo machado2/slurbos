@@ -1,0 +1,6 @@
+//= 5 5\n
+module P;
+enum Token { Number(int value), Text(Vector<int> items) }
+int Size(in Token t) => match t { Token.Number(n) => n, Token.Text(items) => items.Count };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = Token.Text([1, 2, 3, 4, 5]); Print($"{Size(in t)} {Size(in t)}\n"); return 0; }

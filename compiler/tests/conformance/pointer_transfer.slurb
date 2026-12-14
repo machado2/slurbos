@@ -1,0 +1,6 @@
+//! thread-bound value stays
+module P;
+extern "native" void* malloc(ulong size);
+extern "native" int Use(void* p) { return 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { unsafe { let p = malloc(8); let h = spawn Use(p); let r = wait h; } return 0; }

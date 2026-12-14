@@ -1,0 +1,5 @@
+//! use after move
+module P;
+int Work() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = spawn Work(); let a = wait h; let b = wait h; return 0; }

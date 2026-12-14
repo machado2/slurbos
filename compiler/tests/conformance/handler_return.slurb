@@ -1,0 +1,18 @@
+//= Guest name\n
+module P;
+enum ConfigError { Empty }
+enum Other { Bad }
+string ReadName(int n) { if (n == 0) { fail ConfigError.Empty; } if (n == 1) { fail Other.Bad; } return "name"; }
+string ReadNameOrDefault(int n) {
+    let outcome = try ReadName(n);
+    return outcome catch (error) => {
+        if (error.Is<ConfigError>()) { return "Guest"; }
+        fail error;
+    };
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{ReadNameOrDefault(0)} {ReadNameOrDefault(2)}\n");
+    let r = try ReadNameOrDefault(1);
+    return match r { Ok(_) => 1, Err(e) => e.Is<Other>() ? 0 : 2 };
+}

@@ -1,0 +1,16 @@
+//= 7 true\n
+// Case: a local child owns a thread-bound resource.
+module P;
+[ThreadBound]
+class Window { public int Id; public long Home; public Window(int id) { Id = id; Home = Thread.CurrentId(); } }
+int Show(Window w) {
+    Task.Yield();
+    Print($"{w.Id} {w.Home == Thread.CurrentId()}\n");
+    return w.Id;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let child = start Show(Window(7));
+    let r = wait child;
+    return r.OrPropagate() - 7;
+}

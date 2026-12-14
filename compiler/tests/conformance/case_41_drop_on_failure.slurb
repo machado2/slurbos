@@ -1,0 +1,14 @@
+//= open use close failed\n
+// Case: a function propagates a failure after acquiring an owned resource.
+module P;
+enum E { Bad }
+class Handle : Drop { public Handle() { Print("open "); } public mut void Drop() { Print("close "); } }
+void Use(in Handle h) { Print("use "); fail E.Bad; }
+int Work() { let h = Handle(); Use(in h); return 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let r = try Work();
+    let label = match r { Ok(v) => "ok", Err(e) => "failed" };
+    Print($"{label}\n");
+    return 0;
+}

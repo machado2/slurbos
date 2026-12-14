@@ -1,0 +1,13 @@
+//= 3 4\n
+// Case: a local child holds an exclusive borrow; access is allowed after the wait.
+module P;
+int Fill(ref Vector<int> items) { let mut i = 0; while (i < 3) { Task.Yield(); items.Add(i); i += 1; } return items.Count; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = Vector<int>();
+    let h = start Fill(ref items);
+    let r = wait h;
+    items.Add(9);
+    Print($"{r.OrPropagate()} {items.Count}\n");
+    return 0;
+}

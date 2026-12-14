@@ -1,0 +1,12 @@
+//= 6 9 true\n
+module P;
+int Twice(int n) { Timer.Sleep(5); return n * 2; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let here = Thread.CurrentId();
+    let a = Executor.Submit(() => Twice(3));
+    let b = Executor.SubmitLocal(() => Twice(4) + 1);
+    let ra = wait a; let rb = wait b;
+    Print($"{ra.OrPropagate()} {rb.OrPropagate()} {here == Thread.CurrentId()}\n");
+    return 0;
+}

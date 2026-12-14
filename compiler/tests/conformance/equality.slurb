@@ -1,0 +1,13 @@
+//= true false true true false true true\n
+module P;
+enum E : Equatable { A, B(int n) }
+class C : Equatable { public int X; public string S; public C(int x, string s) { X = x; S = s; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a: Result<int, E> = Ok(1); let b: Result<int, E> = Ok(1); let c: Result<int, E> = Err(E.B(2));
+    let t = (1, "x") == (1, "x");
+    let o = Some(3) == Some(3);
+    let v = [1, 2] == [1, 3];
+    Print($"{a == b} {a == c} {t} {o} {v} {C(1, "s") == C(1, "s")} {E.B(2) == E.B(2)}\n");
+    return 0;
+}

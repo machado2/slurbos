@@ -1,0 +1,13 @@
+//= 3 2 5 ab\n
+module P;
+enum Shape { Dot, Line(int length) }
+class Item { public int N; public Item(int n) { N = n; } }
+int Size(in Shape s) => match s { Shape.Line(n) => n, Shape.Dot => 0 };
+int Count(in Vector<int> v) => v.Count;
+int Get(in Item i) => i.N;
+string Text(in string s) => s;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Size(Shape.Line(3))} {Count([1, 2])} {Get(Item(5))} {Text("ab")}\n");
+    return 0;
+}

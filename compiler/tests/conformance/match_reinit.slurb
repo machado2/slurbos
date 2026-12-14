@@ -1,0 +1,11 @@
+//! use after move
+module P;
+class Res { public int V; public Res(int v) { V = v; } }
+void Take(Res r) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut r = Res(1);
+    let mut n = 1;
+    match n { 1 => { Take(r); }, _ => { Take(r); r = Res(2); }, };
+    return r.V;
+}

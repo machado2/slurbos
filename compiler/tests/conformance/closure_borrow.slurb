@@ -1,0 +1,13 @@
+//= 6 3 3\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = 0;
+    let items = [1, 2, 3];
+    let add = (int x) => { total += x; };
+    add(1); add(2); add(3);
+    let count = () => items.Count;
+    let n = count();
+    Print($"{total} {n} {items.Count}\n");
+    return 0;
+}

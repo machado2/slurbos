@@ -10,6 +10,9 @@
 section .bss
 alignb 4096
 pages: resb ARENA_SIZE
+%ifndef COMPILER
+more: resb EXTENSION_MAX
+%endif
 %ifdef COMPILER
     ; The compiler keeps its source and tables in a private word array.
     %define WORDS (16 * 1024 * 1024)
@@ -39,6 +42,11 @@ _start:
     mov [saved_sp],rsp
     lea rax,[pages]
     mov [arena],rax
+%ifndef COMPILER
+    lea rax,[more]
+    mov [extension],rax
+    mov dword [extent],(ARENA_SIZE + EXTENSION_MAX) / 4096
+%endif
     call native_init
     test eax,eax
     jnz init_failed

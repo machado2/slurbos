@@ -1,0 +1,5 @@
+//! method requires mutable receiver
+module P;
+class C { int x; public C(int v) { x = v; } public mut void Bump() { x += 1; } public int Bad() { Bump(); return x; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = C(3); Print($"{c.Bad()}\n"); return 0; }

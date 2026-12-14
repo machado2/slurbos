@@ -1,0 +1,10 @@
+//= 25 8 2 6 7 1\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut odd = 0; let mut i = 0;
+    while (i < 10) { i += 1; if (i % 2 == 0) { continue; } odd += i; }
+    let mut s = 1; s <<= 3; let mut r = 8; r >>= 2; let mut a = 7; a &= 6; let mut o = 5; o |= 2; let mut m = 7; m %= 2; m ^= 0;
+    Print($"{odd} {s} {r} {a} {o} {m}\n");
+    return 0;
+}

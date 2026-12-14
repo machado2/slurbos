@@ -1,0 +1,18 @@
+//= 4294967297 3 -1 300 2.5 7\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let u: uint = 4294967295;
+    let i = 2;
+    let wide = u + i;
+    let b: byte = 1; let s: short = 2;
+    let small = b + s;
+    let sb: sbyte = -2; let ub: byte = 1;
+    let mixed = sb + ub;
+    let us: ushort = 200; let by: byte = 100;
+    let sum = us + by;
+    let f: float = 1.5; let dd = f + 1.0;
+    let l: long = 3; let k = l + 4;
+    Print($"{wide} {small} {mixed} {sum} {dd} {k}\n");
+    return 0;
+}

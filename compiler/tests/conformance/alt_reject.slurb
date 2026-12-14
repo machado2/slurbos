@@ -1,0 +1,6 @@
+//! alternatives must bind the same names
+module P;
+enum Shape { Line(int length), Pair(int a, int b) }
+int Size(in Shape s) => match s { Shape.Line(n) | Shape.Pair(a, b) => 1 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

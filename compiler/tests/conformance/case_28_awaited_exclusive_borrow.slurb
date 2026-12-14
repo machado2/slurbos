@@ -1,0 +1,13 @@
+//= 6 3\n
+// Case: an implicitly awaited call retains an exclusive borrow into caller storage.
+module P;
+void Fill(ref Vector<int> items) { let mut i = 0; while (i < 3) { Timer.Sleep(1); items.Add(i + 1); i += 1; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = Vector<int>();
+    Fill(ref items);
+    let mut s = 0;
+    foreach (x in items) { s += *x; }
+    Print($"{s} {items.Count}\n");
+    return 0;
+}

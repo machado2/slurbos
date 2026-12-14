@@ -1,0 +1,27 @@
+//~ steady
+module P;
+enum Problem { Missing(string), Bad(int), Plain }
+class Detail { public string Why; public Vector<string> Notes; public Detail(string w) { Why = w; Notes = [w, "note"]; } }
+int Fail(int i) { if (i % 3 == 0) { fail Problem.Missing($"m{i}"); } if (i % 3 == 1) { fail Detail($"d{i}"); } fail Problem.Plain; }
+int Nested(int i) { let r = (try Fail(i)) catch (e) => { fail Problem.Bad(i); }; return r; }
+int Round(int i) {
+    let a = (try Fail(i)) catch (e) => e.Is<Problem>() ? 1 : 2;
+    let b = (try Nested(i)) catch (e) => match e.Context { Some(prior) => prior.Offset, None => 0 };
+    let r = try Fail(i);
+    let c = match r { Ok(v) => v, Err(e) => match e.As<Detail>() { Some(d) => d.Why.Count, None => 0 } };
+    let d = (try Fail(i)) catch (_) => 4;
+    let kept = try Nested(i);
+    let again = try Fail(i);
+    let trace = (try Fail(i)) catch (e) => e.Trace.Count;
+    let typed: Result<int, Problem> = Err(Problem.Missing($"x{i}"));
+    let f = match typed { Ok(v) => v, Err(p) => match p { Missing(text) => text.Count, Bad(n) => n, Plain => 0 } };
+    return a + b + c + d + trace + f;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

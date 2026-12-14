@@ -1,0 +1,24 @@
+//= 3 9 2 5 drop b drop x 2 true\ndrop a drop c drop c 
+module P;
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3];
+    let mut n = items[0];
+    n = items[2];
+    let mut owned = items[1].Copy();
+    owned += 7;
+    let g = items.GetMut(1);
+    *g = 5;
+    let removed = items.RemoveAt(0);
+    Print($"{*n} {owned} {items.Count} {items[0]} ");
+    let mut rs = Vector<Res>();
+    rs.Add(Res("a")); rs.Add(Res("b")); rs.Add(Res("c"));
+    rs.Set(1, Res("c"));
+    let bad = try rs.Set(9, Res("x"));
+    let taken = rs.RemoveAt(1);
+    let failed = match bad { Ok() => false, Err(e) => true };
+    Print($"{rs.Count} {failed}\n");
+    rs.Add(taken);
+    return removed - 1;
+}

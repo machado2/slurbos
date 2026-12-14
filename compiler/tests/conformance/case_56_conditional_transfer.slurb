@@ -1,0 +1,16 @@
+//= close a close b after 
+// Case: a conditional arm transfers a noncopyable element and no element meets the condition.
+module P;
+class FileLike : Drop { public string Name; public FileLike(string n) { Name = n; } public mut void Drop() { Print($"close {Name} "); } }
+void Keep(ref Vector<FileLike> kept, FileLike f) { kept.Add(f); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut kept = Vector<FileLike>();
+    {
+        let mut files = Vector<FileLike>();
+        files.Add(FileLike("a")); files.Add(FileLike("b"));
+        foreach (f in files) { if (f.Name == "zzz") { Keep(ref kept, f); } }
+        Print("after ");
+    }
+    return kept.Count;
+}

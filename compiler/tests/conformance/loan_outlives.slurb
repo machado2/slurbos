@@ -1,0 +1,5 @@
+//! 
+module P;
+in string Bad() { let x = "a"; return x; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return Bad().Count; }

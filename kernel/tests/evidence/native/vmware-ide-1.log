@@ -6,7 +6,7 @@ SlurbOS kernel
 > disk
 ide
 > pages
-1008 pages free
+16368 pages free
 > isolate
 isolation ok
 > waits
@@ -18,24 +18,79 @@ shell waited on request 2 for 0 ticks
 request 2 waited on the digest process, generation 0
 the digest was terminated before replying
 > account
-program 0 runs 1 ticks 0 pages 2 status -2
-program 1 runs 1 ticks 0 pages 2 status -1
-program 2 runs 1 ticks 0 pages 2 status -2
-program 3 runs 1 ticks 0 pages 2 status -1
-program 4 runs 9 ticks 0 pages 2 status 672951
+program 0 runs 1 ticks 0 pages 3 status -2
+program 1 runs 1 ticks 0 pages 3 status -1
+program 2 runs 1 ticks 0 pages 3 status -2
+program 3 runs 1 ticks 0 pages 3 status -1
+program 4 runs 9 ticks 0 pages 3 status 672951
 disk reads 23 writes 0 flushes 0
 scrub checked 7 damaged 0
 > ledger
 ledger recovered at 4 commit steps, balance 565
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+shell waited on request 2 for 0 ticks
+request 2 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 249 MiB free in 22 map entries, largest 209 MiB
+> pages
+16368 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller
+> loader
+loader ok
+> heap
+heap ok
+> fill
+fill 1804 pages resident of 16368
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> pair
+pair 40 ticks on 1 cpu, 0 given away
+> pages
+16368 pages free
 > bench
-one cpu 24 ticks
+one cpu 26 ticks
 > write note before
 > cat note
 before
 > write note after
+> which hello
+boot
+> install hello
+> which hello
+disk
+> cat hello
+executable
+> run hello
+Hello, world!
 > ls
 ledger
 note
+hello
 > hello
 Hello, world!
 > halt

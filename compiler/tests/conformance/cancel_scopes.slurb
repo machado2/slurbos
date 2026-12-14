@@ -1,0 +1,39 @@
+//= protected:true after:true linked plain:false\n
+module P;
+string Linked(CancellationToken token) {
+    return Cancellation.With(token, () => {
+        let mut i = 0;
+        while (i < 2000) { Timer.Sleep(1); Cancellation.Check(); i += 1; }
+        return "ran";
+    });
+}
+bool Guarded() {
+    let inner = try Cancellation.Protect(() => { Cancellation.Check(); return 1; });
+    let ok = match inner { Ok(v) => true, Err(e) => false };
+    return ok;
+}
+bool Plain() { let r = try Cancellation.Check(); return match r { Ok() => false, Err(e) => true }; }
+int Child() {
+    let mut i = 0;
+    while (i < 2000000) { Task.Yield(); let pending = Plain(); if (pending) { i = 5000000; } i += 1; }
+    let guarded = Guarded();
+    let after = Plain();
+    Print($"protected:{guarded} after:{after} ");
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let token = Cancellation.Token();
+    let h = spawn Linked(token);
+    let c = start Child();
+    Task.Yield();
+    c.RequestCancel();
+    let rc = wait c;
+    let own = spawn Linked(Cancellation.Token());
+    own.RequestCancel();
+    let ro = wait own;
+    let label = match ro { Ok(v) => v, Err(e) => e.Is<Cancelled>() ? "linked" : "other" };
+    Print($"{label} ");
+    Print($"plain:{Plain()}\n");
+    return 0;
+}

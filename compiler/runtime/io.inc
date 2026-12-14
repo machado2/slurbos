@@ -17,7 +17,7 @@ sl_pipe_open:
     xor edx,edx
     mov r10,rax
     mov eax,53
-    syscall
+    system
     test eax,eax
     js .failed
     pop rax
@@ -45,7 +45,7 @@ sl_pipe_write:
     xor r8d,r8d
     xor r9d,r9d
     mov eax,44
-    syscall
+    system
     cmp eax,-4
     je .more
     cmp eax,-11
@@ -84,7 +84,7 @@ close_writer:
     js .done
     mov dword [rax+4],-1
     mov eax,3
-    syscall
+    system
 .done:
     ret
 
@@ -101,7 +101,7 @@ sl_pipe_reset:
     xor r8d,r8d
     xor r9d,r9d
     mov eax,44
-    syscall
+    system
     add rsp,8
     pop rax
     jmp close_writer
@@ -115,16 +115,17 @@ sl_pipe_drop:
     test edi,edi
     js .second
     mov eax,3
-    syscall
+    system
 .second:
     mov rax,[rsp]
     mov edi,[rax+4]
     test edi,edi
     js .closed
     mov eax,3
-    syscall
+    system
 .closed:
     pop rax
+    jmp sl_free
 .done:
     ret
 
@@ -141,7 +142,7 @@ sl_sleep:
     mov edi,1                          ; CLOCK_MONOTONIC
     mov esi,0x80800                    ; TFD_NONBLOCK | TFD_CLOEXEC
     mov eax,283
-    syscall
+    system
     test eax,eax
     js .failed
     pop rcx
@@ -161,7 +162,7 @@ sl_sleep:
     mov rdx,rsp
     xor r10d,r10d
     mov eax,286
-    syscall
+    system
     add rsp,32
     test eax,eax
     js .close
@@ -172,7 +173,7 @@ sl_sleep:
     pop rdi
     push rax
     mov eax,3
-    syscall
+    system
     pop rax
     test eax,eax
     js io_error
@@ -183,5 +184,5 @@ sl_sleep:
 
 sl_thread_id:
     mov eax,186
-    syscall
+    system
     ret

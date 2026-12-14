@@ -1,0 +1,13 @@
+//= 1 5 1 2\n
+module P;
+class P2 : Copy { public int X; public int Y; public P2(int x, int y) { X = x; Y = y; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = P2(1, 2);
+    let mut b = a;
+    b.X = 5;
+    let c = a.Copy();
+    let d = a.Clone();
+    Print($"{a.X} {b.X} {c.X} {d.Y}\n");
+    return 0;
+}

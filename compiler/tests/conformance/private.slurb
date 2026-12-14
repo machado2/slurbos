@@ -1,0 +1,6 @@
+//= 3\n
+module P;
+private int Helper() => 1;
+class Box2 { private int x; public Box2(int v) { x = v; } public int Get() => x; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Helper() + Box2(2).Get()}\n"); return 0; }

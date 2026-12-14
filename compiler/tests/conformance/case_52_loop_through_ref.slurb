@@ -1,0 +1,13 @@
+//= 11 21\n
+// Case: a loop writes a report field through a vector passed by ref.
+module P;
+class Report { public int Total; public Report(int t) { Total = t; } }
+void Raise(ref Vector<Report> reports) { foreach (r in reports) { r.Total += 1; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut reports = Vector<Report>();
+    reports.Add(Report(10)); reports.Add(Report(20));
+    Raise(ref reports);
+    Print($"{reports[0].Total} {reports[1].Total}\n");
+    return 0;
+}

@@ -13,9 +13,29 @@ import Storage.Get32;
 import Processes.Execute;
 import Processes.ProbeClock;
 import Processes.ProbeUser;
+import Processes.Row;
+import Jobs.Tasks;
+import Jobs.Handles;
+import Jobs.Fair;
+import Jobs.Pair;
+import Jobs.Heap;
+import Jobs.Fill;
+import Jobs.Deep;
+import Jobs.ProbeLoader;
+import Jobs.RunNamed;
+import Jobs.Where;
+import Jobs.InstallNamed;
+import Jobs.Serve;
+import Jobs.Call;
+import Jobs.Stop;
+import Loader.Programs;
+import Loader.Letter;
+import Platform.Extent;
+import Platform.Cores;
 import Platform.DiskMode;
 import Platform.Clock;
 import Platform.Info;
+import Platform.Ram;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.Read;
@@ -37,8 +57,11 @@ int Boot() {
     if (Fetch(size - 1) != 0) { return 2; }
     if (Put(0, 42) != 0) { return 2; }
     if (Put(size - 1, 123) != 0) { return 2; }
-    if (Put(size, 99) != -1) { return 2; }
-    if (Fetch(size) != -1) { return 2; }
+    // The pool may reach beyond the arena. Nothing lies beyond the pool.
+    let pool = Extent();
+    if (pool < size / 4096 || pool > 16384) { return 2; }
+    if (Put(pool * 4096, 99) != -1) { return 2; }
+    if (Fetch(pool * 4096) != -1) { return 2; }
     if (Fetch(0) != 42) { return 2; }
     if (Fetch(size - 1) != 123) { return 2; }
     Put(0, 0);
@@ -58,6 +81,20 @@ int Signed(int value) {
     return Decimal(value);
 }
 
+// The number a decimal argument spells, at most 255, or -1.
+int Number(int first, int end) {
+    if (first >= end || end - first > 3) { return -1; }
+    let mut value = 0;
+    let mut i = first;
+    while (i < end) {
+        let c = Fetch(i);
+        if (c < 48 || c > 57) { return -1; }
+        value = value * 10 + c - 48;
+        i += 1;
+    }
+    return value > 255 ? -1 : value;
+}
+
 int Matches(int count, string word) {
     if (count != Length(word)) { return 0; }
     let mut i = 0;
@@ -74,7 +111,9 @@ int Dispatch(int length) {
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages clock cores isolate service stats trace\n");
-        Print("account waits ledger bench\n");
+        Print("account waits ledger bench tasks handles fair ram\n");
+        Print("programs run NAME install NAME which NAME loader heap fill deep\n");
+        Print("pair serve call N stop\n");
         return Print("disk ls write NAME TEXT cat NAME rm NAME\n");
     }
     if (Matches(length, "trace") == 1) {
@@ -124,8 +163,8 @@ int Dispatch(int length) {
     }
     if (Matches(length, "account") == 1) {
         let mut program = 0;
-        while (program <= 4) {
-            let row = 13440 + program * 16;
+        while (program <= 20) {
+            let row = Row(program);
             if (Get32(row) > 0) {
                 Print("program "); Decimal(program);
                 Print(" runs "); Decimal(Get32(row));
@@ -144,6 +183,17 @@ int Dispatch(int length) {
         return Write(10);
     }
     if (Matches(length, "waits") == 1) {
+        // The last job that ended with processes still blocked: nothing
+        // outside a job can complete its channels, so they were stopped.
+        if (Get32(35088) > 0) {
+            Decimal(Get32(35088));
+            Print(" stalled, first process "); Decimal(Get32(35092));
+            Print(" program "); Decimal(Get32(35096));
+            if (Get32(35100) == 2) { Print(" receiving on channel "); }
+            else { Print(" sending on channel "); }
+            Decimal(Get32(35104));
+            Write(10);
+        }
         // Requests are synchronous, so the shell itself is the only waiter.
         // Explain the last request that did not complete.
         if (Get32(13568) == 0) { return Print("no stalled requests\n"); }
@@ -175,6 +225,143 @@ int Dispatch(int length) {
             Print(" ticks, remote "); Decimal(Get32(13700));
             Print(" local "); Decimal(Get32(13704));
         }
+        return Write(10);
+    }
+    if (Matches(length, "tasks") == 1) {
+        let outcome = Tasks();
+        if (outcome == 0) { return Print("tasks ok\n"); }
+        Print("tasks failed "); Decimal(outcome);
+        return Write(10);
+    }
+    if (Matches(length, "handles") == 1) {
+        let outcome = Handles();
+        if (outcome == 9) { return Print("disk unavailable\n"); }
+        if (outcome == 0) { return Print("handles ok\n"); }
+        Print("handles failed "); Decimal(outcome);
+        return Write(10);
+    }
+    if (Matches(length, "fair") == 1) {
+        if (Info(2) != 3) { return Print("requires guest\n"); }
+        let switches = Fair();
+        if (switches < 0) {
+            Print("fair failed "); Signed(switches);
+            return Write(10);
+        }
+        Print("fair after "); Decimal(switches);
+        return Print(" preemptions\n");
+    }
+    if (Matches(length, "ram") == 1) {
+        if (Ram(0) < 0) { return Print("requires guest\n"); }
+        Print("ram "); Decimal(Ram(0));
+        Print(" MiB free in "); Decimal(Ram(1));
+        Print(" map entries, largest "); Decimal(Ram(2));
+        return Print(" MiB\n");
+    }
+    if (Matches(length, "programs") == 1) {
+        let mut program = 0;
+        while (program < Programs()) {
+            if (program > 0) { Write(32); }
+            let mut i = 0;
+            while (Letter(program, i) > 0) {
+                Write(Letter(program, i));
+                i += 1;
+            }
+            program += 1;
+        }
+        return Write(10);
+    }
+    if (length > 4 && Matches(4, "run ") == 1) {
+        let outcome = RunNamed(4, length - 4);
+        if (outcome == -7) { return Print("not found\n"); }
+        if (outcome == -3) { return Print("cannot run here\n"); }
+        if (outcome == -4) { return Print("no room\n"); }
+        if (outcome != 0) { return Print("not executable\n"); }
+        if (Get32(13408) != 0) {
+            Print("exit "); Signed(Get32(13408));
+            Write(10);
+        }
+        return 0;
+    }
+    if (length > 6 && Matches(6, "which ") == 1) {
+        let place = Where(6, length - 6);
+        if (place == 1) { return Print("disk\n"); }
+        if (place == 0) { return Print("boot\n"); }
+        return Print("not found\n");
+    }
+    if (length > 8 && Matches(8, "install ") == 1) {
+        if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
+        let result = InstallNamed(8, length - 8);
+        if (result == -1) { return Print("not found\n"); }
+        if (result == -2) { return Print("too large\n"); }
+        if (result == 2) { return Print("disk full\n"); }
+        if (result != 0) { return Print("write failed\n"); }
+        return 0;
+    }
+    if (Matches(length, "loader") == 1) {
+        let outcome = ProbeLoader();
+        if (outcome == 0) { return Print("loader ok\n"); }
+        Print("loader failed "); Decimal(outcome);
+        return Write(10);
+    }
+    if (Matches(length, "heap") == 1) {
+        let outcome = Heap();
+        if (outcome == 0) { return Print("heap ok\n"); }
+        Print("heap failed "); Decimal(outcome);
+        return Write(10);
+    }
+    if (Matches(length, "fill") == 1) {
+        let resident = Fill();
+        if (resident < 0) {
+            Print("fill failed "); Signed(resident);
+            return Write(10);
+        }
+        Print("fill "); Decimal(resident);
+        Print(" pages resident of "); Decimal(Extent() - 16);
+        return Write(10);
+    }
+    if (Matches(length, "deep") == 1) {
+        let pages = Deep();
+        if (pages < 0) {
+            Print("deep failed "); Signed(pages);
+            return Write(10);
+        }
+        Print("deep ok, stack "); Decimal(pages);
+        return Print(pages == 1 ? " page\n" : " pages\n");
+    }
+    if (Matches(length, "pair") == 1) {
+        if (Info(2) != 3) { return Print("requires guest\n"); }
+        let outcome = Pair();
+        if (outcome != 0) {
+            Print("pair failed "); Signed(outcome);
+            return Write(10);
+        }
+        Print("pair "); Decimal(Get32(35620));
+        Print(" ticks on "); Decimal(Cores());
+        Print(Cores() == 1 ? " cpu, " : " cpus, ");
+        Decimal(Get32(35624));
+        return Print(" given away\n");
+    }
+    if (Matches(length, "serve") == 1) {
+        let outcome = Serve();
+        if (outcome == 0) { return Print("serving\n"); }
+        if (outcome == 1) { return Print("already serving\n"); }
+        return Print("serve failed\n");
+    }
+    if (length > 5 && Matches(5, "call ") == 1) {
+        let amount = Number(5, length);
+        if (amount < 0) { return Print("invalid arguments\n"); }
+        let outcome = Call(amount);
+        if (outcome == -6) { return Print("no service\n"); }
+        if (outcome != 0) {
+            Print("call failed "); Signed(outcome);
+            return Write(10);
+        }
+        return 0;
+    }
+    if (Matches(length, "stop") == 1) {
+        let outcome = Stop();
+        if (outcome == -6) { return Print("no service\n"); }
+        Print("service ended "); Signed(outcome);
         return Write(10);
     }
     if (Matches(length, "stats") == 1) {

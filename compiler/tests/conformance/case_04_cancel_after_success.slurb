@@ -1,0 +1,18 @@
+//= 7 cancelled\n
+// Case: a task completes just before a cancel request; another exits because of one.
+module P;
+int Fast() => 7;
+int Slow() { let mut i = 0; while (i < 5000) { Task.Yield(); Cancellation.Check(); i += 1; } return 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let done = start Fast();
+    let slow = start Slow();
+    Task.Yield();
+    done.RequestCancel();
+    slow.RequestCancel();
+    let a = wait done;
+    let b = wait slow;
+    let label = match b { Ok(v) => "ran", Err(e) => e.Is<Cancelled>() ? "cancelled" : "other" };
+    Print($"{a.OrPropagate()} {label}\n");
+    return 0;
+}

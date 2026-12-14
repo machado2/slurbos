@@ -1,0 +1,7 @@
+//= 5 s\n
+module P;
+interface Echo { T Same<T>(T v); }
+class Plain : Echo { public Plain() {} public T Same<T>(T v) => v; }
+T Through<T>(in Echo e, T v) => e.Same(v);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let p = Plain(); Print($"{Through(in p, 5)} {Through(in p, "s")}\n"); return 0; }

@@ -1,0 +1,5 @@
+//! 
+// Case: an indexed read of a Copy element assigned to let mut is a read-only loan.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut items = [1, 2]; let mut n = items[0]; *n = 5; return 0; }

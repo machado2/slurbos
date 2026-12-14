@@ -1,0 +1,16 @@
+//= 200000\n
+module P;
+static let Total: Mutex<int> = Mutex<int>(0);
+void Work() {
+    let mut i = 0;
+    while (i < 50000) { let mut guard = Total.Lock(); *guard += 1; i += 1; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = spawn Work(); let b = spawn Work(); let c = spawn Work(); let d = spawn Work();
+    let ra = wait a; let rb = wait b; let rc = wait c; let rd = wait d;
+    ra.OrPropagate(); rb.OrPropagate(); rc.OrPropagate(); rd.OrPropagate();
+    let guard = Total.Lock();
+    Print($"{*guard}\n");
+    return 0;
+}

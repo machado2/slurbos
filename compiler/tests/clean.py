@@ -33,7 +33,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix=f"slurb-{attempt}-") as folder:
             tree = Path(folder)
             shutil.copy2(ROOT / "build.py", tree)
-            for part in ("compiler", "kernel", "programs"):
+            for part in ("compiler", "kernel", "programs", "language"):
                 shutil.copytree(ROOT / part, tree / part,
                                 ignore=shutil.ignore_patterns("build", "__pycache__", "evidence"))
             before = monotonic()
@@ -51,6 +51,7 @@ def main():
                 name = path.relative_to(tree)
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 if hashes.setdefault(name, digest) != digest:
+                    # conformance: clean
                     raise SystemExit(f"non-reproducible artifact {name}")
     (REPORT / "sha256.txt").write_text("".join(f"{v}  {k}\n" for k, v in hashes.items()))
     print(f"Seed, compiler, hosted kernel and ISO match. Evidence in {REPORT}")

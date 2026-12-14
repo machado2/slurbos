@@ -1,0 +1,17 @@
+//~ steady
+module P;
+int Round(int i) {
+    let pipe = Pipe.Open();
+    pipe.Write($"piped {i}");
+    pipe.Close();
+    let got = pipe.ReadText();
+    return got.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

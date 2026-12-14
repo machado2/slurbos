@@ -1,0 +1,18 @@
+//= 1 2 3 4 b 6\n
+module P;
+int Twice(int n) => n * 2;
+int First(in Vector<int> v) => v[0];
+string Pick(in Vector<string> v) => v[1];
+int Field(in (int, int) p) => match p { (a, b) => a + b };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let items = [1, 2, 3];
+    int a = items[0];
+    let b: int = items[1];
+    let c = items[2] + 0;
+    let d = Twice(items[1]);
+    let words = ["a", "b"];
+    let chosen = true ? items[0] : 9;
+    Print($"{First(in items)} {b} {c} {d} {Pick(in words)} {Field((2, 4))}\n");
+    return a - chosen;
+}

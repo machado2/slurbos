@@ -1,0 +1,31 @@
+//= 2 7 true 1 6 false 1 2 drop k3 drop k1 drop k2 
+module P;
+class Key : Hashable, Clone { public int A; public string B; public Key(int a, string b) { A = a; B = b; } }
+enum Color : Hashable { Red, Custom(int value) }
+class Loud : Hashable, Drop {
+    public string Name; public Loud(string n) { Name = n; }
+    public mut void Drop() { Print($"drop {Name} "); }
+}
+bool Same(in Loud a, in Loud b) => a == b;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut d = Dictionary<Key, int>();
+    d.Insert(Key(1, "x"), 5); d.Insert(Key(1, "y"), 7); d.Insert(Key(1, "x"), 6);
+    let mut c = Dictionary<Color, int>();
+    c.Insert(Color.Custom(3), 1); c.Insert(Color.Custom(3), 1);
+    let probe = Key(1, "y");
+    let found = d.Get(probe) ?? 0;
+    let again = d.Get(in probe) ?? 0;
+    if (found != again) { return 1; }
+    Print($"{d.Count} {found} {d.ContainsKey(Key(1, "x"))} {c.Count} ");
+    let removed = d.Remove(Key(1, "x")) ?? 0;
+    Print($"{removed} {d.ContainsKey(Key(1, "x"))} {d.Count} ");
+    let copy = d.Clone();
+    let mut loud = Dictionary<Loud, int>();
+    loud.Insert(Loud("k1"), 1); loud.Insert(Loud("k2"), 2);
+    let twin = Loud("k3");
+    if (loud.ContainsKey(twin)) { return 2; }
+    _ = loud.Remove(twin);
+    Print($"{loud.Count + copy.Count - 1} ");
+    return 0;
+}

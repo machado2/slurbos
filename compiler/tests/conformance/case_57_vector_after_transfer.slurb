@@ -1,0 +1,7 @@
+//! use after move
+// Case: a vector is used after a loop that transfers an original element.
+module P;
+class FileLike { public string Name; public FileLike(string n) { Name = n; } }
+void Take(FileLike f) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut files = Vector<FileLike>(); files.Add(FileLike("a")); foreach (f in files) { Take(f); } return files.Count; }

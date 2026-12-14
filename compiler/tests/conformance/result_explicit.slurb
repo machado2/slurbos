@@ -1,0 +1,10 @@
+//= bad 4\n
+module P;
+Result<int, string> Parse(int n) { if (n < 0) { return Err("bad"); } return Ok(n * 2); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = match Parse(-1) { Ok(_) => "ok", Err(m) => m };
+    let b = match Parse(2) { Ok(v) => v, Err(_) => 0 };
+    Print($"{a} {b}\n");
+    return 0;
+}

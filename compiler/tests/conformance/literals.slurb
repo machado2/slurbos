@@ -1,0 +1,8 @@
+//= 10 1000 65535 5000000000 -2147483648 1.5\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = 0b1010; let b = 1_000; let c = 0xFF_FF; let d = 5000000000; let e = -2147483648; let f = 1.5;
+    Print($"{a} {b} {c} {d} {e} {f}\n");
+    return 0;
+}

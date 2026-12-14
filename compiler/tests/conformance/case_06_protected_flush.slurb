@@ -1,0 +1,29 @@
+//= flushed:3 then:cancelled\n
+// Case: a cancel request arrives before or during a rollback's protected flush.
+module P;
+int Flush() { let mut i = 0; while (i < 3) { Timer.Sleep(2); i += 1; } return i; }
+string Rollback() {
+    let flushed = Cancellation.Protect(() => Flush());
+    let after = try Cancellation.Check();
+    let label = match after { Ok() => "clear", Err(e) => e.Is<Cancelled>() ? "cancelled" : "other" };
+    return $"flushed:{flushed} then:{label}";
+}
+string Work() {
+    let mut i = 0;
+    while (i < 2000) {
+        let step = try Timer.Sleep(1);
+        let stop = match step { Ok() => false, Err(e) => true };
+        if (stop) { return Rollback(); }
+        i += 1;
+    }
+    return "never cancelled";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = start Work();
+    Task.Yield();
+    h.RequestCancel();
+    let r = wait h;
+    Print($"{r.OrPropagate()}\n");
+    return 0;
+}

@@ -1,7 +1,18 @@
 ; Linux application adapter for the private synchronous profile. All
 ; persistent values live in a checked per-process allocation region.
+; windows.asm assembles the same adapter for Windows: "system" is then a
+; call into a layer that supplies these Linux system calls over kernel32.
 bits 64
 default rel
+%ifdef WINDOWS
+    %define system call os_call
+section .slmeta rdata align=1
+    db "SLM1 windows-app-x64 stack16 i32 b32 str64 sync Platform",10
+    db "+Platform.Abort 0",10
+    db "SLM1 windows-app-x64 stack16 i32 b32 str64 sync Console",10
+    db "+Console.Print 3",10
+%else
+    %define system syscall
 section .note.GNU-stack noalloc noexec nowrite progbits
 section .slmeta progbits alloc noexec nowrite align=1
     db "SLM1 linux-app-x64 stack16 i32 b32 str64 sync Platform",10
@@ -9,10 +20,18 @@ section .slmeta progbits alloc noexec nowrite align=1
     db "SLM1 linux-app-x64 stack16 i32 b32 str64 sync Console",10
     db "+Console.Print 3",10
 section sltrace progbits alloc noexec nowrite align=8
+%endif
 section .bss
 alignb 16
 heap: resb 64*1024*1024
 heap_end:
+lists: resq 96                      ; released blocks by size class
+initial: resq 1                     ; the stack pointer at process entry
+heap_lock: resd 1
+poison: resb 1
+counting: resb 1
+alignb 8
+live: resq 1                        ; blocks handed out and not released
 digits: resb 32
 traces: resq 2*16                   ; trace tables of checked providers
 trace_count: resq 1
@@ -21,6 +40,17 @@ section .data
 cursor: dq heap
 section .rodata
 fatal: db "panic: allocation or assertion",10,0
+corrupt: db "panic: heap corruption",10,0
+handler_failed: db "panic: failure in the unhandled-error handler",10,0
+align 4
+entry_main: dd 4
+    db "Main"
+align 4
+entry_thread: dd 6
+    db "thread"
+heap_mode: db "SLURB_HEAP=poison",0
+count_mode: db "SLURB_HEAP=count",0
+live_blocks: db "heap live ",0
 panicked: db "panic: ",0
 asserted: db "panic: assertion failed",10,0
 overflow: db "Overflow",0
@@ -41,43 +71,418 @@ incompatible: db "slurb: incompatible provider ",0
 lacks: db ": missing ",0
 errors: dq domain,overflow,division,bounds,io,encoding,cancelled,format
 section .text
-global _start,sl_Platform.Abort,sl_Console.Print,sl_allocate,sl_panic_text,sl_assert_failed,sl_check_provider
+global sl_retain,sl_release,sl_last_holder,sl_release_error
+global sl_Platform.Abort,sl_Console.Print,sl_allocate,sl_free,sl_report_unhandled,sl_panic_text,sl_assert_failed,sl_check_provider
 global sl_raise,sl_rethrow,sl_success,sl_failure,sl_read,sl_write
-extern ENTRY, sl_startup
+%ifdef WINDOWS
+; The runtime may be a library of its own, so the executable hands over
+; what a Linux runtime object links against: rcx the entry, rdx the startup
+; routine, r8 the selected handler or zero, r9d bit 0 for an entry without
+; a value and bit 1 for one that takes the arguments, then the bounds of
+; the executable's trace table on the stack.
+%define ENTRY qword [entry_point]
+%define sl_startup qword [startup_point]
+section .bss
+alignb 8
+entry_point: resq 1
+startup_point: resq 1
+sl_unhandled_handler: resq 1
+run_flags: resd 1
+section .text
+global sl_run
+sl_run:
+    mov [entry_point],rcx
+    mov [startup_point],rdx
+    mov [sl_unhandled_handler],r8
+    mov [run_flags],r9d
+    mov rax,[rsp+40]
+    mov [traces],rax
+    mov rax,[rsp+48]
+    mov [traces+8],rax
+    mov qword [trace_count],1
+    and rsp,-16
+    sub rsp,32
+    call os_init                    ; the arguments, laid out as Linux does
+    add rsp,32
+    mov rbx,rax
+%else
+global _start
+extern ENTRY, sl_startup, sl_unhandled_handler
 _start:
+    mov rbx,rsp
+%endif
+    mov [initial],rbx
+    ; Look for the heap test mode after the arguments.
+    mov rax,[rbx]
+    lea rdx,[rbx+rax*8+16]
+.variable:
+    mov rsi,[rdx]
+    add rdx,8
+    test rsi,rsi
+    jz .started
+    mov rcx,rsi
+    lea rdi,[heap_mode]
+.compare:
+    mov al,[rdi]
+    cmp al,[rsi]
+    jne .other
+    inc rsi
+    inc rdi
+    test al,al
+    jnz .compare
+    mov byte [poison],1
+    jmp .variable
+    ; SLURB_HEAP=count also poisons, and reports the live blocks at exit.
+.other:
+    mov rsi,rcx
+    lea rdi,[count_mode]
+.counted:
+    mov al,[rdi]
+    cmp al,[rsi]
+    jne .variable
+    inc rsi
+    inc rdi
+    test al,al
+    jnz .counted
+    mov byte [poison],1
+    mov byte [counting],1
+    jmp .variable
+.started:
     xor ebp,ebp
     lea r13,[main_task]
     call tasks_init
     xor r15d,r15d                   ; nearest capture
     xor r14d,r14d                   ; handled occurrence
     call sl_startup                 ; check providers, initialize modules
+%ifdef WINDOWS
+    %define MAIN_ARGS
+    test byte [run_flags],2
+    jz .plain
+%endif
+%ifdef MAIN_ARGS
+    ; Main owns a Vector<string> of the arguments after the program name.
+    mov rbx,[initial]
+    mov r12,[rbx]
+    dec r12
+    mov ecx,24
+    call sl_allocate
+    mov r14,rax
+    mov [rax],r12d
+    mov [rax+8],r12d
+    lea rcx,[r12*8]
+    call sl_allocate
+    mov [r14+16],rax
+    xor edx,edx
+.argument:
+    cmp rdx,r12
+    jae .enter
+    mov rsi,[rbx+rdx*8+16]
+    xor ecx,ecx
+.length:
+    cmp byte [rsi+rcx],0
+    je .copy
+    inc ecx
+    jmp .length
+.copy:
+    mov r8d,ecx
+    add ecx,4
+    call sl_allocate
+    mov [rax],r8d
+    lea rdi,[rax+4]
+    mov ecx,r8d
+    rep movsb
+    mov rcx,[r14+16]
+    mov [rcx+rdx*8],rax
+    inc rdx
+    jmp .argument
+.enter:
+    mov rax,r14
+    xor r14d,r14d
+    push rax
+    push rax
     call ENTRY
+    add rsp,16
+%else
+    call ENTRY
+%endif
+%ifdef WINDOWS
+    jmp .entered
+.plain:
+    call ENTRY
+.entered:
+    test byte [run_flags],1
+    jz .valued
+    xor eax,eax
+.valued:
+%endif
 %ifdef VOID_MAIN
     xor eax,eax
 %endif
     mov edi,eax
 exit:
+    cmp byte [counting],0
+    je .leave
+    mov byte [counting],0
+    push rdi
+    push rdi
+    lea rsi,[live_blocks]
+    call message
+    mov rax,[live]
+    call sl_long_text
+    mov edx,[rax]
+    lea rsi,[rax+4]
+    mov edi,2
+    call write_all
+    lea rsi,[newline]
+    call message
+    pop rdi
+    pop rdi
+.leave:
     mov eax,231
-    syscall
+    system
     ud2
 
+; Heap blocks carry a 16-byte header: the size class, the count of owners
+; beyond the first (for values that share storage) and a state mark.
+; Classes 1 to 64 hold multiples of 16 bytes up to 1024, and class k+54
+; holds 2^k bytes for k from 11 to 26. A released block waits in the list
+; of its class and is zeroed when it is handed out again, so every block
+; starts as zeros. New blocks come from the end of the region.
+%define ALLOCATED 0x6b636f6c62206c73
+%define RELEASED 0x646565726620736c
 ; Input rcx byte count, result rax. Preserve all other registers except rcx.
 sl_allocate:
     add rcx,15
     jc sl_Platform.Abort
     and rcx,-16
+    jnz .sized
+    mov ecx,16
+.sized:
     push rdx
+    push rdi
     mov rdx,rcx
+    shr rdx,4
+    cmp rcx,1024
+    jbe .list
+    lea rdx,[rcx-1]
+    bsr rdx,rdx
+    cmp edx,25
+    ja sl_Platform.Abort
+    lea ecx,[rdx+1]
+    mov eax,1
+    shl rax,cl
+    mov rcx,rax
+    add edx,55
+.list:
+    lea rdi,[lists]
+    lea rdi,[rdi+rdx*8]
+.spin:
+    mov eax,1
+    xchg [heap_lock],eax
+    test eax,eax
+    jz .locked
+    pause
+    jmp .spin
+.locked:
+    mov rax,[rdi]
+    test rax,rax
+    jz .fresh
+    push qword [rax]
+    pop qword [rdi]
+    mov dword [heap_lock],0
+    lock inc qword [live]
+    mov rdi,ALLOCATED
+    mov [rax-8],rdi
+    push rax
+    mov rdi,rax
+    shr rcx,3
+    xor eax,eax
+    rep stosq
+    pop rax
+    pop rdi
+    pop rdx
+    ret
+.fresh:
+    mov dword [heap_lock],0
+    mov rdi,rdx
+    lea rdx,[rcx+16]
 .retry:
     mov rax,[cursor]
-    mov rcx,rdx
-    add rcx,rax
-    jc sl_Platform.Abort
-    cmp rcx,heap_end
-    ja sl_Platform.Abort
+    lea rcx,[heap_end]
+    sub rcx,rax                     ; room left in the region
+    cmp rcx,rdx
+    jb sl_Platform.Abort
+    lea rcx,[rax+rdx]
     lock cmpxchg [cursor],rcx
     jne .retry
+    mov [rax],rdi
+    mov rdi,ALLOCATED
+    mov [rax+8],rdi
+    add rax,16
+    lock inc qword [live]
+    pop rdi
     pop rdx
+    ret
+
+; Release the block at rax. Null and addresses outside the heap, such as
+; constant data, are ignored. Releasing anything but a live block is a
+; fatal error. Preserves every register. With SLURB_HEAP=poison in the
+; environment a released block is overwritten, so a later use of it reads
+; no plausible value.
+sl_free:
+    push rcx
+    lea rcx,[heap+16]
+    cmp rax,rcx
+    jb .done
+    cmp rax,[cursor]
+    jae .done
+    mov rcx,ALLOCATED
+    cmp [rax-8],rcx
+    jne .corrupt
+    mov rcx,RELEASED
+    mov [rax-8],rcx
+    lock dec qword [live]
+    push rdx
+    mov edx,[rax-16]
+    cmp byte [poison],0
+    je .link
+    push rdi
+    push rax
+    mov rdi,rax
+    mov rcx,rdx
+    shl rcx,4
+    cmp rdx,64
+    jbe .fill
+    lea ecx,[rdx-54]
+    mov eax,1
+    shl rax,cl
+    mov rcx,rax
+.fill:
+    shr rcx,3
+    mov rax,0xdddddddddddddddd
+    rep stosq
+    pop rax
+    pop rdi
+.link:
+    mov ecx,1
+    xchg [heap_lock],ecx
+    test ecx,ecx
+    jz .locked
+    pause
+    jmp .link
+.locked:
+    lea rcx,[lists]
+    push qword [rcx+rdx*8]
+    pop qword [rax]
+    mov [rcx+rdx*8],rax
+    mov dword [heap_lock],0
+    pop rdx
+.done:
+    pop rcx
+    ret
+.corrupt:
+    lea rsi,[corrupt]
+    call message
+    mov edi,134
+    jmp exit
+
+; Immutable text and byte blocks are shared: every holder owns one count.
+; sl_retain adds a holder of the block at rax and sl_release removes one,
+; releasing the block with its last holder. Both ignore null and constant
+; data and preserve every register.
+sl_retain:
+    push rcx
+    lea rcx,[heap+16]
+    cmp rax,rcx
+    jb .done
+    cmp rax,[cursor]
+    jae .done
+    mov rcx,ALLOCATED
+    cmp [rax-8],rcx
+    jne sl_free.corrupt
+    lock inc dword [rax-12]
+.done:
+    pop rcx
+    ret
+sl_release:
+    push rcx
+    lea rcx,[heap+16]
+    cmp rax,rcx
+    jb .done
+    cmp rax,[cursor]
+    jae .done
+    mov rcx,ALLOCATED
+    cmp [rax-8],rcx
+    jne sl_free.corrupt
+    lock dec dword [rax-12]
+    jns .done
+    mov dword [rax-12],0
+    pop rcx
+    jmp sl_free
+.done:
+    pop rcx
+    ret
+; Remove one holder of the block in rax and report with ZF set that it was
+; the last one, so the caller releases what the block holds and frees it.
+; A null or constant value has no last holder.
+sl_last_holder:
+    push rcx
+    lea rcx,[heap+16]
+    cmp rax,rcx
+    jb .held
+    cmp rax,[cursor]
+    jae .held
+    mov rcx,ALLOCATED
+    cmp [rax-8],rcx
+    jne sl_free.corrupt
+    lock dec dword [rax-12]
+    jns .held
+    mov dword [rax-12],0
+    pop rcx
+    cmp eax,eax
+    ret
+.held:
+    pop rcx
+    test rsp,rsp
+    ret
+; Remove one holder of the occurrence in rax. The last one releases the
+; payload through the glue its type's name table carries, the prior
+; occurrence, and the block. Every register is preserved.
+sl_release_error:
+    push rcx
+    call sl_last_holder
+    jnz .done
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rax
+    mov rcx,[rax+40]
+    test rcx,rcx
+    jz .prior
+    mov rcx,[rcx-8]
+    test rcx,rcx
+    jz .prior
+    mov rax,[rax+24]
+    call rcx
+.prior:
+    mov rax,[rsp]
+    mov rax,[rax+16]
+    call sl_release_error
+    pop rax
+    call sl_free
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+.done:
+    pop rcx
     ret
 
 ; A result stores a success word and a null or owned occurrence pointer.
@@ -126,6 +531,9 @@ occurrence:
     mov [rax],ecx
     mov [rax+8],edx
     mov [rax+16],r14
+    xchg rax,r14                    ; the occurrence holds its prior one
+    call sl_retain
+    xchg rax,r14
     mov [rax+24],r8
     cmp ecx,8
     jae .named
@@ -161,10 +569,16 @@ occurrence:
 
 ; Name of the Slurb function containing return address rdx, or zero.
 global sl_trace_names
+%ifdef WINDOWS
+lookup:
+    xor r10d,r10d                   ; the executable's table is the first
+    xor r11d,r11d
+%else
 extern __start_sltrace,__stop_sltrace
 lookup:
     lea r10,[__start_sltrace]
     lea r11,[__stop_sltrace]
+%endif
     xor r8d,r8d                     ; next provider table
 .next:
     cmp r10,r11
@@ -207,10 +621,21 @@ sl_check_provider:
     mov r12,rdi
     mov r13,rsi
     mov r8,[trace_count]
+    lea r9,[traces]
+    xor r10d,r10d
+.known:                             ; several importers check one provider
+    cmp r10,r8
+    jae .record
+    mov r11,r10
+    shl r11,4
+    cmp [r9+r11],rdx
+    je .expect
+    inc r10
+    jmp .known
+.record:
     cmp r8,16
     jae .expect
     shl r8,4
-    lea r9,[traces]
     mov [r9+r8],rdx
     mov [r9+r8+8],rcx
     inc qword [trace_count]
@@ -312,8 +737,65 @@ sl_rethrow:
     jmp rdx
 
 report:
-    call print_report
+    xor edx,edx
+    lea rcx,[entry_main]
+    call unhandled
     jmp failed
+
+; Report the unhandled occurrence in rax. rdx is the handler a thread was
+; spawned with, or zero for the executable's own, and rcx names the entry
+; the error escaped from. Without a selected handler this is the standard
+; report. A failure escaping the handler is a panic, so reporting cannot
+; recurse. Preserves rbx, r12 and r13 like print_report.
+unhandled:
+    test rdx,rdx
+    jnz .custom
+    mov rdx,[sl_unhandled_handler]
+    test rdx,rdx
+    jz print_report
+.custom:
+    push rbp
+    mov rbp,rsp
+    push rbx
+    push r12
+    push rdx
+    push rax
+    push rcx
+    mov ecx,16
+    call sl_allocate
+    pop qword [rax+8]
+    pop qword [rax]
+    pop rdx
+    and rsp,-16
+    push rax                        ; the slot the handler borrows
+    push r14
+    push rbp
+    lea rcx,[.escaped]
+    push rcx
+    push r15
+    mov r15,rsp
+    lea rax,[rsp+32]
+    sub rsp,8
+    push rax
+    push rax
+    call rdx
+    mov rax,[r15+32]                ; the slot, unless the handler kept it
+    call sl_release
+    mov r15,[r15]
+    mov rbx,[rbp-8]
+    mov r12,[rbp-16]
+    leave
+    ret
+.escaped:
+    lea rsi,[handler_failed]
+    call message
+    mov edi,134
+    jmp exit
+
+; The standard report of the unhandled error in rax, for handlers.
+sl_report_unhandled:
+    mov rax,[rax]
+    jmp print_report
 ; Print the occurrence in rax, its trace and prior context to stderr.
 print_report:
     push rbx
@@ -458,6 +940,11 @@ sl_Console.Print:
     add rsi,4
     mov edi,1
     call write_all
+    ; Print owns its argument, like every callee.
+    push rax
+    mov rax,[rsp+16]
+    call sl_release
+    pop rax
     test eax,eax
     jnz io_error
     ret
@@ -466,7 +953,7 @@ write_all:
     jz .done
 .retry:
     mov eax,1
-    syscall
+    system
     cmp eax,-4
     je .retry
     test rax,rax
@@ -477,6 +964,24 @@ write_all:
 .done:
     xor eax,eax
     ret
+.fail:
+    ret
+; The same for a file: each write may run on the blocking I/O worker.
+write_file:
+    test edx,edx
+    jz .done
+.retry:
+    mov eax,1
+    call blocking
+    cmp eax,-4
+    je .retry
+    test rax,rax
+    jle .fail
+    add rsi,rax
+    sub edx,eax
+    jnz .retry
+.done:
+    xor eax,eax
 .fail:
     ret
 
@@ -503,7 +1008,7 @@ open_file:
     mov edx,0o666
 .open:
     mov eax,2
-    syscall
+    call blocking
     cmp eax,-4
     je .open
     test eax,eax
@@ -529,10 +1034,10 @@ sl_write:
     mov rsi,[rsp+8]
     mov edx,[rsi]
     add rsi,4
-    call write_all
+    call write_file
     mov ebx,eax
     mov eax,3
-    syscall
+    system
     test ebx,ebx
     cmovnz eax,ebx
     test eax,eax
@@ -567,7 +1072,8 @@ read_descriptor:
     rep movsb
     mov rsi,rdi
     pop rdi
-    mov r9,rax
+    xchg r9,rax
+    call sl_free                    ; the outgrown buffer
     mov edx,r8d
     shl r8d,1
 .space:
@@ -576,7 +1082,13 @@ read_descriptor:
     mov edx,8192
 .read:
     xor eax,eax
-    syscall
+    test ebx,8
+    jnz .ready
+    call blocking                   ; a file read may block its thread
+    jmp .result
+.ready:
+    system                         ; a nonblocking descriptor reports -EAGAIN
+.result:
     cmp eax,-4
     je .more
     cmp eax,-11
@@ -597,7 +1109,7 @@ read_descriptor:
     test ebx,8
     jnz .kept
     mov eax,3
-    syscall
+    system
     test r10d,r10d
     cmovnz eax,r10d
     jmp .closed
@@ -606,7 +1118,12 @@ read_descriptor:
 .closed:
     and ebx,7
     test eax,eax
-    js io_error
+    jns .complete
+    xchg rax,r9
+    call sl_free
+    mov rax,r9
+    jmp io_error
+.complete:
     lea r10,[r9+4]
     mov rdi,rsi
     sub rsi,r10
@@ -684,7 +1201,8 @@ read_descriptor:
     dec ecx
     jnz .continuation
 .copy:
-    cmp r8,heap_end-4
+    lea rax,[heap_end-4]
+    cmp r8,rax
     ja sl_Platform.Abort
     mov al,[rdx]
     mov [r8],al
@@ -697,15 +1215,23 @@ read_descriptor:
     test ebx,ebx
     jnz .replace
     sub rdx,r10
+    mov rax,r9
+    call sl_free
     mov eax,5
     jmp raise_runtime
 .replace:
-    cmp r8,heap_end-4
+    lea rax,[heap_end-4]
+    cmp r8,rax
     ja sl_Platform.Abort
     mov dword [r8],0xbdbfef
     add r8,3
     jmp .decode
 .end:
+    test ebx,ebx
+    jz .sized
+    lea rax,[r10-4]                 ; lossy text left the byte buffer behind
+    call sl_free
+.sized:
     mov rcx,r8
     sub rcx,r9
     lea eax,[rcx-4]
@@ -730,7 +1256,9 @@ sl_append:
     mov [r8+16],rax
     mov rdi,rax
     mov ecx,edx
+    mov rax,rsi
     rep movsq
+    call sl_free
 .store:
     mov rdi,[r8+16]
     mov [rdi+rdx*8],r9
@@ -758,8 +1286,12 @@ sl_clone_vector:
 
 %include "tasks.inc"
 %include "text.inc"
+%include "scalars.inc"
 %include "dict.inc"
 %include "float.inc"
 %include "iter.inc"
 %include "parse.inc"
 %include "io.inc"
+%ifdef WINDOWS
+    %include "kernel32.inc"
+%endif

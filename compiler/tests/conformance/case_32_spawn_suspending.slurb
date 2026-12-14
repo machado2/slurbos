@@ -1,0 +1,14 @@
+//= true true\n
+// Case: spawn invokes a function that can suspend.
+module P;
+int Inner() { Timer.Sleep(2); return 1; }
+long Work() {
+    let before = Thread.CurrentId();
+    Timer.Sleep(5);
+    let child = start Inner();
+    let r = wait child;
+    if (Thread.CurrentId() != before) { return 0; }
+    return before;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = spawn Work(); let r = wait h; let id = r.OrPropagate(); Print($"{id != 0} {id != Thread.CurrentId()}\n"); return 0; }

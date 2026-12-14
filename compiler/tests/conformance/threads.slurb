@@ -1,0 +1,29 @@
+//= 6 abc! 3 2 joined\n
+module P;
+enum Db { Lost(int code) }
+int Sum(Vector<int> items) { let mut s = 0; foreach (x in items) { s += x; } return s; }
+string Shout(string s) => $"{s}!";
+int Risky() { fail Db.Lost(3); }
+Thread<int> Launch() { return spawn Sum([1, 2, 3]); }
+int Join(Thread<int> t) { let r = wait t; return r.OrPropagate(); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Launch();
+    let moved = a;
+    let total = Join(moved);
+    let text = "abc";
+    let b = spawn Shout(text);
+    let rb = wait b;
+    let c = spawn Risky();
+    let rc = wait c;
+    let code = match rc { Ok(v) => 0, Err(e) => (match e.As<Db>() { Some(d) => (match d { Db.Lost(n) => n }), None => -1 }) };
+    let mut handles = Vector<Thread<int>>();
+    handles.Add(spawn Sum([1])); handles.Add(spawn Sum([1]));
+    let mut n = 0;
+    foreach (h in handles) { let r = wait h; n += r.OrPropagate(); }
+    let abandoned = spawn Sum([9]);
+    let outcome = try wait (spawn Risky());
+    let label = match outcome { Ok(inner) => "joined", Err(e) => "raised" };
+    Print($"{total} {rb.OrPropagate()} {code} {n} {label}\n");
+    return 0;
+}

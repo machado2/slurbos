@@ -1,0 +1,19 @@
+//= none none bob 0 inner\n
+module P;
+class User { public string? Nickname; public int Sent; public User(string? n) { Nickname = n; Sent = 0; } public int Send(int m) => m; }
+int Build(ref int calls) { *calls += 1; return 5; }
+string Show(string? s) => match s { Some(v) => v, None => "none" };
+int? Fallback() => Some(9);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let absent: User? = None;
+    let plain: User? = Some(User(None));
+    let named: User? = Some(User(Some("bob")));
+    let mut calls = 0;
+    let sent = absent?.Send(Build(ref calls));
+    let nested: int?? = Some(None);
+    let inner = nested ?? Fallback();
+    let label = match inner { Some(_) => "fallback", None => "inner" };
+    Print($"{Show(absent?.Nickname)} {Show(plain?.Nickname)} {Show(named?.Nickname)} {calls} {label}\n");
+    return match sent { Some(_) => 1, None => 0 };
+}

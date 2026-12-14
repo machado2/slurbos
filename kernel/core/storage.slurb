@@ -12,7 +12,9 @@ import Channel.Request;
 // No active-bank bit needs to be committed separately. A deletion is a
 // tombstone, so recreating the same name cannot revive an old object ID.
 // Offsets 0..3 magic, 4..7 sequence, 8..11 birth sequence, 12 name length,
-// 13 payload length, 16..46 name, 48..174 data, 510..511 CRC-16/CCITT.
+// 13..14 payload length, 16..46 name, 48..509 data, 510..511 CRC-16/CCITT.
+// The shell writes lines of at most 127 bytes. An installed executable
+// may fill the sector: 462 bytes.
 int Get32(int a) {
     return Fetch(a) | (Fetch(a + 1) << 8) | (Fetch(a + 2) << 16) | (Fetch(a + 3) << 24);
 }
@@ -22,8 +24,9 @@ int Set32(int a, int n) {
     Put(a + 2, (n >> 16) & 255);
     return Put(a + 3, (n >> 24) & 255);
 }
+int Size(int a) => Fetch(a + 13) | (Fetch(a + 14) << 8);
 int Valid(int a) {
-    if (Get32(a) != 0x31534653 || Fetch(a + 12) > 31 || Fetch(a + 13) > 127) { return 0; }
+    if (Get32(a) != 0x31534653 || Fetch(a + 12) > 31 || Size(a) > 462) { return 0; }
     let seq = Get32(a + 4);
     if (seq <= 0 || seq > 0x0fff_ffff || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
     if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return 0; }
@@ -111,8 +114,16 @@ int OpenId(int id) {
 // 0 success, 1 missing, 2 full, 3 invalid, 4 device error,
 // 5 unknown after submission, 6 interrupted before dispatch.
 int Replace(int first, int n, int data, int size, int remove, int interrupt) {
-    if (n < 1 || n > 31 || size < 0 || size > 127) { return 3; }
-    if (first < 0 || first > 127 - n || data < 0 || data > 127 - size) { return 3; }
+    if (size < 0 || size > 127 || data < 0 || data > 127 - size) { return 3; }
+    return Record(first, n, data, size, remove, interrupt);
+}
+// Store an executable staged in the scratch page at 36864 as a file.
+int Install(int first, int n, int size) {
+    if (size < 1 || size > 462) { return 3; }
+    return Record(first, n, 36864, size, 0, 0);
+}
+int Record(int first, int n, int data, int size, int remove, int interrupt) {
+    if (n < 1 || n > 31 || first < 0 || first > 127 - n) { return 3; }
     let mut slot = Find(first, n);
     let fresh = slot == -1;
     if (fresh) {
@@ -132,7 +143,8 @@ int Replace(int first, int n, int data, int size, int remove, int interrupt) {
     Set32(a + 8, fresh ? seq : Get32(old + 8));
     if (remove == 0) {
         Put(a + 12, n);
-        Put(a + 13, size);
+        Put(a + 13, size & 255);
+        Put(a + 14, size >> 8);
         i = 0;
         while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
         i = 0;
@@ -170,7 +182,9 @@ int FileCommand(int op, int first, int end) {
     if (op == 1) {
         let a = OpenId(Resolve(first, i - first));
         if (a < 0) { return Print("not found\n"); }
-        return Show(a + 48, Fetch(a + 13));
+        // An executable is not text.
+        if (Size(a) >= 32 && Get32(a + 48) == 0x31584c53) { return Print("executable\n"); }
+        return Show(a + 48, Size(a));
     }
     let result = Replace(first, i - first, op == 2 ? i + 1 : 0, op == 2 ? end - i - 1 : 0, op == 3 ? 1 : 0, 0);
     if (result == 1) { return Print("not found\n"); }

@@ -1,0 +1,5 @@
+//! 
+module P;
+int F(int x) { x = 2; return x; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return F(1); }

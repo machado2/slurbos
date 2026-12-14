@@ -1,0 +1,15 @@
+//= overflow 0 dividebyzero\n
+// Case: a signed minimum is divided by -1 or used as the dividend in remainder by -1.
+module P;
+string Kind(Result<int> r) => match r { Ok(v) => "ok", Err(e) => e.Is<Overflow>() ? "overflow" : (e.Is<DivideByZero>() ? "dividebyzero" : "other") };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let low = -2147483648;
+    let mut minus = -1;
+    let mut zero = 0;
+    let quotient = try (low / minus);
+    let remainder = low % minus;
+    let none = try (low / zero);
+    Print($"{Kind(quotient)} {remainder} {Kind(none)}\n");
+    return 0;
+}

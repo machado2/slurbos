@@ -1,0 +1,16 @@
+//= strict:true lossy:true raw:6 239 40\n
+// Case: a text file contains EF BB BF 41 C3 28.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut bytes = Vector<byte>();
+    bytes.Add((byte)0xEF); bytes.Add((byte)0xBB); bytes.Add((byte)0xBF);
+    bytes.Add((byte)0x41); bytes.Add((byte)0xC3); bytes.Add((byte)0x28);
+    File.WriteBytes("case01.bin", bytes);
+    let strict = try File.ReadText("case01.bin");
+    let invalid = match strict { Ok(text) => false, Err(e) => e.Is<InvalidUtf8>() };
+    let lossy = File.ReadTextLossy("case01.bin");
+    let raw = File.ReadBytes("case01.bin");
+    Print($"strict:{invalid} lossy:{lossy == "A\uFFFD("} raw:{raw.Count} {(int)raw[0]} {(int)raw[5]}\n");
+    return 0;
+}

@@ -1,0 +1,16 @@
+//= 3 true true 5\n
+module P;
+enum E { Bad }
+int A() => 1; int B() { fail E.Bad; }
+Result<int> Inner() => try A();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let ok = try { let x = A(); x + 2 };
+    let bad = try { A(); B() };
+    let nested = try Inner();
+    let flat = match nested { Ok(inner) => (match inner { Ok(v) => true, Err(x) => false }), Err(e) => false };
+    _ = try B();
+    let five = Ok(5);
+    Print($"{ok.OrPropagate()} {match bad { Ok(v) => false, Err(e) => true }} {flat} {five.OrPropagate()}\n");
+    return 0;
+}

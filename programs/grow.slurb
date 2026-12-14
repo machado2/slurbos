@@ -1,0 +1,38 @@
+module Grower;
+import User.Get;
+import User.Set;
+import User.Grow;
+import User.Peek;
+import User.Poke;
+
+// Grows its heap a page at a time and proves every page is its own: new
+// pages are zero and follow one another, and what it writes in each is
+// still there after it has written all the others. The buffer holds the
+// number of pages in two bytes, a seed, and whether one page more must be
+// refused. It reports the pages it holds in bytes 4 and 5.
+int Main() {
+    let pages = Get(0) + Get(1) * 256;
+    let seed = Get(2);
+    let mut base = 0;
+    let mut i = 0;
+    while (i < pages) {
+        let at = Grow(1);
+        if (at < 0) { return 1; }
+        if (i == 0) { base = at; }
+        if (at != base + i * 4096) { return 2; }
+        if (Peek(at) != 0 || Peek(at + 4095) != 0) { return 3; }
+        Poke(at, (seed + i) & 255);
+        Poke(at + 4095, (seed + i * 7) & 255);
+        i += 1;
+    }
+    i = 0;
+    while (i < pages) {
+        let at = base + i * 4096;
+        if (Peek(at) != ((seed + i) & 255) || Peek(at + 4095) != ((seed + i * 7) & 255)) { return 4; }
+        i += 1;
+    }
+    Set(4, pages & 255);
+    Set(5, pages >> 8);
+    if (Get(3) == 1 && Grow(1) != -1) { return 5; }
+    return 0;
+}

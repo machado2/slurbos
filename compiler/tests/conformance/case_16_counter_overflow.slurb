@@ -1,0 +1,12 @@
+//= overflow 2147483647\n
+// Case: a signed 32-bit counter at its maximum executes count += 1.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut count = 2147483646;
+    count += 1;
+    let attempt = try { count += 1; };
+    let label = match attempt { Ok() => "ok", Err(e) => e.Is<Overflow>() ? "overflow" : "other" };
+    Print($"{label} {count}\n");
+    return 0;
+}

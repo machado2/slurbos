@@ -1,0 +1,6 @@
+//= 2\n
+module P;
+class Res { public int V; public Res(int v) { V = v; } }
+void Take(Res r) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut r = Res(1); Take(r); r = Res(2); Print($"{r.V}\n"); return 0; }

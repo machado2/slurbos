@@ -1,0 +1,27 @@
+//= -1 true\n
+// Case: an ordinary Slurb caller invokes the same callback.
+module P;
+extern "native" void* malloc(ulong size);
+extern "native" void free(void* p);
+extern "native" int Order(int* a, int* b) { Timer.Sleep(2); return *a - *b; }
+int Compare() {
+    let mut result = 0;
+    unsafe {
+        let items = (int*)malloc(8);
+        *items = 1;
+        *(items + 1) = 2;
+        result = Order(items, items + 1);
+        free((void*)items);
+    }
+    return result;
+}
+int Tick() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let tick = start Tick();
+    let compared = start Compare();
+    let a = wait compared;
+    let b = wait tick;
+    Print($"{a.OrPropagate()} {b.OrPropagate() == 1}\n");
+    return 0;
+}

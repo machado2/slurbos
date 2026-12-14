@@ -1,0 +1,19 @@
+//~ steady
+module P;
+enum E { Bad }
+class Res { public Vector<int> Items; public Res(int n) { Items = [n]; } }
+
+int Apply(fn(int) -> int f, int v) => f(v);
+int Round(int i) {
+    let k = [i];
+    let add = (int v) => v + k.Count;
+    return Apply(add, i) + Apply((int v) => v * 2, i);
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

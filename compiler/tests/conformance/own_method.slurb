@@ -1,0 +1,5 @@
+//= 4 5 10\n
+module P;
+class C { int x; public C(int v) { x = v; } public int Get() => x; public int Run() => Get() + 1; public mut void Bump() { x += 1; } public mut int Twice() { Bump(); Bump(); return Get(); } public static int Make(int v) => v * 2; public int Stat() => Make(x); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = C(3); Print($"{c.Run()} {c.Twice()} {c.Stat()}\n"); return 0; }

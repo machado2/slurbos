@@ -1,0 +1,11 @@
+//= cached:a\n
+module P;
+interface Store { string Read(string key); }
+class Mem : Store { public Mem() { } public string Read(string key) => key; }
+class Cached<T> : Store where T : Store {
+    T inner; public Cached(T i) { inner = i; }
+    public string Read(string key) => $"cached:{inner.Read(key)}";
+}
+string Use<T>(in T s) where T : Store => s.Read("a");
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let c = Cached<Mem>(Mem()); Print($"{Use(in c)}\n"); return 0; }

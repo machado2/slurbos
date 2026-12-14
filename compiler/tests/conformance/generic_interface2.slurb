@@ -1,0 +1,29 @@
+//= 3 5 ab 2 7\n
+module P;
+interface Sink<T> { mut void Put(T item); int Count(); }
+interface Pairing<A, B> { B Convert(A a); }
+class Ints : Sink<int> {
+    Vector<int> items; public Ints() { items = Vector<int>(); }
+    public mut void Put(int item) { items.Add(item); }
+    public int Count() => items.Count;
+}
+class Texts : Sink<string>, Pairing<int, string> {
+    public string All; int n; public Texts() { All = ""; n = 0; }
+    public mut void Put(string item) { All = $"{All}{item}"; n += 1; }
+    public int Count() => n;
+    public string Convert(int a) => $"{a + 2}";
+}
+void Fill<S, T>(ref S sink, T a, T b) where S : Sink<T>, T : Clone { sink.Put(a); sink.Put(b); }
+void More(ref Sink<int> s) { s.Put(4); s.Put(5); }
+int Size(in Sink<int> s) => s.Count();
+string Via(in Pairing<int, string> p) => p.Convert(5);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut ints = Ints(); ints.Put(1);
+    Fill(ref ints, 2, 3);
+    let mut texts = Texts();
+    Fill(ref texts, "a", "b");
+    More(ref ints);
+    Print($"{3} {Size(in ints)} {texts.All} {texts.Count()} {Via(in texts)}\n");
+    return 0;
+}

@@ -1,0 +1,5 @@
+//! conflicting
+// Case: a shared element loan is used after a call that may reallocate its vector.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut items = ["a"]; let first = items[0]; items.Add("b"); Print(first); return 0; }

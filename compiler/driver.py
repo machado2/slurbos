@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Linux driver for the self-hosted compiler, NASM, the checked linker and Slurb libraries."""
+"""Driver for the self-hosted compiler, NASM, the checked linker and Slurb libraries.
+
+Linux targets are ELF executables and shared objects. Windows targets are
+PE executables and DLLs, with the same metadata, checks and startup order."""
 import argparse
 import hashlib
 import os
@@ -9,10 +12,33 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[2]
+# The repository root, from the installed copy in build/<host> or the source.
+ROOT = next(folder for folder in Path(__file__).resolve().parents if (folder / "compiler/mvp").is_dir())
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import build
+
+WINDOWS = build.seed.WINDOWS
+PROFILE = "windows-app" if WINDOWS else "linux-app"
+# The section of a library image that holds its metadata. A PE section name
+# of more than eight bytes would need the string table.
+PROVIDED = ".slprov" if WINDOWS else ".slprovider"
+RUNTIME = "slurbrt.dll"
+KERNEL32 = ["LoadLibraryExA", "GetProcAddress", "ExitProcess", "ExitThread", "GetStdHandle", "WriteFile", "ReadFile", "CreateFileW", "CloseHandle",
+            "GetLastError", "VirtualAlloc", "VirtualFree", "VirtualProtect", "VirtualQuery", "CreateThread",
+            "ResumeThread", "GetCurrentThreadId", "SwitchToThread", "TlsAlloc", "TlsGetValue", "TlsSetValue",
+            "GetProcessHeap", "HeapAlloc", "HeapFree", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+            "MultiByteToWideChar", "WideCharToMultiByte", "GetCommandLineW", "GetEnvironmentVariableA",
+            "GetConsoleMode", "SetConsoleOutputCP"]
+KERNELBASE = ["WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll"]
+
+
+def library_file(name):
+    return f"{name}.dll" if WINDOWS else f"lib{name}.so"
+
+
+def library_name(file):
+    return file[:-4] if WINDOWS else file[3:-3]
 
 
 def manifest(path):
@@ -61,13 +87,19 @@ def targets(path, selected, testing):
         yield name, sources, target.get("entry"), kind, native
 
 
-def dependencies(path, directory):
-    # Build each local dependency's shared library target and place it
-    # beside the package's executables, where they load it from.
+def dependencies(path, directory, chain=(), closure=None):
+    # Build each local dependency's shared library target, after that
+    # package's own dependencies, and place the whole graph beside the
+    # package's binaries, where they load it from. Returns the libraries of
+    # the direct dependencies: a package imports only from those.
     if not path.is_dir():
         return []
     package = manifest(path)
-    identities = {package["package"]["name"]: path}
+    name = package["package"]["name"]
+    if name in chain:
+        raise ValueError(f"dependency cycle through package {name}")
+    closure = {} if closure is None else closure
+    identities = {name: path}
     libraries = []
     for key, spec in package.get("dependencies", {}).items():
         if not isinstance(spec, dict) or set(spec) != {"path", "target"}:
@@ -80,27 +112,83 @@ def dependencies(path, directory):
         if identity in identities:
             raise ValueError(f"conflicting providers of package {identity}")
         identities[identity] = root
-        if other.get("dependencies"):
-            raise ValueError(f"dependency {key}: nested dependencies are unavailable in this profile")
         chosen = [t for t in other["target"] if t["name"] == spec["target"]]
         if len(chosen) != 1 or chosen[0]["kind"] != "dll":
             raise ValueError(f"dependency {key}: {spec['target']!r} is not a shared library target")
         sources = [root / source for source in chosen[0]["sources"]]
         built = root / "build" / "slurb"
-        compile_target(spec["target"], sources, None, built, "dll", "dll", native=chosen[0].get("native", []))
-        name = f"lib{spec['target']}.so"
-        if any(library == name for library in libraries):
-            raise ValueError(f"two dependencies provide {name}")
-        directory.mkdir(parents=True, exist_ok=True)
-        temporary = directory / (name + ".tmp")
-        temporary.write_bytes((built / name).read_bytes())
-        os.replace(temporary, directory / name)
-        libraries.append(name)
+        inner = {}
+        needed = dependencies(root, built, chain + (name,), inner)
+        compile_target(spec["target"], sources, None, built, "dll", "dll", needed, chosen[0].get("native", []))
+        library = library_file(spec['target'])
+        if library in libraries:
+            raise ValueError(f"two dependencies provide {library}")
+        libraries.append(library)
+        inner[library] = (identity, built / library)
+        for file, (owner, origin) in inner.items():
+            # One file name names one package target in the whole graph.
+            known = closure.setdefault(file, (owner, origin))
+            if known[1] != origin:
+                raise ValueError(f"packages {known[0]} and {owner} both provide {file}")
+    directory.mkdir(parents=True, exist_ok=True)
+    for file, (_, origin) in closure.items():
+        temporary = directory / (file + ".tmp")
+        temporary.write_bytes(origin.read_bytes())
+        os.replace(temporary, directory / file)
     return libraries
 
 
+class Unit:
+    """The files of one module, compiled together. Each file keeps its module
+    statement and imports; diagnostics name the file a line came from."""
+
+    def __init__(self, files):
+        self.files = files
+        self.name = files[0].name
+
+    def __str__(self):
+        return str(self.files[0])
+
+    def read_bytes(self):
+        parts = []
+        for index, file in enumerate(self.files):
+            text = file.read_bytes()
+            if index and text.startswith(b"\xef\xbb\xbf"):
+                text = text[3:]
+            parts.append(text if text.endswith(b"\n") else text + b"\n")
+        return b"".join(parts) if len(parts) > 1 else self.files[0].read_bytes()
+
+    def locate(self, message):
+        # Map "line:column: reason" in the merged text back to its file.
+        match = re.match(r"(\d+):(\d+):", message)
+        if not match:
+            return f"{self}:{message}"
+        line = int(match.group(1))
+        for file in self.files:
+            count = len(file.read_bytes().split(b"\n"))
+            count -= 1 if file.read_bytes().endswith(b"\n") else 0
+            if line <= count or file is self.files[-1]:
+                return f"{file}:{line}{message[len(match.group(1)):]}"
+            line -= count
+
+
+def module_units(sources):
+    """Group the listed files by the module each declares, in listing order."""
+    if len(sources) == 1:
+        return [Unit(sources)]
+    modules = {}
+    for source in sources:
+        result = subprocess.run([build.SLURB], input=b"#texts\n" + source.read_bytes(), capture_output=True)
+        if result.returncode:
+            raise ValueError(Unit([source]).locate(result.stderr.decode(errors="replace").strip()))
+        module = result.stdout.decode("ascii").splitlines()[0].split()[1]
+        modules.setdefault(module, []).append(source)
+    return [Unit(files) for files in modules.values()]
+
+
 def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=()):
-    # libraries lists the dependency file names, such as libreports.so.
+    # libraries lists the dependency file names, such as libreports.so or
+    # reports.dll.
     # Never publish partial binaries. Classify the entry and imports using
     # compiler records, not by scanning comments or strings in user source.
     directory.mkdir(parents=True, exist_ok=True)
@@ -109,14 +197,17 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         work = Path(temp)
         objects = []
         entries = {}
+        handlers = []
         public = set()
         imports = []
         natives = set()
         exported = set()
         inits = []
         layouts = set()
+        slots = set()
         units = {}
         providers = [load_provider(directory / library, work) for library in libraries]
+        sources = module_units(sources)
         prefix, effects, imports_of = records(sources, providers)
         outputs = translate_all(sources, prefix, effects, imports_of, directory / ".cache")
         for index, source in enumerate(sources):
@@ -127,17 +218,21 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                 if line.startswith("sl_header "):
                     module = line.split()[1]
                     units.setdefault(module, set())
-                if line.startswith("sl_import ") and module:
-                    units[module].add(line[10:].split(".")[0])
+                if line.startswith(("sl_import ", "sl_startasync ")) and module:
+                    units[module].add(line.split()[1].split(".")[0])
                 if line.startswith("; handler "):
-                    _, _, symbol, entry_kind = line.split()
+                    symbol, *entry_kind = line.split()[2:]
                     if symbol in entries:
                         raise ValueError(f"{source}: duplicate handler {symbol}")
                     entries[symbol] = entry_kind
+                if line.startswith("sl_unhandled "):
+                    handlers.append(line.split()[1])
                 if line.startswith("; public "):
                     public.add(line.split()[2])
                 if line.startswith("sl_import "):
                     imports.append((source, line[10:].split(",")[0]))
+                if line.startswith(("sl_bind ", "sl_startasync ")):
+                    imports.append((source, line.split()[1].split(",")[0]))
                 if line.startswith("; init "):
                     inits.append(line.split()[2])
                 if line.startswith("sl_layout -"):
@@ -146,13 +241,22 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                     natives.add(line.split()[2])
                 if line.startswith("; native-export "):
                     exported.add(line.split()[2])
+                if line.startswith("sl_dataref "):
+                    slots.add(line.split(",")[1])
+                if line.startswith("sl_nameref "):
+                    slots.add("sl_names." + line.split(",")[1])
+                if line.startswith("sl_nametable "):
+                    exported.add("sl_names." + line.split()[1])
                 if line.startswith("sl_reference_enter "):
-                    exported.add("sl_ref." + line.split()[1])
+                    exported.update(entry + line.split()[1] for entry in ("sl_ref.", "sl_async."))
             defines = ["-DAPPLICATION"] + (["-DSHARED"] if shared else [])
             objects.append(assemble(asm, work / f"unit{index}.o", *defines))
+        own = set(public)
         for provider in providers:
             if public & provider["public"]:
                 raise ValueError(f"{provider['file']}: duplicate public identity")
+            if set(units) & set(provider["headers"]):
+                raise ValueError(f"{provider['file']}: duplicate module identity")
             public |= provider["public"]
         # Load only the libraries this target imports from.
         used = {symbol for _, symbol in imports}
@@ -165,19 +269,35 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         for source, symbol in imports:
             if symbol != "Console.Print" and symbol not in public:
                 raise ValueError(f"{source}: missing or private provider for {symbol}")
-        symbol, entry_kind = next(iter(entries.items())) if entries else ("Platform.Abort", "1")
-        runtime = assemble(ROOT / "compiler/runtime/linux.asm", work / "runtime.o",
-                           "-DENTRY=sl_" + symbol, *(["-DVOID_MAIN"] if entry_kind == "5" else []))
-        build.contracts(objects + [runtime], "linux-app",
+        # The entry's result type and whether it takes the program arguments.
+        symbol, entry_kind = next(iter(entries.items())) if entries else ("Platform.Abort", ["1"])
+        if WINDOWS:
+            runtime = windows_runtime(directory / ".cache", work)
+        else:
+            runtime = assemble(ROOT / "compiler/runtime/linux.asm", work / "runtime.o",
+                               "-DENTRY=sl_" + symbol, *(["-DVOID_MAIN"] if entry_kind[0] == "5" else []),
+                               *(["-DMAIN_ARGS"] if "args" in entry_kind else []))
+        build.contracts(objects + [runtime], PROFILE,
                         [(provider["path"], provider["records"]) for provider in providers])
         order = ordered(inits, units)
         if natives and not native:
             raise ValueError(f"{name}: native functions need native libraries in the target")
         foreign = [f"-l{lib}" for lib in native] if natives else []
+        if WINDOWS:
+            foreign = system_libraries(name, native) if natives else []
+            # Storage and name tables of this image's own modules are
+            # reached through address slots defined with the image.
+            remote = {module for provider in providers for module in provider["headers"]}
+            local = sorted(slot for slot in slots if slot.split(".")[1 if slot.startswith("sl_names.") else 0]
+                           .removeprefix("sl_") not in remote)
+            return windows_target(name, objects, own, order, directory, work, action, foreign, exported,
+                                  providers, imports, layouts, shared, runtime, local, symbol, entry_kind,
+                                  bool(handlers))
         if shared:
-            return library(name, objects, public, order, directory, work, action, foreign, exported)
+            return library(name, objects, own, order, directory, work, action, foreign, exported,
+                           providers, imports, layouts)
         objects.append(runtime)
-        objects.append(startup(work, order, providers, imports, layouts))
+        objects.append(startup(work, order, providers, imports, layouts, bool(handlers)))
         if action == "check":
             return 0
         image = work / "program"
@@ -186,7 +306,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             # The system loader maps the providers. The runtime checks them
             # before running any Slurb code in them.
             links += ["--export-dynamic", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2",
-                      "-rpath", "$ORIGIN", "-L", directory]
+                      "-rpath", "$ORIGIN", "-rpath-link", directory, "-L", directory]
         elif foreign or exported:
             # Native libraries are bound by the system loader. The runtime
             # does not initialize libc beyond what the loader runs.
@@ -202,41 +322,260 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         return 0
 
 
+def windows_target(name, objects, public, inits, directory, work, action, foreign, exported, providers,
+                   imports, layouts, shared, runtime, slots, entry, entry_kind, custom):
+    """Link a PE executable or DLL. An image that uses libraries, and every
+    library, shares the runtime in slurbrt.dll beside it; an executable on
+    its own contains the runtime.
+
+    The image does not name its Slurb libraries in its import table, where
+    the system would bind them before any check could run and refuse the
+    process for a missing symbol. It calls them through address slots of its
+    own instead. At startup the runtime loads each library from the
+    program's directory, checks its metadata against the contracts recorded
+    here, and only then fills the slots; no library image runs code when it
+    loads. Every library is checked before any is initialized, as on
+    Linux."""
+    lines = ["bits 64", "default rel", "extern sl_attach_provider",
+             "section .rdata$sltrace1 rdata align=8", "sltrace_start:",
+             "section .rdata$sltrace3 rdata align=8", "sltrace_stop:"]
+    lines += [f"extern sl_{module}.init" for module in inits]
+    listing = subprocess.run(["nm", "-u", *objects], check=True, capture_output=True).stdout.decode("ascii")
+    undefined = {line.split()[-1] for line in listing.splitlines() if line.strip() and not line.endswith(":")}
+    checks = []
+    for index, provider in enumerate(providers):
+        exports = pe_exports(provider["path"])
+        entries = [f"sl_{part}.{provider['name']}" for part in ("provider", "verify", "init")]
+        if not set(entries) <= exports:
+            raise ValueError(f"{provider['file']}: not a Slurb library")
+        called = sorted((undefined & exports) | set(entries[1:]))
+        bound = sorted(set(called) | {symbol[6:] for symbol in undefined
+                                      if symbol.startswith("__imp_") and symbol[6:] in exports})
+        lines += ["section .rdata", f"expect{index}:"]
+        lines += [f"    db {quote(line)},0" for line in expected(provider, imports, layouts)]
+        lines += ["    db 0", f"file{index}: db {quote(provider['file'])},0", f"entry{index}: db {quote(entries[0])},0"]
+        lines += [f"name{index}_{number}: db {quote(symbol)},0" for number, symbol in enumerate(bound)]
+        lines += ["align 8", f"bind{index}:"]
+        lines += [f"    dq name{index}_{number},__imp_{symbol}" for number, symbol in enumerate(bound)]
+        lines += ["    dq 0", "section .data"]
+        lines += [line for symbol in bound for line in (f"global __imp_{symbol}", f"__imp_{symbol}: dq 0")]
+        lines += ["section .text"]
+        lines += [line for symbol in called for line in (f"global {symbol}", f"{symbol}: jmp [rel __imp_{symbol}]")]
+        checks += [f"    lea rsi,[rel file{index}]", f"    lea rdi,[rel expect{index}]",
+                   f"    lea rdx,[rel bind{index}]", f"    lea rcx,[rel entry{index}]",
+                   "    call sl_attach_provider"]
+    lines += ["section .data"]
+    for slot in slots:
+        lines += [f"extern {slot}", f"global __imp_{slot}", f"__imp_{slot}: dq {slot}"]
+    checks += [f"    call sl_verify.{provider['name']}" for provider in providers]
+    starts = [f"    call sl_init.{provider['name']}" for provider in providers]
+    starts += [f"    call sl_{module}.init" for module in inits]
+    if shared:
+        blob = b"".join(metadata(obj, work) for obj in objects)
+        blob += b"".join(f"public {symbol}\n".encode() for symbol in sorted(public))
+        lines += [f"section {PROVIDED} rdata align=8", "provided:"]
+        lines += ["    db " + ",".join(str(b) for b in blob[i:i + 64]) for i in range(0, len(blob), 64)]
+        lines += ["    db 0", "section .data", "verified: db 0", "started: db 0", "section .text"]
+        lines += [f"global sl_{part}.{name}" for part in ("provider", "verify", "init")]
+        lines += [f"sl_provider.{name}:", "    lea rax,[rel provided]", "    lea rdx,[rel sltrace_start]",
+                  "    lea rcx,[rel sltrace_stop]", "    ret",
+                  f"sl_verify.{name}:", "    cmp byte [rel verified],0", "    jne .done",
+                  "    mov byte [rel verified],1", "    sub rsp,8", *checks, "    add rsp,8", ".done:", "    ret",
+                  f"sl_init.{name}:", "    cmp byte [rel started],0", "    jne .done",
+                  "    mov byte [rel started],1", "    sub rsp,8", *starts, "    add rsp,8", ".done:", "    ret", ""]
+    else:
+        if not custom:
+            lines += ["global sl_unhandled_handler", "sl_unhandled_handler: dq 0"]
+        else:
+            lines += ["extern sl_unhandled_handler"]
+        flags = (1 if entry_kind[0] == "5" else 0) | (2 if "args" in entry_kind else 0)
+        lines += ["section .text", "global _start", "extern sl_run", f"extern sl_{entry}",
+                  "_start:", "    sub rsp,56", f"    lea rcx,[rel sl_{entry}]", "    lea rdx,[rel startup]",
+                  "    mov r8,[rel sl_unhandled_handler]", f"    mov r9d,{flags}",
+                  "    lea rax,[rel sltrace_start]", "    mov [rsp+32],rax",
+                  "    lea rax,[rel sltrace_stop]", "    mov [rsp+40],rax", "    call sl_run",
+                  "startup:", "    sub rsp,8", *checks, *starts, "    add rsp,8", "    ret", ""]
+    source = work / "image.asm"
+    source.write_text("\n".join(lines), encoding="ascii")
+    objects = objects + [assemble(source, work / "image.o")]
+    if action == "check":
+        return 0
+    systems = [runtime.with_name(runtime.stem + "-" + name) for name in ("kernel32.a", "KERNELBASE.a")]
+    if shared or providers:
+        base = runtime_library(directory, work, runtime, systems)
+    else:
+        base = [runtime, *systems]
+    if shared:
+        exports = [f"sl_{symbol}" for symbol in sorted(public)]
+        exports += [f"sl_{part}.{name}" for part in ("provider", "verify", "init")]
+        exports += sorted(exported)
+        image = work / "library.dll"
+        build.run("ld", "-shared", "--no-insert-timestamp", "-e", "0", "-o", image, *objects,
+                  definition(work, library_file(name), exports), *base, *foreign)
+        destination = directory / library_file(name)
+        os.replace(image, destination)
+        if action == "build":
+            print(destination)
+        return 0
+    image = work / "program.exe"
+    # Native entries marked public are exported from the executable too.
+    public_entries = [definition(work, name + ".exe", sorted(exported), "NAME")] if exported else []
+    build.run("ld", "-e", "_start", "--subsystem", "console", "--no-insert-timestamp", "--stack", "8388608",
+              "-o", image, *objects, *public_entries, *base, *foreign)
+    destination = directory / (name + ".exe")
+    os.replace(image, destination)
+    if action == "test":
+        return subprocess.run([destination]).returncode
+    print(destination)
+    return 0
+
+
+def pe_exports(path):
+    """The names a PE image exports."""
+    data = path.read_bytes()
+    header = int.from_bytes(data[0x3c:0x40], "little")
+    if data[header:header + 4] != b"PE\0\0" or data[header + 24:header + 26] != b"\x0b\x02":
+        raise ValueError(f"{path.name}: not a 64-bit PE image")
+    count = int.from_bytes(data[header + 6:header + 8], "little")
+    table = header + 24 + int.from_bytes(data[header + 20:header + 22], "little")
+    sections = [tuple(int.from_bytes(data[table + 40 * i + at:table + 40 * i + at + 4], "little") for at in (12, 8, 20))
+                for i in range(count)]
+    def offset(address):
+        for start, size, raw in sections:
+            if start <= address < start + size:
+                return address - start + raw
+        raise ValueError(f"{path.name}: invalid export table")
+    directory = int.from_bytes(data[header + 136:header + 140], "little")
+    if not directory:
+        return set()
+    directory = offset(directory)
+    names = offset(int.from_bytes(data[directory + 32:directory + 36], "little"))
+    found = set()
+    for i in range(int.from_bytes(data[directory + 24:directory + 28], "little")):
+        start = offset(int.from_bytes(data[names + 4 * i:names + 4 * i + 4], "little"))
+        found.add(data[start:data.index(b"\0", start)].decode("ascii"))
+    return found
+
+
+def system_libraries(name, native):
+    # A native library is a DLL of the system directory, bound by the
+    # system loader. The C library and its mathematics are msvcrt.dll.
+    files = []
+    for lib in native:
+        file = Path(os.environ["SystemRoot"]) / "System32" / ({"c": "msvcrt", "m": "msvcrt"}.get(lib, lib) + ".dll")
+        if not file.exists():
+            raise ValueError(f"{name}: no system library {file.name}")
+        if file not in files:
+            files.append(file)
+    return files
+
+
+def definition(work, file, exports, kind="LIBRARY"):
+    path = work / (file + ".def")
+    path.write_text(f"{kind} {file}\nEXPORTS\n" + "".join(f'"{name}"\n' for name in exports), encoding="ascii")
+    return path
+
+
+def windows_runtime(cache, work):
+    """The runtime object and the import libraries of the system functions
+    it calls. They depend only on the runtime's sources and the toolchain,
+    so they are kept in the cache under a key of those sources."""
+    cache.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(b"slurb-runtime-1\0" + " ".join(KERNEL32 + KERNELBASE).encode())
+    for folder in ("compiler/runtime", "compiler/mvp", "compiler/bootstrap/src"):
+        for source in sorted((ROOT / folder).glob("*.[ai][sn][mc]")):
+            key.update(source.name.encode() + b"\0" + source.read_bytes())
+    runtime = cache / f"runtime-{key.hexdigest()[:24]}.o"
+    if not runtime.exists():
+        assemble(ROOT / "compiler/runtime/windows.asm", work / "runtime.o")
+        for name, exports in (("kernel32", KERNEL32), ("KERNELBASE", KERNELBASE)):
+            library = work / (name + ".a")
+            build.run("dlltool", "-m", "i386:x86-64", "-d", definition(work, name + ".dll", exports), "-l", library)
+            os.replace(library, runtime.with_name(f"{runtime.stem}-{name}.a"))
+        os.replace(work / "runtime.o", runtime)
+    return runtime
+
+
+def runtime_library(directory, work, runtime, systems):
+    # The runtime every image of the process shares, placed beside them.
+    # It depends only on the cached runtime object.
+    cached = runtime.with_name(runtime.stem + "-" + RUNTIME)
+    if not cached.exists():
+        names = subprocess.run(["nm", "-g", "--defined-only", runtime], check=True, capture_output=True)
+        exports = sorted(line.split()[-1] for line in names.stdout.decode("ascii").splitlines()
+                         if line.split()[-1].startswith("sl_"))
+        image = work / RUNTIME
+        build.run("ld", "-shared", "--no-insert-timestamp", "-e", "0", "-o", image, runtime,
+                  definition(work, RUNTIME, exports), *systems)
+        os.replace(image, cached)
+    destination = directory / RUNTIME
+    temporary = directory / (RUNTIME + ".tmp")
+    temporary.write_bytes(cached.read_bytes())
+    os.replace(temporary, destination)
+    return [destination]
+
+
 def metadata(obj, work):
     section = work / (obj.name + ".slmeta")
     build.run("objcopy", "-O", "binary", "-j", ".slmeta", obj, section)
     return section.read_bytes().rstrip(b"\0")
 
 
-def library(name, objects, public, inits, directory, work, action, foreign=(), exported=()):
-    # A Slurb library exports its public functions, one metadata query and
-    # one initialization entry. Its ELF image runs no code when loaded.
+def library(name, objects, public, inits, directory, work, action, foreign=(), exported=(),
+            providers=(), imports=(), layouts=()):
+    # A Slurb library exports its public functions, one metadata query, one
+    # verification entry and one initialization entry. Its ELF image runs no
+    # code when loaded. Verification checks the libraries this one imports
+    # from against the contracts recorded here and then verifies those
+    # libraries in turn, so the executable checks the whole graph before it
+    # initializes any of it. Initialization runs once, dependencies first.
     blob = b"".join(metadata(obj, work) for obj in objects)
     blob += b"".join(f"public {symbol}\n".encode() for symbol in sorted(public))
     lines = ["bits 64", "default rel", "section .note.GNU-stack noalloc noexec nowrite progbits",
-             "extern __start_sltrace, __stop_sltrace"]
+             "extern __start_sltrace, __stop_sltrace", "extern sl_check_provider"]
     lines += [f"extern sl_{module}.init" for module in inits]
+    for provider in providers:
+        lines += [f"extern sl_{entry}.{provider['name']}" for entry in ("provider", "verify", "init")]
     lines += ["section .slprovider progbits alloc noexec nowrite align=8", "provided:"]
     lines += ["    db " + ",".join(str(b) for b in blob[i:i + 64]) for i in range(0, len(blob), 64)]
-    lines += ["    db 0", "section .text", f"global sl_provider.{name}:function", f"global sl_init.{name}:function",
-              f"sl_provider.{name}:", "    lea rax,[rel provided]", "    lea rdx,[rel __start_sltrace]",
-              "    lea rcx,[rel __stop_sltrace]", "    ret", f"sl_init.{name}:", "    sub rsp,8"]
+    lines += ["    db 0", "section .rodata"]
+    for index, provider in enumerate(providers):
+        lines += [f"expect{index}:"] + [f"    db {quote(line)},0" for line in expected(provider, imports, layouts)]
+        lines += ["    db 0", f"file{index}: db {quote(provider['file'])},0"]
+    lines += ["section .data", "verified: db 0", "started: db 0", "section .text"]
+    lines += [f"global sl_{entry}.{name}:function" for entry in ("provider", "verify", "init")]
+    lines += [f"sl_provider.{name}:", "    lea rax,[rel provided]", "    lea rdx,[rel __start_sltrace]",
+              "    lea rcx,[rel __stop_sltrace]", "    ret",
+              f"sl_verify.{name}:", "    cmp byte [rel verified],0", "    jne .done",
+              "    mov byte [rel verified],1", "    sub rsp,8"]
+    for index, provider in enumerate(providers):
+        lines += [f"    call sl_provider.{provider['name']} wrt ..plt", f"    lea rdi,[rel expect{index}]",
+                  f"    lea rsi,[rel file{index}]", "    call sl_check_provider wrt ..plt"]
+    lines += [f"    call sl_verify.{provider['name']} wrt ..plt" for provider in providers]
+    lines += ["    add rsp,8", ".done:", "    ret",
+              f"sl_init.{name}:", "    cmp byte [rel started],0", "    jne .done",
+              "    mov byte [rel started],1", "    sub rsp,8"]
+    lines += [f"    call sl_init.{provider['name']} wrt ..plt" for provider in providers]
     lines += [f"    call sl_{module}.init" for module in inits]
-    lines += ["    add rsp,8", "    ret", ""]
+    lines += ["    add rsp,8", ".done:", "    ret", ""]
     source = work / "provider.asm"
     source.write_text("\n".join(lines), encoding="ascii")
     objects = objects + [assemble(source, work / "provider.o")]
     if action == "check":
         return 0
-    exports = [f"sl_{symbol}" for symbol in sorted(public)] + [f"sl_provider.{name}", f"sl_init.{name}"]
+    exports = [f"sl_{symbol}" for symbol in sorted(public)]
+    exports += [f"sl_{entry}.{name}" for entry in ("provider", "verify", "init")]
     exports += sorted(exported)
     script = work / "exports.map"
     script.write_text("{ global: " + " ".join(f"{e};" for e in exports) + " local: *; };\n", encoding="ascii")
     image = work / "library.so"
     # Bind the runtime imports at load time: the private ABI passes values in
-    # r10 and r11, which a lazy PLT resolver may clobber.
+    # r10 and r11, which a lazy PLT resolver may clobber. A library finds the
+    # libraries it imports from beside itself.
+    needs = ["-rpath", "$ORIGIN", "-L", directory] if providers else []
+    needs += [f"-l{provider['name']}" for provider in providers]
     build.run("ld", "-shared", "-z", "noexecstack", "-z", "text", "-z", "now", "--hash-style=gnu",
-              "-soname", f"lib{name}.so", "--version-script", script, "-o", image, *objects, *foreign)
+              "-soname", f"lib{name}.so", "--version-script", script, "-o", image, *objects, *needs, *foreign)
     destination = directory / f"lib{name}.so"
     os.replace(image, destination)
     if action == "build":
@@ -274,7 +613,7 @@ def translate_all(sources, prefix, effects, imports_of, cache):
             else:
                 result = subprocess.run([build.SLURB], input=data, capture_output=True)
                 if result.returncode:
-                    raise ValueError(f"{source}:{result.stderr.decode(errors='replace').strip()}")
+                    raise ValueError(source.locate(result.stderr.decode(errors="replace").strip()))
                 output = result.stdout
                 temporary = cache / (key + ".tmp")
                 temporary.write_bytes(output)
@@ -310,23 +649,30 @@ def records(sources, providers):
                     effects[name[:-7]] = signature == "1"
                 else:
                     results[name] = signature.partition(">")[2] or "1"
+    def ask(record, source):
+        result = subprocess.run([build.SLURB], input=record + source.read_bytes(), capture_output=True)
+        if result.returncode:
+            raise ValueError(source.locate(result.stderr.decode(errors="replace").strip()))
+        return result.stdout.decode("ascii").splitlines()
+
     if len(sources) > 1:
+        # The texts pass resolves no names, so every module's public
+        # declarations are known before any module's signatures are read.
         for source in sources:
-            result = subprocess.run([build.SLURB], input=b"#exports\n" + source.read_bytes(),
-                                    capture_output=True)
-            if result.returncode:
-                raise ValueError(f"{source}:{result.stderr.decode(errors='replace').strip()}")
-            imports_of[source] = set()
-            for line in result.stdout.decode("ascii").splitlines():
-                if line.startswith("import "):
-                    imports_of[source].add(line[7:])
-                    continue
+            for line in ask(b"#texts\n", source):
                 if line.startswith("class "):
                     _, name, text = line.split()
                     classes[name] = bytes.fromhex(text)
-                    continue
-                _, name, _, result_type = line.split()
-                results[name] = result_type
+        declared = b"".join(f"#class {name} {len(text)}\n".encode() + text
+                            for name, text in sorted(classes.items()))
+        for source in sources:
+            imports_of[source] = set()
+            for line in ask(declared + b"#exports\n", source):
+                if line.startswith("import "):
+                    imports_of[source].add(line[7:])
+                elif not line.startswith("class "):
+                    _, name, _, result_type = line.split()
+                    results[name] = result_type
     # Records for translate_all: (imported name, bytes). A public class
     # arrives as its declaration text, which the importer reads like a local
     # declaration without compiling its method bodies.
@@ -342,7 +688,7 @@ def load_provider(path, work):
     if not path.exists():
         raise ValueError(f"missing library {path.name}")
     section = work / (path.name + ".provider")
-    build.run("objcopy", "-O", "binary", "-j", ".slprovider", path, section)
+    build.run("objcopy", "-O", "binary", "-j", PROVIDED, path, section)
     text = section.read_bytes().rstrip(b"\0").decode("ascii")
     records, public, headers, classes = [], set(), {}, {}
     module = None
@@ -360,7 +706,7 @@ def load_provider(path, work):
             records.append(line)
         else:
             raise ValueError(f"{path.name}: invalid library metadata")
-    return {"path": path, "name": path.name[3:-3], "records": records, "public": public,
+    return {"path": path, "name": library_name(path.name), "records": records, "public": public,
             "headers": headers, "file": path.name, "classes": classes}
 
 
@@ -383,10 +729,23 @@ def ordered(inits, units):
     return [module for module in done if module in inits]
 
 
-def startup(work, inits, providers=(), imports=(), layouts=()):
+def expected(provider, imports, layouts):
+    # The metadata lines an importer requires of a library: the ABI header
+    # of each module it imports from, the contract of each imported
+    # function, the layout of each imported type and each public identity.
+    used = sorted({symbol for _, symbol in imports if symbol in provider["public"]})
+    lines = sorted({provider["headers"][symbol.split(".")[0]] for symbol in used})
+    lines += [record for record in provider["records"]
+              if record[:1] == "+" and (record[1:].split()[0].partition("/")[0] in used
+                                        or record[1:].split()[0] in {f"{c}/layout" for c in layouts})]
+    return lines + [f"public {symbol}" for symbol in used]
+
+
+def startup(work, inits, providers=(), imports=(), layouts=(), custom=False):
     # The runtime calls sl_startup once before Main. It checks every
-    # library against the contracts recorded here, then initializes the
-    # libraries and finally the executable's own modules.
+    # library against the contracts recorded here, has each library verify
+    # the libraries it imports from, then initializes the libraries and
+    # finally the executable's own modules.
     lines = ["bits 64", "default rel", "section .note.GNU-stack noalloc noexec nowrite progbits",
              "section .text", "global sl_startup", "extern sl_check_provider"]
     lines += [f"extern sl_{module}.init" for module in inits]
@@ -394,20 +753,18 @@ def startup(work, inits, providers=(), imports=(), layouts=()):
     body = ["sl_startup:", "    sub rsp,8"]
     for index, provider in enumerate(providers):
         name = provider["name"]
-        used = sorted({symbol for _, symbol in imports if symbol in provider["public"]})
-        expected = sorted({provider["headers"][symbol.split(".")[0]] for symbol in used})
-        expected += [record for record in provider["records"]
-                     if record[:1] == "+" and (record[1:].split()[0].partition("/")[0] in used
-                                               or record[1:].split()[0] in {f"{c}/layout" for c in layouts})]
-        expected += [f"public {symbol}" for symbol in used]
-        lines += [f"extern sl_provider.{name}", f"extern sl_init.{name}"]
-        data += [f"expect{index}:"] + [f"    db {quote(line)},0" for line in expected] + ["    db 0"]
-        data += [f"file{index}: db {quote(provider['file'])},0"]
+        lines += [f"extern sl_provider.{name}", f"extern sl_verify.{name}", f"extern sl_init.{name}"]
+        data += [f"expect{index}:"] + [f"    db {quote(line)},0" for line in expected(provider, imports, layouts)]
+        data += ["    db 0", f"file{index}: db {quote(provider['file'])},0"]
         body += [f"    call sl_provider.{name}", f"    lea rdi,[rel expect{index}]",
                  f"    lea rsi,[rel file{index}]", "    call sl_check_provider"]
+    body += [f"    call sl_verify.{provider['name']}" for provider in providers]
     body += [f"    call sl_init.{provider['name']}" for provider in providers]
     body += [f"    call sl_{module}.init" for module in inits]
     body += ["    add rsp,8", "    ret", ""]
+    if not custom:
+        # No handler was selected: the runtime prints the standard report.
+        body += ["global sl_unhandled_handler", "section .data", "sl_unhandled_handler: dq 0", ""]
     source = work / "startup.asm"
     source.write_text("\n".join(lines + data + ["section .text"] + body), encoding="ascii")
     return assemble(source, work / "startup.o")
@@ -418,14 +775,17 @@ def quote(text):
 
 
 def assemble(source, output, *defines):
-    build.run("nasm", "-Werror", "--reproducible", "-f", "elf64",
+    build.run("nasm", "-Werror", "--reproducible", "-f", "win64" if WINDOWS else "elf64",
               "-I", str(ROOT / "compiler/mvp") + "/", "-I", str(build.seed.ROOT / "src") + "/",
-              "-DTARGET='linux-app-x64'", *defines, "-o", output, source.name, cwd=source.parent)
+              "-I", str(ROOT / "compiler/runtime") + "/",
+              f"-DTARGET='{PROFILE}-x64'", *defines, "-o", output, source.name, cwd=source.parent)
     return output
 
 
 def main():
     if len(sys.argv) == 1 and not sys.stdin.isatty():
+        if WINDOWS:
+            return subprocess.run([build.SLURB]).returncode
         os.execv(build.SLURB, [str(build.SLURB)])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["check", "build", "test"])

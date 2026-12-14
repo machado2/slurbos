@@ -2,8 +2,13 @@ module Console;
 import Platform.Byte;
 import Platform.Length;
 import Platform.Write;
+import Platform.InProcess;
+import Platform.Trap;
 
+// The kernel writes to the console directly. A hosted process shares this
+// code, so its Print becomes the same system call a guest process makes.
 int Print(string text) {
+    if (InProcess() == 1) { return Trap(text); }
     let mut i = 0;
     while (i < Length(text)) {
         Write(Byte(text, i));

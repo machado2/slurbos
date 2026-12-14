@@ -1,0 +1,20 @@
+//= built:false sent:false absent built:true sent:true 5\n
+// Case: user?.Send(BuildMessage()) with an absent user.
+module P;
+static let built: Mutex<bool> = Mutex(false);
+static let sent: Mutex<bool> = Mutex(false);
+class User { public User() {} public int Send(string m) { *sent.Lock() = true; return m.Count; } }
+string BuildMessage() { *built.Lock() = true; return "hello"; }
+User? Find(bool yes) { if (yes) { return Some(User()); } return None; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let user = Find(false);
+    let none = user?.Send(BuildMessage());
+    let b0 = *built.Lock(); let s0 = *sent.Lock();
+    let label = match none { Some(n) => "present", None => "absent" };
+    let other = Find(true);
+    let some = other?.Send(BuildMessage());
+    let b1 = *built.Lock(); let s1 = *sent.Lock();
+    Print($"built:{b0} sent:{s0} {label} built:{b1} sent:{s1} {some ?? 0}\n");
+    return 0;
+}

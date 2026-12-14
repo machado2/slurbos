@@ -1,0 +1,7 @@
+//! 
+module P;
+class Inner { public Inner() {} }
+class Guard : Drop { public Inner I; public Guard() { I = Inner(); } public mut void Drop() {} }
+void Take(Inner i) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let g = Guard(); Take(g.I); return 0; }

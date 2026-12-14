@@ -1,0 +1,11 @@
+//! use after move
+// Case: a join handle is waited on twice.
+module P;
+int Work() => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = start Work();
+    let a = wait h;
+    let b = wait h;
+    return 0;
+}

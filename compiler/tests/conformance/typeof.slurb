@@ -1,0 +1,5 @@
+//= true false\n
+module P;
+bool Same<T, U>(in T a, in U b) => typeOf<T>() == typeOf<U>();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Same(1, 2)} {Same(1, "a")}\n"); return 0; }

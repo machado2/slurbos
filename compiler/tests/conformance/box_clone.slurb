@@ -1,0 +1,11 @@
+//= 3 4 2\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = Box.Allocate([1, 2]);
+    let mut b = a.Clone();
+    b.Add(3); b.Add(4);
+    let c = a;
+    Print($"{b[2]} {b.Count} {c.Count}\n");
+    return 0;
+}

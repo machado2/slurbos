@@ -1,0 +1,4 @@
+//= hi\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+void Main() { Print("hi\n"); }

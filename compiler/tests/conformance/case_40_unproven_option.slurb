@@ -1,0 +1,7 @@
+//! 
+// Case: a nullable local is dereferenced before a proof of presence.
+module P;
+class User { public string Name; public User() { Name = "u"; } }
+User? Find(bool yes) { if (yes) { return Some(User()); } return None; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let user = Find(true); Print(user.Name); return 0; }

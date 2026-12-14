@@ -1,54 +1,69 @@
 module Memory;
-import Platform.Info;
+import Platform.Extent;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.ClearPage;
+import Storage.Get32;
+import Storage.Set32;
 
-// Only the arena was reserved as a contiguous private pool by the adapter.
-// Pages 0..15 are permanent. The bitmap and owner counters are in page 3.
-// Each byte is zero (free), an owner (resident), or 128 + owner (charged).
+// The adapter reserved the arena as a contiguous private pool and found an
+// extension beyond it. Pages are numbered through both: 0..1023 are the
+// arena, the rest the extension. Pages 0..15 are permanent kernel state.
+// One byte per page says whose it is: zero (free), an owner (resident), or
+// 128 + owner (charged). The arena's bytes are in page 3, the extension's
+// from 40960. 13328 holds the lowest page that may be free.
+int Slot(int p) => p < 1024 ? 12288 + p : 39936 + p;
+
 int Count(int owner) {
+    let total = Extent();
     let mut n = 0;
     let mut p = 16;
-    while (p < Info(4) / 4096) {
-        if ((Fetch(12288 + p) & 127) == owner) { n += 1; }
+    while (p < total) {
+        if ((Fetch(Slot(p)) & 127) == owner) { n += 1; }
         p += 1;
     }
     return n;
 }
 
+// The lowest free page, charged to the owner.
 int Reserve(int owner) {
     if (owner <= 0 || owner > 127) { return -1; }
-    let mut p = 16;
-    while (p < Info(4) / 4096) {
-        if (Fetch(12288 + p) == 0) {
-            Put(12288 + p, 128 + owner);
+    let total = Extent();
+    let mut p = Get32(13328);
+    if (p < 16) { p = 16; }
+    while (p < total) {
+        if (Fetch(Slot(p)) == 0) {
+            Put(Slot(p), 128 + owner);
+            Set32(13328, p + 1);
             return p;
         }
         p += 1;
     }
+    Set32(13328, total);
     return -1;
 }
 
 int Owned(int owner, int p) {
-    if (owner < 1 || owner > 127 || p < 16 || p >= Info(4) / 4096) { return 0; }
-    return (Fetch(12288 + p) & 127) == owner ? 1 : 0;
+    if (owner < 1 || owner > 127 || p < 16 || p >= Extent()) { return 0; }
+    return (Fetch(Slot(p)) & 127) == owner ? 1 : 0;
 }
 
 int Commit(int owner, int p) {
-    if (Owned(owner, p) == 0 || Fetch(12288 + p) == owner) { return -1; }
+    if (Owned(owner, p) == 0 || Fetch(Slot(p)) == owner) { return -1; }
     if (ClearPage(p) != 0) { return -1; }
-    return Put(12288 + p, owner);
+    return Put(Slot(p), owner);
 }
 
 int Release(int owner, int p) {
     if (Owned(owner, p) == 0) { return -1; }
-    return Put(12288 + p, 0);
+    if (p < Get32(13328)) { Set32(13328, p); }
+    return Put(Slot(p), 0);
 }
 
 int Reap(int owner) {
+    let total = Extent();
     let mut p = 16;
-    while (p < Info(4) / 4096) {
+    while (p < total) {
         if (Owned(owner, p) == 1) { Release(owner, p); }
         p += 1;
     }
@@ -56,18 +71,26 @@ int Reap(int owner) {
 }
 
 int ProbePages() {
-    if (Release(1, 15) != -1 || Release(1, 1024) != -1) { return 1; }
+    let total = Extent();
+    if (Release(1, 15) != -1 || Release(1, total) != -1) { return 1; }
     let mut p = 16;
-    while (p < 1024) {
+    while (p < total) {
         if (Reserve(1) != p) { return 2; }
         p += 1;
     }
-    if (Reserve(2) != -1 || Count(1) != 1008 || Count(0) != 0) { return 3; }
+    if (Reserve(2) != -1 || Count(1) != total - 16 || Count(0) != 0) { return 3; }
     if (Commit(1, 16) != 0 || Commit(1, 16) != -1) { return 4; }
     Put(65536, 123);
     if (Release(2, 16) != -1 || Release(1, 16) != 0 || Release(1, 16) != -1) { return 5; }
     if (Reserve(2) != 16 || Commit(2, 16) != 0 || Fetch(65536) != 0) { return 6; }
+    // The last page lies in the extension when there is one. It is memory
+    // of its own, cleared like any other before it is used again.
+    let last = total - 1;
+    if (Commit(1, last) != 0 || Fetch(last * 4096) != 0 || Put(last * 4096 + 4095, 99) != 0) { return 8; }
+    if (Fetch(last * 4096 + 4095) != 99) { return 8; }
+    if (Release(1, last) != 0 || Reserve(2) != last || Commit(2, last) != 0) { return 9; }
+    if (Fetch(last * 4096 + 4095) != 0) { return 9; }
     Reap(1);
     Reap(2);
-    return Count(0) == 1008 ? 0 : 7;
+    return Count(0) == total - 16 ? 0 : 7;
 }

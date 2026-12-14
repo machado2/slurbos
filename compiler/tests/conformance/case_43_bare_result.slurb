@@ -1,0 +1,6 @@
+//! Result
+// Case: a call returning a result appears as a bare expression statement.
+module P;
+Result<int> F() => Ok(1);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { F(); return 0; }

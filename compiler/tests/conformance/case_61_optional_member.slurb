@@ -1,0 +1,10 @@
+//= none none ann\n
+// Case: user?.Nickname with an optional nickname.
+module P;
+class User { public string? Nickname; public User(string? n) { Nickname = n; } }
+string Show(User? user) {
+    let nick = user?.Nickname;
+    return match nick { Some(name) => name, None => "none" };
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Show(None)} {Show(Some(User(None)))} {Show(Some(User(Some("ann"))))}\n"); return 0; }

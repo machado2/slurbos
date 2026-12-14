@@ -1,0 +1,16 @@
+//= cancelled 7\n
+module P;
+int Slow() { let mut i = 0; while (i < 1000) { Timer.Sleep(1); Cancellation.Check(); i += 1; } return 1; }
+int Fast() => 7;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let s = start Slow();
+    let f = start Fast();
+    Task.Yield();
+    s.RequestCancel(); s.RequestCancel();
+    f.RequestCancel();
+    let rs = wait s; let rf = wait f;
+    let label = match rs { Ok(_) => "ok", Err(e) => e.Is<Cancelled>() ? "cancelled" : "other" };
+    Print($"{label} {rf.OrPropagate()}\n");
+    return 0;
+}

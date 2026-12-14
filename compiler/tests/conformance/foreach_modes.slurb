@@ -1,0 +1,21 @@
+//= 0 0 3 drop a drop b drop c 2\n
+module P;
+class Res : Drop { public string Name; public Res(string n) { Name = n; } public mut void Drop() { Print($"drop {Name} "); } }
+class Report { public bool Reviewed; public Report() { Reviewed = false; } }
+void Review(ref Vector<Report> reports) { foreach (r in reports) { r.Reviewed = true; } }
+void Take(Res r) { }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut nums = [1, 2];
+    foreach (n in nums) { *n = 0; }
+    let mut reports = Vector<Report>(); reports.Add(Report()); reports.Add(Report()); reports.Add(Report());
+    Review(ref reports);
+    let mut reviewed = 0;
+    foreach (r in reports) { if (r.Reviewed) { reviewed += 1; } }
+    Print($"{nums[0]} {nums[1]} {reviewed} ");
+    let mut owned = Vector<Res>(); owned.Add(Res("a")); owned.Add(Res("b")); owned.Add(Res("c"));
+    let mut seen = 0;
+    foreach (r in owned) { seen += 1; if (seen == 2) { break; } if (seen > 5) { Take(r); } }
+    Print($"{seen}\n");
+    return 0;
+}

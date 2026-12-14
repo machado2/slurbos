@@ -1,0 +1,12 @@
+//= big small zero owned:k\n
+module P;
+enum Item { Num(int n), Text(string s) }
+string Size(Item i) => match i {
+    Item.Num(n) if n > 10 => "big",
+    Item.Num(n) if n > 0 => "small",
+    Item.Num(n) => "zero",
+    Item.Text(s) if s == "" => "empty",
+    Item.Text(s) => $"owned:{s}",
+};
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Size(Item.Num(11))} {Size(Item.Num(3))} {Size(Item.Num(0))} {Size(Item.Text("k"))}\n"); return 0; }

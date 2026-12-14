@@ -1,0 +1,6 @@
+//= 5 x\n
+// Case: a mutable owner writes a visible field after construction.
+module P;
+class Point { public int X; public string Name; public Point() { X = 1; Name = "p"; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut p = Point(); p.X = 5; p.Name = "x"; Print($"{p.X} {p.Name}\n"); return 0; }

@@ -1,0 +1,9 @@
+//! 
+module P;
+fn(int) -> void Make() {
+    let mut total = 0;
+    let add = (int x) => { total += x; };
+    return add;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let f = Make(); f(1); return 0; }

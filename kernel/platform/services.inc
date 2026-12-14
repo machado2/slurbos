@@ -9,14 +9,28 @@ api ClearPage,1
     mov eax,[ARG1]
     cmp eax,16
     jb invalid
-    cmp eax,ARENA_SIZE/4096
+    cmp eax,[extent]
     jae invalid
     shl eax,12
-    mov rdi,[arena]
-    add rdi,rax
+    call locate
+    mov rdi,rdx
     xor eax,eax
     mov ecx,512
     rep stosq
+    ret
+
+; The boot volume: the programs built with the kernel, each a checked
+; executable the core's loader reads a byte at a time.
+CONST
+volume:
+    incbin "programs.pak"
+volume_end:
+api Image,1
+    mov eax,[ARG1]
+    cmp eax,volume_end-volume
+    jae invalid
+    lea rdx,[volume]
+    movzx eax,byte [rdx+rax]
     ret
 
 api Clock,0
@@ -93,7 +107,33 @@ api CpuId,0
     ret
 api WorkCpu,0
     jmp invalid
-api User,1111
+; One processor: nothing runs a process elsewhere.
+api Dispatch,11
+    jmp invalid
+api Remote,0
+    mov eax,-2
+    ret
+api RemoteTicks,0
+    xor eax,eax
+    ret
+; A host process has no physical memory map.
+api Ram,1
     mov eax,-3
     ret
+; Hosted processes are coroutines provided by hostproc.asm, which sets the
+; running slot and the entry a process's Print traps through.
+section .bss
+alignb 8
+trap_entry: resq 1
+current_slot: resd 1
+global current_slot, trap_entry
+api InProcess,0
+    xor eax,eax
+    cmp dword [current_slot],0
+    setne al
+    ret
+api Trap,3
+    cmp qword [trap_entry],0
+    je invalid
+    jmp [trap_entry]
 %endif

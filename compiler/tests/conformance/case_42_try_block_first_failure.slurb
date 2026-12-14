@@ -1,0 +1,19 @@
+//= first:7 second-ran:false frames:true\n
+// Case: a try block calls two operations that can signal different typed errors.
+module P;
+enum First { Broke(int code) }
+enum Second { Lost }
+static let ran: Mutex<bool> = Mutex(false);
+int A() { fail First.Broke(7); }
+int B() { *ran.Lock() = true; fail Second.Lost; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let outcome = try { let a = A(); let b = B(); a + b };
+    let code = match outcome {
+        Ok(v) => -1,
+        Err(e) => (match e.As<First>() { Some(f) => (match f { First.Broke(c) => c }), None => (e.Is<Second>() ? -2 : -3) }),
+    };
+    let frames = match outcome { Ok(v) => 0, Err(e) => e.Trace.Count };
+    Print($"first:{code} second-ran:{*ran.Lock()} frames:{frames >= 2}\n");
+    return 0;
+}

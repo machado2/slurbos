@@ -1,0 +1,14 @@
+//= 1 2 3 7 none\n
+module P;
+int?? Pick(int n) { if (n == 0) { return None; } if (n == 1) { return Some(None); } return Some(Some(n)); }
+int Kind(int?? v) => match v { None => 1, Some(None) => 2, Some(Some(n)) => n };
+class Node { public int V; public Node? Next; public Node(int v) { V = v; Next = None; } public int Twice() => V * 2; }
+int? Tail(in Node n) => n.Next?.Twice();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = Node(1);
+    let text = match Tail(in a) { Some(v) => $"{v}", None => "none" };
+    let fallback = Pick(0) ?? Some(7);
+    Print($"{Kind(Pick(0))} {Kind(Pick(1))} {Kind(Pick(3))} {fallback ?? 0} {text}\n");
+    return 0;
+}

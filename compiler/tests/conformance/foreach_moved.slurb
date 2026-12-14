@@ -1,0 +1,6 @@
+//! use after move
+module P;
+class Res { public Res() {} }
+void Take(Res r) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let items = Vector<Res>(); foreach (r in items) { if (false) { Take(r); } } return items.Count; }

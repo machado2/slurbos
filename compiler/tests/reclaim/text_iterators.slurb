@@ -1,0 +1,24 @@
+//~ steady
+module P;
+class Words { Vector<string> Items; int At; public Words() { Items = ["one", "two", "three"]; At = 0; } public mut string? Next() { if (At >= Items.Count) { return None; } At += 1; return Some(Items[At - 1].Copy()); } }
+int Round(int i) {
+    let mut n = 0;
+    let mut w = Words();
+    foreach (word in w) { n += word.Count; }
+    let mut it = Words();
+    let long = it.Filter((string s) => s.Count > 3).Map((string s) => $"{s}{i}").Collect();
+    let text = $"é{i}";
+    foreach (ch in text.Scalars()) { n += 1; }
+    let slice = text.Before("1");
+    let bytes = text.Utf8Bytes();
+    let part = bytes.Slice(0, 1);
+    return n + long.Count + slice.Count + bytes.Count + part.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

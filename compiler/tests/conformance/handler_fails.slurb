@@ -1,0 +1,6 @@
+//# 134
+module P;
+enum E { Bad }
+void Report(in UnhandledError error) { fail E.Bad; }
+[OnUnhandled(Report)]
+int Main() { fail E.Bad; }

@@ -10,14 +10,20 @@ default rel
     section .note.GNU-stack noalloc noexec nowrite progbits
     %ifdef SHARED
         ; Absolute addresses in shared libraries are relocated at load time.
+        %define ELF_SHARED
         %define CONST section .data.rel.ro align=8
     %else
         %define CONST section .rodata
     %endif
     %define META section .slmeta progbits alloc noexec nowrite align=1
 %else
+    ; A PE image imports through thunks and address slots the linker
+    ; supplies, so code for a library is the same as for an executable.
     %define CONST section .rdata
     %define META section .slmeta rdata align=1
+    %ifdef APPLICATION
+        %define PE_APPLICATION
+    %endif
 %endif
 %macro sl_header 1
     META
@@ -25,8 +31,9 @@ default rel
     db "-Platform.Abort 0", 10
     section .text
     %ifdef APPLICATION
-        extern sl_raise, sl_rethrow, sl_success, sl_failure, sl_allocate
-        extern sl_start, sl_spawn, sl_wait, sl_join, sl_yield
+        extern sl_raise, sl_rethrow, sl_success, sl_failure, sl_allocate, sl_free
+        extern sl_report_unhandled
+        extern sl_start, sl_spawn, sl_wait, sl_join, sl_yield, sl_start_async, sl_async_enter
         extern sl_read, sl_write, sl_append, sl_clone_vector
         extern sl_concat, sl_int_text, sl_char_text, sl_text_before, sl_text_after
         extern sl_text_contains, sl_text_starts, sl_text_ends, sl_text_trim
@@ -38,19 +45,38 @@ default rel
         extern sl_cancel_with, sl_cancel_protect, sl_pipe_open, sl_pipe_write, sl_pipe_read
         extern sl_pipe_close, sl_pipe_reset, sl_pipe_drop, sl_sleep, sl_thread_id
         extern sl_text_parse_long, sl_text_parse_ulong, sl_text_parse_float, sl_text_parse_double
-        %ifdef SHARED
+        extern sl_mutex_lock, sl_mutex_unlock, sl_submit_local, sl_abandon_local
+        extern sl_text_scalars
+        extern sl_bytes_pack
+        extern sl_sync_drive, sl_retain, sl_release, sl_last_holder, sl_release_error
+        %ifdef ELF_SHARED
             ; Shared libraries reach the runtime through the executable's PLT.
             %define sl_raise sl_raise wrt ..plt
             %define sl_rethrow sl_rethrow wrt ..plt
             %define sl_success sl_success wrt ..plt
             %define sl_failure sl_failure wrt ..plt
             %define sl_allocate sl_allocate wrt ..plt
+            %define sl_free sl_free wrt ..plt
+            %define sl_report_unhandled sl_report_unhandled wrt ..plt
             %define sl_start sl_start wrt ..plt
+            %define sl_start_async sl_start_async wrt ..plt
+            %define sl_async_enter sl_async_enter wrt ..plt
             %define sl_spawn sl_spawn wrt ..plt
             %define sl_wait sl_wait wrt ..plt
             %define sl_join sl_join wrt ..plt
             %define sl_yield sl_yield wrt ..plt
             %define sl_abandon sl_abandon wrt ..plt
+            %define sl_mutex_lock sl_mutex_lock wrt ..plt
+            %define sl_text_scalars sl_text_scalars wrt ..plt
+            %define sl_bytes_pack sl_bytes_pack wrt ..plt
+            %define sl_sync_drive sl_sync_drive wrt ..plt
+            %define sl_retain sl_retain wrt ..plt
+            %define sl_release sl_release wrt ..plt
+            %define sl_last_holder sl_last_holder wrt ..plt
+            %define sl_release_error sl_release_error wrt ..plt
+            %define sl_submit_local sl_submit_local wrt ..plt
+            %define sl_abandon_local sl_abandon_local wrt ..plt
+            %define sl_mutex_unlock sl_mutex_unlock wrt ..plt
             %define sl_native_resume sl_native_resume wrt ..plt
             %define sl_thread_plain sl_thread_plain wrt ..plt
             %define sl_thread_exec sl_thread_exec wrt ..plt
@@ -105,7 +131,7 @@ default rel
     %ifnidn __?OUTPUT_FORMAT?__,bin
         extern sl_Platform.Abort
     %endif
-    %ifdef SHARED
+    %ifdef ELF_SHARED
         %define sl_Platform.Abort sl_Platform.Abort wrt ..plt
     %endif
 %endmacro
@@ -113,7 +139,7 @@ default rel
 ; sl_address register, symbol: the address of a runtime routine, through
 ; the GOT in a shared library.
 %macro sl_address 2
-    %ifdef SHARED
+    %ifdef ELF_SHARED
         mov %1,[rel %2 wrt ..got]
     %else
         lea %1,[rel %2]
@@ -128,7 +154,7 @@ default rel
     %endif
     db 10
     section .text
-    %ifdef SHARED
+    %ifdef ELF_SHARED
         global sl_%1:function
     %else
         global sl_%1
@@ -140,6 +166,34 @@ sl_%1:
     %ifdef APPLICATION
         push r14
         push r15
+    %endif
+%endmacro
+
+; Shared text and byte blocks. sl_keep gives the value in rax another
+; holder and sl_unshare removes one. Kernels hold only constant text.
+%macro sl_keep 0
+    %ifdef APPLICATION
+        call sl_retain
+    %endif
+%endmacro
+%macro sl_unshare 0
+    %ifdef APPLICATION
+        call sl_release
+    %endif
+%endmacro
+; A shared cell with parts: ZF is set when the holder being removed was the
+; last, so the glue goes on to release the parts and the cell.
+%macro sl_last 0
+    %ifdef APPLICATION
+        call sl_last_holder
+    %else
+        cmp eax,eax
+    %endif
+%endmacro
+; An error occurrence: its last holder releases payload and prior context.
+%macro sl_unerror 0
+    %ifdef APPLICATION
+        call sl_release_error
     %endif
 %endmacro
 
@@ -173,6 +227,16 @@ sl_%1:
     %endif
 %endmacro
 
+; The function an executable selected to report unhandled errors.
+%macro sl_unhandled 1
+    %ifdef APPLICATION
+        global sl_unhandled_handler
+        section .data
+sl_unhandled_handler: dq sl_%1
+        section .text
+    %endif
+%endmacro
+
 %macro sl_import 2-3 1
     META
     db "-", %str(%1), " ", %str(%2)
@@ -184,10 +248,71 @@ sl_%1:
     %ifnidn __?OUTPUT_FORMAT?__,bin
         extern sl_%1
     %endif
-    %ifdef SHARED
+    %ifdef ELF_SHARED
         call sl_%1 wrt ..plt
     %else
         call sl_%1
+    %endif
+%endmacro
+
+; Public module storage: sl_static name, contract exports the eight-byte
+; slot that follows, and sl_dataref register, symbol loads the address of an
+; imported one. ELF images reach it through the global offset table, so an
+; executable and a shared library agree on the one slot. A PE application
+; image reaches it through the address slot __imp_name: the import table
+; entry when another image exports the storage, otherwise a slot the build
+; driver defines in the image itself.
+%macro sl_static 2
+    META
+    db "+", %str(%1), " ", %str(%2), 10
+    section .data
+    %ifdef ELF_SHARED
+        global sl_%1:data 8
+    %else
+        global sl_%1
+    %endif
+sl_%1:
+%endmacro
+%macro sl_dataref 2
+    %ifidn __?OUTPUT_FORMAT?__,elf64
+        mov %1,[rel %2 wrt ..got]
+    %elifdef PE_APPLICATION
+        extern __imp_%2
+        mov %1,[rel __imp_%2]
+    %else
+        lea %1,[rel %2]
+    %endif
+%endmacro
+
+; The name table of a public error type is exported under its qualified
+; name, and importers identify the type by that one table.
+%macro sl_nametable 1
+    %ifdef ELF_SHARED
+        global sl_names.%1:data 24
+    %else
+        global sl_names.%1
+    %endif
+sl_names.%1:
+%endmacro
+%macro sl_nameref 2
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern sl_names.%2
+    %endif
+    sl_dataref %1,sl_names.%2
+%endmacro
+
+; sl_bind name, contract[, result]: record a checked import that is
+; referenced as data, such as an interface table entry.
+%macro sl_bind 2-3 1
+    META
+    db "-", %str(%1), " ", %str(%2)
+    %ifnidn %3,1
+        db ">", %str(%3)
+    %endif
+    db 10
+    section .text
+    %ifnidn __?OUTPUT_FORMAT?__,bin
+        extern sl_%1
     %endif
 %endmacro
 
@@ -195,13 +320,27 @@ sl_%1:
 ; public function for separately compiled callers sharing the runtime. The
 ; call context is the calling task. Slots point to argument storage, and a
 ; failure is captured and returned as an owned error with status 1.
+; The asynchronous entry takes the same five arguments and a two-word
+; continuation on the stack. It returns at once; the runtime runs the sync
+; entry as a task of the caller's thread and then resumes the continuation.
 %macro sl_reference_enter 1
-    %ifdef SHARED
+    %ifdef APPLICATION
+        %ifdef ELF_SHARED
+            global sl_async.%1:function
+        %else
+            global sl_async.%1
+        %endif
+sl_async.%1:
+        lea rax,[rel %%sync]
+        jmp sl_async_enter
+    %endif
+    %ifdef ELF_SHARED
         global sl_ref.%1:function
     %else
         global sl_ref.%1
     %endif
 sl_ref.%1:
+%%sync:
     push rbp
     mov rbp,rsp
     push rbx
@@ -214,13 +353,15 @@ sl_ref.%1:
     %ifidn __?OUTPUT_FORMAT?__,win64
         mov r13,rcx
         mov rbx,rdx
-        mov r12,r9
         push qword [rbp+48]
+        push r9
+        push r9
     %else
         mov r13,rdi
         mov rbx,rsi
-        mov r12,rcx
         push r8
+        push rcx                    ; success storage: the body may use any
+        push rcx                    ; register, so it is kept in the frame
     %endif
     push r14
     push rbp
@@ -233,14 +374,15 @@ sl_ref.%1:
 %macro sl_reference_leave 1
     pop r15
     add rsp,24
+    mov rcx,[rbp-72]
     %if %1 == 1
-        mov [r12],al
+        mov [rcx],al
     %elif %1 == 2
-        mov [r12],ax
+        mov [rcx],ax
     %elif %1 == 4
-        mov [r12],eax
+        mov [rcx],eax
     %elif %1 == 8
-        mov [r12],rax
+        mov [rcx],rax
     %endif
     xor eax,eax
     jmp .leave
@@ -290,7 +432,7 @@ sl_ref.%1:
         xor edx,edx
         mov rcx,rsp
         lea r8,[rsp+8]
-        %ifdef SHARED
+        %ifdef ELF_SHARED
             call sl_ref.%1 wrt ..plt
         %else
             call sl_ref.%1
@@ -301,6 +443,23 @@ sl_ref.%1:
     mov rax,[rsp+8]
     jmp sl_rethrow
 %%done:
+%endmacro
+
+; sl_startasync name, signature[, result]: start an imported function as
+; a local child through its asynchronous reference entry. The arguments
+; are pushed, ecx holds their count, r8d a bit per borrowed argument and
+; r9d the storage form of the result.
+%macro sl_startasync 2-3 1
+    META
+    db "-", %str(%1), " ", %str(%2)
+    %ifnidn %3,1
+        db ">", %str(%3)
+    %endif
+    db 10
+    section .text
+    extern sl_async.%1
+    sl_address rdx,sl_async.%1
+    call sl_start_async
 %endmacro
 
 ; Record the calling task in its thread's executor for callbacks made
@@ -319,7 +478,7 @@ sl_ref.%1:
 %macro sl_native_entry 2
     section .text
     %if %2
-        %ifdef SHARED
+        %ifdef ELF_SHARED
             global %1:function
         %else
             global %1
@@ -332,11 +491,109 @@ $%1:
     push r13
     push r14
     push r15
+    %ifdef PE_APPLICATION
+        push rdi                    ; the Windows convention preserves these
+        push rsi
+    %endif
     call sl_native_resume
     xor r14d,r14d
     xor r15d,r15d
 %endmacro
+; sl_native_param position, index, kind: push one parameter of a native
+; entry as a Slurb argument. Kind 0 is an integer or pointer and the index
+; counts those. Kind 1 is a double and 2 a float, and the index counts the
+; floating parameters. System V numbers the registers of each class apart.
+; Windows passes the first four parameters in the register of their
+; position and the others above the caller's 32 bytes of home space.
+%macro sl_native_param 3
+    %ifdef PE_APPLICATION
+        %if %1 > 3
+            mov rax,[rsp + 64 + 16 * %1 + 8 + 32 + 8 * (%1 - 4)]
+        %elif %3 == 1
+            movq rax,xmm%1
+        %elif %3 == 2
+            movd eax,xmm%1
+        %elif %1 == 0
+            mov rax,rcx
+        %elif %1 == 1
+            mov rax,rdx
+        %elif %1 == 2
+            mov rax,r8
+        %else
+            mov rax,r9
+        %endif
+    %elif %3 == 1
+        movq rax,xmm%2
+    %elif %3 == 2
+        movd eax,xmm%2
+    %elif %2 == 0
+        mov rax,rdi
+    %elif %2 == 1
+        mov rax,rsi
+    %elif %2 == 2
+        mov rax,rdx
+    %elif %2 == 3
+        mov rax,rcx
+    %elif %2 == 4
+        mov rax,r8
+    %else
+        mov rax,r9
+    %endif
+    push rax
+    push rax
+%endmacro
+; sl_native_arg position, index, kind, offset: load one argument of a
+; native call from the expression stack, with the same numbering. Windows
+; also copies a floating argument to the integer register of its position,
+; where a variadic function reads it, and keeps a fifth and sixth argument
+; in r10 and r11 until sl_native has made room for them.
+%macro sl_native_arg 4
+    %ifdef PE_APPLICATION
+        %if %1 > 5
+            %error "a native call on Windows takes at most six arguments"
+        %elif %1 == 5
+            mov r11,[rsp+%4]
+        %elif %1 == 4
+            mov r10,[rsp+%4]
+        %else
+            %if %1 == 0
+                mov rcx,[rsp+%4]
+            %elif %1 == 1
+                mov rdx,[rsp+%4]
+            %elif %1 == 2
+                mov r8,[rsp+%4]
+            %else
+                mov r9,[rsp+%4]
+            %endif
+            %if %3 == 1
+                movq xmm%1,[rsp+%4]
+            %elif %3 == 2
+                movd xmm%1,[rsp+%4]
+            %endif
+        %endif
+    %elif %3 == 1
+        movq xmm%2,[rsp+%4]
+    %elif %3 == 2
+        movd xmm%2,[rsp+%4]
+    %elif %2 == 0
+        mov rdi,[rsp+%4]
+    %elif %2 == 1
+        mov rsi,[rsp+%4]
+    %elif %2 == 2
+        mov rdx,[rsp+%4]
+    %elif %2 == 3
+        mov rcx,[rsp+%4]
+    %elif %2 == 4
+        mov r8,[rsp+%4]
+    %else
+        mov r9,[rsp+%4]
+    %endif
+%endmacro
 %macro sl_native_leave 0
+    %ifdef PE_APPLICATION
+        pop rsi
+        pop rdi
+    %endif
     pop r15
     pop r14
     pop r13
@@ -344,6 +601,20 @@ $%1:
     pop rbx
     pop rbp
     ret
+%endmacro
+
+; sl_drive name, effect: how the native entry of a Slurb body reaches it.
+; A body that cannot suspend is called directly. One that may suspend is
+; driven to completion on the calling thread (sync).
+%macro sl_drive 2
+    section .text
+drive@%1:
+    %if %2
+        lea rdx,[rel sl_%1]
+        jmp sl_sync_drive
+    %else
+        jmp sl_%1
+    %endif
 %endmacro
 
 ; Suspension contracts. sl_effect records whether a public function may
@@ -383,12 +654,20 @@ thread@%1:
 %endmacro
 
 ; A foreign function, bound by the system loader. The $ prefix in the call keeps names
-; such as abs from reading as assembler keywords.
+; such as abs from reading as assembler keywords. A Windows callee owns 32
+; bytes of home space below any arguments passed in memory.
 %macro sl_native 1
     %ifnidn __?OUTPUT_FORMAT?__,bin
         extern %1
     %endif
-    call $%1 wrt ..plt
+    %ifdef PE_APPLICATION
+        sub rsp,48
+        mov [rsp+32],r10
+        mov [rsp+40],r11
+        call $%1
+    %else
+        call $%1 wrt ..plt
+    %endif
 %endmacro
 
 %macro sl_string 1
@@ -429,8 +708,12 @@ thread@%1:
 %macro sl_trace 1
     %ifdef APPLICATION
 %%end:
-        %ifdef SHARED
+        %ifdef ELF_SHARED
             section sltrace progbits alloc noexec write align=8
+        %elifdef PE_APPLICATION
+            ; The linker sorts the parts of .rdata by suffix: the driver
+            ; places the table's bounds in parts 1 and 3.
+            section .rdata$sltrace2 rdata align=8
         %else
             section sltrace progbits alloc noexec nowrite align=8
         %endif

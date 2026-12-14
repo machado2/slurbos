@@ -1,0 +1,116 @@
+module Reclaim;
+
+enum Shape { Dot, Line(Vector<int>), Group(Box<Shape>, Box<Shape>) }
+enum Fault { Full }
+
+class Node {
+    public int Value;
+    public Vector<int> Items;
+    public Node(int v) {
+        Value = v;
+        Items = Vector<int>();
+        let mut i = 0;
+        while (i < 100) { Items.Add(v + i); i += 1; }
+    }
+    public int Sum() {
+        let mut total = 0;
+        foreach (item in Items) { total += item; }
+        return total;
+    }
+}
+class Chain {
+    public Box<Node> Head;
+    public Dictionary<int, Node> Index;
+    public Chain(int seed) {
+        Head = Box.Allocate(Node(seed));
+        Index = Dictionary<int, Node>();
+        let mut i = 0;
+        while (i < 20) { Index.Insert(i, Node(seed + i)); i += 1; }
+    }
+}
+class Range : Iterator<int> {
+    int current;
+    int last;
+    public Range(int first, int end) { current = first; last = end; }
+    public mut int? Next() {
+        if (current >= last) { return None; }
+        current += 1;
+        return Some(current - 1);
+    }
+}
+
+Shape Build(int depth) {
+    if (depth == 0) { return Shape.Line([1, 2, 3]); }
+    return Shape.Group(Box.Allocate(Build(depth - 1)), Box.Allocate(Shape.Dot));
+}
+int Weigh(in Shape shape) => match shape {
+    Shape.Dot => 1,
+    Shape.Line(points) => points.Count,
+    Shape.Group(a, b) => Weigh(in a) + Weigh(in b),
+};
+// A failure unwinds through a frame that owns storage.
+int Risky(int n) {
+    let scratch = Node(n);
+    if (n % 3 == 0) { fail Fault.Full; }
+    return scratch.Value + 1;
+}
+int Recovered(int n) {
+    let outcome = try Risky(n);
+    return match outcome { Ok(value) => value, Err(_) => 100 };
+}
+fn(int) -> int Scale(Vector<int> factors) => (x) => x * factors.Count;
+int Consume(Vector<Node> nodes) => nodes.Count;
+(Node, Vector<int>)? Pair(int seed) {
+    if (seed == 0) { return None; }
+    return Some((Node(seed), [seed, seed]));
+}
+
+// One round builds and releases about 60 KiB of vectors, boxes,
+// dictionaries, objects, enum values, closures and iterators.
+long Round(int seed) {
+    let mut chain = Chain(seed);
+    let mut grid = Vector<Vector<int>>();
+    let mut row = 0;
+    while (row < 10) {
+        let mut cells = Vector<int>();
+        let mut i = 0;
+        while (i < 200) { cells.Add(row * i); i += 1; }
+        grid.Add(cells);
+        row += 1;
+    }
+    let mut total = (long)chain.Head.Sum();
+    foreach (line in grid) { total += (long)line.Count; }
+    // Replacing an entry releases the value it held.
+    chain.Index.Insert(3, Node(1));
+    total += (long)chain.Index.Count;
+    let shape = Build(4);
+    total += (long)Weigh(in shape);
+    total += (long)Recovered(seed);
+    let scale = Scale([1, 2, 3, 4]);
+    total += (long)scale(seed);
+    let squares = Range(0, 20).Filter((x) => x % 2 == 0).Map((x) => x * x).Collect();
+    total += (long)squares.Count;
+    let mut nodes = Vector<Node>();
+    nodes.Add(Node(seed));
+    nodes.Add(Node(seed + 1));
+    let last = nodes.RemoveAt(1);
+    total += (long)last.Value + (long)Consume(nodes);
+    let pair = Pair(seed);
+    total += match pair { Some((node, list)) => (long)node.Value + (long)list.Count, None => (long)0 };
+    grid = Vector<Vector<int>>();
+    return total + (long)grid.Count;
+}
+
+// Four thousand rounds allocate several times the 64 MiB region. They
+// complete only because storage is released when its owner goes away.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut total = (long)0;
+    let mut round = 0;
+    while (round < 4000) {
+        total += Round(round % 7);
+        round += 1;
+    }
+    Print($"{total}\n");
+    return 0;
+}

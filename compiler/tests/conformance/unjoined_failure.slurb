@@ -1,0 +1,6 @@
+//! 
+module P;
+enum E { Bad }
+int Work() => 1; int Risky() { fail E.Bad; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let h = start Work(); let x = Risky(); let r = wait h; return x; }

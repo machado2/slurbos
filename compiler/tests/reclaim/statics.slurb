@@ -1,0 +1,19 @@
+//~ steady
+module P;
+static let prefix: string = $"pre{1}";
+static let table: Mutex<Vector<string>> = Mutex(["a"]);
+int Round(int i) {
+    let p = prefix;
+    let mut rows = table.Lock();
+    rows.Add($"row{i}");
+    let last = rows.RemoveAt(0);
+    return p.Count + last.Count + prefix.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    let mut total = 0;
+    while (i < rounds) { total += Round(i); i += 1; }
+    return 0;
+}

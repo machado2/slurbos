@@ -1,0 +1,11 @@
+//= 5 5\n
+// Case: a call the optimizer proves cannot fail keeps its success type and capture behavior.
+module P;
+int Five() => 5;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let plain: int = Five();
+    let captured: Result<int> = try Five();
+    Print($"{plain} {captured.OrPropagate()}\n");
+    return 0;
+}

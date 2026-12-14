@@ -1,0 +1,14 @@
+//= 2 3 9 bounds 1\n
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut items = [1, 2, 3];
+    let removed = items.RemoveAt(1);
+    items.Set(1, 9);
+    let slot = items.GetMut(0); *slot = 1;
+    let bad = try items.Set(5, 0);
+    let label = match bad { Ok() => "ok", Err(e) => e.Is<BoundsError>() ? "bounds" : "other" };
+    let copy = items.Clone();
+    Print($"{removed} {items.Count + 1} {copy[1]} {label} {items[0]}\n");
+    return 0;
+}

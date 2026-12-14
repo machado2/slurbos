@@ -1,0 +1,17 @@
+//= 3 2 5 9 1\n
+module P;
+class Item { public int N; public Item(int n) { N = n; } public Item(int a, int b) { N = a * b; } }
+class Tool {
+    public Tool() { }
+    public int Count(in Vector<int> v) => v.Count;
+    public int Get(in Item i) => i.N;
+    public int Size(in string s) => s.Count;
+    public void Bump(ref int n) { *n += 1; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let t = Tool(); let items = [1, 2, 3]; let mut n = 0;
+    t.Bump(ref n);
+    Print($"{t.Count(items)} {t.Count([1, 2])} {t.Get(Item(5))} {t.Get(in Item(3, 3))} {n}\n");
+    return 0;
+}

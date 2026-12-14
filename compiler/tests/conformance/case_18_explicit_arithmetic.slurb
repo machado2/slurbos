@@ -1,0 +1,12 @@
+//= overflow -2147483648\n
+// Case: the same runtime operands are passed to TryAdd or WrappingAdd.
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = 2147483647;
+    let mut b = 1;
+    let tried = TryAdd(a, b);
+    let label = match tried { Ok(v) => "ok", Err(e) => e.Is<Overflow>() ? "overflow" : "other" };
+    Print($"{label} {WrappingAdd(a, b)}\n");
+    return 0;
+}

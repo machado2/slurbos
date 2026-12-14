@@ -1,0 +1,13 @@
+module Deep;
+import User.Get;
+
+// Recurses as deep as the buffer says, in units of 256 calls, so that its
+// stack needs more pages than it started with.
+int Down(int n) {
+    if (n == 0) { return 0; }
+    return Down(n - 1) + 1;
+}
+int Main() {
+    let depth = Get(0) * 256;
+    return Down(depth) == depth ? 0 : 1;
+}

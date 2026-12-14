@@ -1,0 +1,8 @@
+//= left-start left-end right-start right-end 3\n
+// Case: Left() and Right() both suspend in a normal argument list.
+module P;
+int Left() { Print("left-start "); Timer.Sleep(10); Print("left-end "); return 1; }
+int Right() { Print("right-start "); Timer.Sleep(1); Print("right-end "); return 2; }
+int Add(int a, int b) => a + b;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Add(Left(), Right())}\n"); return 0; }
