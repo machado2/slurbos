@@ -1,0 +1,41 @@
+module GenericErrors;
+class Rejected<T> {
+    public T Value;
+    public Rejected(T value) { Value = value; }
+}
+enum Reason<T> { Invalid(T), Missing }
+class Owned : Drop {
+    public string Name;
+    public Owned(string name) { Name = name; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+int Reject<T>(T value) { fail Rejected<T>(value); }
+int Refuse<T>(T value) { fail Reason<T>.Invalid(value); }
+bool Same<T>(in AnyError error) => error.Is<Rejected<T>>();
+string Show(AnyError error) {
+    if (error.Is<Rejected<int>>()) { return "wrong class"; }
+    if (error.Is<Reason<int>>()) { return "wrong enum"; }
+    if (error.Is<Reason<Owned>>()) { return "enum"; }
+    if (Same<Owned>(in error)) {
+        let projection = error.As<Rejected<Owned>>();
+        return match projection {
+            Some(bad) => $"class {bad.Value.Name}",
+            None => "lost",
+        };
+    }
+    return "unknown";
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let input: Result<int, Rejected<Owned>> = Err(Rejected<Owned>(Owned("propagated")));
+    let third = try input.OrPropagate();
+    Print(match third { Ok(_) => "ok", Err(e) => Show(e) });
+    Print("\n");
+    let first = try Reject(Owned("one"));
+    Print(match first { Ok(_) => "ok", Err(e) => Show(e) });
+    Print("\n");
+    let second = try Refuse(Owned("two"));
+    Print(match second { Ok(_) => "ok", Err(e) => Show(e) });
+    Print("\n");
+    return 0;
+}

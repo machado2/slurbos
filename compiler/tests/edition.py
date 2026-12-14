@@ -38,7 +38,7 @@ def exported(image):
 EXAMPLES = build.ROOT / "compiler/examples"
 CONFORMANCE = Path(__file__).with_name("conformance")
 RECLAIM = Path(__file__).with_name("reclaim")
-FEATURES = ["shapes", "text", "drops", "trace", "config", "borrows", "clones", "dictionary", "equality", "bytes", "generics", "dispatch", "containers", "closures", "statics", "iterators", "keys", "wide", "overloads", "variants", "initialization", "numbers", "floats", "moves", "views", "methods", "slices", "adapters", "parsing", "native", "callbacks", "suspension", "bridge", "files", "reclaim", "handlers", "payloads", "native_stack"]
+FEATURES = ["shapes", "text", "drops", "trace", "config", "borrows", "clones", "dictionary", "equality", "bytes", "generics", "dispatch", "containers", "closures", "statics", "iterators", "keys", "wide", "overloads", "variants", "initialization", "numbers", "floats", "moves", "views", "methods", "slices", "adapters", "parsing", "native", "callbacks", "suspension", "bridge", "files", "reclaim", "handlers", "payloads", "native_stack", "generic_errors"]
 DROPS = b"""drop c
 consume b
 drop b
@@ -332,7 +332,7 @@ def test():
                           (b"void Quiet(in UnhandledError failure)", b"int Quiet(in UnhandledError failure)"),
                           (b"Std.ReportUnhandled(failure);", b"Std.ReportUnhandled(3);")]:
         rejected.append(cases[41].replace(before, after))
-    # Only a plain class or enum of the module is an error type.
+    # Generic error constructors require all type arguments.
     for before, after in [(b"class Rejected {", b"class Rejected<T> {"),
                           (b'fail Rejected("escaped", 4);', b'fail "escaped";'),
                           (b"error.Is<Minor>()", b"error.Is<Unknown>()")]:
@@ -786,6 +786,10 @@ def applications(root, cases):
     assert run([binary], root).stdout == b"0123456789 5\n"
     assert "Scaled" in exported(binary)
     source.write_bytes(cases[-1])
+    run([*driver, "build", source], root)
+    assert run([binary], root).stdout == (b"class propagated\nclass one\nenum\n"
+                                          b"drop two\ndrop one\ndrop propagated\n")
+    source.write_bytes(cases[-2])
     run([*driver, "build", source], root)
     assert run([binary], root).stdout == b"210 230 42 24\n"
     # Last register and stack slots at the declared scalar limit.

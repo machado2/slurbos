@@ -463,6 +463,27 @@ sl_ref.%1:
     call sl_start_async
 %endmacro
 
+; rax is the occurrence, rdx the expected descriptor. Called only
+; after checking the declaration. Compare the complete qualified type
+; codes, since descriptors may be instantiated in different images.
+%macro sl_compare_error_type 0
+    mov rsi,[rax+304]
+    test rsi,rsi
+    jnz %%named
+    cmp rsi,rdx
+    jmp %%end
+%%named:
+    mov rsi,[rsi+32]
+    mov rdi,[rdx+32]
+    mov ecx,[rsi]
+    cmp ecx,[rdi]
+    jne %%end
+    add rsi,4
+    add rdi,4
+    repe cmpsb
+%%end:
+%endmacro
+
 ; Raw scalar calls use the platform ABI. A nested callback may issue
 ; another native call on a different task. Restore the previous
 ; registration on every successful return, including nested calls.
@@ -579,6 +600,7 @@ $%1:
 %endmacro
 %macro sl_native_ready 0
     call sl_native_resume
+    xor ebp,ebp                     ; stop traces before the native frames
     xor r14d,r14d
     xor r15d,r15d
 %endmacro

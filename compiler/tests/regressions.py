@@ -121,6 +121,70 @@ public class Pair {
            f"old client {prior.stdout!r}, init {initialized}, rebuilt client {fresh!r}")
 
 
+def generic_errors(work):
+    provider = package(work, "errors", ["lib.slurb"], "dll")
+    app = package(work, "receiver", ["app.slurb"], dependency="errors")
+    put(provider, "lib.slurb", """module FailureLib;
+public class Invalid<T> {
+    public T Value;
+    public Invalid(T value) { Value = value; }
+}
+public enum Failed<T> { Missing, Bad(T) }
+class Tag { public Tag() {} }
+public int NameConflict() { fail Invalid<Tag>(Tag()); }
+public int Reject<T>(T value) { fail Invalid<T>(value); }
+public int Missing<T>(T value) { fail Failed<T>.Bad(value); }
+public string Identify<T>(T value) => typeOf<Invalid<T>>();
+""")
+    put(app, "app.slurb", r"""module App;
+import FailureLib.Invalid;
+import FailureLib.Failed;
+import FailureLib.NameConflict;
+import FailureLib.Reject;
+import FailureLib.Missing;
+import FailureLib.Identify;
+class Tag { public Tag() {} }
+string Explain(AnyError error) {
+    if (error.Is<Invalid<Tag>>()) { return "local"; }
+    if (error.Is<Failed<string>>()) { return "enum"; }
+    let projected = error.As<Invalid<string>>();
+    return match projected {
+        Some(item) => $"string {item.Value}",
+        None => "foreign",
+    };
+}
+string Check(Result<int> result) => match result { Ok(_) => "unexpected", Err(error) => Explain(error) };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Check(try NameConflict())} {Check(try Reject(Tag()))} {Check(try Reject("hello"))} {Check(try Missing("bad"))}\n");
+    Print($"{Identify(Tag())}\n");
+    return 0;
+}""")
+    run(app, *DRIVER, "build")
+    caught = run(app, binary(app, "receiver"), SLURB_HEAP="count")
+    expect("Generic error identity and release across libraries",
+           caught.stdout == b"foreign local string hello enum\nFailureLib.Invalid<App.Tag>\n"
+           and caught.stderr == b"heap live 0\n", (caught.stdout, caught.stderr))
+
+    # The expanded strings alone exceed the original 4 MiB static pool.
+    put(work, "growing.slurb", r"""module Growing;
+int Grow<T>(int n) {
+    if (n == 0) { return 0; }
+    return 1 + Grow<Vector<T>>(n - 1);
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Grow<int>(1050) != 1050) { return 1; }
+    if (Grow<int>(1050) != 1050) { return 2; }
+    Print("ok\n");
+    return 0;
+}""")
+    run(work, *DRIVER, "build", "growing.slurb")
+    result = run(work, binary(work, "growing"), SLURB_HEAP="count")
+    expect("Descriptor storage grows beyond a fixed pool",
+           result.stdout == b"ok\n" and result.stderr == b"heap live 0\n", result.stderr)
+
+
 def generic_metadata(work):
     provider = package(work, "genericapi", ["lib.slurb"], "dll")
     app = package(work, "genericclient", ["app.slurb"], dependency="genericapi")
@@ -183,11 +247,13 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
            [a["offset"] for a in types["Lib.Holder"]["hidden"]] == [8, 16] and
            [a["offset"] for a in probe["hidden"]] == [32, 16] and
            probe["hidden"][1]["interface"] == "nLib@Source$1." and
+           template["size"] == 40 and template["operations"]["identity"] == 32 and
            template["context"] == [dict(parameter=0, offset=-8)], probe["hidden"])
     for table, index, key, value in [
             ("functions", unit["functions"].index(probe), "hidden", []),
             ("types", unit["types"].index(types["Lib.Source"]), "parameters", 2),
             ("descriptors", unit["descriptors"].index(template), "context", []),
+            ("descriptors", unit["descriptors"].index(template), "size", 32),
             ("typeGraph", "vp0", "arguments", ["p1"])]:
         invalid = copy.deepcopy(unit)
         invalid[table][index][key] = value
@@ -734,7 +800,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, generic_errors, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

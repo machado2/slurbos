@@ -1,4 +1,4 @@
-"""Hosted SLMD schema 1. The stack16-2 grammar is shared by layout,
+"""Hosted SLMD schema 1. The stack16-3 grammar is shared by layout,
 signature, descriptor and startup records. No compiler-local type numbers
 are used to decide compatibility.
 """
@@ -484,9 +484,9 @@ def resolve(record):
                 re.fullmatch(r"sl_(?:nothing|unsharer|unerrorer|glue_\d+)", entries["drop"]) and
                 (entries["clone"] is None or re.fullmatch(r"sl_(?:nothing|keeper|clone_\d+)", entries["clone"])) and
                 entries["equality"] in (None, native.replace("desc", "eqfn")), "descriptor entries")
-        descriptors.append(dict(type=t, native=native, entries=entries, size=32, alignment=8,
+        descriptors.append(dict(type=t, native=native, entries=entries, size=40, alignment=8,
                                 context=[dict(parameter=i, offset=-8 * (i + 1)) for i in template],
-                                operations=dict(drop=0, clone=8, equality=16, name=24)))
+                                operations=dict(drop=0, clone=8, equality=16, name=24, identity=32)))
     for raw in record["conformances"]:
         owner, interface, methods = raw["type"], raw["interface"], raw["slots"]
         Reader(interface, graph).reference()
@@ -557,7 +557,7 @@ def shapes(record, available=None):
                 if shape is None:
                     continue
                 version, signature, *members = shape.split("|")
-                require(version == "stack16-2" and signature == "layout", "layout projection of " + key)
+                require(version == "stack16-3" and signature == "layout", "layout projection of " + key)
                 for member in members:
                     identity, value = member.split("=", 1)
                     require(SYMBOL.fullmatch(identity) and layouts.setdefault(identity, value) == value,
@@ -571,7 +571,7 @@ def shapes(record, available=None):
                 pending.append(c["interface"])
                 layouts[key] += ":" + c["interface"] + ":" + ":".join(
                     m + "=" + str(int(e)) for m, e in zip(c["slots"], c["effects"]))
-        parts = ["stack16-2", signature] + [k + "=" + layouts[k] for k in sorted(layouts)]
+        parts = ["stack16-3", signature] + [k + "=" + layouts[k] for k in sorted(layouts)]
         out[name + "/shape"] = "|".join(parts)
 
     for item in types.values():
@@ -598,8 +598,8 @@ def unit(host, package, assembly, contracts):
     for line in code:
         if line.startswith("sl_desc_"):
             symbol, _, words = line.partition(": dq ")
-            drop, clone, equality, label = words.split(",")
-            require(label == ".name" and symbol not in operations, "descriptor definition")
+            drop, clone, equality, label, identity = words.split(",")
+            require(label == ".name" and identity == ".identity" and symbol not in operations, "descriptor definition")
             operations[symbol] = dict(drop=drop, clone=None if clone == "0" else clone,
                                       equality=None if equality == "0" else equality)
     public = {line[9:] for line in code if line.startswith("; public ")}
@@ -648,7 +648,7 @@ def unit(host, package, assembly, contracts):
         functions.append(dict(name=name, public=name in public, native=entries, result=result,
                               signature=signatures[node], parameters=params, locals=locals_by_node.get(node, []),
                               origin=origin, suspends=effects[node]))
-    record = dict(target=host + "-x86_64", abi="slurb-stack16-" + host + "-2",
+    record = dict(target=host + "-x86_64", abi="slurb-stack16-" + host + "-3",
                   package=package, module=module, types=list(types.values()), functions=functions,
                   data=data, conformances=conformances, descriptors=descriptors, contracts=list(contracts))
     record.update(resolve(record))
@@ -694,7 +694,7 @@ def bind(records, providers):
 def validate(record, host):
     try:
         require(isinstance(record, dict) and record.get("target") == host + "-x86_64" and
-                record.get("abi") == "slurb-stack16-" + host + "-2", "target or ABI")
+                record.get("abi") == "slurb-stack16-" + host + "-3", "target or ABI")
         require(re.fullmatch(IDENT, record["module"]) and isinstance(record["package"], str)
                 and record["package"], "unit identity")
         for table in ("types", "functions", "data", "conformances", "descriptors", "imports"):
@@ -707,7 +707,7 @@ def validate(record, host):
         definitions, imports = projection(record["contracts"], record["module"], host)
         required = required_shapes(record)
         require({key for key in imports if key.endswith("/shape")} == required
-                and all(imports[key].startswith("stack16-2|") for key in required),
+                and all(imports[key].startswith("stack16-3|") for key in required),
                 "missing or invalid typed import")
         require({k: v for k, v in definitions.items() if k.endswith("/shape")} == shapes(record),
                 "structural contracts for " + record["module"])

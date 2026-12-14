@@ -57,7 +57,7 @@ int Main() {
     registry.Add(Tag("r1"));
     registry.Add(Tag("r2"));
     if (registry.Names() != "r1;r2;") { return 6; }
-    if (typeOf<Stack<Tag>>() != "Stack<Tag>") { return 7; }
+    if (typeOf<Stack<Tag>>() != "Containers.Stack<Containers.Tag>") { return 7; }
     let doubled = numbers.Duplicate();
     if (doubled.Count() != 1 || doubled != numbers) { return 8; }
     let nested = Pair<Stack<int>, string>(Stack<int>(), "n");

@@ -27,9 +27,9 @@ heap_regions: resq 1                ; append-only address ranges
 heap_current: resq 1                ; current small-block region
 ; Immutable descriptors can escape into objects and other threads. Intern
 ; only the parameters actually used, never a pointer into a caller frame.
-specializations: resb 4*1024*1024
-specializations_end:
-specialization_head: resq 1
+specialization_next: resq 1
+specialization_limit: resq 1
+specialization_buckets: resq 1024
 specialization_lock: resd 1
 alignb 8
 lists: resq 96                      ; released blocks by size class
@@ -43,8 +43,6 @@ digits: resb 32
 traces: resq 2*16                   ; trace tables of checked providers
 trace_count: resq 1
 
-section .data
-specialization_next: dq specializations
 section .rodata
 fatal: db "panic: allocation or assertion",10,0
 corrupt: db "panic: heap corruption",10,0
@@ -79,36 +77,144 @@ lacks: db ": missing ",0
 errors: dq domain,overflow,division,bounds,io,encoding,cancelled,format
 section .text
 ; rax = template, rdx = address of parameter zero (descending), ecx = arity.
-; The name template marks parameter indices with @0 through @7. The key is
-; the template address and eight descriptor pointers, zero for unused slots.
+; The display name contains @0 through @7, the canonical key #0 through
+; #7. The cache uses the template and all referenced descriptor pointers.
+; A complete descriptor has two independent length-prefixed strings.
+; Compute the complete size before reserving storage. Neither the
+; template nor a substitution can be split across mapping boundaries.
+%macro descriptor_size 2
+    mov rsi,[r8+%1]
+    mov r10d,[rsi]
+    add rsi,4
+    add r10,rsi
+    xor edi,edi
+%%scan:
+    cmp rsi,r10
+    jae %%end
+    lodsb
+    cmp al,%2
+    je %%substitute
+    inc rdi
+    jmp %%scan
+%%substitute:
+    cmp rsi,r10
+    jae sl_Platform.Abort
+    lodsb
+    sub al,'0'
+    movzx eax,al
+    cmp eax,8
+    jae sl_Platform.Abort
+    neg rax
+    mov rax,[rsp+56+rax*8]
+    test rax,rax
+    jz sl_Platform.Abort
+    mov rax,[rax+%1]
+    mov ecx,[rax]
+    add rdi,rcx
+    jmp %%scan
+%%end:
+    cmp rdi,0x7fffffff
+    ja sl_Platform.Abort
+    add rdx,rdi
+%endmacro
+%macro expand_descriptor 2
+    lea rax,[rdi+4]
+    cmp rax,rdx
+    ja sl_Platform.Abort
+    mov [r11+80+%1],rdi
+    mov rdi,rax
+    mov rsi,[r8+%1]
+    mov r10d,[rsi]
+    add rsi,4
+    add r10,rsi
+%%expand:
+    cmp rsi,r10
+    jae %%ready
+    lodsb
+    cmp al,%2
+    je %%parameter
+    cmp rdi,rdx
+    jae sl_Platform.Abort
+    stosb
+    jmp %%expand
+%%parameter:
+    cmp rsi,r10
+    jae sl_Platform.Abort
+    lodsb
+    sub al,'0'
+    movzx eax,al
+    cmp eax,8
+    jae sl_Platform.Abort
+    neg rax
+    mov rax,[rsp+56+rax*8]
+    test rax,rax
+    jz sl_Platform.Abort
+    mov rax,[rax+%1]
+    mov ecx,[rax]
+    lea r9,[rdi+rcx]
+    cmp r9,rdx
+    ja sl_Platform.Abort
+    mov r9,rsi
+    lea rsi,[rax+4]
+    rep movsb
+    mov rsi,r9
+    jmp %%expand
+%%ready:
+    mov r9,[r11+80+%1]
+    lea rax,[rdi-4]
+    sub rax,r9
+    mov [r9],eax
+%endmacro
 global sl_specialize
 sl_specialize:
     mov r8,rax
     mov r9d,ecx
-    sub rsp,64
+    sub rsp,80
     mov rdi,rsp
     xor eax,eax
     mov ecx,8
     rep stosq
-    mov rsi,[r8+24]
+    mov rsi,[r8+32]
     mov r10d,[rsi]
     add rsi,4
     add r10,rsi
 .scan:
     cmp rsi,r10
-    jae .lock
+    jae .hash
     lodsb
-    cmp al,'@'
+    cmp al,'#'
     jne .scan
+    cmp rsi,r10
+    jae sl_Platform.Abort
     lodsb
     sub al,'0'
     movzx eax,al
     cmp eax,r9d
     jae sl_Platform.Abort
+    cmp eax,8
+    jae sl_Platform.Abort
     neg rax
     mov rcx,[rdx+rax*8]
     mov [rsp+56+rax*8],rcx
     jmp .scan
+.hash:
+    ; Exact comparison below resolves collisions. Ignore unused type
+    ; arguments so forwarding a specialization reuses the same entry.
+    mov rax,r8
+    mov ecx,8
+.mix:
+    rol rax,13
+    xor rax,[rsp+rcx*8-8]
+    imul rax,rax,0x1b3
+    loop .mix
+    mov rdi,rax
+    shr rdi,32
+    xor edi,eax
+    shr edi,3
+    and edi,1023
+    lea rax,[specialization_buckets]
+    lea rax,[rax+rdi*8]
+    mov [rsp+64],rax
 .lock:
     mov eax,1
     xchg eax,[specialization_lock]
@@ -117,7 +223,8 @@ sl_specialize:
     pause
     jmp .lock
 .lookup:
-    mov r11,[specialization_head]
+    mov rax,[rsp+64]
+    mov r11,[rax]
 .compare:
     test r11,r11
     jz .new
@@ -132,13 +239,28 @@ sl_specialize:
     mov r11,[r11]
     jmp .compare
 .new:
-    ; link, template, descending context, four operations/name words,
-    ; then the length-prefixed expanded name. Publish only when complete.
+    ; Records have process lifetime, like the static descriptors.
+    ; Grow in 64 KiB chunks and map an oversize record contiguously.
+    mov edx,120+8
+    descriptor_size 24,'@'
+    descriptor_size 32,'#'
+    add rdx,7
+    and rdx,-8
     mov r11,[specialization_next]
-    lea rdx,[specializations_end]
-    lea rax,[r11+116]
-    cmp rax,rdx
-    ja sl_Platform.Abort
+    lea rax,[r11+rdx]
+    cmp rax,[specialization_limit]
+    jbe .fits
+    lea rsi,[rdx+65535]
+    and rsi,-65536
+    mov [rsp+72],rsi
+    call heap_map
+    test rax,rax
+    jle sl_Platform.Abort
+    mov r11,rax
+    add rax,[rsp+72]
+    mov [specialization_limit],rax
+.fits:
+    mov rdx,[specialization_limit]
     mov [r11+8],r8
     lea rdi,[r11+16]
     mov rsi,rsp
@@ -147,51 +269,20 @@ sl_specialize:
     mov rsi,r8
     mov ecx,3
     rep movsq
-    lea rax,[r11+112]
-    stosq
-    add rdi,4
-    mov rsi,[r8+24]
-    add rsi,4
-.expand:
-    cmp rsi,r10
-    jae .publish
-    lodsb
-    cmp al,'@'
-    je .parameter
-    cmp rdi,rdx
-    jae sl_Platform.Abort
-    stosb
-    jmp .expand
-.parameter:
-    lodsb
-    sub al,'0'
-    movzx eax,al
-    neg rax
-    mov rax,[rsp+56+rax*8]
-    mov rax,[rax+24]
-    mov ecx,[rax]
-    lea r9,[rdi+rcx]
-    cmp r9,rdx
-    ja sl_Platform.Abort
-    mov r9,rsi
-    lea rsi,[rax+4]
-    rep movsb
-    mov rsi,r9
-    jmp .expand
-.publish:
-    lea rax,[rdi-116]
-    sub rax,r11
-    mov [r11+112],eax
+    lea rdi,[r11+120]
+    expand_descriptor 24,'@'
+    expand_descriptor 32,'#'
     add rdi,7
     and rdi,-8
     mov [specialization_next],rdi
-    mov rax,[specialization_head]
-    mov [r11],rax
-    mov [specialization_head],r11
+    mov rax,[rsp+64]
+    mov rcx,[rax]
+    mov [r11],rcx
+    mov [rax],r11
 .return:
     lea rax,[r11+80]
     mov dword [specialization_lock],0
-    add rsp,64
+    add rsp,80
     ret
 
 global sl_retain,sl_release,sl_last_holder,sl_release_error
@@ -701,7 +792,15 @@ sl_release_error:
     mov rcx,[rax+40]
     test rcx,rcx
     jz .prior
+    mov rdx,[rax+304]
+    test rdx,rdx
+    jz .plain
+    mov rcx,[rdx]
+    sub rdx,8                      ; descending specialization context
+    jmp .drop
+.plain:
     mov rcx,[rcx-8]
+.drop:
     test rcx,rcx
     jz .prior
     mov rax,[rax+24]
@@ -759,8 +858,10 @@ occurrence:
     push r8
     push r9
     push r11
-    mov ecx,48+8*32
+    push r10
+    mov ecx,48+8*32+8
     call sl_allocate
+    pop r10
     pop r11
     pop r9
     pop r8
@@ -768,6 +869,11 @@ occurrence:
     pop rcx
     mov [rax],ecx
     mov [rax+8],edx
+    cmp ecx,100000                 ; an instantiated nominal error
+    jae .descriptor
+    xor r10d,r10d
+.descriptor:
+    mov [rax+304],r10
     mov [rax+16],r14
     xchg rax,r14                    ; the occurrence holds its prior one
     call sl_retain
