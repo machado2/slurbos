@@ -1,0 +1,6 @@
+//! wrong type argument count
+module P;
+interface Ops<T> { int Size<U>(); }
+int Wrong(in Ops<int> x) => x.Size<int, int>();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

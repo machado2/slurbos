@@ -1,0 +1,35 @@
+//= int string char long int string 0 0 1 3\n
+module P;
+public interface Builder<A> {
+    string Name<B>();
+    Vector<B> Empty<B>();
+    B Select<B>(A tag, B choice);
+}
+public class Maker<T> : Builder<T> {
+    public Maker() {}
+    public string Name<U>() => typeOf<U>();
+    public Vector<U> Empty<U>() => Vector<U>();
+    public U Select<U>(T tag, U choice) => choice;
+    public string Describe() => Name<string>();
+    public static string Kind<U>() => typeOf<U>();
+    public static string Wrap() => Kind<char>();
+}
+public string Dynamic(in Builder<int> b) => b.Name<long>();
+public string Bound<X>(in X b) where X : Builder<int> => b.Name<int>();
+public Vector<string> Inferred(in Builder<int> b) => b.Empty();
+public Vector<int> Indirect<X>(in X b) where X : Builder<int> => b.Empty();
+public string InferredName<X>(in X b) where X : Builder<int> => b.Select<string>(1, "string");
+public int Nested(in Builder<int> b) {
+    let mut v = b.Empty<Vector<int>>();
+    v.Add([1]);
+    return v.Count;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Maker<int>();
+    let v: Vector<int> = a.Empty();
+    let z = Inferred(in a);
+    let w = Indirect(in a);
+    Print($"{a.Name<int>()} {a.Describe()} {Maker<int>.Wrap()} {Dynamic(in a)} {Bound(in a)} {InferredName(in a)} {v.Count} {w.Count + z.Count} {Nested(in a)} {a.Select<int>(1, 3)}\n");
+    return 0;
+}

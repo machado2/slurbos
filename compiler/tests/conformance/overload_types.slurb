@@ -1,0 +1,29 @@
+//= 5 9 10 55 66 77 hello\n
+module P;
+public int Pick(int x) => x;
+public int Pick<T>(T item) => 9;
+public int Echo<T>(T x) => 10;
+public int Echo<T>(Vector<T> xs) => 55;
+class Ops<T> {
+    public Ops() {}
+    public int Read(T value) => 66;
+    public static int Read<U>(U x) => 77;
+    public int Go() => Read<int>(5);
+    public int Go2(T item) => Read(item);
+}
+void Accept<T>(T item) {}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let o = Ops<string>();
+    let a = Pick(5);
+    let b = Pick<int>(Pick(3));
+    let c = Echo<int>(Pick<int>(3));
+    let d = Echo<int>([5, 6]);
+    let e = o.Go2("a");
+    let f = Ops<string>.Read<int>(0);
+    Assert(e == o.Read("b"));
+    Assert(f == o.Go());
+    Accept<int>(b);
+    Print($"{a} {b} {c} {d} {e} {f} hello\n");
+    return 0;
+}

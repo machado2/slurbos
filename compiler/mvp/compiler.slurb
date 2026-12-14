@@ -4160,7 +4160,6 @@ int ClassMember(int kind, int writable, int owner) {
     if (field == 0) {
         if (Same(name, Load(Class(kind))) == 1) { Die("invalid constructor call"); }
         let m = Method(kind, name);
-        if (m != 0) { if (Load(m + 5) == 1) { Die("static method needs its class name"); } }
         if (owner != 0) { Whole(owner); }
         if (m == 0) {
             // Adapters turn a class with Next into an Iterator<T>.
@@ -4173,7 +4172,7 @@ int ClassMember(int kind, int writable, int owner) {
                 }
             }
         }
-        return MethodCall(kind, name, writable, owner);
+        return MethodCall(kind, name, writable, owner, 0);
     }
     return FieldMember(kind, field, writable, owner, 0, 0);
 }
@@ -4846,15 +4845,11 @@ int Launch(int mode) {
     if (held != 0) { if (Ctor(Load(held + 1)) == 13) { return SpawnCallable(held, Load(held + 1), reporter, mode); } }
     let name = Name();
     if (Function(name) == 0) { Die("unknown task function"); }
-    if (Take("<") == 1) {
-        let given = TypeList();
-        Close();
-        Store(5499992, given);
-    }
+    let given = CallTypes();
     Need("(");
     if (mode == 2) { Fallible(); }
     Store(5499993, reporter);
-    return Invoke(name, 0, mode);
+    return Invoke(name, 0, mode, given);
 }
 // Record the overload actually selected at the call site.
 int ThreadTarget(int f) {
@@ -4889,7 +4884,7 @@ int Call(int name, int print) {
         if (Load(rec + 67) == 0) { return NativeCall(k, Arg(NativePointer(k))); }
         if (Load(rec + 2) > 8) { return NativeCall(k, Arg(NativePointer(k))); }
     }
-    return Invoke(name, print, 0);
+    return Invoke(name, print, 0, 0);
 }
 // One call argument: an owned value, or a loan of a local or of a
 // temporary. The lender's state is saved in the two words at slot and
@@ -5165,7 +5160,7 @@ int CallArgument(int declared, int expected, int mode, int slot) {
     }
     return actual;
 }
-int Invoke(int name, int print, int mode) {
+int Invoke(int name, int print, int mode, int stated) {
     // The handler of a spawn, taken before the arguments are compiled.
     let reporter = Load(5499993);
     Store(5499993, 0);
@@ -5173,7 +5168,7 @@ int Invoke(int name, int print, int mode) {
     let mut sig = 0;
     let mut count = 0;
     let mut complex = 0;
-    let f = Choose(name);
+    let f = Choose(name, stated);
     let pending = Load(38);
     let mut params = 0;
     if (f != 0) {
@@ -5185,23 +5180,17 @@ int Invoke(int name, int print, int mode) {
     if (params != 0) { generic = Load(GenericInfo(f)); }
     let depth = Load(53);
     let bindings = 4740000 + depth * 8;
-    let mut stated = Load(5499992);
-    Store(5499992, 0);
+    if (stated != 0) { if (generic == 0) { Die("function is not generic"); } }
     let mut wanted = Load(22);
     if (mode != 0) {
         if (Ctor(wanted) == 19 + mode) { wanted = Arg(wanted); } else { wanted = 0; }
-        if (stated != 0) { if (generic == 0) { Die("function is not generic"); } }
     }
     if (generic > 0) {
         if (depth >= 64) { Die("generic calls nested too deeply"); }
         Store(53, depth + 1);
         let mut b = 0;
         while (b < 8) { Store(bindings + b, 0); b = b + 1; }
-        if (stated != 0) {
-            if (Count2(stated) != generic) { Die("wrong type argument count"); }
-            b = 0;
-            while (stated != 0) { Store(bindings + b, Arg(stated)); stated = Arg2(stated); b = b + 1; }
-        }
+        BindStated(stated, bindings, 0, generic);
     }
     if (Take(")") == 0) {
         let mut more = 1;
@@ -5258,13 +5247,7 @@ int Invoke(int name, int print, int mode) {
     if (generic > 0) {
         Store(54, bindings);
         InferBounds(GenericBounds(f), generic, bindings);
-        // A parameter no argument fixed takes the expected result's type.
-        let mut open = 0;
-        let mut b = 0;
-        while (b < generic) { if (Load(bindings + b) == 0) { open = 1; } b = b + 1; }
-        if (open == 1) { if (wanted != 0) { if (wanted != 10) { if (wanted != 11) {
-            Unify(Load(3150000 + f), wanted);
-        } } } }
+        InferResult(Load(3150000 + f), wanted, bindings);
         count = count + TypeArguments(f, generic, bindings);
         GenericTransfer(f, generic, bindings, name);
         Store(53, depth);
@@ -6696,6 +6679,33 @@ int Count2(int list) {
     while (r != 0) { n = n + 1; r = Arg2(r); }
     return n;
 }
+// Pass the explicit arguments as a value. Surveying nested overloads
+// must never consume the enclosing call's type arguments.
+int CallTypes() {
+    if (Take("<") == 0) { return 0; }
+    let given = TypeList();
+    Close();
+    return given;
+}
+int BindStated(int given, int bindings, int first, int own) {
+    if (given == 0) { return 0; }
+    if (own == 0) { Die("method is not generic"); }
+    if (Count2(given) != own) { Die("wrong type argument count"); }
+    let mut p = first;
+    let mut r = given;
+    while (r != 0) {
+        Store(bindings + p, Arg(r)); r = Arg2(r); p = p + 1;
+    }
+    return 0;
+}
+int InferResult(int declared, int wanted, int bindings) {
+    if (wanted == 0) { return 0; }
+    if (wanted == 10) { return 0; }
+    if (wanted == 11) { return 0; }
+    Store(54, bindings);
+    if (Resolved(declared) == 0) { Unify(declared, wanted); }
+    return 0;
+}
 int TypeList() {
     let a = Type();
     if (Take(",") == 1) { return Intern(2, a, TypeList()); }
@@ -7130,7 +7140,8 @@ int IfaceBounds(int r) { return 16511020 + (r - 1) * 276; }
 // return their count and clear the bindings.
 int IfaceOpen(int i, int slot, int bindings) {
     let r = IfaceGeneric(i, slot);
-    if (r == 0) { return 0; }
+    let given = CallTypes();
+    if (r == 0) { if (given != 0) { Die("method is not generic"); } return 0; }
     if (Load(53) >= 64) { Die("generic calls nested too deeply"); }
     let mut b = 0;
     while (b < IfaceOuter(i)) {
@@ -7138,6 +7149,7 @@ int IfaceOpen(int i, int slot, int bindings) {
         b = b + 1;
     }
     while (b < 8) { Store(bindings + b, 0); b = b + 1; }
+    BindStated(given, bindings, IfaceOuter(i), Load(IfaceInfo(r)) - IfaceOuter(i));
     Store(53, Load(53) + 1);
     return Load(IfaceInfo(r));
 }
@@ -7529,6 +7541,7 @@ int InterfaceCall(int kind) {
     if (Load(m + 11) > Ctor(kind) - 8) { Die("method requires mutable receiver"); }
     let depth = Load(53);
     let bindings = 4740000 + depth * 8;
+    let wanted = Load(22);
     let own = IfaceOpen(i, slot, bindings);
     Push();
     Line("mov rax,[rax]");
@@ -7538,7 +7551,8 @@ int InterfaceCall(int kind) {
     let mut result = Load(m + 1);
     if (own > 0) {
         let r = IfaceGeneric(i, slot);
-        Store(54, bindings);
+        InferBounds(IfaceBounds(r), own, bindings);
+        InferResult(result, wanted, bindings);
         count = count + HiddenRange(IfaceInfo(r), IfaceBounds(r), own, bindings, -1, IfaceOuter(i));
         Store(54, bindings);
         result = Subst(result);
@@ -7573,6 +7587,7 @@ int ParamMember(int t, int writable) {
     if (Load(m + 11) > writable) { Die("method requires mutable receiver"); }
     let depth = Load(53);
     let bindings = 4740000 + depth * 8;
+    let wanted = Load(22);
     let own = IfaceOpen(iface, slot, bindings);
     Push();
     let mut count = IfaceArguments(m, own, bindings);
@@ -7580,7 +7595,8 @@ int ParamMember(int t, int writable) {
     let mut result = Load(m + 1);
     if (own > 0) {
         let r = IfaceGeneric(iface, slot);
-        Store(54, bindings);
+        InferBounds(IfaceBounds(r), own, bindings);
+        InferResult(result, wanted, bindings);
         count = count + HiddenRange(IfaceInfo(r), IfaceBounds(r), own, bindings, -1, IfaceOuter(iface));
         Store(54, bindings);
         result = Subst(result);
@@ -7659,9 +7675,9 @@ int Defined(int name) {
     }
     return 0;
 }
-int Choose(int name) {
+int Choose(int name, int stated) {
     if (Overloads(name) < 2) { return Function(name); }
-    return Resolve(name);
+    return SelectOverload(name, 64, 64 + Load(4), 1, Survey(), 0, stated, 0);
 }
 // How well an argument type fits a parameter: 0 not at all, 3 exactly.
 int Fits(int actual, int expected) {
@@ -7812,12 +7828,21 @@ int MethodIndex(int kind, int m) {
 }
 // A winner must be at least as good on every argument. First select
 // a possible winner, then check it against all viable alternatives.
+int CandidateType(int f, int p) {
+    let t = Load(Params(f) + 1 + p);
+    if (HasParam(t) == 0) { return t; }
+    let old = Load(54);
+    Store(54, 2270064);
+    let actual = Subst(t);
+    Store(54, old);
+    return actual;
+}
 int Viable(int f, int types, int count) {
     let params = Params(f);
     if (Load(params) != count) { return 0; }
     let mut p = 0;
     while (p < count) {
-        if (Fits(Load(types + p), Load(params + 1 + p)) == 0) { return 0; }
+        if (Fits(Load(types + p), CandidateType(f, p)) == 0) { return 0; }
         p = p + 1;
     }
     return 1;
@@ -7827,8 +7852,8 @@ int Better(int a, int b, int types, int count, int step) {
     let mut better = 0;
     let mut p = 0;
     while (p < count) {
-        let x = Fits(Load(types + p), Load(Params(a) + 1 + p));
-        let y = Fits(Load(types + p), Load(Params(b) + 1 + p));
+        let x = Fits(Load(types + p), CandidateType(a, p));
+        let y = Fits(Load(types + p), CandidateType(b, p));
         if (x < y) { return 0; }
         if (x > y) { better = 1; }
         p = p + 1;
@@ -7841,8 +7866,18 @@ int Better(int a, int b, int types, int count, int step) {
     }
     return 0;
 }
-int SelectOverload(int name, int first, int end, int step, int count) {
+int SelectOverload(int name, int first, int end, int step, int count, int kind, int stated, int style) {
     let types = 15980210 + Load(63) * 256;
+    // Survey is finished. All remaining candidates share this receiver and
+    // these explicit arguments. Leave unknown parameters open for inference.
+    let arity = Count2(stated);
+    let mut outer = 0;
+    if (kind != 0) { outer = Generic(kind); }
+    if (arity + outer > 8) { Die("wrong type argument count"); }
+    let mut p = 0;
+    while (p < 8) { Store(2270064 + p, 0); p = p + 1; }
+    if (Ctor(kind) == 12) { BindInstance(kind, 2270064); }
+    BindStated(stated, 2270064, outer, arity);
     let mut best = 0;
     let mut pass = 0;
     while (pass < 2) {
@@ -7850,7 +7885,13 @@ int SelectOverload(int name, int first, int end, int step, int count) {
         while (i < end) {
             if (Same(name, Load(i)) == 1) {
                 let mut allowed = 1;
-                if (step == 1) { allowed = InFile(name, FunctionModule(i)); }
+                if (step == 1) {
+                    allowed = InFile(name, FunctionModule(i));
+                    if (arity > 0) { if (Load(GenericInfo(i)) != arity) { allowed = 0; } }
+                } else {
+                    if (style < 2) { if (Load(i + 5) != style) { allowed = 0; } }
+                    if (arity > 0) { if (Load(MethodGenerics(i)) != arity) { allowed = 0; } }
+                }
                 if (allowed == 1) { if (Viable(i, types, count) == 1) {
                     if (pass == 0) {
                         if (Better(i, best, types, count, step) == 1) { best = i; }
@@ -7866,16 +7907,13 @@ int SelectOverload(int name, int first, int end, int step, int count) {
     }
     return best;
 }
-int ResolveMethod(int kind, int name) {
+int ResolveMethod(int kind, int name, int stated, int style) {
     let open = Load(1);
     Next();
     let count = Survey();
     Store(0, open); Next();
     let base = Class(kind);
-    return SelectOverload(name, base + 104, base + 104 + Load(base + 2) * 6, 6, count);
-}
-int Resolve(int name) {
-    return SelectOverload(name, 64, 64 + Load(4), 1, Survey());
+    return SelectOverload(name, base + 104, base + 104 + Load(base + 2) * 6, 6, count, kind, stated, style);
 }
 // Module storage: static let Name: T = constant; Records at 15950000
 // hold the name, type and initializer position; global 56 counts them.
@@ -9897,14 +9935,11 @@ int Atom() {
         if (Take(".") == 1) {
             // Class.Method(...) calls a static method with an empty receiver.
             let method = Name();
-            let m = Method(k, method);
-            if (m == 0) { Die("unknown method or constructor"); }
-            if (Load(m + 5) == 0) { Die("method needs a receiver"); }
             Line("xor eax,eax");
             SetOrigin(0);
-            return MethodCall(kind, method, 0, 0);
+            return MethodCall(kind, method, 0, 0, 1);
         }
-        if (Generic(k) == 0) { Allocation(k); return MethodCall(k, pos, 1, 0); }
+        if (Generic(k) == 0) { Allocation(k); return MethodCall(k, pos, 1, 0, 0); }
         Allocation(k);
         Line("push rax");
         let bindings = 4740000 + Load(53) * 8;
@@ -9913,23 +9948,14 @@ int Atom() {
         while (r != 0) { Store(bindings + p, Arg(r)); r = Arg2(r); p = p + 1; }
         Hidden(ClassInfo(k), ClassBounds(k), Generic(k), bindings, Load(Class(k) + 1) * 8);
         Line("pop rax");
-        return MethodCall(kind, pos, 1, 0);
+        return MethodCall(kind, pos, 1, 0, 0);
     }
     let print = Is("Print");
     let name = Name();
     if (Is("(") == 1) { return NamedCall(name, print); }
     if (Is("<") == 1) { if (Local(name) == 0) {
-        // Explicit type arguments of a generic call. Global 5499992
-        // carries them to the call.
-        let callee = Function(name);
-        if (callee != 0) { if (Load(GenericInfo(callee)) > 0) {
-            Next();
-            let given = TypeList();
-            Close();
-            Need("(");
-            Store(5499992, given);
-            return Call(name, print);
-        } }
+        if (Load(28) != 0) { if (Method(Load(28), name) != 0) { return NamedCall(name, print); } }
+        if (Function(name) != 0) { return NamedCall(name, print); }
     } }
     let i = Local(name);
     if (i == 0) {
@@ -11390,7 +11416,7 @@ int Simple() {
     } else {
         let print = Is("Print");
         let name = Name();
-        if (Is("(") == 1) {
+        if (Is("(") + Is("<") > 0) {
             let discarded = Postfix(NamedCall(name, print));
             if (ResultType(discarded) == 1) { Die("discarded Result"); }
             DropValue(discarded);
@@ -12518,32 +12544,38 @@ int MethodBounds(int k, int name) {
 // or one called on the receiver, the first local of the method.
 int NamedCall(int name, int print) {
     if (Load(28) != 0) { if (Local(name) == 0) {
-        let own = Method(Load(28), name);
-        if (own != 0) {
-            if (Load(own + 5) == 1) {
-                Line("xor eax,eax");
-                SetOrigin(0);
-                return MethodCall(Load(28), name, 0, 0);
-            }
-            if (Load(55) == 0) {
-                if (Load(30) == 1) { Die("a constructor cannot call a method of the object it builds"); }
-                Whole(2048);
-                Access(2048, Load(own + 2) * Load(29));
-                Line("mov rax,[rbp-8]");
-                return MethodCall(Load(28), name, Load(29), 2048);
-            }
+        if (Method(Load(28), name) != 0) {
+            return MethodCall(Load(28), name, Load(29), 2048, 2);
         }
     } }
+    let given = CallTypes();
     Need("(");
+    if (given != 0) { return Invoke(name, print, 0, given); }
     return Call(name, print);
 }
-int MethodCall(int kind, int name, int writable, int receiver) {
+// style 0 is an explicit receiver, 1 a class, 2 an unqualified call.
+int MethodCall(int kind, int name, int writable, int owner, int style) {
+    let wanted = Load(22);
+    let stated = CallTypes();
+    let mut m = Method(kind, name);
+    if (m == 0) { Die("unknown method or constructor"); }
+    if (MethodCount(kind, name) > 1) { m = ResolveMethod(kind, name, stated, style); }
+    let mut receiver = owner;
+    if (Load(m + 5) == 1) {
+        if (style == 0) { Die("static method needs its class name"); }
+        if (style == 2) { receiver = 0; Line("xor eax,eax"); SetOrigin(0); }
+    } else {
+        if (style == 1) { Die("method needs a receiver"); }
+        if (style == 2) {
+            if (Load(55) == 1) { Die("method needs a receiver"); }
+            if (Load(30) == 1) { Die("a constructor cannot call a method of the object it builds"); }
+            Whole(2048);
+            Line("mov rax,[rbp-8]");
+        }
+    }
     let mut source = receiver;
     let mut path = 0;
     if (source == 0) { source = Load(23); path = Load(16570120); }
-    let mut m = Method(kind, name);
-    if (m == 0) { Die("unknown method or constructor"); }
-    if (MethodCount(kind, name) > 1) { m = ResolveMethod(kind, name); }
     let loans = 1035000 + Load(9) * 16;
     if (Load(Class(kind) + 4) == 1) { if (NamedDrop(name) == 1) { Die("Drop runs automatically"); } }
     if (Load(m + 1) == 0) { if (Load(28) != ClassOf(kind)) { Die("private method"); } }
@@ -12552,7 +12584,10 @@ int MethodCall(int kind, int name, int writable, int receiver) {
     let mut instance = 0;
     let own = Load(MethodGenerics(m));
     let outer = Generic(ClassOf(kind));
-    if (Ctor(kind) == 12) { instance = 1; BindInstance(kind, bindings); Store(53, depth + 1); }
+    if (Ctor(kind) == 12) {
+        if (depth >= 64) { Die("generic calls nested too deeply"); }
+        instance = 1; BindInstance(kind, bindings); Store(53, depth + 1);
+    }
     let passed = own + Load(m + 5) * outer;
     if (passed > 0) {
         if (depth >= 64) { Die("generic calls nested too deeply"); }
@@ -12565,6 +12600,7 @@ int MethodCall(int kind, int name, int writable, int receiver) {
         }
         Store(53, depth + 1);
     }
+    BindStated(stated, bindings, outer, own);
     let mut q = 0;
     while (q < Generic(kind)) {
         let mut b = 92 + q;
@@ -12630,6 +12666,10 @@ int MethodCall(int kind, int name, int writable, int receiver) {
     if (count != Load(params)) { Die("wrong argument count"); }
     let mut actuals = bindings;
     if (instance + passed == 0) { actuals = 0; }
+    if (own > 0) {
+        InferBounds(MethodBoundsRecord(m), outer + own, bindings);
+        InferResult(Load(m + 4), wanted, bindings);
+    }
     Mutations(MethodNode(m), receiver * Load(m + 2), loans, count, outer + own, actuals);
     if (passed > 0) {
         Store(54, bindings);
