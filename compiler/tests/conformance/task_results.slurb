@@ -1,0 +1,47 @@
+//= 5 1 0 generic local executor\ndrop thread\n
+module TaskResults;
+
+class Tag : Drop {
+    public string Name;
+    public Tag(string n) { Name = n; }
+    public mut void Drop() { Print($"drop {Name}\n"); }
+}
+class Parcel<T> {
+    public T Item;
+    public Parcel(T x) { Item = x; }
+}
+T Identity<T>(T x) => x;
+Vector<T> Pack<T>(T x) {
+    let mut v = Vector<T>();
+    v.Add(x);
+    return v;
+}
+Vector<T> Last<T>(int a, int b, int c, int d, int e, int f, int g, T x) {
+    if (a + b + c + d + e + f + g != 28) { Print("bad argument block"); }
+    return Pack(x);
+}
+Thread<Vector<T>> Launch<T>(T x) => spawn Pack(x);
+Parcel<int> Give(int x) => Parcel<int>(x + 2);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let local: Task<Parcel<int>> = start Give(3);
+    let a = wait local;
+    let p = a.OrPropagate();
+    let background: Thread<Vector<Tag>> = spawn Last<Tag>(1, 2, 3, 4, 5, 6, 7, Tag("thread"));
+    let b = wait background;
+    let v = b.OrPropagate();
+    let h = start Identity(Vector<Tag>());
+    let c = wait h;
+    let w = c.OrPropagate();
+    let d = Launch("generic");
+    let rd = wait d;
+    let strings = rd.OrPropagate();
+    let root: Root<Vector<string>> = Executor.SubmitLocal(() => Pack("local"));
+    let e = wait root;
+    let words = e.OrPropagate();
+    let worker = Executor.Submit(() => Pack("executor"));
+    let f = wait worker;
+    let workerWords = f.OrPropagate();
+    Print($"{p.Item} {v.Count} {w.Count} {strings[0]} {words[0]} {workerWords[0]}\n");
+    return 0;
+}

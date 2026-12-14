@@ -2091,9 +2091,7 @@ int GlueBody(int t) {
     if (Ctor(t) == 19) { Line("jmp sl_mutex_unlock"); return Line(".done: ret"); }
     if (t == 53) { Line("jmp sl_pipe_drop"); return Line(".done: ret"); }
     if (IsHandle(t) == 1) {
-        GlueAddress(t % 10000);
-        Line("mov [rax+240],rcx");
-        if (t >= 40000) { Line("jmp sl_abandon_local"); } else { Line("jmp sl_abandon"); }
+        if (Ctor(t) == 22) { Line("jmp sl_abandon_local"); } else { Line("jmp sl_abandon"); }
         return Line(".done: ret");
     }
     if (t == 57) {
@@ -2446,6 +2444,8 @@ int Check(int actual, int expected) {
 // element and rest, 3 Option, 4 Result, 5 Box, 6 Dictionary, 8 shared
 // loan, 9 exclusive loan. Vector<int>, in int and ref int keep 9, 51, 52.
 // Small options are 1000 + T and small results 100 + T.
+// Constructors 20, 21 and 22 are Task<T>, Thread<T> and Root<T>.
+// Keep the full result type, including open and nested types, in Arg.
 int Ctor(int t) {
     if (t == 9) { return 1; }
     if (t == 51) { return 8; }
@@ -2475,8 +2475,9 @@ int Arg2(int t) {
 int Intern(int ctor, int a, int b) {
     // A thread handle is an owned value; task and local root handles stay
     // in the scope or on the thread that made them.
-    if (a >= 20000) { if (a < 100000) { if (a / 10000 != 3) { Die("handles cannot be nested"); } } }
-    if (a == 5) { if (ctor != 4) { if (ctor != 13) { if (ctor != 17) { if (ctor != 11) { Die("void element"); } } } } }
+    if (Scoped(a) == 1) { Die("handles cannot be nested"); }
+    if (Ctor(a) == 22) { Die("handles cannot be nested"); }
+    if (a == 5) { if (ctor < 20) { if (ctor != 4) { if (ctor != 13) { if (ctor != 17) { if (ctor != 11) { Die("void element"); } } } } } }
     if (ctor == 1) { if (a == 1) { return 9; } }
     if (ctor == 8) { if (a == 1) { return 51; } }
     if (ctor == 9) { if (a == 1) { return 52; } }
@@ -2560,6 +2561,12 @@ int TypeName(int t) {
     if (Ctor(t) == 15) { return Out("TextSlice"); }
     if (Ctor(t) == 16) { Out("Iterator<"); TypeName(Arg(t)); return Out(">"); }
     if (t == 50) { return Out("double"); }
+    if (IsHandle(t) == 1) {
+        if (Ctor(t) == 20) { Out("Task<"); }
+        if (Ctor(t) == 21) { Out("Thread<"); }
+        if (Ctor(t) == 22) { Out("Root<"); }
+        TypeName(Arg(t)); return Out(">");
+    }
     if (t == 53) { return Out("Pipe"); }
     if (t == 54) { return Out("CancellationToken"); }
     if (t == 57) { return Out("UnhandledError"); }
@@ -2978,12 +2985,9 @@ int StaysWithin(int t, int depth) {
     if (c == 17) { return 1; }
     if (c == 19) { return 1; }
     if (c == 13) { return 0; }
-    if (t < 100000) { if (t >= 20000) {
-        // Scoped tasks and local roots belong to their thread.
-        if (t >= 40000) { return 1; }
-        if (t < 30000) { return 1; }
-        return 0;
-    } }
+    if (c == 20) { return 1; }
+    if (c == 21) { return 0; }
+    if (c == 22) { return 1; }
     if (c == 2) {
         if (StaysWithin(Arg(t), depth) == 1) { return 1; }
         return StaysWithin(Arg2(t), depth);
@@ -3829,12 +3833,34 @@ int StateCopy(int base, int mode) {
 // Scoped tasks must be joined on all reachable exits. Thread handles are
 // also unique but may be abandoned. A task carries at most one scalar loan.
 int IsHandle(int kind) {
-    if (kind >= 20000) { if (kind < 100000) { return 1; } }
+    let c = Ctor(kind);
+    if (c >= 20) { if (c <= 22) { return 1; } }
     return 0;
 }
 int Scoped(int kind) {
-    if (kind >= 20000) { if (kind < 30000) { return 1; } }
+    if (Ctor(kind) == 20) { return 1; }
     return 0;
+}
+int TaskType(int mode, int t) {
+    if (Borrows(t) == 1) { Die("a task result must be owned"); }
+    if (Ctor(t) == 19) { Die("a guard must stay in its scope"); }
+    if (mode == 2) { if (Stays(t) == 1) { Die("a thread-bound value stays on its thread"); } }
+    return Intern(19 + mode, t, 0);
+}
+// Keep the specialized cleanup operation in the task record. A detached
+// worker may finish long after the generic launching frame is gone.
+int Launched(int mode, int result) {
+    let t = TaskType(mode, result);
+    if (mode != 1) {
+        Line("push rax");
+        Descriptor(result);
+        Line("lea rdx,[rax-8]");
+        Line("mov rcx,[rax]");
+        Line("pop rax");
+        Line("mov [rax+64],rdx");
+        Line("mov [rax+240],rcx");
+    }
+    return t;
 }
 int Joined(int base) {
     let mut i = 2048 + base * 3;
@@ -4034,7 +4060,6 @@ int Submission(int pos) {
     if (Ctor(f) != 13) { Die("expected a callable"); }
     if (Arg2(f) != 0) { Die("a submitted callable takes no arguments"); }
     let result = Arg(f);
-    if (result >= 900) { Die("unsupported task result"); }
     if (here == 0) { if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); } }
     return Submit(f, here, pos, 0);
 }
@@ -4050,7 +4075,7 @@ int Submit(int f, int here, int pos, int reporter) {
     Out("lea rdx,[rel sl_"); EmitName(Load(3)); Line(".root@]");
     Line("mov ecx,1");
     Out("mov r12d,"); Site(pos); Put(10);
-    if (here == 1) { Line("call sl_submit_local"); }
+    if (here == 1) { Suspends(); Line("call sl_submit_local"); }
     else {
         Out("lea r9,[rel thread@"); EmitName(Load(3)); Line(".root@]");
         if (reporter == 0) { Line("xor r11d,r11d"); }
@@ -4060,7 +4085,7 @@ int Submit(int f, int here, int pos, int reporter) {
     Transfer(pending);
     Line("add rsp,16");
     Store(23, 0); Store(26, 0);
-    return 30000 + here * 10000 + result;
+    return Launched(2 + here, result);
 }
 // spawn target() on a local callable: the target is known only at run
 // time, so the thread always gets an executor. The callable moves to it.
@@ -4071,7 +4096,6 @@ int SpawnCallable(int i, int t, int reporter) {
     if (Take(")") == 0) { Die("a spawned callable takes no arguments"); }
     if (Arg2(t) != 0) { Die("a spawned callable takes no arguments"); }
     let result = Arg(t);
-    if (result >= 900) { Die("unsupported task result"); }
     if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); }
     Access(i, 0);
     Out("mov rax,"); Slot(i); Put(10);
@@ -4115,26 +4139,28 @@ int Launch(int mode) {
         if (held != 0) { if (Ctor(Load(held + 1)) == 13) { return SpawnCallable(held, Load(held + 1), reporter); } }
     }
     let name = Name();
-    Need("(");
-    let f = Function(name);
-    if (f == 0) { Die("unknown task function"); }
-    let value = Load(3150000 + f);
-    if (value >= 900) { Die("unsupported task result"); }
-    if (mode == 2) {
-        Fallible();
-        if (Load(11) == 2) {
-            let mut seen = 0;
-            let mut j = 0;
-            while (j < Load(5460000)) { if (Load(5460001 + j) == f) { seen = 1; } j = j + 1; }
-            if (seen == 0) {
-                if (Load(5460000) >= 1000) { Die("too many thread targets"); }
-                Store(5460001 + Load(5460000), f);
-                Store(5460000, Load(5460000) + 1);
-            }
-        }
+    if (Function(name) == 0) { Die("unknown task function"); }
+    if (Take("<") == 1) {
+        let given = TypeList();
+        Close();
+        Store(5499992, given);
     }
+    Need("(");
+    if (mode == 2) { Fallible(); }
     Store(5499993, reporter);
     return Invoke(name, 0, mode);
+}
+// Record the overload actually selected at the call site.
+int ThreadTarget(int f) {
+    if (Load(11) != 2) { return 0; }
+    let mut j = 0;
+    while (j < Load(5460000)) {
+        if (Load(5460001 + j) == f) { return 0; }
+        j = j + 1;
+    }
+    if (j >= 1000) { Die("too many thread targets"); }
+    Store(5460001 + j, f);
+    return Store(5460000, j + 1);
 }
 int Call(int name, int print) {
     let i = Local(name);
@@ -4415,9 +4441,12 @@ int Invoke(int name, int print, int mode) {
     let bindings = 4740000 + depth * 8;
     let mut stated = Load(5499992);
     Store(5499992, 0);
-    let wanted = Load(22);
+    let mut wanted = Load(22);
+    if (mode != 0) {
+        if (Ctor(wanted) == 19 + mode) { wanted = Arg(wanted); } else { wanted = 0; }
+        if (stated != 0) { if (generic == 0) { Die("function is not generic"); } }
+    }
     if (generic > 0) {
-        if (mode != 0) { Die("generic functions cannot start tasks"); }
         if (depth >= 64) { Die("generic calls nested too deeply"); }
         Store(53, depth + 1);
         let mut b = 0;
@@ -4447,7 +4476,7 @@ int Invoke(int name, int print, int mode) {
                 }
             }
             let mut actual = Argument(declared, expected, mode, slot);
-            if (mode == 2) { if (actual >= 40000) { if (actual < 100000) { Die("a local root handle stays on its thread"); } } }
+            if (mode == 2) { if (Ctor(actual) == 22) { Die("a local root handle stays on its thread"); } }
             if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
             let lent = Load(5499988);
             if (lent != 0) {
@@ -4494,12 +4523,17 @@ int Invoke(int name, int print, int mode) {
         Store(53, depth);
     }
     if (mode != 0) {
-        let mut origin = 0;
-        if (f != 0) { origin = Load(f + 1); }
+        if (f == 0) { Die("unknown task function"); }
+        if (mode == 2) { ThreadTarget(f); }
+        let origin = Load(f + 1);
+        let mut finalResult = Load(3150000 + f);
+        if (generic > 0) { Store(54, bindings); finalResult = Subst(finalResult); }
         if (origin != 0) {
-            if (mode == 2) {
-                // A thread runs the owner's function itself, a checked
-                // import, behind an entry of this module.
+            let mut direct = Load(5498000 + f);
+            if (mode == 2) { direct = 1; }
+            if (direct == 1) {
+                // Stack16 imports carry the complete checked signature
+                // including descriptors and interface witnesses.
                 if (Load(5498000 + f) == 0) { if (complex == 1) { Die("unsupported import argument"); } }
                 Store(5480000 + f, 1);
                 let target = Load(3150000 + f);
@@ -4513,19 +4547,20 @@ int Invoke(int name, int print, int mode) {
                 Out("sl_address rdx,sl_"); EmitName(origin); Put(46); EmitName(name); Suffix(f); Put(10);
                 Out("mov ecx,"); Num(count); Put(10);
                 Out("mov r12d,"); Num(name); Put(10);
-                Out("lea r9,[rel thread@"); EmitName(origin); Put(46); EmitName(name); Suffix(f); Line("]");
-                if (reporter == 0) { Line("xor r11d,r11d"); }
-                else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
-                Line("call sl_spawn");
+                if (mode == 1) { Line("call sl_start"); }
+                else {
+                    Out("lea r9,[rel thread@"); EmitName(origin); Put(46); EmitName(name); Suffix(f); Line("]");
+                    if (reporter == 0) { Line("xor r11d,r11d"); }
+                    else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
+                    Line("call sl_spawn");
+                }
                 Transfer(pending);
                 if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
                 Store(23, held); Store(26, locked);
-                if (Stays(target) == 1) { Die("a thread-bound value stays on its thread"); }
-                return 30000 + target;
+                return Launched(mode, finalResult);
             }
             // An imported target starts through its asynchronous reference
             // entry. The runtime completes the handle from the continuation.
-            if (Load(5498000 + f) == 1) { Die("a task target in another module must be a plain function"); }
             if (complex == 1) { Die("unsupported import argument"); }
             Store(5480000 + f, 1);
             let imported = Load(3150000 + f);
@@ -4556,7 +4591,7 @@ int Invoke(int name, int print, int mode) {
             if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
             Transfer(pending);
             Store(23, held); Store(26, locked);
-            return 20000 + imported;
+            return Launched(mode, imported);
         }
         Out("lea rdx,[rel sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Line("]");
         Out("mov ecx,"); Num(count); Put(10);
@@ -4571,8 +4606,7 @@ int Invoke(int name, int print, int mode) {
         if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
         Transfer(pending);
         Store(23, held); Store(26, locked);
-        if (mode == 2) { if (Stays(Load(3150000 + f)) == 1) { Die("a thread-bound value stays on its thread"); } }
-        return 10000 + mode * 10000 + Load(3150000 + f);
+        return Launched(mode, finalResult);
     }
     Transfer(pending);
     Fallible();
@@ -8147,9 +8181,9 @@ int Atom() {
             let made = Postfix(Atom());
             Store(22, outer);
             if (IsHandle(made) == 0) { Die("expected join handle"); }
-            if (made / 10000 != 3) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
+            if (Ctor(made) != 21) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
             Store(23, 0); Store(26, 0);
-            return MakeResult(made % 10000);
+            return MakeResult(Arg(made));
         }
         let i = Local(Name());
         if (i == 0) { Die("unknown handle"); }
@@ -8157,14 +8191,14 @@ int Atom() {
         if (Loan(kind) == 1) { if (IsHandle(Arg(kind)) == 1) { if (Load(5499981) == i) {
             // Joining a loop's handle takes the element: the loop consumes.
             Store(5499980, 1);
-            return MakeResult(Arg(kind) % 10000);
+            return MakeResult(Arg(Arg(kind)));
         } } }
         if (IsHandle(kind) == 0) { Die("expected join handle"); }
         Out("mov rax,"); Slot(i); Put(10);
         Move(i);
         // A thread is joined; a task of this thread is awaited.
-        if (kind / 10000 != 3) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
-        return MakeResult(kind % 10000);
+        if (Ctor(kind) != 21) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
+        return MakeResult(Arg(kind));
     }
     if (Is("Executor") == 1) { if (Peek(".") == 1) { return Submission(pos); } }
     if (Take("Task") == 1) {
@@ -10267,20 +10301,17 @@ int BaseType() {
     if (Take("AnyError") == 1) { return 7; }
     if (Take("Thread") == 1) {
         Need("<"); let r = Type(); Close();
-        if (r >= 900) { Die("unsupported task result"); }
-        return 30000 + r;
+        return TaskType(2, r);
     }
     if (Take("Task") == 1) {
         // The handle of a scoped child, which stays in its owning scope.
         Need("<"); let r = Type(); Close();
-        if (r >= 900) { Die("unsupported task result"); }
-        return 20000 + r;
+        return TaskType(1, r);
     }
     if (Take("Root") == 1) {
         // The handle of a root submitted to the current thread's executor.
         Need("<"); let r = Type(); Close();
-        if (r >= 900) { Die("unsupported task result"); }
-        return 40000 + r;
+        return TaskType(3, r);
     }
     if (Take("double") == 1) { return 50; }
     if (Take("bool") == 1) { return 2; }
@@ -10366,9 +10397,9 @@ int TypeCode(int t) {
     if (t == 54) { return Out("Y"); }
     if (t == 57) { return Out("U"); }
     if (IsHandle(t) == 1) {
-        if (t < 30000) { Out("T"); }
-        else { if (t < 40000) { Out("H"); } else { Out("R"); } }
-        return TypeCode(t % 10000);
+        if (Ctor(t) == 20) { Out("T"); }
+        else { if (Ctor(t) == 21) { Out("H"); } else { Out("R"); } }
+        return TypeCode(Arg(t));
     }
     if (t >= 60) { if (t < 92) {
         if (RawGeneric(t) == 1) { return TypeCode(Intern(12, t, Identity(0, Generic(t)))); }
@@ -11702,7 +11733,7 @@ int Definition() {
             if (Load(5) == 64) { Die("too many parameters"); }
             let t = Type();
             if (t == 5) { Die("void parameter"); }
-            if (IsHandle(t) == 1) { if (t < 30000) { Die("a scoped task handle cannot leave its scope"); } }
+            if (Scoped(t) == 1) { Die("a scoped task handle cannot leave its scope"); }
             if (Load(5) < 8) { sig = sig * 10 + SignatureDigit(t); }
             let mut code = SignatureCode(t);
             if (code == 0) { code = 48; }
@@ -11714,7 +11745,7 @@ int Definition() {
         Need(")");
     }
     Store(16300799, Load(5));
-    if (IsHandle(result) == 1) { if (result < 30000) { Die("a scoped task handle cannot leave its scope"); } }
+    if (Scoped(result) == 1) { Die("a scoped task handle cannot leave its scope"); }
     let borrowed = BorrowedParameter(result);
     Bounds();
     // A public function publishes its header. Importers of a generic one

@@ -1,11 +1,12 @@
 ; Tasks and per-thread executors. r13 is the current task record:
 ;   0 entry, 8 argument bytes, 16 outcome (zero while running), 24 cancel
 ;   request, 28 Linux TID of a thread, 32 executor, 40 waiting task,
-;   48 next ready task, 56 stack mapping, 64 arguments, 192 runtime call
+;   48 next ready task, 56 stack mapping, 64 drop context, 192 runtime call
 ;   site, 200 saved stack pointer, 208 protection depth, 212 thread
 ;   outcome bits (1 failed, 2 abandoned, 4 worker done, 8 owner done), 216 linked cancellation token,
 ;   224 thread entry, 232 the handler a thread reports an abandoned failure
-;   to (zero for the executable's), 248 detached: no task waits for this one.
+;   to (zero for the executable's), 240 result drop routine, 248 detached flag.
+;   Prepared tasks store their variable argument block after the fixed record.
 ; Thread outcome state 4 marks a thread that finished. A record goes back
 ; to the heap when its handle is waited. A detached task's record is
 ; released by the next task to run, and the record of an abandoned thread
@@ -19,8 +20,9 @@
 ;   0 head, 8 tail, 24 epoll descriptor plus one, 32 pending waits, 40 TID,
 ;   48 task of the last native call, 56 next executor, 64 scheduler flag,
 ;   72 a finished detached task, released by the next task to run.
-; A thread's executor is kept in the list when the thread ends, with TID
-; zero, and serves the next thread that starts.
+; A spawned thread embeds its executor at bytes 80..175 of the record.
+; The registry holds only live threads. Its lock protects insertion,
+; callback lookup and unlinking, never user code or allocation.
 ; On Windows an executor also holds the bounds of its thread's own stack,
 ; 80 the base and 88 the limit, which the thread block names while a task
 ; without a mapped stack runs.
@@ -33,6 +35,8 @@ main_task: resb TASK_BYTES
 main_exec: resb EXEC_BYTES
 section .data
 executors: dq main_exec
+executor_lock: dd 0
+align 8
 graveyard: dq 0                        ; abandoned threads that finished
 section .rodata
 deadlock: db "panic: deadlock, every task is waiting",10,0
@@ -100,11 +104,11 @@ tasks_init:
 %macro prepare 0
     shl ecx,4
     mov r8d,ecx
-    mov ecx,TASK_BYTES
+    add ecx,TASK_BYTES
     call sl_allocate
     mov [rax],rdx
     mov [rax+8],r8
-    lea rdi,[rax+64]
+    lea rdi,[rax+TASK_BYTES]
     lea rsi,[rsp+8]
     mov ecx,r8d
     rep movsb
@@ -297,6 +301,7 @@ drop_outcome:
     test rbx,rbx
     jz .done
     mov rcx,[rax+240]
+    mov rdx,[rax+64]
     mov rax,[rbx+8]
     test rax,rax
     jz .value
@@ -800,6 +805,17 @@ release_stack:
     system
     ret
 
+lock_executors:
+    lock bts dword [executor_lock],0
+    jnc .held
+.wait:
+    pause
+    cmp dword [executor_lock],0
+    jne .wait
+    jmp lock_executors
+.held:
+    ret
+
 ; Thread entries. A target proven synchronous gets the plain entry, which
 ; records the thread for native callbacks but installs no scheduler.
 sl_thread_exec:
@@ -811,28 +827,13 @@ thread_entry:
     movzx r8d,dl
     mov eax,186
     system
-    mov esi,eax
-    ; Take over the executor of a thread that ended, if there is one.
-    mov rdi,[executors]
-.seek:
-    test rdi,rdi
-    jz .fresh
-    xor eax,eax
-    lock cmpxchg [rdi+40],esi
-    je .mine
-    mov rdi,[rdi+56]
-    jmp .seek
-.fresh:
-    mov ecx,EXEC_BYTES
-    call sl_allocate
-    mov rdi,rax
-    mov [rdi+40],esi
+    lea rdi,[r13+80]
+    mov [rdi+40],eax
+    call lock_executors
     mov rax,[executors]
-.publish:
     mov [rdi+56],rax
-    lock cmpxchg [executors],rdi
-    jne .publish
-.mine:
+    mov [executors],rdi
+    mov dword [executor_lock],0
     mov [rdi+64],r8b
     mov [r13+32],rdi
     native_bounds rdi
@@ -851,8 +852,9 @@ thread_entry:
     lea rcx,[entry_thread]
     call unhandled
 .ok:
-    ; Leave the executor empty for the next thread: release what a
-    ; detached task left, close the readiness descriptor, clear the TID.
+    ; Independent local roots still belong to this worker. Finish them
+    ; before closing the readiness descriptor and retiring their owner.
+    call drain_executor
     call reap
     mov rbx,[r13+32]
     mov edi,[rbx+24]
@@ -862,14 +864,18 @@ thread_entry:
     mov eax,3
     system
 .closed:
-    xor eax,eax
-    mov [rbx],rax
-    mov [rbx+8],rax
-    mov [rbx+24],eax
-    mov [rbx+32],rax
-    mov [rbx+48],rax
-    mov [rbx+72],rax
-    mov [rbx+40],eax
+    call lock_executors
+    lea rdx,[executors]
+.unlink:
+    mov rax,[rdx]
+    cmp rax,rbx
+    je .found
+    lea rdx,[rax+56]
+    jmp .unlink
+.found:
+    mov rax,[rbx+56]
+    mov [rdx],rax
+    mov dword [executor_lock],0
     ; A thread abandoned before it finished leaves its record to the
     ; next spawn or abandon, which runs after the thread is gone.
     mov eax,4
@@ -1007,7 +1013,7 @@ run_task:
     mov rcx,[r13+8]
     sub rsp,rcx
     mov rdi,rsp
-    lea rsi,[r13+64]
+    lea rsi,[r13+TASK_BYTES]
     rep movsb
     call [r13]
 .returned:
@@ -1022,6 +1028,23 @@ run_task:
     pop r14
     pop r13
     pop rbp
+    ret
+
+drain_executor:
+.drain:
+    mov rdx,[r13+32]
+    cmp qword [rdx],0
+    jne .others
+    cmp qword [rdx+32],0
+    je .done
+    call idle
+    jmp .drain
+.others:
+    mov rax,r13
+    call make_ready
+    call suspend
+    jmp .drain
+.done:
     ret
 
 ; The blocking entry of a callback that may suspend. rdx is the Slurb
@@ -1063,19 +1086,7 @@ sl_sync_drive:
     call sl_wait
     mov [rbx+64],rax
     ; Tasks the callback left behind finish before the native caller runs.
-.drain:
-    mov rdx,[r13+32]
-    cmp qword [rdx],0
-    jne .others
-    cmp qword [rdx+32],0
-    je .restore
-    call idle
-    jmp .drain
-.others:
-    mov rax,r13
-    call make_ready
-    call suspend
-    jmp .drain
+    call drain_executor
 .restore:
     mov rdx,[r13+32]
     mov edi,[rdx+24]
@@ -1123,6 +1134,7 @@ sl_native_resume:
     push r11
     mov eax,186
     system
+    call lock_executors
     mov r13,[rel executors]
 .find:
     test r13,r13
@@ -1135,10 +1147,12 @@ sl_native_resume:
     mov r13,[r13+48]
     test r13,r13
     jz .foreign
+    mov dword [executor_lock],0
     pop r11
     pop rcx
     ret
 .foreign:
+    mov dword [executor_lock],0
     lea rsi,[foreign]
     call message
     mov edi,134

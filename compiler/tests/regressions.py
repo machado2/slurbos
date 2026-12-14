@@ -121,6 +121,41 @@ public class Pair {
            f"old client {prior.stdout!r}, init {initialized}, rebuilt client {fresh!r}")
 
 
+def task_results(work):
+    provider = package(work, "results", ["lib.slurb"], "dll")
+    app = package(work, "taskclient", ["app.slurb"], dependency="results")
+    put(provider, "lib.slurb", r"""module Provider;
+public T Identity<T>(T x) { Task.Yield(); return x; }
+public Vector<T> Pack<T>(T x) {
+    let mut v = Vector<T>();
+    v.Add(x);
+    return v;
+}
+public Thread<Vector<int>> Go(int n) => spawn Pack(n);""")
+    put(app, "app.slurb", r"""module App;
+import Provider.Identity;
+import Provider.Pack;
+import Provider.Go;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = start Pack(17);
+    let r = wait a;
+    let v = r.OrPropagate();
+    let b = spawn Identity<Vector<int>>(v);
+    let rb = wait b;
+    let v2 = rb.OrPropagate();
+    let c = Go(25);
+    let rc = wait c;
+    let v3 = rc.OrPropagate();
+    Print($"{v2[0] + v3[0]}\n");
+    return 0;
+}""")
+    run(app, *DRIVER, "build")
+    result = run(app, binary(app, "taskclient"), SLURB_HEAP="count")
+    expect("Generic task results, waits and executor lifetime across libraries",
+           result.stdout == b"42\n" and result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
+
+
 def generic_errors(work):
     provider = package(work, "errors", ["lib.slurb"], "dll")
     app = package(work, "receiver", ["app.slurb"], dependency="errors")
@@ -801,7 +836,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, generic_errors, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

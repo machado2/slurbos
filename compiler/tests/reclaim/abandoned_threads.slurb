@@ -1,4 +1,4 @@
-//~ steady * EE
+//~ steady 0 EE
 module P;
 enum E { Bad }
 class Res { public Vector<int> Items; public Res(int n) { Items = [n]; } }
