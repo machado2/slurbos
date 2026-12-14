@@ -432,7 +432,9 @@ _start:
 %ifdef VOID_MAIN
     xor eax,eax
 %endif
-    mov edi,eax
+    push rax
+    call discard_unstarted
+    pop rdi
 exit:
     call reap_threads
     cmp byte [counting],0

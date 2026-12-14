@@ -186,6 +186,7 @@ sl_start:
     jmp io_error
 
 task_start:
+    mov byte [r13+251],1              ; the entry owns its arguments now
     call reap
     mov rax,r13
     xor ebp,ebp
@@ -1450,6 +1451,57 @@ worker:
     dec dword [resting]
     job_release
     jmp worker
+
+; Main has returned. Unlink abandoned local roots whose entry has
+; never run, then drop their owned closures without executing their
+; bodies. A suspended task already owns its arguments on its stack.
+discard_unstarted:
+    lea rbx,[main_exec]
+.next:
+    mov rax,[rbx]
+    test rax,rax
+    jz .done
+    cmp byte [rax+250],1
+    jne .skip
+    cmp byte [rax+248],1
+    jne .skip
+    cmp byte [rax+251],0
+    jne .skip
+    mov rcx,[rax+48]
+    mov [rbx],rcx
+    test rcx,rcx
+    jnz .release
+    lea rdx,[main_exec]
+    xor ecx,ecx
+    cmp rdx,rbx
+    je .tail
+    lea rcx,[rbx-48]
+.tail:
+    mov [rdx+8],rcx
+.release:
+    push rbx
+    push rax
+    mov rdi,[rax+56]
+    mov esi,STACK_BYTES
+    mov eax,11
+    system
+    mov rax,[rsp]
+    mov rax,[rax+TASK_BYTES]
+    push rax
+    push rax
+    call [rax+8]
+    pop rax
+    pop rax
+    call sl_free
+    pop rax
+    call sl_release
+    pop rbx
+    jmp .next
+.skip:
+    lea rbx,[rax+48]
+    jmp .next
+.done:
+    ret
 
 ; Executor.SubmitLocal: start an independent root on the current thread.
 ; Its handle may be awaited once or abandoned.

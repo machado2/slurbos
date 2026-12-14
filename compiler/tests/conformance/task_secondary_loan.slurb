@@ -1,0 +1,13 @@
+//! conflicting live loan
+module P;
+void Use(in int first, ref int second) { *second += *first; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let first = 1;
+    let mut second = 0;
+    let h = start Use(in first, ref second);
+    let moved = h;
+    second = 3;
+    _ = wait moved;
+    return 0;
+}

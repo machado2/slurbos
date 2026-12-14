@@ -2810,7 +2810,7 @@ int Access(int i, int exclusive) {
             if (lender / 2 == i) { if (Load(State(j)) != 1) {
                 if (exclusive + lender % 2 > 0) {
                     if (LoanLive(j) == 1) {
-                        if (Borrows(Load(j + 1)) == 1) { Die("conflicting live loan"); }
+                        if (Borrows(Load(j + 1)) + Scoped(Load(j + 1)) > 0) { Die("conflicting live loan"); }
                         Die("conflicting use of a captured local");
                     }
                 }
@@ -3521,7 +3521,7 @@ int ReadPlace(int i, int pos) {
             Line("mov dword [rax+24],1");
             return 5;
         }
-        Store(23, Load(State(i) + 1)); Store(26, Load(State(i) + 2));
+        if (Scoped(kind) == 1) { CarryChild(i); }
         Move(i);
         return kind;
     }
@@ -3729,8 +3729,15 @@ int Exclusive(int t) {
 }
 int RecordOrigin(int i, int kind) {
     if (Scoped(kind) == 1) {
-        Store(State(i) + 1, Load(23));
-        Store(State(i) + 2, Load(26));
+        let mut j = 0;
+        while (j < Load(16570000)) {
+            let loan = Load(16570001 + j);
+            if (loan / 2 >= i) { Die("child outlives loan source"); }
+            if (j == 0) { Store(State(i) + 1, loan / 2); Store(State(i) + 2, loan % 2); }
+            else { AddLender(i, loan); }
+            j = j + 1;
+        }
+        Store(16570000, 0);
     }
     if (Borrows(kind) == 1) {
         let owner = Load(23);
@@ -3813,7 +3820,7 @@ int StateCopy(int base, int mode) {
     let masks = 16100000 + base % 100000;
     while (j < Load(5)) {
         let state = 1008000 + j * 3;
-        if (Borrows(Load(2049 + j * 3)) + Load(Lenders(2048 + j * 3)) > 0) {
+        if (Borrows(Load(2049 + j * 3)) + Scoped(Load(2049 + j * 3)) + Load(Lenders(2048 + j * 3)) > 0) {
             LoanState(j, 13800000 + (base % 100000 + j) * 14, mode);
         }
         if (mode == 0) { Store(base + j, Load(state)); Store(masks + j, Load(16007000 + j)); }
@@ -3831,7 +3838,43 @@ int StateCopy(int base, int mode) {
 }
 
 // Scoped tasks must be joined on all reachable exits. Thread handles are
-// also unique but may be abandoned. A task carries at most one scalar loan.
+// also unique but may be abandoned. A pending handle carries the union
+// of loans across all arguments and all possible producing branches.
+int ChildLoan(int i, int exclusive) {
+    if (i == 0) { return 0; }
+    let n = Load(16570000);
+    let mut j = 0;
+    while (j < n) {
+        if (Load(16570001 + j) / 2 == i) {
+            if (exclusive == 1) { Store(16570001 + j, i * 2 + 1); }
+            return 0;
+        }
+        j = j + 1;
+    }
+    if (n >= 12) { Die("too many loan origins"); }
+    Store(16570001 + n, i * 2 + exclusive);
+    return Store(16570000, n + 1);
+}
+int ChildArgument(int i, int exclusive) {
+    ChildLoan(i, exclusive);
+    ChildLoan(Root(i), exclusive);
+    let mut n = Load(Lenders(i));
+    while (n > 0) {
+        ChildLoan(Load(Lenders(i) + n) / 2, exclusive);
+        n = n - 1;
+    }
+    return 0;
+}
+int CarryChild(int i) {
+    ChildLoan(Load(State(i) + 1), Load(State(i) + 2));
+    let mut n = Load(Lenders(i));
+    while (n > 0) {
+        let loan = Load(Lenders(i) + n);
+        ChildLoan(loan / 2, loan % 2);
+        n = n - 1;
+    }
+    return 0;
+}
 int IsHandle(int kind) {
     let c = Ctor(kind);
     if (c >= 20) { if (c <= 22) { return 1; } }
@@ -4061,67 +4104,116 @@ int Submission(int pos) {
     if (Arg2(f) != 0) { Die("a submitted callable takes no arguments"); }
     let result = Arg(f);
     if (here == 0) { if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); } }
-    return Submit(f, here, pos, 0);
-}
-// Hand the callable in rax to the module's root entry: on a new thread, or
-// on the current thread's executor.
-int Submit(int f, int here, int pos, int reporter) {
-    let result = Arg(f);
     let pending = Load(38);
     Protect(f);
     Push();
-    Store(16509000, 1);
-    Fallible();
-    Out("lea rdx,[rel sl_"); EmitName(Load(3)); Line(".root@]");
-    Line("mov ecx,1");
+    return Submit(f, 2 + here, pos, 0, pending, 0);
+}
+// A separate entry per arity forwards the argument slots and owns the
+// closure. The callee cleans each argument on success or unwinding.
+int Submit(int f, int mode, int pos, int reporter, int pending, int count) {
+    Store(16509000 + count, 1);
+    if (mode != 1) { Fallible(); }
+    Out("lea rdx,[rel sl_"); EmitName(Load(3)); Out(".root@"); Num(count); Line("]");
+    Out("mov ecx,"); Num(count + 1); Put(10);
     Out("mov r12d,"); Site(pos); Put(10);
-    if (here == 1) { Suspends(); Line("call sl_submit_local"); }
-    else {
-        Out("lea r9,[rel thread@"); EmitName(Load(3)); Line(".root@]");
+    if (mode == 1) { Line("call sl_start"); }
+    if (mode == 3) { Suspends(); Line("call sl_submit_local"); }
+    if (mode == 2) {
+        Out("lea r9,[rel thread@"); EmitName(Load(3)); Out(".root@"); Num(count); Line("]");
         if (reporter == 0) { Line("xor r11d,r11d"); }
         else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
         Line("call sl_spawn");
     }
     Transfer(pending);
-    Line("add rsp,16");
+    Out("add rsp,"); Num((count + 1) * 16); Put(10);
     Store(23, 0); Store(26, 0);
-    return Launched(2 + here, result);
+    return Launched(mode, Arg(f));
 }
-// spawn target() on a local callable: the target is known only at run
-// time, so the thread always gets an executor. The callable moves to it.
-int SpawnCallable(int i, int t, int reporter) {
+int SpawnCallable(int i, int t, int reporter, int mode) {
     let pos = Load(1);
-    if (Load(16504200 + (i - 2048) / 3) == 1) { Die("a submitted root must own its captures"); }
+    if (mode == 2) {
+        if (Load(16504200 + (i - 2048) / 3) == 1) { Die("a submitted root must own its captures"); }
+    }
     Name(); Need("(");
-    if (Take(")") == 0) { Die("a spawned callable takes no arguments"); }
-    if (Arg2(t) != 0) { Die("a spawned callable takes no arguments"); }
-    let result = Arg(t);
-    if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); }
-    Access(i, 0);
+    let pending = Load(38);
+    let loans = 1035000 + Load(9) * 16;
+    Access(i, 1);
     Out("mov rax,"); Slot(i); Put(10);
-    if (Copyable(t) == 0) { Line("push rax"); Move(i); Line("pop rax"); }
-    return Submit(t, 0, pos, reporter);
+    Protect(t);
+    Push();
+    if (mode == 1) {
+        let mut c = Load(Lenders(i));
+        while (c > 0) {
+            let capture = Load(Lenders(i) + c);
+            ChildArgument(capture / 2, capture % 2);
+            c = c - 1;
+        }
+    }
+    Move(i);
+    let mut count = 0;
+    let mut list = Arg2(t);
+    if (Take(")") == 0) {
+        let mut more = 1;
+        while (more == 1) {
+            if (list == 0) { Die("wrong argument count"); }
+            if (count >= 8) { Die("too many arguments"); }
+            let expected = Arg(list);
+            let slot = loans + count * 2;
+            Store(slot, 0);
+            let actual = Argument(expected, expected, mode, slot);
+            if (mode == 1) { if (Load(slot) != 0) { ChildArgument(Load(slot), Ctor(actual) - 8); } }
+            if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
+            Check(Coerce(actual, expected), expected);
+            Protect(expected);
+            Push();
+            count = count + 1;
+            list = Arg2(list);
+            more = Take(",");
+        }
+        Need(")");
+    }
+    if (list != 0) { Die("wrong argument count"); }
+    let mut n = count;
+    while (n > 0) {
+        n = n - 1;
+        let slot = loans + n * 2;
+        if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
+    }
+    return Submit(t, mode, pos, reporter, pending, count);
 }
-// The entry of every root this module submits: call the callable, then
-// release it on success and on failure.
 int RootEntry() {
-    if (Load(16509000) == 0) { return 0; }
+    let mut count = 0;
+    while (count <= 8) {
+        if (Load(16509000 + count) == 1) { RootArity(count); }
+        count = count + 1;
+    }
+    return 0;
+}
+int RootArity(int count) {
     Store(5, 0); Store(6, 0); Store(7, 0); Store(38, 0);
     Store(12, 5); Store(28, 0); Store(29, 0); Store(30, 0);
     Store(46, 0); Store(47, 0); Store(51, 0); Store(52, 0);
     let callable = Declare(-1, Intern(13, 5, 0), 0);
-    Out("sl_local sl_"); EmitName(Load(3)); Line(".root@");
+    let mut j = 0;
+    while (j < count) { Declare(-1, 1, 0); j = j + 1; }
+    Out("sl_local sl_"); EmitName(Load(3)); Out(".root@"); Num(count); Put(10);
     Parameters();
     Store(40, Load(38));
     Body();
+    j = 0;
+    while (j <= count) {
+        Out("mov rax,"); Slot(callable + j * 3); Put(10);
+        Push();
+        j = j + 1;
+    }
     Out("mov rax,"); Slot(callable); Put(10);
-    Push();
     Line("call [rax]");
-    Line("add rsp,16");
+    Out("add rsp,"); Num((count + 1) * 16); Put(10);
     DropScope(0, 1);
     Line("sl_return");
     FunctionEnd(0);
-    Out("sl_thread "); EmitName(Load(3)); Line(".root@,1");
+    Out("sl_thread "); EmitName(Load(3)); Out(".root@"); Num(count); Line(",1");
     return 0;
 }
 int Launch(int mode) {
@@ -4134,10 +4226,8 @@ int Launch(int mode) {
             Reporter(reporter);
         }
     }
-    if (mode == 2) {
-        let held = Local(Load(1));
-        if (held != 0) { if (Ctor(Load(held + 1)) == 13) { return SpawnCallable(held, Load(held + 1), reporter); } }
-    }
+    let held = Local(Load(1));
+    if (held != 0) { if (Ctor(Load(held + 1)) == 13) { return SpawnCallable(held, Load(held + 1), reporter, mode); } }
     let name = Name();
     if (Function(name) == 0) { Die("unknown task function"); }
     if (Take("<") == 1) {
@@ -4191,8 +4281,7 @@ int Call(int name, int print) {
 }
 // One call argument: an owned value, or a loan of a local or of a
 // temporary. The lender's state is saved in the two words at slot and
-// restored by the caller after the call. A scoped loan is reported in
-// globals 5499988 (local) and 5499989 (exclusive).
+// restored by the caller after the call. A child retains each loan until wait.
 // Fields of a local lent as places are held to the end of the statement:
 // 16509340 counts entries [local, path, exclusive]. A path numbers its
 // field ordinals plus one in base 64 from the local outward, so zero is
@@ -4307,14 +4396,14 @@ int Argument(int declared, int expected, int mode, int slot) {
     let mut actual = 0;
     let mut place = 0;
     let marked = Is("ref") + Is("in");
-    if (marked > 0) { if (mode == 0) { if (FieldPath(1) == 1) {
+    if (marked > 0) { if (mode != 2) { if (FieldPath(1) == 1) {
         let exclusive = Is("ref");
         Next();
         return FieldPlace(slot, exclusive);
     } } }
     // An argument for an in parameter borrows without a marker.
     let mut implied = 0;
-    if (marked == 0) { if (Ctor(declared) == 8) { if (mode == 0) {
+    if (marked == 0) { if (Ctor(declared) == 8) { if (mode != 2) {
         implied = 1;
         if (Letter(At(Load(1))) == 1) { if (Peek(",") + Peek(")") > 0) {
             if (Local(Load(1)) != 0) { place = 1; }
@@ -4381,7 +4470,6 @@ int Argument(int declared, int expected, int mode, int slot) {
             actual = Intern(8 + exclusive, t, 0);
         }
         if (mode == 2) { Die("thread arguments must be owned"); }
-        if (mode == 1) { Store(5499988, i); Store(5499989, exclusive); }
         Store(slot, i); Store(slot + 1, Load(State(i)));
         Store(State(i), 2 + exclusive);
         if (Loan(t) == 1) { Out("mov rax,"); } else { Out("lea rax,"); }
@@ -4421,8 +4509,6 @@ int Invoke(int name, int print, int mode) {
     // The handler of a spawn, taken before the arguments are compiled.
     let reporter = Load(5499993);
     Store(5499993, 0);
-    let mut held = 0;
-    let mut locked = 0;
     let loans = 1035000 + Load(9) * 16;
     let mut sig = 0;
     let mut count = 0;
@@ -4478,12 +4564,7 @@ int Invoke(int name, int print, int mode) {
             let mut actual = Argument(declared, expected, mode, slot);
             if (mode == 2) { if (Ctor(actual) == 22) { Die("a local root handle stays on its thread"); } }
             if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
-            let lent = Load(5499988);
-            if (lent != 0) {
-                if (held != 0) { Die("only one scoped loan supported"); }
-                held = lent; locked = Load(5499989);
-                Store(5499988, 0);
-            }
+            if (mode == 1) { if (Load(slot) != 0) { ChildArgument(Load(slot), Ctor(actual) - 8); } }
             actual = Coerce(actual, expected);
             if (expected != 0) { if (HasParam(expected) == 0) { Check(actual, expected); } }
             actual = Unbox(actual, declared);
@@ -4556,7 +4637,7 @@ int Invoke(int name, int print, int mode) {
                 }
                 Transfer(pending);
                 if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
-                Store(23, held); Store(26, locked);
+                Store(23, 0); Store(26, 0);
                 return Launched(mode, finalResult);
             }
             // An imported target starts through its asynchronous reference
@@ -4590,7 +4671,7 @@ int Invoke(int name, int print, int mode) {
             Put(10);
             if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
             Transfer(pending);
-            Store(23, held); Store(26, locked);
+            Store(23, 0); Store(26, 0);
             return Launched(mode, imported);
         }
         Out("lea rdx,[rel sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Line("]");
@@ -4605,7 +4686,7 @@ int Invoke(int name, int print, int mode) {
         }
         if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
         Transfer(pending);
-        Store(23, held); Store(26, locked);
+        Store(23, 0); Store(26, 0);
         return Launched(mode, finalResult);
     }
     Transfer(pending);
@@ -7391,6 +7472,16 @@ int Confined(int name) {
         if (At(Load(1)) == 0) { depth = 0; }
         else {
             depth = depth + Is("{") - Is("}");
+            // A call on another thread transfers the closure, including
+            // when an explicit unhandled-error reporter precedes it.
+            if (Is("spawn") == 1) {
+                Next();
+                if (Take("(") == 1) {
+                    while (Is(")") == 0) { if (At(Load(1)) == 0) { Die("expected closing parenthesis"); } Next(); }
+                    Next();
+                }
+                if (Same(name, Load(1)) == 1) { stays = 0; depth = 0; }
+            }
             let mut found = 0;
             if (dot == 0) { found = Same(name, Load(1)); }
             dot = Is(".");
@@ -8178,7 +8269,9 @@ int Atom() {
             // Join the handle an expression yields.
             let outer = Load(22);
             Store(22, 0);
+            let pending = Load(16570000);
             let made = Postfix(Atom());
+            Store(16570000, pending);
             Store(22, outer);
             if (IsHandle(made) == 0) { Die("expected join handle"); }
             if (Ctor(made) != 21) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
@@ -9778,7 +9871,7 @@ int Statement() {
     // starts with no pending loan origins and ends the holds it placed.
     let compound = Is("if") + Is("while") + Is("foreach") + Is("{") + Is("unsafe");
     if (compound == 0) {
-        if (Load(16509099) == 0) { Store(16509100, 0); Store(16509300, 0); Store(16509340, 0); }
+        if (Load(16509099) == 0) { Store(16509100, 0); Store(16509300, 0); Store(16509340, 0); Store(16570000, 0); }
         Store(16509099, Load(16509099) + 1);
     }
     let exits = Simple();

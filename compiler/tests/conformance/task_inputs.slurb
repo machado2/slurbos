@@ -1,0 +1,37 @@
+//= 12 5 7 8 9 42 9 9\n
+module P;
+class Pair {
+    public int X;
+    public int Y;
+    public Pair(int a, int b) { X = a; Y = b; }
+}
+int Adjust(ref int left, ref int right, in int amount) {
+    Task.Yield();
+    *left += *amount;
+    *right += *amount;
+    return *left + *right;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = 2;
+    let mut b = 4;
+    let n = 3;
+    let first = start Adjust(ref a, ref b, in n);
+    let moved = first;
+    let r = wait moved;
+    let result = r.OrPropagate();
+    let mut pair = Pair(5, 6);
+    let second = start Adjust(ref pair.X, ref pair.Y, n);
+    let other = wait second;
+    Assert(other.OrPropagate() == 17);
+    let offset = 2;
+    let f: fn(int, int) -> int = (x, y) => x * y + offset;
+    let thread = spawn f(5, 8);
+    let product = wait thread;
+    let mut captured = 5;
+    let local: fn(int) -> int = (v) => { captured += v; return captured; };
+    let child = start local(4);
+    let sum = wait child;
+    Print($"{result} {a} {b} {pair.X} {pair.Y} {product.OrPropagate()} {sum.OrPropagate()} {captured}\n");
+    return 0;
+}

@@ -1,0 +1,11 @@
+//! conflicting live loan
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut x = 2;
+    let add: fn(int) -> int = (amount) => { x += amount; return x; };
+    let child = start add(2);
+    x = 5;
+    _ = wait child;
+    return x;
+}
