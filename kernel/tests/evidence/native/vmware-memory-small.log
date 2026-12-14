@@ -1,0 +1,31 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> pages
+42002 pages free
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 41938 system reserve 64 pressure normal
+demand fills 0 decommitted 0 evicted 0 refused 0
+> memcheck
+memory ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 41938 system reserve 64 pressure normal
+demand fills 11 decommitted 2 evicted 2 refused 1
+> serve
+serving
+> memcheck
+memory ok
+> call 7
+total 7
+> stop
+service ended 0
+> pages
+42002 pages free
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 41938 system reserve 64 pressure normal
+demand fills 22 decommitted 4 evicted 4 refused 2
+> halt
+halted

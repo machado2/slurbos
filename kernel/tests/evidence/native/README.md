@@ -2,6 +2,10 @@
 
 ## 14 December 2026
 
+The Windows-built memory management ISO at `f980d51` had SHA-256 `23f1a27d7f225ec770bff1c127ebdb6dd10d4c3df875718cce7a1486292e0255`. In the [256 MiB VMware session](vmware-memory-small.log), two runs of `memcheck` returned all 42,002 free frames. A separate service stayed responsive during the second run. With 5 GiB, eight CPUs and a 256 MiB scratch disk, the [first boot](vmware-memory-1.log) ran the memory tests, compiled a program using the new calls and rebuilt the compiler. The [second boot](vmware-memory-2.log) repeated the memory checks and verified persistent files and executables. Reproduce the two boots with `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120 --disk-mib 256`.
+
+The hosted kernel tests on Windows and Linux each ran `memcheck` 200 times alongside a resident service. Both returned to 65,520 free frames after the service stopped, with zero resident frames, pending commitments, shared blocks or retained cache pages. Both hosts passed all 82 focused regressions.
+
 The [file shell session](vmware-files.log) used the Windows-built ISO with SHA-256 `b460cc1cadca126f771440900a167bd6c0a4b35bf8c852c67266c58d2cf28fec`. Windows, Linux and a diskless VMware guest matched the expanded 591-byte [reference transcript](../../shell.out). The test creates a directory and file, redirects and appends two lines, checks their contents, rejects removal of the nonempty directory and removes both entries. The results below predate this shell change.
 
 Two Linux source-only builds in separate temporary directories produced [matching SHA-256 digests](linux-clean.sha256) for the seed sample object, stage-three compiler object, hosted kernel and ISO. Reproduce the comparison with `python3 compiler/tests/clean.py`. Windows and Linux generated identical compiler assembly at stages two and three. Both hosts passed 206 conformance fixtures and 82 focused regressions. The new tests cover borrowed results across modules, reborrows, generic field moves, shared field cleanup and heap growth.

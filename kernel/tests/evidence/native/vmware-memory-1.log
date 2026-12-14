@@ -1,0 +1,157 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+8 online
+> disk
+ide
+> pages
+1282272 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> volume
+v4 entries 2048 data sectors 520191
+> waits
+shell waited on request 3 for 0 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 5 status -2
+program 1 runs 1 ticks 0 pages 5 status -1
+program 2 runs 1 ticks 0 pages 5 status -2
+program 3 runs 1 ticks 0 pages 5 status -1
+program 4 runs 9 ticks 0 pages 5 status 738487
+disk reads 4104 writes 0 flushes 0
+scrub checked 8 damaged 0
+> ledger
+ledger recovered at 4 commit steps, balance 565
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+shell waited on request 3 for 0 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 5058 MiB free in 24 map entries, largest 2816 MiB
+> pages
+1282272 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller transfer memcheck slc
+> loader
+loader ok
+> memcheck
+memory ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 1282208 system reserve 64 pressure normal
+demand fills 11 decommitted 2 evicted 2 refused 1
+> heap
+heap ok
+> fill
+fill 1812 pages resident of 1282272
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> swarm
+1024 processes on 8 online
+> pair
+pair 28 ticks on 8 cpus, 6 given away
+> pages
+1282272 pages free
+> bench
+one cpu 34 ticks, two cpus 19 ticks, remote 2000 local 2000
+> write note before
+> cat note
+before
+> write note after
+> which hello
+boot
+> install hello
+> which hello
+disk
+> cat hello
+executable
+> run hello
+Hello, world!
+> ls
+ledger
+note
+hello
+> install ping
+> which ping
+disk
+> mkdir docs
+> write docs/msg one
+> append docs/msg two
+> write copied obsolete
+> run transfer docs/msg copied
+> run transfer docs/msg
+exit -2
+> cat copied
+onetwo
+> write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }
+> compile src assembly
+compiled
+> write output empty
+> run transfer assembly output
+> cmp assembly output
+equal
+> build src demo
+built
+> run demo
+okexit 42
+> write bad module Bad; int Missing(
+> build bad demo
+1:25: expected type
+> run demo
+okexit 42
+> rm bad
+> write check module Check; import User.Yield; import User.Reserve; import User.Commit;
+> append check import User.Poke; import User.Peek; int Main() { Yield(); let a = Reserve(1);
+> append check if (Commit(a, 1) != 0) { return 1; } Poke(a, 42); return Peek(a) - 42; }
+> test check
+test passed
+> rm check
+> write wide module Wide; int Main() { let x: long = 5000000000; let y: long = -9223372036854775808;
+> append wide if ((x * 3 - 1) / 2 != 7499999999 || x % -1 != 0 || y >> 62 != -2) { return 1; }
+> append wide let u: ulong = 18446744073709551615; if (u / 3 != 6148914691236517205) { return 2; }
+> append wide if ((u >> 63) != 1 || (u % 7) != 1 || (u - 1) >= u) { return 3; }
+> append wide let n: uint = 4294967295; let m = n / 3;
+> append wide if (m * 3 != n || (n >> 31) != 1 || (long)m != 1431655765) { return 4; }
+> append wide let z: long = 4; return (int)((x << 1) / x + z) - 6; }
+> test wide
+test passed
+> rm wide
+> selfhost
+self-host verified
+> pages
+1282272 pages free
+> write persistent-name-longer-than-thirty-one saved
+> hello
+Hello, world!
+> halt
+halted
