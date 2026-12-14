@@ -1,0 +1,18 @@
+//= 42 42\n
+module P;
+public interface IntRead { int Read(int x); }
+public interface Convert<T> { U Echo<U>(T item, U value); }
+public class ReadBoth : IntRead, Convert<string> {
+    public ReadBoth() {}
+    public string Read(string s) => s;
+    public int Read(int x) => x + 2;
+    public V Echo<V>(string ignored, V value) => value;
+}
+public int First(in IntRead r) => r.Read(40);
+public int Second(in Convert<string> c) => c.Echo("hi", 42);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let r = ReadBoth();
+    Print($"{First(in r)} {Second(in r)}\n");
+    return 0;
+}

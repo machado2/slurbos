@@ -1,0 +1,6 @@
+//! interface method must be an instance method
+module P;
+interface Calc { int Value(); }
+class A : Calc { public A() {} public static int Value() => 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

@@ -5498,16 +5498,19 @@ int Witness(int t, int i) {
     BindInstance(t, 2270032);
     return Specialized(i, 2270032);
 }
-int Provides(int t, int want) {
+// Keep the declaration that supplied the witness. Two instantiations of
+// one class share code and a table for each declared conformance.
+int Provision(int t, int want) {
     let mut i = 1;
     while (i <= Load(4900000)) {
         if (Load(16505040 + i) == Load(16505040 + want)) {
-            if (Witness(t, i) == want) { return 1; }
+            if (Witness(t, i) == want) { return i; }
         }
         i = i + 1;
     }
     return 0;
 }
+int Provides(int t, int want) { return Sign(Provision(t, want)); }
 // Infer S : Source<T> from the instances implemented by the actual S.
 // Try each candidate in a private binding vector. Commit only deductions
 // common to every matching instance, preserving constraints from callers.
@@ -5591,9 +5594,14 @@ int InferBounds(int bounds, int generic, int bindings) {
     return 0;
 }
 int Hidden(int g, int bounds, int generic, int bindings, int object) {
+    return HiddenRange(g, bounds, generic, bindings, object, 0);
+}
+// Interface dispatch already knows the interface arguments. Only the
+// method's descriptors and bounds belong on the caller's stack.
+int HiddenRange(int g, int bounds, int generic, int bindings, int object, int first) {
     InferBounds(bounds, generic, bindings);
     let mut pushed = 0;
-    let mut p = 0;
+    let mut p = first;
     while (p < generic) {
         let b = Load(bindings + p);
         if (b == 0) { Die("cannot infer type argument"); }
@@ -5606,7 +5614,7 @@ int Hidden(int g, int bounds, int generic, int bindings, int object) {
         p = p + 1;
     }
     let mut tables = 0;
-    p = 0;
+    p = first;
     while (p < generic) {
         let b = Load(bindings + p);
         let mut i = 1;
@@ -5621,8 +5629,8 @@ int Hidden(int g, int bounds, int generic, int bindings, int object) {
                     if (ok == 1) { Out("mov rax,"); Slot(TableLocal(b - 92, want)); Put(10); }
                 } else {
                     let bk = ClassOf(b);
-                    if (bk != 0) { ok = Provides(b, want); }
-                    if (ok == 1) { Table(bk, want); }
+                    if (bk != 0) { ok = Provision(b, want); }
+                    if (ok != 0) { Table(bk, ok); }
                 }
                 if (ok == 0) { Die("type argument does not conform to the bound"); }
                 HiddenValue(object, tables, generic, 1);
@@ -5686,6 +5694,7 @@ int EnumDecl(int visible, int origin) {
         while (more == 1) {
             let q = Load(52);
             if (q >= 8) { Die("too many type parameters"); }
+            if (ParamNamed(Load(1)) != 0) { Die("duplicate type parameter"); }
             Store(4720000 + q, Name());
             // Derivation checks assume the parameters support everything.
             Store(4730000 + q * 4, 1); Store(4730001 + q * 4, 1);
@@ -6558,6 +6567,7 @@ int GenericNamesFrom(int first) {
         while (more == 1) {
             if (Load(52) >= 8) { Die("too many type parameters"); }
             let q = Load(52);
+            if (ParamNamed(Load(1)) != 0) { Die("duplicate type parameter"); }
             Store(4720000 + q, Name());
             Store(4730000 + q * 4, 0); Store(4730001 + q * 4, 0);
             let mut i = 0;
@@ -6968,13 +6978,15 @@ int InterfaceInstance(int g, int args) {
     }
     Store(frame, n);
     let save = Load(1);
-    let generics = Load(52);
+    // Reading a method can introduce generic names and nested constraints.
+    // Restore the entire surrounding environment after this instance.
+    LambdaContext(2269000 + depth * 96, 1);
     Store(16505899, depth);
     Store(52, 0);
     Store(0, Load(16505400 + g)); Next();
     Need("{");
     InterfaceBody(base);
-    Store(52, generics);
+    LambdaContext(2269000 + depth * 96, 0);
     Store(16505899, depth - 1);
     Store(0, save); Next();
     return i;
@@ -7034,6 +7046,11 @@ int Is11() {
     if (Load(11) == 1) { return 1; }
     return 0;
 }
+int IfaceOuter(int i) {
+    let g = Load(16505040 + i);
+    if (g != 0) { return Load(16505000 + g); }
+    return Load(16505000 + i);
+}
 // The method signatures of an interface, after its opening brace. Word 11
 // of a method marks a mut receiver.
 int InterfaceBody(int base) {
@@ -7043,11 +7060,23 @@ int InterfaceBody(int base) {
         let m = base + 2 + Load(base + 1) * 12;
         if (Load(base + 1) >= 24) { Die("interface method limit"); }
         Store(m + 11, Take("mut"));
-        // A method of a plain interface may have type parameters of its own.
-        let mut own = 0;
-        if (Load(16505040 + i) + Load(16505000 + i) == 0) { own = GenericNamesFrom(0); }
+        // Keep a generic method in formal coordinates even on an instance.
+        // A caller's type parameters may otherwise collide with method ones.
+        let first = IfaceOuter(i);
+        let frame = 16505900 + Load(16505899) * 10;
+        let mut p = 0;
+        while (p < first) {
+            Store(4720000 + p, Load(frame + 1 + p * 2));
+            Store(4730000 + p * 4, 0); Store(4730001 + p * 4, 0);
+            let mut b = 0;
+            while (b < 32) { Store(4731000 + p * 32 + b, 0); b = b + 1; }
+            p = p + 1;
+        }
+        let own = GenericNamesFrom(first) - first;
+        if (own > 0) { Store(frame, 0); } else { Store(52, 0); }
         let result = LocalLoans(Type());
         let method = Name();
+        if (InterfaceMethod(i, method) >= 0) { Die("duplicate interface method"); }
         SkipGenerics();
         Store(m, method); Store(m + 1, result); Store(m + 2, 0);
         Need("(");
@@ -7063,14 +7092,28 @@ int InterfaceBody(int base) {
             Need(")");
         }
         if (Loan(result) == 1) { MethodInputs(result, m + 2, 1 + Load(m + 11)); }
-        Store(16510000 + i * 24 + Load(base + 1), 0);
         if (own > 0) {
             Bounds();
-            let r = Load(16510999) + 1;
-            if (r > 64) { Die("too many generic interface methods"); }
-            Store(16510999, r);
+            p = 0;
+            while (p < first) {
+                let mut extra = Load(4730000 + p * 4) + Load(4730001 + p * 4);
+                let mut b = 1;
+                while (b < 32) { extra = extra + Load(4731000 + p * 32 + b); b = b + 1; }
+                if (extra != 0) { Die("interface method cannot constrain the receiver type parameters"); }
+                p = p + 1;
+            }
+            let mut original = Load(16505040 + i);
+            if (original == 0) { original = i; }
+            let mut r = IfaceGeneric(original, Load(base + 1));
+            if (r == 0) {
+                r = Load(16510999) + 1;
+                if (r > 64) { Die("too many generic interface methods"); }
+                Store(16510999, r);
+                Store(16510000 + original * 24 + Load(base + 1), r);
+                SaveBounds(IfaceInfo(r), IfaceBounds(r));
+            }
             Store(16510000 + i * 24 + Load(base + 1), r);
-            SaveBounds(IfaceInfo(r), IfaceBounds(r));
+            Store(frame, first);
             Store(52, 0);
         }
         Need(";");
@@ -7090,6 +7133,10 @@ int IfaceOpen(int i, int slot, int bindings) {
     if (r == 0) { return 0; }
     if (Load(53) >= 64) { Die("generic calls nested too deeply"); }
     let mut b = 0;
+    while (b < IfaceOuter(i)) {
+        Store(bindings + b, Load(16505600 + i * 4 + b));
+        b = b + 1;
+    }
     while (b < 8) { Store(bindings + b, 0); b = b + 1; }
     Store(53, Load(53) + 1);
     return Load(IfaceInfo(r));
@@ -7180,42 +7227,137 @@ int InterfaceMethod(int i, int name) {
     }
     return -1;
 }
-// Check each method an interface requires at the conforming class.
-int Conforms(int k, int i) {
-    let base = IfaceBase(i);
-    let mut j = 0;
-    while (j < Load(base + 1)) {
-        let m = base + 2 + j * 12;
-        let found = Method(k, Load(m));
-        if (found == 0) { Die("missing method required by interface"); }
-        if (Load(found + 1) == 0) { Die("interface method must be public"); }
-        let r = IfaceGeneric(i, j);
-        if (r == 0) { if (Load(MethodGenerics(found)) > 0) { Die("generic method cannot implement an interface"); } }
-        else {
-            if (Generic(k) > 0) { Die("a generic class cannot implement a generic interface method"); }
-            if (Load(MethodGenerics(found)) != Load(IfaceInfo(r))) { Die("interface method type parameters differ"); }
-            let mut w = 1;
-            while (w < 17) {
-                if (Load(MethodInfo(found) + w) != Load(IfaceInfo(r) + w)) { Die("interface method bounds differ"); }
-                w = w + 1;
-            }
-            w = 0;
-            while (w < 256) {
-                if (Load(MethodBoundsRecord(found) + w) != Load(IfaceBounds(r) + w)) { Die("interface method bounds differ"); }
-                w = w + 1;
-            }
+// A witness uses the class's declared interface arguments followed by
+// the method parameters, renumbered after the class parameters.
+int WitnessMap(int k, int i, int r) {
+    let first = IfaceOuter(i);
+    let mut p = 0;
+    while (p < first) {
+        Store(2270048 + p, Load(16505600 + i * 4 + p));
+        p = p + 1;
+    }
+    while (p < Load(IfaceInfo(r))) {
+        Store(2270048 + p, 92 + Generic(k) + p - first);
+        p = p + 1;
+    }
+    return 0;
+}
+int WitnessType(int r, int t) {
+    if (r == 0) { return t; }
+    let old = Load(54);
+    Store(54, 2270048);
+    let result = Subst(t);
+    Store(54, old);
+    return result;
+}
+int BoundWidth(int bounds, int first, int end) {
+    let mut count = 0;
+    let mut p = first;
+    while (p < end) {
+        let mut b = 1;
+        while (b < 32) { count = count + Load(bounds + p * 32 + b); b = b + 1; }
+        p = p + 1;
+    }
+    return count;
+}
+// A specialized bound can change position in the ordered table vector.
+// Return its position in the formal signature, or -1 on a mismatch.
+int WitnessRank(int r, int first, int p, int want) {
+    let bounds = IfaceBounds(r);
+    let mut rank = BoundWidth(bounds, first, p);
+    let mut b = 1;
+    while (b < 32) {
+        if (Load(bounds + p * 32 + b) == 1) {
+            if (Specialized(b, 2270048) == want) { return rank; }
+            rank = rank + 1;
         }
-        if (Load(found + 4) != Load(m + 1)) { Die("interface method result differs"); }
-        if (Load(found + 2) != Load(m + 11)) { Die("interface method receiver differs"); }
-        let params = Params(found);
-        if (Load(params) != Load(m + 2)) { Die("interface method parameters differ"); }
-        let mut q = 0;
-        while (q < Load(m + 2)) {
-            if (Load(params + 1 + q) != Load(m + 3 + q)) { Die("interface method parameters differ"); }
+        b = b + 1;
+    }
+    return -1;
+}
+int WitnessCheck(int k, int i, int j, int found) {
+    let m = IfaceBase(i) + 2 + j * 12;
+    if (Load(found + 1) == 0) { return 1; }
+    if (Load(found + 5) != 0) { return 2; }
+    if (Same(Load(found), Load(Class(k))) == 1) { return 2; }
+    if (Load(found + 2) != Load(m + 11)) { return 3; }
+    let outer = Generic(k);
+    let first = IfaceOuter(i);
+    let r = IfaceGeneric(i, j);
+    let own = Load(MethodGenerics(found));
+    let mut q = 0;
+    while (q < outer) {
+        if (Load(MethodBound(found, q, 0)) > Load(ClassInfo(k) + 1 + q * 2)) { return 4; }
+        if (Load(MethodBound(found, q, 1)) > Load(ClassInfo(k) + 2 + q * 2)) { return 4; }
+        q = q + 1;
+    }
+    if (r == 0) { if (own != 0) { return 5; } }
+    else {
+        if (own + first != Load(IfaceInfo(r))) { return 5; }
+        WitnessMap(k, i, r);
+        let bounds = MethodBoundsRecord(found);
+        let mut p = first;
+        while (p < first + own) {
+            if (Load(MethodInfo(found) + q * 2 + 1) != Load(IfaceInfo(r) + p * 2 + 1)) { return 4; }
+            if (Load(MethodInfo(found) + q * 2 + 2) != Load(IfaceInfo(r) + p * 2 + 2)) { return 4; }
+            if (BoundWidth(bounds, q, q + 1) != BoundWidth(IfaceBounds(r), p, p + 1)) { return 4; }
+            let mut b = 1;
+            while (b < 32) {
+                if (Load(bounds + q * 32 + b) == 1) {
+                    if (WitnessRank(r, first, p, b) < 0) { return 4; }
+                }
+                b = b + 1;
+            }
+            p = p + 1;
             q = q + 1;
         }
-        j = j + 1;
     }
+    if (Load(found + 4) != WitnessType(r, Load(m + 1))) { return 6; }
+    let params = Params(found);
+    if (Load(params) != Load(m + 2)) { return 7; }
+    q = 0;
+    while (q < Load(m + 2)) {
+        if (Load(params + 1 + q) != WitnessType(r, Load(m + 3 + q))) { return 7; }
+        q = q + 1;
+    }
+    return 0;
+}
+// Select the same overload for conformance checking, execution and SLMD.
+int Implementation(int k, int i, int j) {
+    let key = 4953000 + ((k - 60) * 32 + i) * 24 + j;
+    if (Load(key) != 0) { return Load(key); }
+    let name = Load(IfaceBase(i) + 2 + j * 12);
+    let base = Class(k);
+    let mut m = base + 104;
+    let mut found = 0;
+    let mut issue = 0;
+    while (m < base + 104 + Load(base + 2) * 6) {
+        if (Same(Load(m), name) == 1) {
+            let problem = WitnessCheck(k, i, j, m);
+            if (problem == 0) {
+                if (found != 0) { Die("ambiguous interface implementation"); }
+                found = m;
+            }
+            if (problem > issue) { issue = problem; }
+        }
+        m = m + 6;
+    }
+    if (found == 0) {
+        if (issue == 1) { Die("interface method must be public"); }
+        if (issue == 2) { Die("interface method must be an instance method"); }
+        if (issue == 3) { Die("interface method receiver differs"); }
+        if (issue == 4) { Die("interface method bounds differ"); }
+        if (issue == 5) { Die("interface method type parameters differ"); }
+        if (issue == 6) { Die("interface method result differs"); }
+        if (issue == 7) { Die("interface method parameters differ"); }
+        Die("missing method required by interface");
+    }
+    Store(key, found);
+    return found;
+}
+int Conforms(int k, int i) {
+    let mut j = 0;
+    while (j < Load(IfaceBase(i) + 1)) { Implementation(k, i, j); j = j + 1; }
     return 0;
 }
 int Table(int k, int i) {
@@ -7232,26 +7374,87 @@ int Table(int k, int i) {
     }
     Out("lea rax,[rel sl_itab_"); Num(k); Put(95); Num(i); return Line("]");
 }
+int NeedsWitness(int k, int i, int j) {
+    if (IfaceGeneric(i, j) == 0) { return 0; }
+    return Sign(Generic(k) + IfaceOuter(i));
+}
+int WitnessName(int k, int i, int j) {
+    Out("sl_witness_"); Num(k); Put(95); Num(i); Put(95); return Num(j);
+}
+int ForwardWord(int distance) {
+    Out("mov rax,[rbp+"); Num(16 * distance); Line("]");
+    return Push();
+}
+// The caller supplies the receiver, written arguments and method evidence.
+// Splice the descriptors and tables stored on the receiver into the direct
+// method ABI. Only the destination owns the arguments and runs their drops.
+int WitnessBody(int k, int i, int j) {
+    let found = Implementation(k, i, j);
+    let r = IfaceGeneric(i, j);
+    let first = IfaceOuter(i);
+    let outer = Generic(k);
+    let own = Load(MethodGenerics(found));
+    let tables = BoundWidth(IfaceBounds(r), first, first + own);
+    let args = 1 + Load(Params(found));
+    let fields = Load(Class(k) + 1);
+    WitnessMap(k, i, r);
+    WitnessName(k, i, j); Line(":");
+    Line("push rbp"); Line("mov rbp,rsp");
+    Out("mov r10,[rbp+"); Num(16 * (args + own + tables)); Line("]");
+    let mut n = args;
+    while (n > 0) { ForwardWord(n + own + tables); n = n - 1; }
+    n = outer;
+    while (n > 0) {
+        Out("mov rax,[r10+"); Num(8 * (fields + n - 1)); Line("]");
+        Push(); n = n - 1;
+    }
+    n = own;
+    while (n > 0) { ForwardWord(n + tables); n = n - 1; }
+    n = outer;
+    let hidden = HiddenCount(k);
+    while (n < hidden) {
+        Out("mov rax,[r10+"); Num(8 * (fields + n)); Line("]");
+        Push(); n = n + 1;
+    }
+    n = 0;
+    while (n < own) {
+        let mut b = 1;
+        while (b < 32) {
+            if (Load(MethodBoundsRecord(found) + (outer + n) * 32 + b) == 1) {
+                let rank = WitnessRank(r, first, first + n, b);
+                if (rank < 0) { Die("interface method bounds differ"); }
+                ForwardWord(tables - rank);
+            }
+            b = b + 1;
+        }
+        n = n + 1;
+    }
+    MemberCall(k, found);
+    Line("leave"); return Line("ret");
+}
 int TableBodies() {
     let mut n = 0;
     while (n < Load(4950000)) {
         let k = Load(4950001 + n * 2);
         let i = Load(4950002 + n * 2);
         let base = IfaceBase(i);
-        if (ClassOwner(k) != 0) {
-            let mut b = 0;
-            while (b < Load(base + 1)) {
-                let found = Method(k, Load(base + 2 + b * 12));
-                Out("sl_bind "); MemberName(k, Load(found)); Put(44); MethodCode(found); Put(44);
+        let mut j = 0;
+        while (j < Load(base + 1)) {
+            if (NeedsWitness(k, i, j) == 1) { WitnessBody(k, i, j); }
+            else { if (ClassOwner(k) != 0) {
+                let found = Implementation(k, i, j);
+                Out("sl_bind "); MethodSymbol(k, found); Put(44); MethodCode(found); Put(44);
                 TypeCode(Load(found + 4)); Put(10);
-                b = b + 1;
-            }
+            } }
+            j = j + 1;
         }
         Line("CONST");
         Out("sl_itab_"); Num(k); Put(95); Num(i); Out(": dq 0");
-        let mut j = 0;
+        j = 0;
         while (j < Load(base + 1)) {
-            Out(",sl_"); MemberName(k, Load(base + 2 + j * 12));
+            Put(44);
+            if (NeedsWitness(k, i, j) == 1) { WitnessName(k, i, j); }
+            else { Out("sl_"); MethodSymbol(k, Implementation(k, i, j)); }
             j = j + 1;
         }
         Put(10);
@@ -7292,14 +7495,15 @@ int Coerce(int actual, int expected) {
     if (Ctor(actual) < Ctor(expected)) { return actual; }
     let parameter = IsParam(Arg(actual));
     if (k + parameter == 0) { Die("type does not conform to the interface"); }
-    if (Provides(Arg(actual), i) == 0) { Die("type does not conform to the interface"); }
+    let declared = Provision(Arg(actual), i);
+    if (declared == 0) { Die("type does not conform to the interface"); }
     let table = Declare(-2, 7, 0);
     let receiver = Declare(-2, 7, 0);
     Line("mov rax,[rax]");
     Out("mov "); Slot(receiver); Line(",rax");
     if (parameter == 1) {
         Out("mov rax,"); Slot(TableLocal(Arg(actual) - 92, i)); Put(10);
-    } else { Table(k, i); }
+    } else { Table(k, declared); }
     Out("mov "); Slot(table); Line(",rax");
     Out("lea rax,"); Slot(receiver); Put(10);
     return expected;
@@ -7335,7 +7539,7 @@ int InterfaceCall(int kind) {
     if (own > 0) {
         let r = IfaceGeneric(i, slot);
         Store(54, bindings);
-        count = count + Hidden(IfaceInfo(r), IfaceBounds(r), own, bindings, -1);
+        count = count + HiddenRange(IfaceInfo(r), IfaceBounds(r), own, bindings, -1, IfaceOuter(i));
         Store(54, bindings);
         result = Subst(result);
         Store(53, depth);
@@ -7377,7 +7581,7 @@ int ParamMember(int t, int writable) {
     if (own > 0) {
         let r = IfaceGeneric(iface, slot);
         Store(54, bindings);
-        count = count + Hidden(IfaceInfo(r), IfaceBounds(r), own, bindings, -1);
+        count = count + HiddenRange(IfaceInfo(r), IfaceBounds(r), own, bindings, -1, IfaceOuter(iface));
         Store(54, bindings);
         result = Subst(result);
         Store(53, depth);
@@ -11757,8 +11961,8 @@ int InterfaceCode(int i) {
         let r = IfaceGeneric(i, j);
         if (r != 0) {
             let g = IfaceInfo(r);
-            Out("Z"); Num(Load(g));
-            q = 0;
+            q = IfaceOuter(i);
+            Out("Z"); Num(Load(g) - q);
             while (q < Load(g)) { BoundCodes(g, IfaceBounds(r), q); q = q + 1; }
         }
         Put(95);
@@ -12177,7 +12381,7 @@ int UnitInfo() {
                     Out("; md implements "); EmitName(Load(base)); Put(32); TypeCode(Intern(11, i, 0));
                     let mut j = 0;
                     while (j < Load(IfaceBase(i) + 1)) {
-                        Put(32); MethodSymbol(k, Method(k, Load(IfaceBase(i) + 2 + j * 12)));
+                        Put(32); MethodSymbol(k, Implementation(k, i, j));
                         j = j + 1;
                     }
                     Put(10);
@@ -12664,6 +12868,7 @@ int ClassDecl(int visible, int origin) {
         while (more == 1) {
             let q = Load(52);
             if (q >= 8) { Die("too many type parameters"); }
+            if (ParamNamed(Load(1)) != 0) { Die("duplicate type parameter"); }
             Store(4720000 + q, Name());
             Store(4730000 + q * 4, 0); Store(4730001 + q * 4, 0);
             let mut i = 0;

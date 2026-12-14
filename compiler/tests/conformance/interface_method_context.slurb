@@ -1,0 +1,34 @@
+//= 13 hello 23 yes 31\n
+module P;
+public interface Score { int Value(); }
+public class Points : Score {
+    int n;
+    public Points(int amount) { n = amount; }
+    public int Value() => n;
+}
+public interface Echo { U Same<U>(U item); }
+public interface Calls<T> {
+    int Add<U>(T tag, U other) where U : Score;
+    U Copy<U>(T tag, in U item) where U : Clone;
+    T Keep<U>(T tag, U other);
+}
+public class Pair<A, B> : Calls<B>, Echo where A : Score {
+    A value;
+    public Pair(A initial) { value = initial; }
+    public int Add<X>(B tag, X other) where X : Score => value.Value() + other.Value();
+    public X Copy<X>(B tag, in X item) where X : Clone => item.Clone();
+    public B Keep<X>(B tag, X other) => tag;
+    public X Same<X>(X item) => item;
+}
+public int Add(in Calls<string> c) => c.Add("x", Points(4));
+public string Copy(in Calls<string> c) { let s = "hello"; return c.Copy("y", in s); }
+public int Sum<C, T>(in C c, T tag) where C : Calls<T> => c.Add(tag, Points(14));
+public string Text(in Calls<string> c) => c.Keep("yes", Points(22));
+public int Simple(in Echo c) => c.Same(31);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = Pair<Points, string>(Points(9));
+    let n = Sum(in v, "z");
+    Print($"{Add(in v)} {Copy(in v)} {n} {Text(in v)} {Simple(in v)}\n");
+    return 0;
+}

@@ -173,7 +173,7 @@ class Reader:
                 args = []
                 while self.text[self.pos:self.pos+1] not in ("_", "Z"):
                     args.append(self.type())
-                own = self.parameters(int(self.read("[1-8]"))) if self.take("Z") else []
+                own = self.parameters(int(self.read("[1-8]")), len(params)) if self.take("Z") else []
                 self.need("_")
                 slots.append(dict(index=len(slots), offset=8 * (len(slots) + 1), name=name,
                                   mutable=mut, result=result, parameters=args,
@@ -233,6 +233,7 @@ class Reader:
         else:
             require(kind == "interface", "nominal kind")
             params, slots = self.slots()
+            require(len({s["name"] for s in slots}) == len(slots), "duplicate interface method")
             item.update(slots=slots, size=16, tableSize=8 + len(slots) * 8)
         self.end()
         item.update(parameters=len(params), typeParameters=params)
@@ -411,13 +412,37 @@ def verify_slots(owner, interface, methods, functions, types, graph, imports):
         declaration = Reader(imports[target + "/layout"], formal).nominal(target, "interface", True)
     require(len(arguments) == declaration["parameters"], "interface arity " + interface)
 
+    outer = types[owner]["parameters"]
+
     def matches(expected, actual):
         left, right = formal[expected], graph[actual]
         if left["kind"] == "parameter":
-            return (arguments[left["index"]] if arguments else expected) == actual
+            index = left["index"]
+            if index < len(arguments):
+                return arguments[index] == actual
+            # Method parameters follow the interface's parameters at the call
+            # site and the class's parameters in the implementation.
+            return right["kind"] == "parameter" and right["index"] == outer + index - len(arguments)
         return (all(left.get(k) == right.get(k) for k in ("kind", "identity", "name", "declaration"))
                 and len(left["arguments"]) == len(right["arguments"])
                 and all(matches(a, b) for a, b in zip(left["arguments"], right["arguments"])))
+
+    def same_bounds(expected, actual):
+        if len(expected) != len(actual):
+            return False
+        for p, q in zip(expected, actual):
+            remaining = q["bounds"][:]
+            if len(p["bounds"]) != len(remaining):
+                return False
+            for a in p["bounds"]:
+                for b in remaining:
+                    nominal = a.startswith("n") and b.startswith("n")
+                    if (matches(a, b) if nominal else a == b):
+                        remaining.remove(b)
+                        break
+                else:
+                    return False
+        return True
 
     slots = declaration["slots"]
     require(len(slots) == len(methods), "conformance slot count")
@@ -426,7 +451,8 @@ def verify_slots(owner, interface, methods, functions, types, graph, imports):
         function = functions[method]
         receiver = function["receiver"]
         require(not receiver["static"] and receiver["mutable"] == slot["mutable"]
-                and function["typeParameters"][types[owner]["parameters"]:] == slot["typeParameters"]
+                and function["typeParameters"][:outer] == types[owner]["typeParameters"]
+                and same_bounds(slot["typeParameters"], function["typeParameters"][outer:])
                 and len(function["parameters"]) == len(slot["parameters"])
                 and all(matches(a, b) for a, b in zip(slot["parameters"], function["parameters"]))
                 and matches(slot["result"], function["result"]), "conformance of " + method)

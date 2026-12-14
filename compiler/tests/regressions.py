@@ -608,6 +608,62 @@ int Main() {
            result.returncode == 1 and b"Forward/shape" in result.stderr and not result.stdout, result.stderr[:160])
 
 
+def generic_witnesses(work):
+    sample = ROOT / "compiler/tests/conformance"
+    source = "module Lib;\n"
+    for name in ("interface_method_context", "interface_method_overload"):
+        decl = (sample / (name + ".slurb")).read_text().split("[OnUnhandled", 1)[0]
+        source += decl[decl.index("public interface"):]
+    provider = package(work, "witness", ["lib.slurb"], "dll")
+    caller = package(work, "calls", ["app.slurb"], dependency="witness")
+    put(provider, "lib.slurb", source)
+    put(caller, "app.slurb", """module App;
+import Lib.Points; import Lib.Pair; import Lib.Calls; import Lib.Score; import Lib.Echo;
+import Lib.IntRead; import Lib.Convert; import Lib.ReadBoth;
+import Lib.Add; import Lib.Simple; import Lib.First; import Lib.Second; import Lib.Sum;
+int Direct(in Calls<string> c) => c.Add("hello", Points(8));
+int Reader(in IntRead r) => r.Read(0);
+int Converted(in Convert<string> c) => c.Echo("hi", 15);
+class Mine<T> : Convert<T> {
+    public Mine() {}
+    public B Echo<B>(T item, B value) => value;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = Pair<Points, string>(Points(9));
+    let n = Sum(in v, "z");
+    let r = ReadBoth();
+    let mine = Mine<string>();
+    Print($"{Add(in v)} {Direct(in v)} {n} {Simple(in v)} {Reader(in r)} {First(in r)} {Second(in r)} {Converted(in r)} {Second(in mine)}\\n");
+    return 0;
+}
+""")
+    run(caller, *DRIVER, "build")
+    result = run(caller, binary(caller, "calls"), SLURB_HEAP="count")
+    expect("Generic interface dispatch with imported and local implementations",
+           result.stdout == b"13 17 23 31 2 42 42 15 42\n" and result.stderr == b"heap live 0\n",
+           (result.stdout, result.stderr))
+    section = work / "dispatch.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", library(caller, "witness"), section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Lib"]
+    calls = next(t for t in unit["types"] if t["name"] == "Lib.Calls")
+    slot = calls["slots"][0]
+    impl = next(f for f in unit["functions"] if f["name"] == "Lib.Pair.Add")
+    overload = next(c for c in unit["conformances"] if c["interface"] == "nLib@IntRead.")
+    expect("SLMD distinguishes method slots and the receiver's hidden arguments",
+           slot["parameters"] == ["p0", "p1"] and impl["parameters"] == ["p1", "p2"] and
+           [h["parameter"] for h in slot["hidden"]] == [1, 1] and
+           [h["parameter"] for h in impl["hidden"]] == [0, 1, 2, 0, 2] and
+           overload["slots"] == ["Lib.ReadBoth.Read$1"], (slot, overload))
+    overload["slots"] = ["Lib.ReadBoth.Read"]
+    try:
+        metadata.encode(unit, build.HOST)
+    except ValueError:
+        expect("SLMD rejects the wrong overload in an interface slot", True, overload["slots"])
+    else:
+        raise AssertionError("accepted an incompatible overload")
+
+
 def bound_inference(work):
     sample = (ROOT / "compiler/tests/conformance/bound_inference.slurb").read_text()
     declarations, entry = sample.split("[OnUnhandled", 1)
@@ -1262,7 +1318,8 @@ if __name__ == "__main__":
         work = Path(folder).resolve()
         probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
                   compiler_tables, unavailable_workers, task_results, imported_loans,
-                  inferred_origins, imported_method_origins, transfer_contracts, bound_inference, transitive_metadata, publication,
+                  inferred_origins, imported_method_origins, transfer_contracts, bound_inference, generic_witnesses,
+                  transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)
         for probe in probes:

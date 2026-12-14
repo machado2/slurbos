@@ -1,0 +1,28 @@
+//= 102 302 110\n
+module P;
+public interface Source<T> { T Get(); }
+public interface Plus { int PlusOne(); }
+public interface Read<T> { T Take<U>(U a) where U : Source<T>, Plus; }
+public class Reader : Read<int> {
+    public Reader() {}
+    public int Take<X>(X a) where X : Plus, Source<int> => a.Get() + a.PlusOne();
+}
+public class Both : Source<int>, Plus {
+    public Both() {}
+    public int Get() => 100;
+    public int PlusOne() => 2;
+}
+public class More<A> : Read<int> where A : Source<int> {
+    A item;
+    public More(A v) { item = v; }
+    public int Take<X>(X a) where X : Source<int>, Plus => item.Get() * 2 + a.Get() + a.PlusOne();
+}
+public int Via(in Read<int> r) => r.Take(Both());
+public int Indirect<C>(in C r) where C : Read<int> => r.Take(Both()) + 8;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = Reader();
+    let w = More<Both>(Both());
+    Print($"{Via(in v)} {Via(in w)} {Indirect(in v)}\n");
+    return 0;
+}

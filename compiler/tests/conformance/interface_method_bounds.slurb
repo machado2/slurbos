@@ -1,0 +1,9 @@
+//! interface method bounds differ
+module P;
+interface Converter<A> { T Blank<T>(A a, T b) where T : Clone; }
+class Wrong<X> : Converter<X> {
+    public Wrong() {}
+    public Y Blank<Y>(X a, Y b) where Y : Equatable => b;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }

@@ -1,0 +1,6 @@
+//! interface method bounds differ
+module P;
+interface Calc { int Value(); }
+class A<X> : Calc { public A() {} public int Value() where X : Clone => 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return 0; }
