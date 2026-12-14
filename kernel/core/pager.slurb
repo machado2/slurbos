@@ -1,0 +1,277 @@
+module Pager;
+import Platform.FrameRead;
+import Platform.FrameWrite;
+import Platform.Cell;
+import Platform.SetCell;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.SwapSlots;
+import Platform.SwapIn;
+import Platform.SwapOut;
+import Platform.SwapForget;
+import Platform.Clock;
+import Platform.Map;
+import Platform.Mapping;
+import Platform.PageTag;
+import Platform.TagPage;
+import Platform.Span;
+import Platform.Young;
+import Platform.VirtualPages;
+import Memory.Available;
+import Memory.Pressure;
+import Memory.NewFrame;
+import Memory.Materialize;
+import Memory.Cancel;
+import Memory.Refund;
+import Memory.Release;
+import Storage.Get32;
+import Storage.Set32;
+import Processes.Record;
+import Processes.Held;
+import Virtual.Index;
+import Virtual.SetIndex;
+import Virtual.Valid;
+import Virtual.Owed;
+import Virtual.Info;
+import Virtual.Reserved;
+
+// Storage for 256 cold pages. Each has 1 KiB for compressed bytes.
+// A disk slot is reserved even when compression succeeds, since a
+// refaulted page might become incompressible on the next write.
+// Without swap every compressed page retains one full backing credit.
+// With swap a process keeps one credit for a guaranteed working frame.
+// That frame rotates between its backed pages if RAM is exhausted.
+int State(int p) => 0x51414000 + p * 24;
+int Parked(int p) => Get32(State(p));
+int Backed(int p) => Get32(State(p) + 4);
+int Window(int p) => Get32(State(p) + 8);
+int Row(int id) => 0x51420000 + (id - 1) * 16;
+int Buffer(int id) => 0x51440000 + (id - 1) * 1024;
+int Compressed() => Cell(12);
+int OnDisk() => Cell(13);
+int Writes() => Cell(14);
+int Restores() => Cell(15);
+int PackedBytes() => Cell(16);
+int Stalls() => Cell(17);
+int Saved() => Compressed() * 4096 - PackedBytes();
+int Elapsed(int began) {
+    let delta = Clock() - began;
+    if (delta > 0) { SetCell(17, Stalls() % 1000000000 + delta); }
+    return 0;
+}
+int Slot() {
+    let mut i = 0;
+    while (i < 256) {
+        let id = Cell(11) % 256 + 1;
+        SetCell(11, id);
+        if (Get32(Row(id)) == 0) { return id; }
+        i += 1;
+    }
+    return -1;
+}
+
+// Bounded byte runs. Reject the page as soon as a 1 KiB slot cannot
+// hold it. Incompressible pages never occupy the compressed cache.
+int Pack(int page, int id) {
+    let buf = Buffer(id);
+    let mut i = 0;
+    let mut used = 0;
+    while (i < 4096) {
+        if (used == 1024) { return 0; }
+        let value = FrameRead(page, i);
+        let mut len = 1;
+        while (len < 255 && i + len < 4096 && FrameRead(page, i + len) == value) { len += 1; }
+        Put(buf + used, len);
+        Put(buf + used + 1, value);
+        i += len;
+        used += 2;
+    }
+    return used;
+}
+int Unpack(int page, int id, int used) {
+    if (used < 2 || used > 1024 || used % 2 != 0) { return -1; }
+    let buf = Buffer(id);
+    let mut i = 0;
+    let mut pos = 0;
+    while (pos < used) {
+        let end = i + Fetch(buf + pos);
+        if (end <= i || end > 4096) { return -1; }
+        let value = Fetch(buf + pos + 1);
+        while (i < end) {
+            FrameWrite(page, i, value);
+            i += 1;
+        }
+        pos += 2;
+    }
+    return i == 4096 ? 0 : -1;
+}
+int Store(int id, int page) {
+    let n = Pack(page, id);
+    if (n == 0) {
+        if (id > SwapSlots() || SwapOut(id - 1, page) != 0) { return -1; }
+        SetCell(13, OnDisk() + 1);
+        SetCell(14, Writes() % 1000000000 + 1);
+    } else {
+        SetCell(12, Compressed() + 1);
+        SetCell(16, PackedBytes() + n);
+    }
+    return Set32(Row(id) + 8, n);
+}
+int Unstore(int id) {
+    let n = Get32(Row(id) + 8);
+    if (n == 0) {
+        SwapForget(id - 1);
+        SetCell(13, OnDisk() - 1);
+    } else {
+        SetCell(12, Compressed() - 1);
+        SetCell(16, PackedBytes() - n);
+    }
+    return 0;
+}
+int CountOut(int p) {
+    Set32(State(p), Parked(p) + 1);
+    return Set32(Record(p) + 56, Held(p) - 1);
+}
+int PageOut(int p, int v) {
+    let tag = PageTag(p, v);
+    let page = Mapping(p, v);
+    if (page <= 0) { return 0; }
+    if (tag == 8 || tag == 9) {
+        // A clean file page can be reconstructed from its checked
+        // source. A private write has already removed the binding.
+        Map(p, v, 0, 0);
+        Refund(16 + p, page);
+        Set32(Info(p) + 4, Owed(p) + 1);
+        Set32(Record(p) + 56, Held(p) - 1);
+        return 1;
+    }
+    if (tag != 2 && tag != 3) { return 0; }
+    let id = Slot();
+    if (id < 0 || Store(id, page) != 0) { return 0; }
+    let secured = id <= SwapSlots() ? 1 : 0;
+    Set32(Row(id), p + 1);
+    Set32(Row(id) + 4, v);
+    Set32(Row(id) + 12, secured);
+    SetIndex(p, v, id);
+    Map(p, v, 0, 0);
+    TagPage(p, v, tag + 10);
+    if (secured == 0 || Backed(p) == 0) { Refund(16 + p, page); }
+    else { Release(16 + p, page); }
+    Set32(State(p) + 4, Backed(p) + secured);
+    CountOut(p);
+    return 1;
+}
+// Return a count. An unprofitable page or a failed write remains
+// mapped and byte-for-byte intact.
+int Cold(int p, int base, int n) {
+    if (Valid(p, base, n) == 0 || n > 256) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        let tag = PageTag(p, base / 4096 + i);
+        if (tag != 2 && tag != 3 && tag != 8 && tag != 9) { return -1; }
+        i += 1;
+    }
+    let began = Clock();
+    let mut total = 0;
+    while (i > 0) {
+        i -= 1;
+        total += PageOut(p, base / 4096 + i);
+    }
+    Elapsed(began);
+    return total;
+}
+// Reuse the guaranteed working frame only after its current contents
+// have safe backing. A failed write leaves the current page accessible.
+int Rotate(int p) {
+    let id = Window(p);
+    if (id == 0) { return 0; }
+    let v = Get32(Row(id) + 4);
+    let page = Mapping(p, v);
+    if (page <= 0 || Store(id, page) != 0) { return -1; }
+    Map(p, v, 0, 0);
+    Refund(16 + p, page);
+    Set32(State(p) + 8, 0);
+    return CountOut(p);
+}
+int Load(int p, int v, int write) {
+    let tag = PageTag(p, v);
+    if (Mapping(p, v) != 0 || (tag == 13 && write != 0)) { return -1; }
+    let id = Index(p, v);
+    if (id < 1 || id > 256 || Get32(Row(id)) != p + 1 || Get32(Row(id) + 4) != v) { return -1; }
+    let began = Clock();
+    let secured = Get32(Row(id) + 12);
+    let rotate = secured == 1 && Backed(p) > 1 && Available() == 0;
+    if (rotate && Rotate(p) != 0) { return -1; }
+    let paid = secured == 0 || Backed(p) == 1 || rotate;
+    let page = paid ? Materialize(16 + p) : NewFrame(16 + p);
+    if (page < 0) { return -1; }
+    let n = Get32(Row(id) + 8);
+    let result = n == 0 ? SwapIn(id - 1, page) : Unpack(page, id, n);
+    if (result != 0 || Map(p, v, page, tag - 10) != 0) {
+        if (paid) { Refund(16 + p, page); }
+        else { Release(16 + p, page); }
+        return -1;
+    }
+    Unstore(id);
+    if (rotate) { Set32(State(p) + 8, id); }
+    else {
+        Set32(Row(id), 0);
+        SetIndex(p, v, 0);
+        TagPage(p, v, tag - 10);
+        Set32(State(p) + 4, Backed(p) - secured);
+    }
+    Set32(State(p), Parked(p) - 1);
+    Set32(Record(p) + 56, Held(p) + 1);
+    SetCell(15, Restores() % 1000000000 + 1);
+    Set32(State(p) + 16, 8);
+    Elapsed(began);
+    return 0;
+}
+int Forget(int p, int v) {
+    let id = Index(p, v);
+    let secured = Get32(Row(id) + 12);
+    if (Window(p) == id) {
+        let page = Mapping(p, v);
+        Map(p, v, 0, 0);
+        if (Backed(p) > 1) { Refund(16 + p, page); }
+        else { Release(16 + p, page); }
+        Set32(State(p) + 8, 0);
+        Set32(Record(p) + 56, Held(p) - 1);
+    } else {
+        Unstore(id);
+        if (secured == 0 || Backed(p) == 1) { Cancel(1); }
+        Set32(State(p), Parked(p) - 1);
+    }
+    Set32(State(p) + 4, Backed(p) - secured);
+    Set32(Row(id), 0);
+    return SetIndex(p, v, 0);
+}
+
+// Called only while p is stopped on the scheduler CPU. Sample at most
+// one span, skip recently accessed pages and stop after one eviction.
+// Give a process that just refaulted several quanta to make progress.
+int Balance(int p) {
+    if (Reserved(p) == 0 || Pressure() == 0) { return 0; }
+    let delay = Get32(State(p) + 16);
+    if (delay > 0) { return Set32(State(p) + 16, delay - 1); }
+    let began = Clock();
+    let mut v = Get32(State(p) + 12);
+    let mut i = 0;
+    while (i < VirtualPages() / 512 && Span(p, v) == 0) {
+        v = (v + 512) % VirtualPages();
+        i += 1;
+    }
+    let end = (v / 512 + 1) * 512;
+    let mut attempts = 0;
+    while (v < end && attempts < 4) {
+        let tag = PageTag(p, v);
+        if ((tag == 2 || tag == 3 || tag == 8 || tag == 9) && Mapping(p, v) > 0 && Young(p, v) == 0) {
+            attempts += 1;
+            if (PageOut(p, v) == 1) { attempts = 4; }
+        }
+        v += 1;
+    }
+    Set32(State(p) + 12, v % VirtualPages());
+    Elapsed(began);
+    return 0;
+}

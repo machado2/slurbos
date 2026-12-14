@@ -38,6 +38,7 @@ META
     db "+User.MemoryInfo 1", 10
     db "+User.Offer 11", 10
     db "+User.Recover 11", 10
+    db "+User.Cold 11", 10
     db "+User.MapFile 111", 10
     db "+User.Snapshot 11", 10
 extern arena, extension, extent, current_slot, trap_entry
@@ -314,6 +315,7 @@ lookup_address:
     cmp r10d,2
     jne .missing
 .present:
+    bts dword [r8+2584],edx
     mov edx,[r8+rdx*4]
     cmp edx,1024
     jae .more
@@ -463,6 +465,7 @@ sl_User.ReadFile:                       ; ReadFile(handle)
 %define USE_MemoryInfo
 %define USE_Offer
 %define USE_Recover
+%define USE_Cold
 %define USE_MapFile
 %define USE_Snapshot
 global sl_User.Reserve
@@ -476,6 +479,7 @@ global sl_User.MapShared
 global sl_User.MemoryInfo
 global sl_User.Offer
 global sl_User.Recover
+global sl_User.Cold
 global sl_User.MapFile
 global sl_User.Snapshot
 %include "memory_calls.inc"

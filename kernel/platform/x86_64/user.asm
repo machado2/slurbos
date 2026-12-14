@@ -34,6 +34,7 @@ entry_rel: dd 0
 %define USE_MemoryInfo
 %define USE_Offer
 %define USE_Recover
+%define USE_Cold
 %define USE_MapFile
 %define USE_Snapshot
 %define USE_Channel
@@ -252,6 +253,8 @@ imports:
     dd sl_User.Offer-$$
     db "User.Recover,11",0
     dd sl_User.Recover-$$
+    db "User.Cold,11",0
+    dd sl_User.Cold-$$
     db "User.MapFile,111",0
     dd sl_User.MapFile-$$
     db "User.Snapshot,11",0

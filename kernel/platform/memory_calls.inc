@@ -59,3 +59,6 @@ memory_call Snapshot, 26, 2
 %ifdef USE_MapFile
 memory_call MapFile, 27, 3
 %endif
+%ifdef USE_Cold
+memory_call Cold, 28, 2
+%endif

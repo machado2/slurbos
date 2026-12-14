@@ -229,7 +229,7 @@ def system(target):
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    core = ["console", "memory", "virtual", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
+    core = ["console", "memory", "virtual", "pager", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
     objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in core]
     objects.insert(-1, programs["digest"])
     if not guest:

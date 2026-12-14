@@ -283,3 +283,5 @@ api Trap,3
     je invalid
     jmp [trap_entry]
 %endif
+
+%include "swap.inc"

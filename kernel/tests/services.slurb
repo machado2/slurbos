@@ -3,6 +3,19 @@ import Channel.ProbeService;
 import Memory.ProbePages;
 import Memory.Count;
 import Memory.Resident;
+import Memory.NewFrame;
+import Memory.Release;
+import Pager.Cold;
+import Pager.Parked;
+import Pager.Compressed;
+import Pager.OnDisk;
+import Pager.Saved;
+import Pager.Balance;
+import Platform.SwapSlots;
+import Platform.SwapOut;
+import Platform.SwapIn;
+import Platform.SwapDamage;
+import Platform.SwapForget;
 import Memory.Available;
 import Memory.Promise;
 import Memory.Pending;
@@ -20,6 +33,9 @@ import Virtual.Protect;
 import Virtual.Remove;
 import Virtual.Reserved;
 import Virtual.Owed;
+import Virtual.SetIndex;
+import Virtual.Index;
+import Platform.Young;
 import Virtual.Offer;
 import Virtual.Recover;
 import Virtual.Backing;
@@ -110,6 +126,11 @@ int MemoryChecks(int p) {
     // Reserve more than the entire physical pool. Only metadata is
     // resident, no backing is promised until CommitRange succeeds.
     let sparse = ReserveRange(p, free + 1);
+    // An access bit at the very end of a span must never alias the
+    // backing index of a page near its start.
+    let first = VirtualPages() - 512;
+    if (SetIndex(p, first + 11, 256) != 0 || Young(p, first + 511) != 0 ||
+        Index(p, first + 11) != 256 || SetIndex(p, first + 11, 0) != 0) { return 24; }
     if (sparse < 0 || Pending() != 0 || free - Count(0) > 130) { return 18; }
     if (Remove(p, sparse, free + 1, 0) != 0 || Count(0) != free) { return 19; }
     let hold = Available() - 1;
@@ -146,6 +167,50 @@ int MemoryChecks(int p) {
     return 0;
 }
 
+// Force the pager down to its guaranteed working frame. Alternate
+// faults, change the contents and return both live and parked pages.
+int PagerChecks(int p) {
+    let free = Count(0);
+    let base = ReserveRange(p, 3);
+    if (base < 0 || CommitRange(p, base, 3) != 0) { return 1; }
+    let mut i = 0;
+    while (i < 3) {
+        let page = Translate(p, base + 4096 * i, 1, 1);
+        if (page < 0 || FrameWrite(page, 0, i + 10) != 0) { return 2; }
+        i += 1;
+    }
+    if (Cold(p, base, 3) != 3 || Compressed() != 3 || Parked(p) != 3 || Saved() < 11000) { return 3; }
+    let hold = Available();
+    if (Promise(hold) != 0 || Available() != 0) { return 4; }
+    let a = Translate(p, base, 1, 1);
+    if (a < 0 || FrameRead(a, 0) != 10 || FrameWrite(a, 0, 99) != 0) { return 5; }
+    if (FrameRead(Translate(p, base + 4096, 1, 0), 0) != 11) { return 6; }
+    if (FrameRead(Translate(p, base, 1, 0), 0) != 99) { return 7; }
+    if (Protect(p, base + 8192, 1, 0) != 0 || Translate(p, base + 8192, 1, 1) != -1) { return 8; }
+    if (Remove(p, base, 1, 0) != 0 || FrameRead(Translate(p, base + 8192, 1, 0), 0) != 12) { return 9; }
+    if (Remove(p, base + 4096, 2, 0) != 0 || Cancel(hold) != 0) { return 10; }
+    if (Pending() != 0 || Parked(p) != 0 || OnDisk() != 0 || Compressed() != 0 || Count(0) != free) { return 11; }
+    // When the scheduler detects pressure, its scan eventually finds
+    // the cold page even without an explicit request from the process.
+    let coldBase = ReserveRange(p, 1);
+    if (CommitRange(p, coldBase, 1) != 0 || Translate(p, coldBase, 1, 1) < 0) { return 12; }
+    let rest = Available();
+    if (Promise(rest) != 0) { return 13; }
+    i = 0;
+    while (Parked(p) == 0 && i < 16) { Balance(p); i += 1; }
+    if (Parked(p) != 1 || Cancel(rest) != 0 || Remove(p, coldBase, 1, 0) != 0) { return 14; }
+    if (SwapSlots() == 0) { return 0; }
+    // Damaged and discarded slots must not write any destination bytes.
+    let frame = NewFrame(1);
+    if (frame < 0 || SwapOut(-1, frame) != -1 || SwapOut(SwapSlots(), frame) != -1) { return 15; }
+    if (FrameWrite(frame, 0, 42) != 0 || SwapOut(0, frame) != 0) { return 16; }
+    FrameWrite(frame, 0, 7);
+    if (SwapDamage(0) != 0 || SwapIn(0, frame) != -1 || FrameRead(frame, 0) != 7) { return 17; }
+    if (SwapDamage(0) != 0 || SwapIn(0, frame) != 0 || FrameRead(frame, 0) != 42) { return 18; }
+    if (SwapForget(0) != 0 || SwapIn(0, frame) != -1 || Release(1, frame) != 0) { return 19; }
+    return Count(0) == free && Pending() == 0 ? 0 : 20;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -165,6 +230,8 @@ int KernelMain() {
     let sample = Spawn(0, NextJob());
     let check = MemoryChecks(sample);
     if (check != 0) { return 100 + check; }
+    let paging = PagerChecks(sample);
+    if (paging != 0) { return 140 + paging; }
     let baseline = Count(0);
     let last = VirtualPages() - 1;
     let frame = Attach(sample, last, 2);

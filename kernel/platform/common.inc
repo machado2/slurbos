@@ -269,6 +269,28 @@ api PageTag,11
 .done:
     ret
 
+; Accessed bits are sampled only on stopped slots. Resume reloads CR3.
+api Young,11
+    mov eax,[ARG2]
+    mov ecx,[ARG1]
+    call span_address
+    mov rdx,[r8]
+    xor eax,eax
+    test rdx,rdx
+    jz .done
+%if TARGET_ID = 3
+    mov rdx,[rdx+2064]
+    btr qword [rdx+r9*8],5
+    setc al
+%else
+    ; Hosted twins use 512 bits at 2584..2647. A byte per page
+    ; would overlap the backing indices at 3072.
+    btr dword [rdx+2584],r9d
+    setc al
+%endif
+.done:
+    ret
+
 api TagPage,111
     mov eax,[ARG3]
     mov ecx,[ARG2]

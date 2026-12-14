@@ -1,11 +1,15 @@
 ; Optional primary master (legacy IDE PIO, 512 byte sectors). Only the
-; disposable SlurbOS fixture carries the full marker in sector zero.
+; marked SlurbOS scratch or paging devices permit disk writes.
 section .bss
 channel_failed: resb 1
 section .rdata
 disk_signature: db "SlurbOS scratch disk v3",0
 signature_len equ $-disk_signature
 geometry_signature: db "SlurbOS scratch disk v4",0
+swap_signature: db "SlurbOS swap v1",0
+swap_signature_len equ $-swap_signature
+paging_signature: db "SlurbOS paging disk v1",0
+paging_signature_len equ $-paging_signature
 section .text
 disk_init:
     mov dx,0x3f6
@@ -31,7 +35,7 @@ disk_init:
     lea rsi,[geometry_signature]
     mov ecx,signature_len
     repe cmpsb
-    jne .absent
+    jne .paging
     ; Four little-endian words: sector count, directory sector count
     ; and their complements. Reject inconsistent or oversized fixtures.
     mov eax,[rdi]
@@ -54,17 +58,54 @@ disk_init:
     jb .absent
     cmp ecx,4096
     ja .absent
+    ; The optional 1 MiB swap extent follows the declared filesystem.
+    ; Never infer permission to write from spare space alone.
+    push rcx
+    call swap_marker
+    pop rcx
     sub eax,ecx
     dec eax
     mov [directory_blocks],ecx
     mov [data_sectors],eax
 .mounted:
     mov byte [disk_mode],1
+    jmp .absent
+.paging:
+    ; A dedicated device never replaces the RAM filesystem.
+    lea rdi,[ram_disk]
+    lea rsi,[paging_signature]
+    mov ecx,paging_signature_len
+    repe cmpsb
+    jne .absent
+    mov eax,1
+    call swap_marker
 .absent:
     lea rdi,[ram_disk]
     xor eax,eax
     mov ecx,64
     rep stosq
+    ret
+
+; eax = first sector outside the filesystem. The marker also
+; binds the start and length and their bitwise complements.
+swap_marker:
+    lea rdi,[ram_disk+64]
+    lea rsi,[swap_signature]
+    mov ecx,swap_signature_len
+    repe cmpsb
+    jne .done
+    cmp [rdi],eax
+    jne .done
+    cmp dword [rdi+4],SWAP_MAX*8
+    jne .done
+    mov edx,eax
+    not edx
+    cmp [rdi+8],edx
+    jne .done
+    cmp dword [rdi+12],-1-SWAP_MAX*8
+    jne .done
+    mov [swap_start],eax
+.done:
     ret
 
 ata_transfer:

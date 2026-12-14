@@ -35,7 +35,9 @@ Type `halt` to end the session. The build also accepts `--host-only` to skip the
 
 After a full build, open `build/uefi/SlurbOS.vmx` in VMware Workstation or add `build/uefi/SlurbOS.vbox` in VirtualBox 7.2. Both configurations expect `SlurbOS.iso` in the same directory. Use x64 UEFI with Secure Boot disabled, a PS/2 keyboard and 256 MiB of RAM. The guest needs no virtual hard disk. After `halt` stops the guest CPU, power off the VM.
 
-Diskless sessions use a fresh RAM disk. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
+Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect page counts. To try private file mappings, run `echo original > sample`, `run memcheck sample` and `cat sample`.
+
+Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
 
 ## Build Linux applications
 

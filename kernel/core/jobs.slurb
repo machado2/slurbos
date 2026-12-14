@@ -8,6 +8,9 @@ import Platform.Clock;
 import Platform.Cores;
 import Memory.Count;
 import Memory.Pending;
+import Memory.Resident;
+import Pager.OnDisk;
+import Pager.Compressed;
 import Storage.Get32;
 import Storage.Set32;
 import Storage.Replace;
@@ -295,7 +298,24 @@ int Swarm() {
     return ok == 1 ? Get32(35116) + 1 : -2;
 }
 
-// Run the memory API as a user program and also exchange a read-only
+// Run paging checks in a process that deliberately exits with cold pages.
+int PagingTest() {
+    let free = Count(0);
+    let used = Resident();
+    let owed = Pending();
+    let stored = OnDisk() + Compressed();
+    let job = NextJob();
+    let p = Spawn(16, job);
+    if (p < 0) { return 97; }
+    Poke(p, 0, 10);
+    Run(job, 1);
+    let result = Collect(p);
+    if (result != 0) { return result; }
+    if (Count(0) != free || Pending() != owed || Resident() != used || OnDisk() + Compressed() != stored) { return 98; }
+    return 0;
+}
+
+// Run the memory API as a user program and exchange a read-only
 // mapping between two address spaces. Each fault must be isolated.
 int MemoryTest() {
     let free = Count(0);

@@ -149,6 +149,13 @@ int Release(int owner, int p) {
     return 0;
 }
 
+// Replace a held frame by its own commitment even if the emergency
+// pool is depleted. This conversion never creates additional demand.
+int Refund(int owner, int page) {
+    if (Release(owner, page) != 0) { return -1; }
+    return SetCell(3, Pending() + 1);
+}
+
 int NewFrame(int owner) {
     let page = Reserve(owner);
     if (page < 0) { return -1; }

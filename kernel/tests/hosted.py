@@ -52,6 +52,10 @@ def corpus():
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
     # Keep an unrelated service alive across repeated faults, slot
     # reuse and reclamation, then check every accounting counter.
+    capacity = b"256" if b"swap 0/256 " in subprocess.check_output(
+        [build.SHELL], input=b"vmstat\nhalt\n", timeout=5) else b"0"
+    session(b"pagecheck\npagecheck\npages\nhalt\n", BANNER +
+            b"pagecheck\npaging ok\n> pagecheck\npaging ok\n> pages\n65520 pages free\n> halt\nhalted\n")
     session(b"pages\nserve\n" + 200 * b"memcheck\n" + b"call 7\nstop\nvmstat\npages\nhalt\n",
             BANNER + b"pages\n65520 pages free\n> serve\nserving\n> " +
             200 * b"memcheck\nmemory ok\n> " +
@@ -59,6 +63,7 @@ def corpus():
             b"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
             b"available 65456 system reserve 64 pressure normal\n"
             b"demand fills 3200 decommitted 600 evicted 400 refused 200\n"
+            b"compressed 0 saved bytes 0 swap 0/" + capacity + b" writes 0 restored 0 stall ticks 0\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n", timeout=30)
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"

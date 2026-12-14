@@ -1,5 +1,8 @@
 module Virtual;
 import Platform.VirtualPages;
+import Pager.Parked;
+import Pager.Load;
+import Pager.Forget;
 import Platform.Slots;
 import Platform.FrameRead;
 import Platform.FrameWrite;
@@ -49,7 +52,8 @@ import Storage.Set32;
 // 1 = address only, 2/3 = private RW/R, 4/5 = shared RW/R with write
 // authority, 6 = shared R without write authority, 7 = offered cache.
 // 8/9 are private file pages (read-only/private writable), 10/11
-// are copy-on-write aliases (writable/read-only). All data is NX.
+// are copy-on-write aliases (writable/read-only), 12/13 are cold
+// private pages (writable/read-only). All data is NX.
 // Per-slot counts cover virtual ranges, promised but untouched private
 // pages, and shared mappings. Held includes present aliases, whereas
 // the physical allocator counts the underlying frames just once.
@@ -61,7 +65,7 @@ int Owed(int p) => Get32(Info(p) + 4);
 int Shared(int p) => Get32(Info(p) + 8);
 int Limit(int p) => Get32(Record(p) + 40);
 int Offered(int p) => Get32(Info(p) + 12);
-int Room(int p) => Limit(p) - Held(p) - Owed(p) - Offered(p);
+int Room(int p) => Limit(p) - Held(p) - Owed(p) - Offered(p) - Parked(p);
 int Backing(int p) => Get32(Info(p) + 24);
 // A separate creation budget follows directories even while handles
 // are in transit. On exit they stay in the global pool. A reused slot
@@ -317,7 +321,8 @@ int FreeOne(int p, int v, int keep) {
     let tag = PageTag(p, v);
     let page = Mapping(p, v);
     if (tag == 8 || tag == 9) { DropFile(p, v); }
-    if (page > 0) {
+    if (tag == 12 || tag == 13) { Forget(p, v); }
+    else if (page > 0) {
         Map(p, v, 0, 0);
         if (tag >= 4 && tag <= 6) {
             Unpin(page);
@@ -383,6 +388,7 @@ int CommitRange(int p, int base, int n) {
 // zero-filled page, a checked file page or a private writable copy.
 int Touch(int p, int v, int write) {
     let tag = PageTag(p, v);
+    if (tag == 12 || tag == 13) { return Load(p, v, write); }
     if (tag == 8 || tag == 9) { return FileFault(p, v, write); }
     if (tag == 10 && write != 0) { return Split(p, v); }
     if (tag != 2 && tag != 3) { return -1; }
@@ -409,7 +415,7 @@ int Remove(int p, int base, int n, int keep) {
     let mut i = 0;
     while (i < n) {
         let tag = PageTag(p, first + i);
-        if (tag <= 0 || tag == 7 || (keep == 1 && tag != 2 && tag != 3 && tag != 10 && tag != 11)) { return -1; }
+        if (tag <= 0 || tag == 7 || (keep == 1 && tag != 2 && tag != 3 && tag != 10 && tag != 11 && tag != 12 && tag != 13)) { return -1; }
         i += 1;
     }
     while (i > 0) {
@@ -441,6 +447,7 @@ int Protect(int p, int base, int n, int writable) {
             Map(p, v, 0, 0);
             Map(p, v, page, mode);
         }
+        if (tag == 12 || tag == 13) { TagPage(p, v, mode + 10); }
         if (tag < 6) { TagPage(p, v, tag >= 4 ? mode + 2 : mode); }
     }
     return 0;

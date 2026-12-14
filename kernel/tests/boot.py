@@ -75,6 +75,32 @@ def exercise(folder, name, send, capture, extra):
     print(f"{name} passed, {len(expected)} shell bytes. Evidence in {folder}")
 
 
+def swap_marker(file, start):
+    file.seek(64)
+    file.write(b"SlurbOS swap v1\0")
+    file.write(struct.pack("<IIII", start, 2048, start ^ 0xffffffff, 2048 ^ 0xffffffff))
+
+
+def paging_disk(folder):
+    """Create a new swap-only primary master. Never open an existing disk."""
+    with (folder / "paging-flat.vmdk").open("xb") as file:
+        file.write(b"SlurbOS paging disk v1\0")
+        swap_marker(file, 1)
+        file.truncate(4096 * 512)
+    with (folder / "paging.vmdk").open("x", encoding="ascii") as file:
+        file.write("""# Disk DescriptorFile
+version=1
+CID=12345678
+parentCID=ffffffff
+createType="monolithicFlat"
+RW 4096 FLAT "paging-flat.vmdk" 0
+ddb.adapterType = "ide"
+ddb.geometry.cylinders = "4"
+ddb.geometry.heads = "16"
+ddb.geometry.sectors = "63"
+""")
+
+
 def scratch_disk(folder, vmx, mib=128):
     """Private test media only. Never accept or reuse an existing disk path."""
     sectors = mib * 2048
@@ -85,6 +111,9 @@ def scratch_disk(folder, vmx, mib=128):
         else:
             file.write(b"SlurbOS scratch disk v4\0")
             file.write(struct.pack("<IIII", sectors, headers, sectors ^ 0xffffffff, headers ^ 0xffffffff))
+            # Extra sectors are explicitly assigned to encrypted paging.
+            swap_marker(file, sectors)
+            sectors += 2048
         file.truncate(sectors * 512)
     with (folder / "scratch.vmdk").open("x", encoding="ascii") as file:
         file.write(f"""# Disk DescriptorFile
@@ -150,10 +179,11 @@ def disk_session(folder, send, capture, second, smp, mib):
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
                            "counter caller transfer memcheck slc"),
-              ("loader", "loader ok"), ("memcheck", "memory ok"),
+              ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
-                                    r"demand fills \d+ decommitted 3 evicted 2 refused \d+\n")),
+                                    r"demand fills \d+ decommitted 3 evicted 2 refused \d+\n"
+                                    r"compressed 0 saved bytes 0 swap 0/(?:256 writes 4 restored 3|0 writes 0 restored 1) stall ticks \d+\n")),
               ("heap", "heap ok"),
               ("fill", re.compile(r"fill 1812 pages resident of (\d+)\n")),
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
@@ -245,7 +275,33 @@ def disk_session(folder, send, capture, second, smp, mib):
     (folder / f"boot-{int(second)}.log").write_bytes(transcript(log, expected))
 
 
-def vmware(folder, extra, disk, smp, disk_mib=128):
+def paging_session(folder, send):
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+    for command in ("disk", "pages", "memcheck", "pagecheck", "vmstat", "pages", "halt"):
+        send(command)
+    wait_for(log, b"halted\n", 30)
+    out = log.read_bytes().replace(b"\r", b"")
+    counts = re.findall(rb"(\d+) pages free\n", out)
+    if (len(counts) != 2 or counts[0] != counts[1] or b"> disk\nram\n" not in out or
+            b"> memcheck\nmemory ok\n> pagecheck\npaging ok\n" not in out or
+            b"resident 0 pending 0 shared pool 0 reclaimable 0" not in out or
+            b"compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 " not in out):
+        raise AssertionError(out)
+    (folder / "paging.log").write_bytes(out)
+
+
+def check_swap_disk(folder):
+    medium = (folder / "paging-flat.vmdk").read_bytes()
+    # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
+    left, right = medium[4608:8704], medium[8704:12800]
+    if (not any(left) or not any(right) or left == right or bytes(range(251)) in medium or
+            any(medium[512 + 2048 * 512:])):
+        raise AssertionError("unexpected swap extent contents")
+    print(f"VMware paging passed in {folder}")
+
+
+def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
@@ -264,12 +320,18 @@ def vmware(folder, extra, disk, smp, disk_mib=128):
     if smp:
         config = config.replace('numvcpus = "1"', f'numvcpus = "{smp}"')
         vmx.write_text(config + f'\ncpuid.coresPerSocket = "{smp}"\n')
+    if paging:
+        paging_disk(folder)
+        with vmx.open("a", encoding="ascii") as file:
+            file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "paging.vmdk"\n')
     if disk:
         scratch_disk(folder, vmx, disk_mib)
     for i in range(2 if disk else 1):
         run(runner, "-T", "ws", "start", vmx, "nogui")
         try:
-            if disk:
+            if paging:
+                paging_session(folder, send)
+            elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
                 exercise(folder, "VMware", send, capture, extra)
@@ -277,6 +339,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128):
             run(runner, "-T", "ws", "stop", vmx, "hard")
         if disk:
             (folder / "COM1.log").rename(folder / f"COM1-{i}.log")
+    if paging:
+        check_swap_disk(folder)
     if disk:
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
@@ -324,6 +388,7 @@ if __name__ == "__main__":
     parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
+    parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
     parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4, 8), help="vCPUs with --disk")
     parser.add_argument("--memory", type=int, choices=(256, 1024, 3072, 5120),
@@ -331,6 +396,8 @@ if __name__ == "__main__":
     parser.add_argument("--disk-mib", type=int, choices=(16, 64, 128, 256),
                         help="size of a fresh test disk (16 selects legacy v3)")
     args = parser.parse_args()
+    if args.swap_only and (args.engine != "vmware" or args.disk or args.extra):
+        parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
     if args.memory:
@@ -360,6 +427,6 @@ if __name__ == "__main__":
     shutil.copyfile(args.iso, image)
     (dest / "iso.sha256").write_text(sha256(image.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
-        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128)
+        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128, args.swap_only)
     else:
         virtualbox(dest, args.extra, args.interpreter)

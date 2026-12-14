@@ -24,6 +24,7 @@ import Jobs.Pair;
 import Jobs.Swarm;
 import Jobs.Heap;
 import Jobs.MemoryTest;
+import Jobs.PagingTest;
 import Memory.Available;
 import Memory.Emergency;
 import Memory.Resident;
@@ -32,6 +33,13 @@ import Memory.Pressure;
 import Memory.Refused;
 import Memory.Returned;
 import Memory.Cached;
+import Pager.Compressed;
+import Pager.OnDisk;
+import Pager.Writes;
+import Pager.Restores;
+import Pager.Saved;
+import Pager.Stalls;
+import Platform.SwapSlots;
 import Memory.Evicted;
 import Memory.Fills;
 import Jobs.Fill;
@@ -177,7 +185,7 @@ int Dispatch(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
-        Print("help echo mem hello halt pages vmstat memcheck clock cores isolate service stats trace\n");
+        Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
         Print("account waits ledger bench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
@@ -227,6 +235,17 @@ int Dispatch(int length) {
         Print(" decommitted "); Decimal(Returned());
         Print(" evicted "); Decimal(Evicted());
         Print(" refused "); Decimal(Refused());
+        Print("\ncompressed "); Decimal(Compressed());
+        Print(" saved bytes "); Decimal(Saved());
+        Print(" swap "); Decimal(OnDisk()); Print("/"); Decimal(SwapSlots());
+        Print(" writes "); Decimal(Writes()); Print(" restored "); Decimal(Restores());
+        Print(" stall ticks "); Decimal(Stalls());
+        return Write(10);
+    }
+    if (Matches(length, "pagecheck") == 1) {
+        let result = PagingTest();
+        if (result == 0) { return Print("paging ok\n"); }
+        Print("paging failed "); Signed(result);
         return Write(10);
     }
     if (Matches(length, "memcheck") == 1) {
