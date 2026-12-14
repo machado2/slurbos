@@ -1,0 +1,16 @@
+//! loop
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Token(1);
+    let f = () => Take(a);
+    let mut i = 0;
+    while (i < 2) { let n = f(); i += n; }
+    return i;
+}

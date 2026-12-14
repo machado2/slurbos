@@ -1,0 +1,35 @@
+//= d1 4 d2 d3 3 d4 done\n
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+enum Bad { Missing }
+int Raise() { fail Bad.Missing; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    {
+        let a = Token(1);
+        let mut total = 3;
+        let f = () => { total += Take(a); };
+        f();
+        Print($"{total} ");
+    }
+    {
+        let b = Token(2);
+        let unused = () => Take(b);
+    }
+    let c = Token(3);
+    let g: fn() -> Token = () => c;
+    let shifted = g;
+    Print($"{Take(shifted())} ");
+    {
+        let d = Token(4);
+        let consume = (int n) => Take(d) + n;
+        let r = try consume(Raise());
+    }
+    Print("done\n");
+    return 0;
+}

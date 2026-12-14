@@ -1,4 +1,4 @@
-//! 
+//! use after move
 module P;
 class Res { public Res() {} }
 void Take(Res r) {}

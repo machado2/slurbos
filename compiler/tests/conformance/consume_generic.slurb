@@ -1,0 +1,17 @@
+//= d2 2 done\n
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+T Extract<T>(T item) { let f = () => item; return f(); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let token = Token(2);
+    let owned = Extract(token);
+    Print($"{Take(owned)} ");
+    Print("done\n");
+    return 0;
+}

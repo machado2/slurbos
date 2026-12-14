@@ -1,0 +1,23 @@
+//= d11 d12 11 done\n
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+class Pair {
+    public Token Left;
+    public Token Right;
+    public Pair(Token left, Token right) { Left = left; Right = right; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    {
+        let pair = Pair(Token(11), Token(12));
+        let f = () => Take(pair.Left);
+        Print($"{f()} ");
+    }
+    Print("done\n");
+    return 0;
+}

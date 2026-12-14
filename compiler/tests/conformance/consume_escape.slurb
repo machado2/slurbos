@@ -1,0 +1,15 @@
+//! consuming closure
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+int Run(fn() -> int f) => f() + f();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Token(1);
+    let f = () => Take(a);
+    return Run(f);
+}

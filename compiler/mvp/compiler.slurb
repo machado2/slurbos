@@ -1098,6 +1098,7 @@ int Declare(int name, int kind, int writable) {
     Store(i + 1, kind);
     Store(i + 2, writable);
     Store(FlowSlot(i), Opaque(kind) * 65536);
+    Store(OnceSlot(i), 0);
     Store(State(i), 0);
     Store(Mask(i), 0);
     Store(1008500 + i - 2048, Load(31));
@@ -2879,6 +2880,7 @@ int SetProjection(int i, int path) {
 int Access(int i, int exclusive) {
     let state = Load(State(i));
     if (state == 1) { Die("use after move"); }
+    if (Load(OnceSlot(i)) != 0) { Die("a consuming closure must be called once or moved to a single-use target"); }
     if (state == 3) { Die("conflicting exclusive loan"); }
     if (state == 2) { if (exclusive == 1) { Die("conflicting shared loan"); } }
     // The whole local conflicts with a field lent as a place.
@@ -2919,8 +2921,36 @@ int CheckLoopMove(int i) {
     if (i < 2048 + Load(24) * 3) { Die("move in loop condition"); }
     return 0;
 }
+// The rehearsal uses the original places. Record a move even on one
+// arm of a branch and even if the body later reinitializes the place.
+int CaptureMove(int i) {
+    let rec = Load(2295208);
+    if (rec == 0) { return 0; }
+    if (Load(rec + 90) != Load(63)) { return 0; }
+    let mut j = 0;
+    while (j < Load(rec + 4)) {
+        if (Load(rec + 6 + j * 4) == i) {
+            if (Loan(Load(i + 1)) == 0) { Store(rec + 89, Combine(Load(rec + 89), Bit(j))); }
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+int OnceSlot(int i) { return 16504400 + (i - 2048) / 3; }
+// A direct move into a binding or executor preserves the call limit.
+// An arbitrary expression could erase it into a reusable function type.
+int OnceSource(string end) {
+    if (Letter(At(Load(1))) == 0) { return 0; }
+    let i = Local(Load(1));
+    if (i == 0) { return 0; }
+    if (Load(OnceSlot(i)) == 0) { return 0; }
+    if (Peek(end) == 0) { return 0; }
+    Store(OnceSlot(i), 0);
+    return i;
+}
 int Move(int i) {
     Access(i, 1);
+    CaptureMove(i);
     CheckLoopMove(i);
     if (Load(1009000 + i - 2048) != 0) { Out("mov qword "); Slot(i); Line(",0"); }
     return Store(State(i), 1);
@@ -4225,6 +4255,7 @@ int FieldMember(int kind, int field, int writable, int owner, int parent, int cu
 // The field's address is in rax. Take its value and leave a null, which
 // cleanup skips. Sibling paths remain available.
 int MoveField(int path, int owner, int t) {
+    CaptureMove(owner);
     FieldConflict(owner, path, 1);
     Store(16509098, 1);
     Access(owner, 1);
@@ -4665,13 +4696,16 @@ int Submission(int pos) {
     let mut here = 0;
     if (Take("SubmitLocal") == 1) { here = 1; } else { Need("Submit"); }
     Need("(");
+    let moved = OnceSource(")");
     if (Letter(At(Load(1))) == 1) {
         let i = Local(Load(1));
         if (i != 0) { if (Load(16504200 + (i - 2048) / 3) == 1) { Die("a submitted root must own its captures"); } }
     }
+    if (Is("(") == 1) { if (LambdaAhead() == 1) { Store(5499986, -2); } }
     let outer = Load(22);
     Store(22, 0);
     let f = Expr(1);
+    if (moved != 0) { Store(OnceSlot(moved), 1); }
     Store(22, outer);
     Need(")");
     if (Ctor(f) != 13) { Die("expected a callable"); }
@@ -4716,6 +4750,8 @@ int SpawnCallable(int i, int t, int reporter, int mode) {
     Name(); Need("(");
     let pending = Load(38);
     let loans = 1035000 + Load(9) * 16;
+    let once = Load(OnceSlot(i));
+    Store(OnceSlot(i), 0);
     Access(i, 1);
     Out("mov rax,"); Slot(i); Put(10);
     Protect(t);
@@ -4729,6 +4765,7 @@ int SpawnCallable(int i, int t, int reporter, int mode) {
         }
     }
     Move(i);
+    Store(OnceSlot(i), once);
     let mut count = 0;
     let mut list = Arg2(t);
     if (Take(")") == 0) {
@@ -4844,12 +4881,7 @@ int Call(int name, int print) {
             Push();
             return NativeCall(-1, Arg(f));
         } }
-        if (Ctor(f) == 13) {
-            Access(i, 0);
-            Out("mov rax,"); Slot(i); Put(10);
-            NoteFlow(Load(FlowSlot(i)));
-            return ClosureInvoke(t);
-        }
+        if (Ctor(f) == 13) { return InvokeLocal(i, t); }
     }
     let k = NativeIndex(name);
     if (k >= 0) {
@@ -8025,7 +8057,7 @@ int LambdaContextWords(int rec, int hidden, int saving) {
 }
 int Lambda() {
     // Global 5499986: the local this lambda initializes, or -1 for a
-    // temporary lent to an in parameter. Such a closure borrows.
+    // temporary lent to an in parameter, or -2 for an executor root.
     let bound = Load(5499986);
     Store(5499986, 0);
     let mut t = Load(22);
@@ -8072,10 +8104,6 @@ int Lambda() {
     Store(rec + 2, count);
     Need("=>");
     if (open == 2) { Store(rec + 1, Intern(13, 1, LambdaTypes(rec, 0, count))); }
-    if (open > 0) {
-        t = Intern(13, LambdaResult(rec, count), Arg2(Load(rec + 1)));
-        Store(rec + 1, t);
-    }
     Store(rec + 3, Load(1));
     Store(rec + 4, 0);
     // Word 47: the class whose method holds the lambda, so that its body
@@ -8084,10 +8112,36 @@ int Lambda() {
     Store(rec + 47, 0);
     if (Load(28) != 0) { Store(rec + 47, Load(28)); }
     LambdaCaptures(rec);
+    Store(rec + 89, 0);
+    let mut probe = 0;
+    if (bound != 0) {
+        let mut j = 0;
+        while (j < Load(rec + 4)) {
+            let ct = Load(Load(rec + 6 + j * 4) + 1);
+            if (Loan(ct) + Copyable(ct) == 0) { if (Load(rec + 5 + j * 4) != -2) { probe = 1; } }
+            j = j + 1;
+        }
+    }
+    if (open + probe > 0) {
+        let end = Load(1);
+        Store(0, Load(rec + 3)); Next();
+        let mut expected = 0;
+        if (open == 0) { expected = Arg(t); }
+        let seen = LambdaResult(rec, count, expected, probe);
+        if (open > 0) {
+            t = Intern(13, seen, Arg2(Load(rec + 1)));
+            Store(rec + 1, t);
+        }
+        Store(0, end); Next();
+    }
     let mut lends = 0;
     if (bound == -1) { lends = 1; }
     if (bound > 0) { lends = Confined(bound); }
-    if (lends == 1) { if (bound > 0) { Store(5499985, rec); } }
+    if (Load(rec + 89) != 0) {
+        if (bound == -1) { Die("cannot lend a consuming closure"); }
+        if (bound > 0) { if (Is(";") == 0) { Die("a consuming closure needs its own binding"); } }
+    }
+    if (lends + Load(rec + 89) > 0) { if (bound > 0) { Store(5499985, rec); } }
     if (Load(62) == 0) { if (Opaque(Arg(t)) == 1) {
         let cell = NewFlow();
         Store(2295300 + id, cell);
@@ -8118,8 +8172,11 @@ int Lambda() {
             if (IsHandle(ct) == 1) { Die("closure cannot capture a handle"); }
             Store(cap + 2, ct);
             let mut written = Load(rec + 45) / Bit(j) % 2;
-            if (lends == 0) {
-                // An escaping closure owns what it captures.
+            let consumed = Load(rec + 89) / Bit(j) % 2;
+            let borrow = lends * (1 - consumed);
+            if (borrow == 0) {
+                // A consuming closure takes its input at construction even
+                // when the other captures can be lent from this scope.
                 NoteFlow(TransferType(ct));
                 NoteFlow(Load(FlowSlot(i)));
                 if (Borrows(ct) == 1) { Die("an escaping closure cannot capture a loan"); }
@@ -8166,7 +8223,7 @@ int Lambda() {
     return t;
 }
 // Type an expression body without emitting code or changing local state.
-int LambdaResult(int rec, int count) {
+int LambdaResult(int rec, int count, int expected, int probe) {
     let mut valued = 0;
     if (Is("{") == 1) {
         // A block that returns no value needs no expected type.
@@ -8182,7 +8239,7 @@ int LambdaResult(int rec, int count) {
             if (depth == 0) { going = 0; }
         }
         Store(0, opening); Next();
-        if (valued == 0) { return 5; }
+        if (valued == 0) { if (probe == 0) { return 5; } }
     }
     let save = Load(1);
     let depth = Load(63);
@@ -8198,6 +8255,12 @@ int LambdaResult(int rec, int count) {
     Store(snapshot + 208, Load(24)); Store(snapshot + 209, Load(13));
     Store(snapshot + 210, Load(16509096)); Store(snapshot + 211, Load(16509095));
     Store(snapshot + 212, Load(9));
+    Store(snapshot + 213, Load(2295208)); Store(snapshot + 214, Load(5499985));
+    Store(snapshot + 215, Load(5499990)); Store(snapshot + 216, Load(2295201));
+    Store(snapshot + 217, Load(25)); Store(snapshot + 218, Load(16559000));
+    Store(snapshot + 219, Load(16559001)); Store(snapshot + 220, Load(16559002));
+    Store(2295208, rec * probe); Store(rec + 90, Load(63));
+    Store(5499990, 0); Store(25, 0); Store(16559000, 0);
     Store(62, 1);
     Store(7, Load(5));
     let mut list = Arg2(Load(rec + 1));
@@ -8209,14 +8272,19 @@ int LambdaResult(int rec, int count) {
     }
     Store(22, 0); SetOrigin(0);
     let mut result = 0;
-    if (valued == 1) {
-        // Rehearse the block: its first value return gives the type.
-        Store(16509096, 1); Store(16509095, 0);
+    if (Is("{") == 1) {
+        // Rehearse even a void block when it can consume a capture.
+        Store(16509096, 1); Store(16509095, expected);
         Store(10, 0); Store(24, Load(5)); Store(13, 0);
         Block();
         result = Load(16509095);
+        if (valued == 0) { result = 5; }
         if (result == 0) { Die("cannot infer lambda result"); }
-    } else { result = Expr(1); }
+    } else {
+        Store(22, expected);
+        result = Typed(expected);
+        if (expected != 0) { result = expected; }
+    }
     if (result == 10) { Die("cannot infer lambda result"); }
     if (result == 11) { Die("cannot infer lambda result"); }
     if (Borrows(result) == 1) { Die("lambda cannot return a borrow"); }
@@ -8227,6 +8295,10 @@ int LambdaResult(int rec, int count) {
     Store(24, Load(snapshot + 208)); Store(13, Load(snapshot + 209));
     Store(16509096, Load(snapshot + 210)); Store(16509095, Load(snapshot + 211));
     Store(9, Load(snapshot + 212));
+    Store(2295208, Load(snapshot + 213)); Store(5499985, Load(snapshot + 214));
+    Store(5499990, Load(snapshot + 215)); Store(2295201, Load(snapshot + 216));
+    Store(25, Load(snapshot + 217)); Store(16559000, Load(snapshot + 218));
+    Store(16559001, Load(snapshot + 219)); Store(16559002, Load(snapshot + 220));
     StateCopy(snapshot, 1);
     LoanTrial(depth, 0);
     Store(63, depth);
@@ -8482,8 +8554,17 @@ int LambdaBody(int id) {
         if (how < 5) {
             Out("mov rax,"); Slot(2048); Put(10);
             if (how == 1) {
-                i = Declare(Load(cap), Intern(8, ct, 0), 0);
-                Out("lea rax,[rax+"); Num(16 + j * 8); Line("]");
+                if (Load(rec + 89) / Bit(j) % 2 == 1) {
+                    // Hand the slot to a normal owning local. The closure
+                    // destructor sees zero even when the body throws.
+                    i = Declare(Load(cap), ct, 0);
+                    Out("mov rdx,[rax+"); Num(16 + j * 8); Line("]");
+                    Out("mov qword [rax+"); Num(16 + j * 8); Line("],0");
+                    Line("mov rax,rdx");
+                } else {
+                    i = Declare(Load(cap), Intern(8, ct, 0), 0);
+                    Out("lea rax,[rax+"); Num(16 + j * 8); Line("]");
+                }
             } else {
                 if (how >= 2) { if (how <= 3) { i = Declare(Load(cap), Intern(6 + how, ct, 0), 0); Store(Alias(i), 1); } }
                 if (how * (how - 4) == 0) { i = Declare(Load(cap), ct, 0); }
@@ -8559,6 +8640,41 @@ int LambdaBody(int id) {
     Store(28, 0); Store(29, 0); Store(55, 0);
     Store(51, 0); Store(52, 0); Store(2295207, 0);
     return 0;
+}
+// A direct call holds the closure until the last argument is ready.
+// For a consuming call the frame owns a temporary across argument
+// evaluation, suspension and unwinding. Keep any other captures lent.
+int InvokeLocal(int i, int t) {
+    let once = Load(OnceSlot(i));
+    Store(OnceSlot(i), 0);
+    let mut exclusive = once;
+    let mut j = Load(Lenders(i));
+    while (j > 0) {
+        if (Load(Lenders(i) + j) % 2 == 1) { exclusive = 1; }
+        j = j - 1;
+    }
+    Access(i, exclusive);
+    Out("mov rax,"); Slot(i); Put(10);
+    NoteFlow(Load(FlowSlot(i)));
+    let mut held = i;
+    let mut after = Load(State(i));
+    if (once == 1) {
+        Move(i);
+        Store(OnceSlot(i), 1);
+        Park(t);
+        held = 2048 + (Load(5) - 1) * 3;
+        j = Load(Lenders(i));
+        Store(Lenders(held), j);
+        while (j > 0) {
+            Store(Lenders(held) + j, Load(Lenders(i) + j));
+            j = j - 1;
+        }
+        after = 1;
+    }
+    Store(State(held), 2 + exclusive);
+    let result = ClosureInvoke(t);
+    Store(State(held), after);
+    return result;
 }
 // Call the closure in rax, or behind the loan in rax, after "(".
 int ClosureInvoke(int t) {
@@ -10267,8 +10383,8 @@ int ReturnValue() {
         // A rehearsed lambda block only reports the type it returns.
         if (Is(";") == 0) {
             let outer = Load(22);
-            Store(22, 0);
-            let seen = Value(Expr(1));
+            Store(22, Load(16509095));
+            let seen = Value(Typed(Load(16509095)));
             Store(22, outer);
             if (Load(16509095) == 0) { if (seen != 10) { if (seen != 11) { Store(16509095, seen); } } }
         }
@@ -11028,8 +11144,10 @@ int Simple() {
         Store(22, expected);
         SetOrigin(0);
         Store(5499985, 0);
+        let moved = OnceSource(";");
         if (Is("(") == 1) { if (LambdaAhead() == 1) { Store(5499986, name); } }
         let mut value = Typed(expected);
+        if (moved != 0) { Store(OnceSlot(moved), 1); }
         Store(22, 0);
         if (value == 5) { Die("void binding"); }
         if (expected != 0) { value = Check(Widen(Coerce(value, expected), expected), expected); }
@@ -11042,6 +11160,7 @@ int Simple() {
             if (guard != 0) { if (Ctor(Load(guard + 1)) == 19) { Store(16508000 + (guard - 2048) / 3, 0); } }
         }
         i = Declare(name, value, writable);
+        if (moved != 0) { Store(OnceSlot(i), 1); }
         BindFlow(i, Load(2295201), 1);
         RecordOrigin(i, value);
         if (lending != 0) {
@@ -11061,7 +11180,8 @@ int Simple() {
                 c = c + 1;
             }
             Store(Lenders(i), n);
-            Store(16504200 + (i - 2048) / 3, 1);
+            if (n > 0) { Store(16504200 + (i - 2048) / 3, 1); }
+            if (Load(lending + 89) != 0) { Store(OnceSlot(i), 1); }
         }
     } else {
         let print = Is("Print");

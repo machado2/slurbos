@@ -1,0 +1,17 @@
+//! conflicting use of a captured local
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+int Replace(ref int a) { *a = 50; return 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Token(1);
+    let mut n = 0;
+    let f = (int k) => { n += Take(a) + k; };
+    f(Replace(ref n));
+    return n;
+}

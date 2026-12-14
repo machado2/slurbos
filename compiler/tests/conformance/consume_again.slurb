@@ -1,0 +1,17 @@
+//! use after move
+module Consume;
+class Token : Drop {
+    public int N;
+    public Token(int n) { N = n; }
+    public mut void Drop() { Print($"d{N} "); }
+}
+int Take(Token token) => token.N;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Token(1);
+    let f = () => Take(a);
+    let r = try f();
+    let k = f();
+    Print("done\n");
+    return 0;
+}
