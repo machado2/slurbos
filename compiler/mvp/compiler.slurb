@@ -9066,10 +9066,10 @@ int Branch() {
     Leave();
     return exits;
 }
-// The place an exclusive loan of a copyable value is returned from: a
+// The place a loan of a copyable value is returned from: a
 // field of the receiver or a field path of a borrowed parameter. Zero
 // when the expression is not such a place.
-int ReturnPlace() {
+int ReturnPlace(int exclusive) {
     if (Load(28) != 0) { if (Load(55) == 0) { if (Letter(At(Load(1))) == 1) { if (Peek(";") == 1) { if (Local(Load(1)) == 0) {
         let field = Field(Load(28), Load(1));
         if (field != 0) {
@@ -9077,11 +9077,11 @@ int ReturnPlace() {
             Line("mov rax,[rbp-8]");
             Out("lea rax,[rax+"); Num(Offset(Load(28), field)); Line("]");
             Store(23, 2048);
-            return Intern(9, Seen(Load(28), Load(field + 1)), 0);
+            return Intern(8 + exclusive, Seen(Load(28), Load(field + 1)), 0);
         }
     } } } } }
     if (FieldPath(0) == 0) { return 0; }
-    return FieldPlace(16509390, 1);
+    return FieldPlace(16509390, exclusive);
 }
 int ReturnValue() {
     if (Load(16509096) == 1) {
@@ -9103,7 +9103,7 @@ int ReturnValue() {
         let expected = Load(22);
         if (Loan(Load(12)) == 0) { Store(22, Load(12)); }
         let mut value = 0;
-        if (Ctor(Load(12)) == 9) { if (Copyable(Arg(Load(12))) == 1) { value = ReturnPlace(); } }
+        if (Loan(Load(12)) == 1) { if (Copyable(Arg(Load(12))) == 1) { value = ReturnPlace(Ctor(Load(12)) - 8); } }
         if (value == 0) { value = Typed(Load(12)); }
         // A copyable value read through a loan is returned as a copy.
         if (Loan(Load(12)) == 0) { value = Value(value); }
@@ -9112,11 +9112,10 @@ int ReturnValue() {
         let result = Load(12);
         if (Loan(result) == 1) {
             if (value == Arg(result)) {
-                // A copyable value read through a loan is already a copy;
-                // a fresh cell lends it to the caller for reading.
-                if (Copyable(value) == 0) { Die("type mismatch"); }
+                // A value has no caller-owned address. Never allocate an
+                // ownerless cell to make it look like a returned borrow.
                 if (Ctor(result) == 9) { Die("exclusive return requires a place"); }
-                Line("push rax"); Line("mov ecx,8"); Line("call sl_allocate"); Line("pop qword [rax]");
+                Die("borrowed return requires a place");
             } else {
                 Check(value, result);
                 if (Lends(Load(23), result) == 0) { Die("returned borrow must come from the borrowed parameter"); }

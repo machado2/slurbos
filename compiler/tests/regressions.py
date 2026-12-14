@@ -324,6 +324,34 @@ def publication(work):
                f"old client exit {prior.returncode} {prior.stderr.strip()!r}")
 
 
+def returned_places(work):
+    code = """module Fields;
+class Named {
+    public string Name;
+    public Named(string name) { Name = name; }
+    public in string Label() => Name;
+}
+in string Text(in Named n) => n.Name;
+void Use(int i) {
+    let n = Named($"item{i}");
+    let a = n.Label();
+    let b = Text(in n);
+    if (a.Copy() != b.Copy()) { panic("field mismatch"); }
+}
+"""
+    put(work, "fields.slurb", code + MAIN +
+        " { let mut i = 0; while (i < 100) { Use(i); i += 1; } return 0; }")
+    run(work, *DRIVER, "build", "fields.slurb")
+    result = run(work, binary(work, "fields"), SLURB_HEAP="count", must_pass=False)
+    expect("Returning shared fields keeps no ownerless cells",
+           result.returncode == 0 and result.stderr == b"heap live 0\n", result.stderr[:100])
+    for expr in ('"constant"', 'n.Name.Copy()'):
+        put(work, "fields.slurb", code + "in string Bad(in Named n) => " + expr + "; " + MAIN + " => 0;")
+        result = run(work, *DRIVER, "check", "fields.slurb", must_pass=False)
+        expect("Reject borrowed result from " + expr, result.returncode == 1 and
+               b"borrowed return requires a place" in result.stderr, result.stderr[:140])
+
+
 def reborrows(work):
     prelude = """module Loans;
 in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
@@ -706,7 +734,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)
