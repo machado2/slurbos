@@ -40,8 +40,12 @@ counting: resb 1
 alignb 8
 live: resq 1                        ; blocks handed out and not released
 digits: resb 32
-traces: resq 2*16                   ; trace tables of checked providers
-trace_count: resq 1
+%ifdef WINDOWS
+main_trace: resq 2
+%endif
+traces: resq 1                      ; immutable list of provider trace tables
+trace_next: resq 1
+trace_limit: resq 1
 
 section .rodata
 fatal: db "panic: allocation or assertion",10,0
@@ -72,6 +76,9 @@ frame: db "  at ",0
 dot: db ".",0
 at_line: db " at line ",0
 newline: db 10,0
+%ifndef WINDOWS
+absent: db "slurb: missing provider ",0
+%endif
 incompatible: db "slurb: incompatible provider ",0
 lacks: db ": missing ",0
 errors: dq domain,overflow,division,bounds,io,encoding,cancelled,format
@@ -310,10 +317,9 @@ sl_run:
     mov [sl_unhandled_handler],r8
     mov [run_flags],r9d
     mov rax,[rsp+40]
-    mov [traces],rax
+    mov [main_trace],rax
     mov rax,[rsp+48]
-    mov [traces+8],rax
-    mov qword [trace_count],1
+    mov [main_trace+8],rax
     and rsp,-16
     sub rsp,32
     call os_init                    ; the arguments, laid out as Linux does
@@ -917,15 +923,15 @@ occurrence:
 global sl_trace_names
 %ifdef WINDOWS
 lookup:
-    xor r10d,r10d                   ; the executable's table is the first
-    xor r11d,r11d
+    mov r10,[main_trace]
+    mov r11,[main_trace+8]
 %else
 extern __start_sltrace,__stop_sltrace
 lookup:
     lea r10,[__start_sltrace]
     lea r11,[__stop_sltrace]
 %endif
-    xor r8d,r8d                     ; next provider table
+    mov r8,[traces]                 ; snapshot for this lookup
 .next:
     cmp r10,r11
     jae .table
@@ -939,14 +945,11 @@ lookup:
     add r10,24
     jmp .next
 .table:
-    cmp r8,[trace_count]
-    jae .none
-    mov r9,r8
-    shl r9,4
-    lea r10,[traces]
-    mov r11,[r10+r9+8]
-    mov r10,[r10+r9]
-    inc r8
+    test r8,r8
+    jz .none
+    mov r10,[r8]
+    mov r11,[r8+8]
+    mov r8,[r8+16]
     jmp .next
 .none:
     xor esi,esi
@@ -962,29 +965,12 @@ sl_check_provider:
     push r12
     push r13
     push r14
-    sub rsp,8
+    sub rsp,24
+    mov [rsp],rdx
+    mov [rsp+8],rcx
     mov rbx,rax
     mov r12,rdi
     mov r13,rsi
-    mov r8,[trace_count]
-    lea r9,[traces]
-    xor r10d,r10d
-.known:                             ; several importers check one provider
-    cmp r10,r8
-    jae .record
-    mov r11,r10
-    shl r11,4
-    cmp [r9+r11],rdx
-    je .expect
-    inc r10
-    jmp .known
-.record:
-    cmp r8,16
-    jae .expect
-    shl r8,4
-    mov [r9+r8],rdx
-    mov [r9+r8+8],rcx
-    inc qword [trace_count]
 .expect:
     cmp byte [r12],0
     je .accepted
@@ -1029,12 +1015,76 @@ sl_check_provider:
     mov edi,1
     jmp exit
 .accepted:
-    add rsp,8
+    ; Startup and deferred loads serialize writers. Existing tasks may
+    ; report failures concurrently. Publish each complete, permanent
+    ; node with one aligned store, without moving an earlier table.
+    mov rdx,[rsp]
+    mov rcx,[rsp+8]
+    cmp rdx,rcx
+    jae .done
+    mov r8,[traces]
+.known:
+    test r8,r8
+    jz .record
+    cmp [r8],rdx
+    je .done
+    mov r8,[r8+16]
+    jmp .known
+.record:
+    mov rax,[trace_next]
+    lea rsi,[rax+24]
+    cmp rsi,[trace_limit]
+    jbe .append
+    mov esi,4096
+    call heap_map
+    test rax,rax
+    jle sl_Platform.Abort
+    lea rsi,[rax+4096]
+    mov [trace_limit],rsi
+.append:
+    mov [rax],rdx
+    mov [rax+8],rcx
+    mov r8,[traces]
+    mov [rax+16],r8
+    lea rsi,[rax+24]
+    mov [trace_next],rsi
+    mov [traces],rax
+.done:
+    add rsp,24
     pop r14
     pop r13
     pop r12
     pop rbx
     ret
+
+%ifndef WINDOWS
+; A deferred library could not be opened (rdi = 0) or a contracted
+; entry was not found in the opened image (rdi = the symbol name).
+global sl_provider_missing
+sl_provider_missing:
+    push rbx
+    mov rbx,rsi
+    mov r12,rdi
+    lea rsi,[absent]
+    test r12,r12
+    jz .file
+    lea rsi,[incompatible]
+.file:
+    call message
+    mov rsi,rbx
+    call message
+    test r12,r12
+    jz .done
+    lea rsi,[lacks]
+    call message
+    mov rsi,r12
+    call message
+.done:
+    lea rsi,[newline]
+    call message
+    mov edi,1
+    jmp exit
+%endif
 
 ; Vector<string> of the resolved frames of the occurrence in rax.
 sl_trace_names:

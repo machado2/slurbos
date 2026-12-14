@@ -34,9 +34,9 @@ def expect(label, passed, evidence):
     print(f"{'PASS' if passed else 'FAIL'}  {label}  {evidence}", flush=True)
 
 
-def run(folder, *cmd, data=b"", must_pass=True, **environment):
+def run(folder, *cmd, data=b"", must_pass=True, timeout=60, **environment):
     result = subprocess.run(cmd, input=data, capture_output=True, cwd=folder,
-                            timeout=60, env=dict(os.environ, **environment))
+                            timeout=timeout, env=dict(os.environ, **environment))
     if must_pass and result.returncode:
         raise RuntimeError(cmd, result.returncode, result.stderr, result.stdout)
     return result
@@ -119,6 +119,117 @@ public class Pair {
     expect("C1b Reject reordered fields before initialization",
            prior.returncode != 0 and not initialized and fresh == baseline,
            f"old client {prior.stdout!r}, init {initialized}, rebuilt client {fresh!r}")
+
+
+def deferred_libraries(work):
+    leaf = package(work, "seed", ["lib.slurb"], "dll")
+    lib = package(work, "deferred", ["lib.slurb"], "dll", "seed")
+    app = package(work, "lateclient", ["app.slurb"], dependency="deferred")
+    manifest = (app / "slurb.toml").read_text().replace('target="deferred"', 'target="deferred",load="lazy"')
+    put(app, "slurb.toml", manifest)
+    base = r"""module Seed;
+static let N: int = First();
+int First() { Print("seed\n"); return 7; }
+public int SeedValue(int n) => N + n;"""
+    api = r"""module Late;
+import Seed.SeedValue;
+public static let Factor: int = Prepare();
+int Prepare() { Task.Yield(); Print("late\n"); return SeedValue(1); }
+public int Add(int n) => Factor + n;
+public T Identity<T>(T n) { Task.Yield(); return n; }"""
+    put(leaf, "lib.slurb", base)
+    put(lib, "lib.slurb", api)
+    put(app, "app.slurb", r"""module App;
+import Late.Factor;
+import Late.Add;
+import Late.Identity;
+int Read(int n) => Add(n);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    Print("main\n");
+    if (args.Count == 0) { return 0; }
+    if (args.Count == 1) { Print($"{Factor} {Add(5)}\n"); return 0; }
+    if (args.Count == 2) {
+        let a = start Identity<string>("joined");
+        let r = wait a;
+        Print($"{r.OrPropagate()} {Add(9)}\n");
+        return 0;
+    }
+    if (args.Count == 3) {
+        let a = start Read(10);
+        let b = start Read(20);
+        let x = wait a;
+        let y = wait b;
+        Print($"{x.OrPropagate()} {y.OrPropagate()}\n");
+        return 0;
+    }
+    let a = spawn Read(3);
+    let b = spawn Read(4);
+    let z = Add(5);
+    let x = wait a;
+    let y = wait b;
+    Print($"{x.OrPropagate()} {y.OrPropagate()} {z}\n");
+    return 0;
+}""")
+    run(app, *DRIVER, "build")
+    image = binary(app, "lateclient")
+    direct, nested = library(app, "deferred"), library(app, "seed")
+    original = direct.read_bytes()
+
+    def invoke(n, **extra):
+        return run(app, image, *(["x"] * n), **extra)
+
+    for n, answer in enumerate((b"8 13\n", b"joined 17\n", b"18 28\n", b"11 12 13\n"), 1):
+        for _ in range(12 if n == 4 else 1):
+            result = invoke(n, SLURB_HEAP="count")
+            if result.stdout != b"main\nseed\nlate\n" + answer or result.stderr != b"heap live 0\n":
+                break
+        expect(f"Deferred graph initialized once on first use, case {n}",
+               result.stdout == b"main\nseed\nlate\n" + answer and result.stderr == b"heap live 0\n",
+               (result.stdout, result.stderr))
+    direct.unlink()
+    result = invoke(0)
+    expect("Unreached import does not open a missing library", result.stdout == b"main\n", result.stdout)
+    result = invoke(1, must_pass=False)
+    expect("Missing library rejected on a data access",
+           result.returncode != 0 and result.stdout == b"main\n" and b"missing provider" in result.stderr,
+           (result.returncode, result.stdout, result.stderr[:120]))
+    for changed, path, replacement in (
+            (lib, direct, api.replace("int Add(int n) => Factor + n", "int Add(bool n) => n ? 1 : 0")),
+            (leaf, nested, base.replace("int SeedValue(int n) => N + n", "int SeedValue(bool n) => n ? N : 0"))):
+        direct.write_bytes(original)
+        put(changed, "lib.slurb", replacement)
+        run(changed, *DRIVER, "build")
+        path.write_bytes(library(changed, changed.name).read_bytes())
+        rejected = invoke(3, must_pass=False)
+        expect("Deferred replacement rejected before initialization of " + changed.name,
+               rejected.returncode != 0 and rejected.stdout == b"main\n" and
+               b"incompatible provider" in rejected.stderr,
+               (rejected.returncode, rejected.stdout, rejected.stderr[:140]))
+
+
+def provider_trace_tables(work):
+    app = package(work, "traceclient", ["app.slurb"])
+    deps, imports, calls = [], [], []
+    for i in range(19):
+        name = "mod" + str(i)
+        root = package(work, name, ["lib.slurb"], "dll")
+        put(root, "lib.slurb", f"module M{i}; enum Fault {{ Broken }} "
+            f"public int Fail{i}() {{ fail Fault.Broken; }}")
+        mode = "startup" if i % 2 == 0 else "lazy"
+        deps.append(f'{name}={{path="../{name}",target="{name}",load="{mode}"}}')
+        imports.append(f"import M{i}.Fail{i};")
+        calls.append(f"let step{i} = try Fail{i}(); "
+                     f'let n{i} = step{i} catch (e) => {{ let t = e.Trace; Print($"{{t[0]}}"); 0 }};')
+    with (app / "slurb.toml").open("a", encoding="ascii") as f:
+        f.write("\n[dependencies]\n" + "\n".join(deps) + "\n")
+    put(app, "app.slurb", "module App;\n" + "\n".join(imports) + "\n" + MAIN +
+        " {\n" + "\n".join(calls) + "\nreturn 0; }\n")
+    run(app, *DRIVER, "build", timeout=180)
+    result = run(app, binary(app, "traceclient"), SLURB_HEAP="count")
+    expect("Trace names survive more than sixteen mixed startup and deferred providers",
+           result.stdout == "".join(f"M{i}.Fail{i}" for i in range(19)).encode() and
+           result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
 
 
 def task_results(work):
@@ -975,7 +1086,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        probes = (provider_swap, generic_metadata, generic_errors, task_results, imported_loans,
+        probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors, task_results, imported_loans,
                   inferred_origins, imported_method_origins, bound_inference, transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)

@@ -102,10 +102,13 @@ def dependencies(path, directory, stage, built_targets, chain=(), closure=None):
         raise ValueError(f"dependency cycle through package {name}")
     closure = {} if closure is None else closure
     identities = {name: path}
-    libraries = []
+    libraries = {}
     for key, spec in package.get("dependencies", {}).items():
-        if not isinstance(spec, dict) or set(spec) != {"path", "target"}:
+        if not isinstance(spec, dict) or set(spec) - {"load"} != {"path", "target"}:
             raise ValueError(f"dependency {key}: expected path and target")
+        mode = spec.get("load", "startup")
+        if mode not in ("startup", "lazy"):
+            raise ValueError(f"dependency {key}: load must be startup or lazy")
         root = (path / spec["path"]).resolve()
         other = manifest(root)
         identity = other["package"]["name"]
@@ -130,7 +133,7 @@ def dependencies(path, directory, stage, built_targets, chain=(), closure=None):
         inner = built_targets[root, target]
         if library in libraries:
             raise ValueError(f"two dependencies provide {library}")
-        libraries.append(library)
+        libraries[library] = mode
         for file, (owner, origin) in inner.items():
             # One file name names one package target in the whole graph.
             known = closure.setdefault(file, (owner, origin))
@@ -193,8 +196,7 @@ def module_units(sources):
 
 
 def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=(), cache=None, package=None):
-    # libraries lists the dependency file names, such as libreports.so or
-    # reports.dll.
+    # Direct dependency file names and their startup or first-use policy.
     # Never publish partial binaries. Classify the entry and imports using
     # compiler records, not by scanning comments or strings in user source.
     directory.mkdir(parents=True, exist_ok=True)
@@ -213,13 +215,17 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         layouts = set()
         slots = set()
         units = {}
-        providers = [load_provider(directory / library, work) for library in libraries]
+        providers = []
+        for filename in libraries:
+            provider = load_provider(directory / filename, work)
+            provider["lazy"] = isinstance(libraries, dict) and libraries[filename] == "lazy"
+            providers.append(provider)
         sources = module_units(sources)
         prefix, effects, loans, imports_of = records(sources, providers)
         outputs = translate_all(sources, prefix, effects, loans, imports_of, cache)
         for index, source in enumerate(sources):
             asm = work / f"unit{index}.asm"
-            asm.write_bytes(outputs[index])
+            asm.write_bytes(deferred_references(outputs[index], providers))
             module = None
             for line in outputs[index].decode("ascii").splitlines():
                 if line.startswith("sl_header "):
@@ -303,6 +309,12 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         if natives and not native:
             raise ValueError(f"{name}: native functions need native libraries in the target")
         foreign = [f"-l{lib}" for lib in native] if natives else []
+        delayed = [provider for provider in providers if provider["lazy"]]
+        if delayed:
+            if shared:
+                raise ValueError("lazy dependencies require an executable or test target")
+            objects.append(deferred_object(work, delayed, imports, layouts, objects))
+        eager = [provider for provider in providers if not provider["lazy"]]
         if WINDOWS:
             foreign = system_libraries(name, native) if natives else []
             # Storage and name tables of this image's own modules are
@@ -317,7 +329,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             return library(name, objects, own, order, directory, work, action, foreign, exported,
                            providers, imports, layouts)
         objects.append(runtime_object(runtime, work))
-        objects.append(startup(work, order, providers, imports, layouts, bool(handlers)))
+        objects.append(startup(work, order, eager, imports, layouts, bool(handlers)))
         if action == "check":
             return 0
         image = work / "program"
@@ -333,12 +345,105 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             links += ["-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"]
         if exported:
             links += [f"--export-dynamic-symbol={symbol}" for symbol in sorted(exported)]
-        build.run("ld", *links, *objects, *(f"-l{provider['name']}" for provider in providers), *foreign)
+        if delayed:
+            links += ["-z", "now", "-z", "origin"]
+            foreign += ["-lc"]
+        build.run("ld", *links, *objects, *(f"-l{provider['name']}" for provider in eager), *foreign)
         destination = directory / name
         os.replace(image, destination)
         if action == "test":
             return subprocess.run([destination]).returncode
         return 0
+
+
+def deferred_references(assembly, providers):
+    """Calls and address-taken functions can use a trampoline. A variable
+    or error name needs the actual address, even on its first use."""
+    by_module = {module: provider["name"] for provider in providers if provider["lazy"]
+                 for module in provider["headers"]}
+    if not by_module:
+        return assembly
+
+    def reference(match):
+        kind, reg, symbol = match.groups()
+        if kind == "nameref":
+            symbol = "sl_names." + symbol
+        module = symbol.removeprefix("sl_names.").removeprefix("sl_").partition(".")[0]
+        if module not in by_module:
+            return match[0]
+        gate = "sl_demand." + by_module[module]
+        return (f"extern {gate}, __imp_{symbol}\ncall {gate}\n"
+                f"mov {reg},[rel __imp_{symbol}]")
+
+    return re.sub(r"^sl_(dataref|nameref) (\w+),(\S+)$", reference,
+                  assembly.decode("ascii"), flags=re.M).encode("ascii")
+
+
+def undefined_symbols(objects):
+    listing = subprocess.run(["nm", "-u", *objects], check=True, capture_output=True).stdout.decode("ascii")
+    return {line.split()[-1] for line in listing.splitlines() if line.strip() and not line.endswith(":")}
+
+
+def provider_bindings(index, provider, imports, layouts, undefined):
+    """Private address slots for PE providers and deferred ELF providers.
+    Hidden ELF trampolines cannot interpose on the library's own exports."""
+    exports = provider["exports"]
+    name, delayed = provider["name"], provider["lazy"]
+    entries = [f"sl_{part}.{name}" for part in ("provider", "verify", "init")]
+    if not set(entries) <= exports:
+        raise ValueError(f"{provider['file']}: not a Slurb library")
+    called = sorted((undefined & exports) | set(entries[1:]))
+    bound = sorted(set(called) | {symbol[6:] for symbol in undefined
+                                  if symbol.startswith("__imp_") and symbol[6:] in exports})
+    gate = f"sl_demand.{name}"
+    visibility = "" if WINDOWS else ":function hidden"
+    path = provider["file"] if WINDOWS else "$ORIGIN/" + provider["file"]
+    lines = ["section .rdata" if WINDOWS else "section .rodata", f"expect{index}:"]
+    lines += [f"    db {quote(line)},0" for line in expected(provider, imports, layouts)]
+    lines += ["    db 0", f"file{index}: db {quote(path)},0", f"entry{index}: db {quote(entries[0])},0"]
+    lines += [f"name{index}_{number}: db {quote(symbol)},0" for number, symbol in enumerate(bound)]
+    lines += ["align 8", f"bind{index}:"]
+    lines += [f"    dq name{index}_{number},__imp_{symbol}" for number, symbol in enumerate(bound)]
+    lines += ["    dq 0", "section .data", "align 8"]
+    for symbol in bound:
+        lines += [f"global __imp_{symbol}" + ("" if WINDOWS else ":data hidden"),
+                  f"__imp_{symbol}: dq 0"]
+    lines += ["section .text"]
+    for symbol in called:
+        if delayed and symbol in entries:
+            continue
+        lines += [f"global {symbol}{visibility}", f"{symbol}:"]
+        if delayed:
+            lines += [f"    call {gate}"]
+        lines += [f"    jmp [rel __imp_{symbol}]"]
+    check = [f"    lea rsi,[rel file{index}]", f"    lea rdi,[rel expect{index}]",
+             f"    lea rdx,[rel bind{index}]", f"    lea rcx,[rel entry{index}]",
+             "    call sl_attach_provider"]
+    if delayed:
+        # The flag opens only after the actual provider's entire graph
+        # passed validation and its initializers returned. Verification and
+        # initialization bypass the guard and are private to this object.
+        lines += ["section .data", "align 8", f"ready{index}: dq 0,load{index}",
+                  "section .text", f"global {gate}{visibility}", f"{gate}:",
+                  "    pushfq", f"    cmp byte [rel ready{index}],0", "    jne .done",
+                  "    push rax", f"    lea rax,[rel ready{index}]", "    call demand",
+                  "    pop rax", ".done:", "    popfq", "    ret",
+                  f"load{index}:", "    sub rsp,8", *check,
+                  f"    call [rel __imp_{entries[1]}]", f"    call [rel __imp_{entries[2]}]",
+                  "    add rsp,8", "    ret"]
+        check = []
+    return lines, check
+
+
+def deferred_object(work, providers, imports, layouts, objects):
+    lines = ["bits 64", "default rel", '%include "deferred.inc"']
+    undefined = undefined_symbols(objects)
+    for index, provider in enumerate(providers):
+        code, _ = provider_bindings(index, provider, imports, layouts, undefined)
+        lines += code
+    source = work / "deferred.asm"
+    source.write_text("\n".join(lines) + "\n", encoding="ascii")
+    return assemble(source, work / "deferred.o")
 
 
 def windows_target(name, objects, public, inits, directory, work, action, foreign, exported, providers,
@@ -359,30 +464,14 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
              "section .rdata$sltrace1 rdata align=8", "sltrace_start:",
              "section .rdata$sltrace3 rdata align=8", "sltrace_stop:"]
     lines += [f"extern sl_{module}.init" for module in inits]
-    listing = subprocess.run(["nm", "-u", *objects], check=True, capture_output=True).stdout.decode("ascii")
-    undefined = {line.split()[-1] for line in listing.splitlines() if line.strip() and not line.endswith(":")}
+    undefined = undefined_symbols(objects)
     checks = []
+    use_runtime_dll = shared or bool(providers)
+    providers = [provider for provider in providers if not provider["lazy"]]
     for index, provider in enumerate(providers):
-        exports = pe_exports(provider["path"])
-        entries = [f"sl_{part}.{provider['name']}" for part in ("provider", "verify", "init")]
-        if not set(entries) <= exports:
-            raise ValueError(f"{provider['file']}: not a Slurb library")
-        called = sorted((undefined & exports) | set(entries[1:]))
-        bound = sorted(set(called) | {symbol[6:] for symbol in undefined
-                                      if symbol.startswith("__imp_") and symbol[6:] in exports})
-        lines += ["section .rdata", f"expect{index}:"]
-        lines += [f"    db {quote(line)},0" for line in expected(provider, imports, layouts)]
-        lines += ["    db 0", f"file{index}: db {quote(provider['file'])},0", f"entry{index}: db {quote(entries[0])},0"]
-        lines += [f"name{index}_{number}: db {quote(symbol)},0" for number, symbol in enumerate(bound)]
-        lines += ["align 8", f"bind{index}:"]
-        lines += [f"    dq name{index}_{number},__imp_{symbol}" for number, symbol in enumerate(bound)]
-        lines += ["    dq 0", "section .data"]
-        lines += [line for symbol in bound for line in (f"global __imp_{symbol}", f"__imp_{symbol}: dq 0")]
-        lines += ["section .text"]
-        lines += [line for symbol in called for line in (f"global {symbol}", f"{symbol}: jmp [rel __imp_{symbol}]")]
-        checks += [f"    lea rsi,[rel file{index}]", f"    lea rdi,[rel expect{index}]",
-                   f"    lea rdx,[rel bind{index}]", f"    lea rcx,[rel entry{index}]",
-                   "    call sl_attach_provider"]
+        code, check = provider_bindings(index, provider, imports, layouts, undefined)
+        lines += code
+        checks += check
     lines += ["section .data"]
     for slot in slots:
         lines += [f"extern {slot}", f"global __imp_{slot}", f"__imp_{slot}: dq {slot}"]
@@ -420,7 +509,7 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     if action == "check":
         return 0
     systems = [runtime.with_name(runtime.stem + "-" + name) for name in ("kernel32.a", "KERNELBASE.a")]
-    if shared or providers:
+    if use_runtime_dll:
         base = runtime_library(directory, work, runtime, systems)
     else:
         base = [runtime_object(runtime, work), *systems]
@@ -787,7 +876,7 @@ def load_provider(path, work):
         if "sl_" + symbol not in exports:
             raise ValueError(f"{path.name}: missing native definition of {symbol}")
     return {"path": path, "name": library_name(path.name), "records": records, "public": public,
-            "headers": headers, "file": path.name, "classes": classes, "units": units}
+            "headers": headers, "file": path.name, "classes": classes, "units": units, "exports": exports}
 
 
 def ordered(inits, units):
