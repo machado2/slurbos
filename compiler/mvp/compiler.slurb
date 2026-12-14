@@ -2398,7 +2398,7 @@ int DictionaryOp(int kind, int i, int writable) {
     Line("call sl_success");
     Mark(none);
     if (copy == 1) { return MakeOption(value); }
-    Store(23, i);
+    SetOrigin(i);
     return MakeOption(Intern(8 + action / 5, value, 0));
 }
 int HookMethod(int kind) {
@@ -2854,6 +2854,25 @@ int LoanLive(int i) {
     if (Load(State(i)) >= 2) { return 1; }
     return UsesAgain(i);
 }
+// A single origin can retain a projection. Both words of the interned
+// pair survive snapshots. A join that changes the path widens to the
+// complete owner. Extra owners always cover the complete value.
+int OwnerOf(int source) {
+    if (source >= 16576000) { return Load(source + 1); }
+    return source;
+}
+int PathOf(int source) {
+    if (source >= 16576000) { return Load(source); }
+    return 0;
+}
+int SetOrigin(int i) {
+    Store(16570120, 0);
+    return Store(23, i);
+}
+int SetProjection(int i, int path) {
+    Store(16570120, path);
+    return Store(23, i);
+}
 int Access(int i, int exclusive) {
     let state = Load(State(i));
     if (state == 1) { Die("use after move"); }
@@ -2863,13 +2882,14 @@ int Access(int i, int exclusive) {
     if (Load(16509098) == 0) { if (Load(16509340) != 0) { FieldConflict(i, 0, exclusive); } }
     let mut j = 2048;
     while (j < 2048 + Load(5) * 3) {
-        if (Load(State(j) + 1) == i) {
+        let source = Load(State(j) + 1);
+        if (OwnerOf(source) == i) { if (PathOf(source) * Load(16509098) == 0) {
             if (Load(State(j)) != 1) {
                 if (exclusive + Load(State(j) + 2) > 0) {
                     if (LoanLive(j) == 1) { Die("conflicting live loan"); }
                 }
             }
-        }
+        } }
         let mut n = Load(Lenders(j));
         while (n > 0) {
             let lender = Load(Lenders(j) + n);
@@ -3350,7 +3370,7 @@ int NativeCall(int k, int signature) {
         Fallible(); Edge(Function(name));
         Out("call sl_"); EmitName(Load(3)); Put(46); EmitName(name); Put(10);
         Out("add rsp,"); Num(count * 16); Put(10);
-        Store(23, 0);
+        SetOrigin(0);
         return Arg(signature);
     }
     Out("sl_native_begin "); Num(count); Put(10);
@@ -3388,7 +3408,7 @@ int NativeCall(int k, int signature) {
     if (result == 15) { Line("movsx eax,ax"); }
     if (result == 6) { Line("movzx eax,al"); }
     if (result == 16) { Line("movzx eax,ax"); }
-    Store(23, 0);
+    SetOrigin(0);
     return result;
 }
 int NewVector() {
@@ -3456,7 +3476,7 @@ int VectorOp(int kind, int i, int writable, int pos) {
             Line("mov edx,eax"); Line("pop rdi"); Line("pop rdi");
             Line("cmp edx,[rdi]"); Guard("ja", 3, pos);
             ViewStorage(64);
-            if (source != 0) { Store(23, Root(source)); }
+            if (source != 0) { SetOrigin(Root(source)); }
             Line("lea r8,[rax+8]"); Line("mov [rax],r8");
             Line("mov [r8],edx"); Line("mov [r8+8],edx");
             Line("mov r9,[rdi+16]"); Line("mov [r8+16],r9");
@@ -3525,7 +3545,7 @@ int VectorOp(int kind, int i, int writable, int pos) {
             }
         }
     }
-    Store(23, i);
+    SetOrigin(i);
     if (action == 2) { return Intern(9, e, 0); }
     return Intern(8, e, 0);
 }
@@ -3569,7 +3589,7 @@ int VectorSlice(int kind, int i, int pos, int exclusive) {
     Line("mov rdx,[rdi+16]");
     Line("lea rdx,[rdx+r8*8]");
     Line("mov [rcx+16],rdx");
-    if (i != 0) { Store(23, i); }
+    if (i != 0) { SetOrigin(i); }
     return Intern(8 + exclusive, kind, exclusive);
 }
 // A local compared with == or != is borrowed rather than moved: it is the
@@ -3618,12 +3638,15 @@ int ReadPlace(int i, int pos) {
         } } }
         // Global 5499987 names the local a member is reached through.
         if (Is(".") + Is("[") > 0) {
+            if (Ctor(kind) == 9) { if (Changes(Arg(kind)) == 1) { Access(i, 1); } }
             Store(5499987, i);
+            SetProjection(Root(i), PathOf(Load(State(i) + 1)));
             let reached = Through(kind, Root(i));
             Store(5499987, 0);
+            if (Borrows(reached) == 1) { if (Load(State(i)) != 1) { RelayOrigins(i); } }
             return reached;
         }
-        Store(23, Root(i));
+        SetProjection(Root(i), PathOf(Load(State(i) + 1)));
         if (Ctor(kind) == 9) { Move(i); }
         return kind;
     }
@@ -3641,10 +3664,10 @@ int ReadPlace(int i, int pos) {
     }
     if (Chain() == 1) {
         Out("lea rax,"); Slot(i); Put(10);
-        Store(23, i);
+        SetOrigin(i);
         return Intern(8 + Load(i + 2), kind, 0);
     }
-    if (Borrows(kind) == 1) { FurtherOrigins(i); Store(23, Root(i)); }
+    if (Borrows(kind) == 1) { FurtherOrigins(i); SetProjection(Root(i), PathOf(Load(State(i) + 1))); }
     if (Copyable(kind) == 0) { Move(i); } else { Keep(kind); }
     return kind;
 }
@@ -3678,13 +3701,17 @@ int Through(int kind, int owner) {
     Store(2041, 1);
     // Access to a lent mutex comes from its guard, which a let keeps to
     // the end of the scope: the guard, not the lender, is the origin.
-    if (Ctor(target) == 18) { Store(23, owner); }
+    if (Ctor(target) == 18) { SetOrigin(owner); }
+    let path = Load(16570120);
+    let held = Load(16509340);
+    if (owner > 0) { if (path != 0) { HoldPath(owner, path, 0); } }
     let member = Member(target, Ctor(kind) - 8, 0, Load(1));
+    Store(16509340, held);
     Store(2040, 0);
     Store(2041, 0);
     if (member == -1) { Die("invalid member"); }
     if (Ctor(target) != 18) {
-        if (Borrows(member) == 1) { Store(23, owner); }
+        if (Borrows(member) == 1) { SetProjection(owner, path); }
     }
     return member;
 }
@@ -3709,7 +3736,7 @@ int Member(int kind, int writable, int i, int pos) {
         Store(State(guard) + 1, origin);
         Store(16508000 + (guard - 2048) / 3, 1);
         Line("add rax,8");
-        Store(23, guard);
+        SetOrigin(guard);
         return Intern(9, Arg(kind), 0);
     }
     if (kind == 57) {
@@ -3752,10 +3779,27 @@ int ClassMember(int kind, int writable, int owner) {
             }
         }
         let value = MethodCall(kind, name, writable, owner);
-        if (Loan(value) == 1) { Store(23, owner); }
+        if (Loan(value) == 1) { SetOrigin(owner); }
         return value;
     }
     return FieldMember(kind, field, writable, owner, 0, 0);
+}
+// Classify an operation that will be performed through a field or a
+// reborrow. The actual method still checks the receiver's authority.
+int Changes(int t) {
+    if (Is(".") == 0) { return 0; }
+    let c = Ctor(t);
+    if (c == 1) { return Peek("Add") + Peek("Set") + Peek("GetMut") + Peek("RemoveAt") + Peek("SliceMut") + Peek("SplitAtMut"); }
+    if (c == 5) { return Changes(Arg(t)); }
+    if (c == 6) { return Peek("Insert") + Peek("Remove") + Peek("GetMut"); }
+    if (c == 16) { return Peek("Next"); }
+    if (ClassOf(t) != 0) {
+        let name = Skip(Load(2));
+        if (Field(t, name) != 0) { return 1; }
+        let m = Method(t, name);
+        if (m != 0) { return Load(m + 2); }
+    }
+    return 0;
 }
 // Follow a chain of fields without losing its owned root. A method,
 // index or other projection ends the chain and requires the selected
@@ -3769,7 +3813,14 @@ int FieldMember(int kind, int field, int writable, int owner, int parent, int cu
     let changing = Is("=") + Is("+=") + Is("-=");
     if (owner != 0) {
         CheckPath(owner, path, Is("="), deeper);
-        if (deeper == 0) { FieldConflict(owner, path, changing); }
+        if (deeper == 0) {
+            let mut exclusive = changing;
+            if (writable == 1) {
+                if (Changes(t) == 1) { exclusive = 1; }
+                if (Is(".") + Is("[") + Chain() + Copyable(t) == 0) { exclusive = 1; }
+            }
+            FieldConflict(owner, path, exclusive);
+        }
     }
     if (changing == 1) {
         if (writable == 0) { Die("immutable receiver"); }
@@ -3787,7 +3838,7 @@ int FieldMember(int kind, int field, int writable, int owner, int parent, int cu
         if (owner != 0) { Store(Mask(owner), Restored(Load(Mask(owner)), path)); }
         return written;
     }
-    Store(23, owner);
+    SetProjection(owner, path);
     let value = FieldRead(kind, field, writable);
     if (Take("(") == 1) { return ClosureInvoke(value); }
     if (owner != 0) { if (Loan(value) == 1) {
@@ -3819,7 +3870,7 @@ int MoveField(int path, int owner, int t) {
     Line("mov rax,[rdx]");
     Line("mov qword [rdx],0");
     Store(Mask(owner), PathNode(Load(Mask(owner)), path));
-    Store(23, 0);
+    SetOrigin(0);
     return t;
 }
 // Only a local tuple, option or result can contain a loan. The second
@@ -3860,15 +3911,16 @@ int GatherOrigins(int previous, int t, int limit) {
             j = j + 1;
         }
     }
-    Store(23, 0);
+    SetOrigin(0);
     Store(16509100, 0);
     return list;
 }
 int RestoreOrigins(int list) {
     let mut p = list;
+    if (p != 0) { Store(16570120, 0); }
     while (p != 0) {
         let owner = Load(p + 1);
-        if (Load(23) == 0) { Store(23, owner); }
+        if (Load(23) == 0) { SetOrigin(owner); }
         else { if (Load(23) != owner) { Origin(owner); } }
         p = Load(p);
     }
@@ -3896,7 +3948,9 @@ int RecordOrigin(int i, int kind) {
     if (Borrows(kind) == 1) {
         let owner = Load(23);
         if (owner >= i) { Die("loan outlives owner"); }
-        Store(State(i) + 1, owner);
+        let mut source = owner;
+        if (owner > 0) { if (Load(16570120) != 0) { source = PathNode(Load(16570120), owner); } }
+        Store(State(i) + 1, source);
         Store(State(i) + 2, Exclusive(kind));
         Store(Lenders(i), 0);
         // The further owners a call may have borrowed the loan from.
@@ -3916,10 +3970,11 @@ int RecordOrigin(int i, int kind) {
 // Preserve all possible origins at a control-flow join. Entries carry
 // the local index and a low bit for exclusive access.
 int AddLender(int i, int loan) {
-    let owner = loan / 2;
+    let owner = OwnerOf(loan / 2);
     if (owner == 0) { return 0; }
     let state = State(i);
-    if (Load(state + 1) == owner) {
+    if (OwnerOf(Load(state + 1)) == owner) {
+        if (Load(state + 1) != loan / 2) { Store(state + 1, owner); }
         if (loan % 2 == 1) { Store(state + 2, 1); }
         return 0;
     }
@@ -3927,14 +3982,14 @@ int AddLender(int i, int loan) {
     let mut n = Load(lenders);
     while (n > 0) {
         if (Load(lenders + n) / 2 == owner) {
-            if (loan % 2 == 1) { Store(lenders + n, loan); }
+            if (loan % 2 == 1) { Store(lenders + n, owner * 2 + 1); }
             return 0;
         }
         n = n - 1;
     }
     n = Load(lenders) + 1;
     if (n > 11) { Die("too many loan origins"); }
-    Store(lenders + n, loan);
+    Store(lenders + n, owner * 2 + loan % 2);
     return Store(lenders, n);
 }
 // Parallel to the move and field masks, each snapshot has a primary
@@ -4020,7 +4075,7 @@ int ChildArgument(int i, int exclusive) {
     return 0;
 }
 int CarryChild(int i) {
-    ChildLoan(Load(State(i) + 1), Load(State(i) + 2));
+    ChildLoan(OwnerOf(Load(State(i) + 1)), Load(State(i) + 2));
     let mut n = Load(Lenders(i));
     while (n > 0) {
         let loan = Load(Lenders(i) + n);
@@ -4281,7 +4336,7 @@ int Submit(int f, int mode, int pos, int reporter, int pending, int count) {
     }
     Transfer(pending);
     Out("add rsp,"); Num((count + 1) * 16); Put(10);
-    Store(23, 0); Store(26, 0);
+    SetOrigin(0); Store(26, 0);
     return Launched(mode, Arg(f));
 }
 int SpawnCallable(int i, int t, int reporter, int mode) {
@@ -4447,6 +4502,21 @@ int HoldPath(int i, int path, int exclusive) {
     return 0;
 }
 int FieldConflict(int i, int path, int exclusive) {
+    if (path != 0) {
+        let mut j = 2048;
+        while (j < 2048 + Load(5) * 3) {
+            let source = Load(State(j) + 1);
+            if (source >= 16576000) { if (OwnerOf(source) == i) { if (Load(State(j)) != 1) {
+                if (exclusive + Load(State(j) + 2) > 0) {
+                    let prior = PathOf(source);
+                    if (PrefixPath(path, prior) + PrefixPath(prior, path) > 0) {
+                        if (LoanLive(j) == 1) { Die("conflicting live loan"); }
+                    }
+                }
+            } } }
+            j = j + 3;
+        }
+    }
     let mut n = Load(16509340);
     while (n > 0) {
         n = n - 1;
@@ -4532,10 +4602,13 @@ int FieldPlace(int slot, int exclusive) {
     FieldConflict(i, path, exclusive);
     HoldPath(i, path, exclusive);
     Store(slot, i); Store(slot + 1, Load(State(i)));
-    Store(23, Root(i));
+    if (Loan(Load(i + 1)) == 1) { path = PathOf(Load(State(i) + 1)); }
+    if (slot < 16500000) { Store(16567000 + slot - 1035000, path); }
+    SetProjection(Root(i), path);
     return Intern(8 + exclusive, t, 0);
 }
 int Argument(int declared, int expected, int mode, int slot) {
+    Store(16567000 + slot - 1035000, 0);
     let mut actual = 0;
     let mut place = 0;
     let marked = Is("ref") + Is("in");
@@ -4568,7 +4641,7 @@ int Argument(int declared, int expected, int mode, int slot) {
         let exclusive = Is("ref");
         if (marked > 0) { Next(); }
         if (mode != 0) { Die("task arguments must borrow locals"); }
-        Store(23, 0);
+        SetOrigin(0);
         let hinted = Load(22);
         if (Ctor(declared) == 8) { if (Ctor(Arg(declared)) == 13) { if (Is("(") == 1) { if (LambdaAhead() == 1) {
             Store(5499986, -1);
@@ -4581,6 +4654,7 @@ int Argument(int declared, int expected, int mode, int slot) {
             if (Ctor(value) - 8 < exclusive) { Die("exclusive borrow requires an exclusive loan"); }
             actual = Relend(value, exclusive);
             let root = Load(23);
+            Store(16567000 + slot - 1035000, Load(16570120));
             if (root != 0) {
                 Store(slot, root); Store(slot + 1, Load(State(root)));
                 Store(State(root), 2 + exclusive);
@@ -4785,7 +4859,7 @@ int Invoke(int name, int print, int mode) {
                 }
                 Transfer(pending);
                 if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
-                Store(23, 0); Store(26, 0);
+                SetOrigin(0); Store(26, 0);
                 return Launched(mode, finalResult);
             }
             // An imported target starts through its asynchronous reference
@@ -4819,7 +4893,7 @@ int Invoke(int name, int print, int mode) {
             Put(10);
             if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
             Transfer(pending);
-            Store(23, 0); Store(26, 0);
+            SetOrigin(0); Store(26, 0);
             return Launched(mode, imported);
         }
         Out("lea rdx,[rel sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Line("]");
@@ -4834,7 +4908,7 @@ int Invoke(int name, int print, int mode) {
         }
         if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
         Transfer(pending);
-        Store(23, 0); Store(26, 0);
+        SetOrigin(0); Store(26, 0);
         return Launched(mode, finalResult);
     }
     Transfer(pending);
@@ -4884,7 +4958,12 @@ int Invoke(int name, int print, int mode) {
         let borrowed = Load(2960000 + f);
         if (borrowed > 0) {
             let source = Load(loans + (borrowed - 1) * 2);
-            if (source == 0) { Store(23, 0); } else { RelayOrigins(source); Store(23, Root(source)); }
+            if (source == 0) { SetOrigin(0); } else {
+                RelayOrigins(source);
+                let mut path = Load(16567000 + loans - 1035000 + (borrowed - 1) * 2);
+                if (path == 0) { path = PathOf(Load(State(source) + 1)); }
+                SetProjection(Root(source), path);
+            }
         }
         if (borrowed == -1) {
             // Every borrowed argument with enough access may lend the result.
@@ -4913,7 +4992,7 @@ int Invoke(int name, int print, int mode) {
                 a = a + 1;
             }
             if (candidates == 0) { Die("borrowed return requires a compatible borrowed parameter"); }
-            Store(23, first);
+            SetOrigin(first);
         }
         if (generic > 0) { Store(54, bindings); return Subst(Load(3150000 + f)); }
         return Load(3150000 + f);
@@ -5328,7 +5407,7 @@ int CancellationCall(int pos) {
     Fallible();
     if (with == 1) { Line("call sl_cancel_with"); Line("add rsp,32"); }
     else { Line("call sl_cancel_protect"); Line("add rsp,16"); }
-    Store(23, 0);
+    SetOrigin(0);
     return Arg(f);
 }
 // Pipe members: ReadText(), Write(text), Close() and Reset(). The pipe is in rax.
@@ -5645,7 +5724,7 @@ int ErrorMember(int owner) {
         Mark(done);
         // A projected payload lives in the occurrence. Retain a
         // temporary occurrence through bindings of the optional loan.
-        Store(23, owner);
+        SetOrigin(owner);
         if (owner >= 2048) { if (Load(owner + 1) == 7) {
             Store(16508000 + (owner - 2048) / 3, 0);
         } }
@@ -5693,7 +5772,7 @@ int Bound(int s, int t) {
     if (Loan(t) == 1) {
         Out("mov rax,"); Slot(s); Put(10);
         Out("mov "); Slot(b); Line(",rax");
-        Store(23, Root(Load(49)));
+        SetOrigin(Root(Load(49)));
         FurtherOrigins(Load(49));
         RecordOrigin(b, kind);
         return -1;
@@ -5707,7 +5786,7 @@ int Bound(int s, int t) {
             Out("mov rax,"); Slot(Load(36)); Put(10);
             Out("lea rax,[rax+"); Num(Load(37)); Line("]");
         }
-        Store(23, Load(34));
+        SetOrigin(Load(34));
         RecordOrigin(b, kind);
     } else {
         Out("mov rax,"); Slot(s); Put(10);
@@ -5723,7 +5802,7 @@ int Bound(int s, int t) {
     }
     Out("mov "); Slot(b); Line(",rax");
     if (loan == 0) { if (Borrows(kind) == 1) {
-        Store(23, Root(Load(49)));
+        SetOrigin(Root(Load(49)));
         FurtherOrigins(Load(49));
         RecordOrigin(b, kind);
     } }
@@ -6793,7 +6872,7 @@ int Survey() {
         while (more == 1) {
             if (count >= 8) { Die("too many arguments"); }
             let mut t = 0;
-            Store(22, 0); Store(23, 0);
+            Store(22, 0); SetOrigin(0);
             if (Is("(") == 1) { if (LambdaAhead() == 1) { t = -1; SkipArgument(); } }
             if (t == 0) {
                 if (Is("in") + Is("ref") > 0) {
@@ -6811,7 +6890,7 @@ int Survey() {
     }
     Store(5, Load(snapshot + 200)); Store(38, Load(snapshot + 201));
     Store(60, Load(snapshot + 202)); Store(62, Load(snapshot + 203));
-    Store(22, Load(snapshot + 204)); Store(23, Load(snapshot + 205));
+    Store(22, Load(snapshot + 204)); SetOrigin(Load(snapshot + 205));
     Store(7, Load(snapshot + 206));
     StateCopy(snapshot, 1);
     Store(63, depth);
@@ -7074,7 +7153,7 @@ int GlobalValue(int rec) {
     let from = Load(16540000 + (rec - 15950000) / 4);
     if (from != 0) {
         // An imported value: a checked reference to the owner's slot.
-        Store(23, 0);
+        SetOrigin(0);
         Out("sl_bind "); EmitName(from); Put(46); EmitName(Load(rec));
         Out(",s"); TypeCode(Load(rec + 1)); Put(10);
         Out("sl_dataref rax,sl_"); EmitName(from); Put(46); EmitName(Load(rec)); Put(10);
@@ -7085,7 +7164,7 @@ int GlobalValue(int rec) {
     if (Load(rec + 3) == 1) {
         let g = (rec - 15950000) / 4;
         if (g >= Load(58)) { Die("module value used before its initialization"); }
-        Store(23, 0);
+        SetOrigin(0);
         if (Ctor(Load(rec + 1)) == 18) {
             // Module storage lends its mutex for the whole process.
             Out("lea rax,[rel sl_"); EmitName(Load(3)); Out(".g"); Num(g); Line("]");
@@ -7101,7 +7180,7 @@ int GlobalValue(int rec) {
     Check(Expr(1), Load(rec + 1));
     Store(22, outer);
     Store(0, save); Next();
-    Store(23, 0);
+    SetOrigin(0);
     return Load(rec + 1);
 }
 // Hashable keys. Integers, characters, bytes, booleans and payload-free
@@ -7391,7 +7470,7 @@ int Lambda() {
     if (owned == 1) { Out("lea rdx,[rel "); LambdaName(id); Line("_drop]"); }
     else { Line("lea rdx,[rel sl_nothing]"); }
     Line("mov [rax+8],rdx");
-    Store(23, 0);
+    SetOrigin(0);
     return t;
 }
 // Type an expression body without emitting code or changing local state.
@@ -7435,7 +7514,7 @@ int LambdaResult(int rec, int count) {
         list = Arg2(list);
         p = p + 1;
     }
-    Store(22, 0); Store(23, 0);
+    Store(22, 0); SetOrigin(0);
     let mut result = 0;
     if (valued == 1) {
         // Rehearse the block: its first value return gives the type.
@@ -7450,7 +7529,7 @@ int LambdaResult(int rec, int count) {
     if (Borrows(result) == 1) { Die("lambda cannot return a borrow"); }
     Store(5, Load(snapshot + 200)); Store(38, Load(snapshot + 201));
     Store(60, Load(snapshot + 202)); Store(62, Load(snapshot + 203));
-    Store(22, Load(snapshot + 204)); Store(23, Load(snapshot + 205));
+    Store(22, Load(snapshot + 204)); SetOrigin(Load(snapshot + 205));
     Store(7, Load(snapshot + 206)); Store(10, Load(snapshot + 207));
     Store(24, Load(snapshot + 208)); Store(13, Load(snapshot + 209));
     Store(16509096, Load(snapshot + 210)); Store(16509095, Load(snapshot + 211));
@@ -7739,7 +7818,7 @@ int LambdaBody(int id) {
             Line("sl_return");
         }
     } else {
-        Store(23, -1);
+        SetOrigin(-1);
         Expect(result);
         Joined(0);
         DropScope(0, 1);
@@ -7810,7 +7889,7 @@ int ClosureInvoke(int t) {
     Out("mov rax,[rsp+"); Num(count * 16); Line("]");
     Line("call [rax]");
     Out("add rsp,"); Num(count * 16 + 16); Put(10);
-    Store(23, 0);
+    SetOrigin(0);
     return Arg(f);
 }
 // A named module function used as a value.
@@ -7831,7 +7910,7 @@ int FunctionValue(int f, int name) {
     Line("mov [rax],rdx");
     Line("lea rdx,[rel sl_nothing]");
     Line("mov [rax+8],rdx");
-    Store(23, 0);
+    SetOrigin(0);
     return t;
 }
 // Exhaustiveness uses pattern trees: nodes [kind, tag, count, children]
@@ -8169,7 +8248,7 @@ int MatchValue() {
         kind = Load(borrowed + 1);
         Out("mov rax,"); Slot(borrowed); Put(10);
         Next();
-    } else { Store(23, 0); kind = Owned(Expr(1)); }
+    } else { SetOrigin(0); kind = Owned(Expr(1)); }
     let origin = Load(23);
     if (Ctor(kind) == 8) {
         let held = Declare(-2, kind, 0);
@@ -8184,9 +8263,9 @@ int MatchValue() {
     if (borrowed != 0) { alias = -2; }
     let subject = Declare(alias, kind, 0);
     if (Borrows(kind) == 1) {
-        Store(23, origin);
+        SetOrigin(origin);
         if (borrowed != 0) {
-            Store(23, Root(borrowed)); FurtherOrigins(borrowed);
+            SetOrigin(Root(borrowed)); FurtherOrigins(borrowed);
             if (Exclusive(kind) == 1) { Origin(borrowed); }
         }
         RecordOrigin(subject, kind);
@@ -8253,7 +8332,7 @@ int MatchValue() {
             }
         }
         Need("=>");
-        Store(23, 0); Store(16509100, 0);
+        SetOrigin(0); Store(16509100, 0);
         let mut arm = 0;
         if (Is("{") == 1) { arm = ValueBlock(); }
         else {
@@ -8438,7 +8517,7 @@ int Atom() {
             Store(22, outer);
             if (IsHandle(made) == 0) { Die("expected join handle"); }
             if (Ctor(made) != 21) { Suspends(); Line("call sl_wait"); } else { Line("call sl_join"); }
-            Store(23, 0); Store(26, 0);
+            SetOrigin(0); Store(26, 0);
             return MakeResult(Arg(made));
         }
         let i = Local(Name());
@@ -8786,7 +8865,7 @@ int Atom() {
             if (m == 0) { Die("unknown method or constructor"); }
             if (Load(m + 5) == 0) { Die("method needs a receiver"); }
             Line("xor eax,eax");
-            Store(23, 0);
+            SetOrigin(0);
             return MethodCall(kind, method, 0, 0);
         }
         if (Generic(k) == 0) { Allocation(k); return MethodCall(k, pos, 1, 0); }
@@ -8843,7 +8922,7 @@ int Atom() {
         }
         Line("mov rax,[rbp-8]");
         // A loan of a field borrows from the receiver, the first local.
-        Store(23, 2048);
+        SetOrigin(2048);
         return FieldRead(Load(28), field, Load(29));
     }
     return ReadPlace(i, pos);
@@ -9451,7 +9530,7 @@ int ReturnPlace(int exclusive) {
             Next();
             Line("mov rax,[rbp-8]");
             Out("lea rax,[rax+"); Num(Offset(Load(28), field)); Line("]");
-            Store(23, 2048);
+            SetOrigin(2048);
             return Intern(8 + exclusive, Seen(Load(28), Load(field + 1)), 0);
         }
     } } } } }
@@ -9472,7 +9551,7 @@ int ReturnValue() {
         return 1;
     }
     if (Load(30) == 1) { Die("early constructor return unsupported"); }
-    Store(23, -1);
+    SetOrigin(-1);
     if (Is(";") == 1) { Check(5, Load(12)); }
     else {
         let expected = Load(22);
@@ -9524,7 +9603,7 @@ int Each() {
     } else {
         // Iterate a member place through a hidden loan, or a temporary
         // vector owned by a hidden local dropped when the loop ends.
-        Store(23, 0);
+        SetOrigin(0);
         let source = Expr(1);
         if (Loan(source) == 1) {
             root = Load(23);
@@ -9669,7 +9748,7 @@ int Transfers(int name, int e, int exclusive) {
     Store(5499981, probing); Store(5499980, hit);
     Store(5, Load(snapshot + 200)); Store(38, Load(snapshot + 201));
     Store(60, Load(snapshot + 202)); Store(62, Load(snapshot + 203));
-    Store(22, Load(snapshot + 204)); Store(23, Load(snapshot + 205));
+    Store(22, Load(snapshot + 204)); SetOrigin(Load(snapshot + 205));
     Store(7, Load(snapshot + 206)); Store(10, Load(snapshot + 207));
     Store(24, Load(snapshot + 208)); Store(13, Load(snapshot + 209));
     StateCopy(snapshot, 1);
@@ -10212,7 +10291,7 @@ int Simple() {
         if (expected == 0) { if (Take(":") == 1) { expected = Type(); } }
         Need("=");
         Store(22, expected);
-        Store(23, 0);
+        SetOrigin(0);
         Store(5499985, 0);
         if (Is("(") == 1) { if (LambdaAhead() == 1) { Store(5499986, name); } }
         let mut value = Typed(expected);
@@ -10264,7 +10343,7 @@ int Simple() {
             if (field == 0) { Die("unknown local"); }
             Line("mov rax,[rbp-8]");
             if (Is(".") + Is("[") + Chain() > 0) {
-                Store(23, 0);
+                SetOrigin(0);
                 if (ResultType(Postfix(FieldRead(Load(28), field, Load(29)))) == 1) { Die("discarded Result"); }
                 Need(";"); return 0;
             }
@@ -10295,7 +10374,7 @@ int Simple() {
         if (Load(State(i)) != 1) { Access(i, 1); }
         else { if (Is("=") == 0) { Die("use after move"); } }
         if (Take("=") == 1) {
-            Store(23, 0);
+            SetOrigin(0);
             Expect(Load(i + 1));
             Store(State(i), 0);
             Store(Mask(i), 0);
@@ -10343,7 +10422,7 @@ int Destructure() {
         more = Take(",");
     }
     Need(")"); Need("=");
-    Store(22, 0); Store(23, 0);
+    Store(22, 0); SetOrigin(0);
     let value = Expr(1);
     Need(";");
     if (Ctor(value) != 2) { Die("expected a tuple"); }
@@ -10364,7 +10443,7 @@ int Destructure() {
             if (Shared(value) == 1) { Keep(t); }
             let i = Declare(Load(names + index), t, Load(names + 8 + index));
             Out("mov "); Slot(i); Line(",rax");
-            if (Borrows(t) == 1) { Store(23, origin); Store(16509100, origins); RecordOrigin(i, t); }
+            if (Borrows(t) == 1) { SetOrigin(origin); Store(16509100, origins); RecordOrigin(i, t); }
         }
         node = Arg2(node);
         index = index + 1;
@@ -11355,7 +11434,7 @@ int NamedCall(int name, int print) {
         if (own != 0) {
             if (Load(own + 5) == 1) {
                 Line("xor eax,eax");
-                Store(23, 0);
+                SetOrigin(0);
                 return MethodCall(Load(28), name, 0, 0);
             }
             if (Load(55) == 0) {
@@ -11364,7 +11443,7 @@ int NamedCall(int name, int print) {
                 Access(2048, Load(own + 2) * Load(29));
                 Line("mov rax,[rbp-8]");
                 let value = MethodCall(Load(28), name, Load(29), 0);
-                if (Loan(value) == 1) { Store(23, 2048); }
+                if (Loan(value) == 1) { SetOrigin(2048); }
                 return value;
             }
         }
@@ -11922,7 +12001,7 @@ int FurtherOrigins(int i) {
 // or, for a borrowed parameter or an owned local, the local itself.
 int Root(int i) {
     if (Borrows(Load(i + 1)) == 1) {
-        let owner = Load(State(i) + 1);
+        let owner = OwnerOf(Load(State(i) + 1));
         if (owner != 0) { return owner; }
         if (i < 2048 + Load(46) * 3) { return i; }
         return 0;

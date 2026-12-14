@@ -1,0 +1,21 @@
+//! conflicting live loan
+module P;
+class Row {
+    public int X;
+    public int Y;
+    public Vector<int> V;
+    public Row(int first) { X = first; Y = first + 1; V = [first]; }
+}
+class Grid {
+    public Row Left;
+    public Row Right;
+    public Grid() { Left = Row(1); Right = Row(10); }
+}
+ref int Position(ref int n) => n;
+in int See(in int n) => n;
+int Replace(ref Grid g) { *g = Grid(); return 8; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut g = Grid();
+    let x = g.Left.V.GetMut(0); g.Left.V = [4]; return *x;
+}
