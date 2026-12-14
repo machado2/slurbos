@@ -7,8 +7,13 @@ import Platform.FrameRead;
 import Platform.FrameWrite;
 import Platform.Cell;
 import Platform.SetCell;
+import Virtual.TrimCaches;
+import Virtual.Uncharge;
 
 // Cells 0..2 hold the virgin frontier, free list and total charge.
+// 3 holds committed pages not yet resident, 4 refused requests,
+// 5 resident frames, 6 demand fills, 7 pages returned by decommit.
+// 8 counts cached frames and 9 counts pressure evictions, in pages.
 // 128 + owner and 2048 + owner hold its count and list head. Each frame
 // has an owner (bit 11 means not yet resident), next and previous link.
 // A released frame reuses its next link. Zero is never a valid frame.
@@ -32,8 +37,53 @@ int Count(int owner) {
     return owner == 0 ? Extent() - 16 - Cell(2) : Cell(128 + owner);
 }
 
+// One backing credit covers one future materialization. Kernel requests
+// may draw on the emergency pool, never on outstanding commitments.
+int Emergency() => 64;
+int Pending() => Cell(3);
+int Resident() => Cell(5);
+int Refused() => Cell(4);
+int Fills() => Cell(6);
+int Returned() => Cell(7);
+int Available() {
+    let n = Count(0) - Pending() - Emergency();
+    return n > 0 ? n : 0;
+}
+int Pressure() {
+    let free = Available();
+    if (free == 0) { return 2; }
+    return free <= (Extent() - 16) / 16 ? 1 : 0;
+}
+int Refuse() {
+    SetCell(4, Refused() % 1000000000 + 1);
+    return -1;
+}
+int Cached() => Cell(8);
+int Evicted() => Cell(9);
+int CacheDelta(int pages) => SetCell(8, Cached() + pages);
+int Evict(int pages) => SetCell(9, Evicted() % 1000000000 + pages);
+int Ensure(int pages) {
+    if (pages > Available() && Cached() > 0) { TrimCaches(pages); }
+    return Available();
+}
+int Promise(int pages) {
+    if (pages <= 0 || pages > Ensure(pages)) { return Refuse(); }
+    return SetCell(3, Pending() + pages);
+}
+int Cancel(int pages) {
+    if (pages < 0 || pages > Pending()) { return -1; }
+    return SetCell(3, Pending() - pages);
+}
+int ReturnedPages(int pages) {
+    return SetCell(7, Returned() % 1000000000 + pages);
+}
 int Reserve(int owner) {
     if (owner <= 0 || owner > 1535) { return -1; }
+    if (Ensure(1) == 0 && owner >= 16) { return Refuse(); }
+    return Claim(owner);
+}
+int Claim(int owner) {
+    if (Count(0) <= Pending()) { return Refuse(); }
     let mut p = Cell(1);
     if (p == 0) {
         p = Cell(0);
@@ -58,13 +108,16 @@ int Owned(int owner, int p) {
     return (Cell(Slot(p)) & 2047) == owner ? 1 : 0;
 }
 int Commit(int owner, int p) {
-    if (Owned(owner, p) == 0 || Cell(Slot(p)) == owner) { return -1; }
+    if (Owned(owner, p) == 0 || Cell(Slot(p)) != 2048 + owner) { return -1; }
     if (ClearPage(p) != 0) { return -1; }
+    SetCell(5, Resident() + 1);
     return SetCell(Slot(p), owner);
 }
 int Release(int owner, int p) {
     if (Owned(owner, p) == 0) { return -1; }
     let record = Slot(p);
+    if (Cell(record) >= 4096) { return -1; }
+    if (Cell(record) == owner) { SetCell(5, Resident() - 1); }
     let previous = Cell(record + 2);
     let next = Cell(record + 1);
     if (previous == 0) { SetCell(2048 + owner, next); }
@@ -80,8 +133,30 @@ int Release(int owner, int p) {
     return 0;
 }
 
+int NewFrame(int owner) {
+    let page = Reserve(owner);
+    if (page < 0) { return -1; }
+    if (Commit(owner, page) == 0) { return page; }
+    Release(owner, page);
+    return -1;
+}
+// Consume one earlier commitment. Even emergency allocations may
+// have reduced available capacity to zero in the meantime.
+int Materialize(int owner) {
+    if (owner < 16 || owner >= 1534 || Pending() == 0) { return -1; }
+    Cancel(1);
+    let frame = Claim(owner);
+    if (frame < 0 || Commit(owner, frame) != 0) {
+        if (frame >= 0) { Release(owner, frame); }
+        SetCell(3, Pending() + 1);
+        return -1;
+    }
+    SetCell(6, Fills() % 1000000000 + 1);
+    return frame;
+}
+
 int Reap(int owner) {
-    if (owner < 1 || owner > 1535) { return -1; }
+    if (owner < 1 || owner >= 1534) { return -1; }
     while (Cell(2048 + owner) != 0) {
         if (Release(owner, Cell(2048 + owner)) != 0) { return -1; }
     }
@@ -92,12 +167,18 @@ int ProbePages() {
     let total = Extent();
     // The exhaustive probe requires an empty pool. Report the live count
     // without disturbing a resident process or any outstanding reservation.
-    if (Count(0) != total - 16) { return 0; }
+    if (Count(0) != total - 16 || Pending() != 0) { return 0; }
+    let refused = Refused();
+    let fills = Fills();
     let result = Exercise(total);
+    SetCell(4, refused);
+    SetCell(6, fills);
     Reap(1);
     Reap(2);
+    Reap(16);
+    Cancel(Pending());
     if (result != 0) { return result; }
-    return Count(0) == total - 16 ? 0 : 7;
+    return Count(0) == total - 16 && Resident() == 0 ? 0 : 7;
 }
 int Exercise(int total) {
     if (Release(1, 15) != -1 || Release(1, total) != -1) { return 1; }
@@ -107,6 +188,24 @@ int Exercise(int total) {
         p += 1;
     }
     if (Reserve(2) != -1 || Count(1) != total - 16 || Count(0) != 0) { return 3; }
+    // Make room for one committed page above the emergency reserve.
+    // Exhaust even the reserve, then fault in the promised frame.
+    let mut i = 0;
+    while (i <= Emergency()) {
+        if (Release(1, 32 + i) != 0) { return 12; }
+        i += 1;
+    }
+    if (Available() != 1 || Promise(1) != 0) { return 13; }
+    if (Promise(1) != -1 || Reserve(16) != -1 || Pressure() != 2) { return 14; }
+    i = 0;
+    while (i < Emergency()) {
+        if (Reserve(2) < 0) { return 15; }
+        i += 1;
+    }
+    if (Reserve(2) != -1 || Count(0) != 1) { return 16; }
+    let paid = Materialize(16);
+    if (paid < 0 || Pending() != 0 || Count(0) != 0 || Resident() != 1) { return 17; }
+    if (Release(16, paid) != 0 || Reserve(1) != paid) { return 18; }
     if (Commit(1, 16) != 0 || Commit(1, 16) != -1) { return 4; }
     Put(65536, 123);
     if (Release(2, 16) != -1 || Release(1, 16) != 0 || Release(1, 16) != -1) { return 5; }
@@ -125,4 +224,89 @@ int Exercise(int total) {
     if (Release(1, last) != 0 || Reserve(2) != last || Commit(2, last) != 0) { return 9; }
     if (FrameRead(last, 4095) != 0) { return 9; }
     return 0;
+}
+
+// A kernel block has one directory page and up to 1,022 independently
+// allocated frames. The directory owns the initial reference to every
+// frame. Handle copies retain the directory, mappings retain only their
+// data frames. Neither a handle nor a raw frame number enters user RAM
+// as a physical address. Owner 1534 identifies directories and 1535
+// identifies data, so arbitrary contents are never parsed as a directory.
+int Pin(int page) {
+    if (Owned(1534, page) != 1 && Owned(1535, page) != 1) { return -1; }
+    let word = Cell(Slot(page));
+    if ((word & 2048) != 0 || word > 2147483647 - 4096) { return -1; }
+    return SetCell(Slot(page), word + 4096);
+}
+int Unpin(int page) {
+    if (Owned(1534, page) != 1 && Owned(1535, page) != 1) { return -1; }
+    let word = Cell(Slot(page));
+    if ((word & 2048) != 0) { return -1; }
+    if (word > 4095) { return SetCell(Slot(page), word - 4096); }
+    return Release(word, page);
+}
+int BlockSize(int dir) {
+    if (Owned(1534, dir) != 1 || (Cell(Slot(dir)) & 2048) != 0) { return -1; }
+    return FrameWord(dir, 0);
+}
+// Called only for an exiting creator whose directories still have
+// external holders. Remove its billing identity before reusing the
+// process slot. Mapping references keep their own physical charges.
+int ForgetCreator(int p) {
+    let mut dir = Cell(2048 + 1534);
+    while (dir != 0) {
+        if (FrameWord(dir, 4) == p + 1) { StoreWord(dir, 4, 0); }
+        dir = Cell(Slot(dir) + 1);
+    }
+    return 0;
+}
+int BlockPage(int dir, int offset) {
+    if (offset < 0 || offset >= BlockSize(dir)) { return -1; }
+    return FrameWord(dir, 8 + offset / 4096 * 4);
+}
+int ReadByte(int dir, int offset) {
+    let frame = BlockPage(dir, offset);
+    if (frame < 0) { return -1; }
+    return FrameRead(frame, offset % 4096);
+}
+int WriteByte(int dir, int offset, int value) {
+    let frame = BlockPage(dir, offset);
+    if (frame < 0) { return -1; }
+    return FrameWrite(frame, offset % 4096, value);
+}
+int FreeBlock(int dir) {
+    let size = BlockSize(dir);
+    if (size <= 0 || size > 1022 * 4096) { return -1; }
+    if (Cell(Slot(dir)) == 1534) {
+        Uncharge(FrameWord(dir, 4), (size + 4095) / 4096);
+        let mut i = 0;
+        while (i < size) {
+            Unpin(BlockPage(dir, i));
+            i += 4096;
+        }
+    }
+    return Unpin(dir);
+}
+int Allocate(int size) {
+    if (size <= 0 || size > 1022 * 4096) { return -1; }
+    let pages = (size + 4095) / 4096 + 1;
+    if (pages > Ensure(pages)) { return Refuse(); }
+    let dir = NewFrame(1534);
+    if (dir < 0) { return -1; }
+    let mut i = 0;
+    while (i < size) {
+        let page = NewFrame(1535);
+        if (page < 0) {
+            while (i > 0) {
+                i -= 4096;
+                Unpin(FrameWord(dir, 8 + i / 4096 * 4));
+            }
+            Unpin(dir);
+            return -1;
+        }
+        StoreWord(dir, 8 + i / 4096 * 4, page);
+        i += 4096;
+    }
+    StoreWord(dir, 0, size);
+    return dir;
 }

@@ -239,6 +239,55 @@ api Span,11
 .empty:
     ret
 
+; A span's shadow has 512 frame indices, a 24-byte header, then
+; byte arrays for hardware access mode and virtual allocation state.
+; Nonresident reservations keep the span alive without mapping a frame.
+api PageMode,11
+    mov eax,[ARG2]
+    mov ecx,[ARG1]
+    call span_address
+    mov rdx,[r8]
+    xor eax,eax
+    test rdx,rdx
+    jz .done
+    movzx eax,byte [rdx+r9+2072]
+.done:
+    ret
+
+api PageTag,11
+    mov eax,[ARG2]
+    mov ecx,[ARG1]
+    call span_address
+    mov rdx,[r8]
+    xor eax,eax
+    test rdx,rdx
+    jz .done
+    movzx eax,byte [rdx+r9+2584]
+.done:
+    ret
+
+api TagPage,111
+    mov eax,[ARG3]
+    mov ecx,[ARG2]
+    call span_address
+    mov rdx,[r8]
+    test rdx,rdx
+    jz invalid
+    mov ecx,[ARG1]
+    cmp ecx,255
+    ja invalid
+    cmp byte [rdx+r9+2584],0
+    je .new
+    dec dword [rdx+2060]
+.new:
+    mov [rdx+r9+2584],cl
+    test ecx,ecx
+    jz .done
+    inc dword [rdx+2060]
+.done:
+    xor eax,eax
+    ret
+
 ; Bind(slot, virtual page, shadow frame, hardware leaf frame).
 ; Frame numbers and occupancy follow the 512 entries in the shadow.
 api Bind,1111
@@ -282,7 +331,7 @@ api Bind,1111
     mov rdx,[r8]
     test rdx,rdx
     jz invalid
-    cmp dword [rdx+2056],0
+    cmp qword [rdx+2056],0
     jne invalid
 .publish:
 %if TARGET_ID = 3
@@ -297,7 +346,8 @@ api Bind,1111
     xor eax,eax
     ret
 
-; Map(slot, virtual page, pool frame, mode). Mode zero unmaps.
+; Map(slot, virtual page, pool frame, mode). 0 absent, 1 RX, 2 RW, 3 R.
+; Mappings change only for stopped slots. Every entry reloads CR3.
 api Map,1111
     mov eax,[rsp+56]
     mov ecx,[ARG3]
@@ -315,7 +365,7 @@ api Map,1111
     dec dword [r8+2056]
     jmp .store
 .add:
-    cmp ecx,2
+    cmp ecx,3
     ja invalid
     cmp dword [r8+r9*4],0
     jne invalid
@@ -331,10 +381,14 @@ api Map,1111
     lea r10,[rdx+5]
     cmp dword [ARG1],1
     je .store
-    or r10,2
     bts r10,63
+    cmp dword [ARG1],2
+    jne .store
+    or r10,2
 %endif
 .store:
+    mov ecx,[ARG1]
+    mov [r8+r9+2072],cl
 %if TARGET_ID = 3
     mov rdx,[r8+2064]
     mov [rdx+r9*8],r10

@@ -149,8 +149,12 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer slc"),
-              ("loader", "loader ok"), ("heap", "heap ok"),
+                           "counter caller transfer memcheck slc"),
+              ("loader", "loader ok"), ("memcheck", "memory ok"),
+              ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
+                                    r"available \d+ system reserve 64 pressure normal\n"
+                                    r"demand fills \d+ decommitted 2 evicted 2 refused \d+\n")),
+              ("heap", "heap ok"),
               ("fill", re.compile(r"fill 1812 pages resident of (\d+)\n")),
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
               ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
@@ -186,7 +190,9 @@ def disk_session(folder, send, capture, second, smp, mib):
                   ("build src demo", "built"), ("run demo", "okexit 42"),
                   ("write bad module Bad; int Missing(", ""), ("build bad demo", "1:25: expected type"),
                   ("run demo", "okexit 42"), ("rm bad", ""),
-                  ("write check module Check; import User.Yield; int Main() { Yield(); return 0; }", ""),
+                  ("write check module Check; import User.Yield; import User.Reserve; import User.Commit;", ""),
+                  ("append check import User.Poke; import User.Peek; int Main() { Yield(); let a = Reserve(1);", ""),
+                  ("append check if (Commit(a, 1) != 0) { return 1; } Poke(a, 42); return Peek(a) - 42; }", ""),
                   ("test check", "test passed"), ("rm check", ""),
                   *[(("append wide " if i else "write wide ") + line, "")
                     for i, line in enumerate((HERE / "wide.slurb").read_text().splitlines())],

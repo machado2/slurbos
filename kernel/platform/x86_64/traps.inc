@@ -263,13 +263,20 @@ kernel_fault:
 ; A page fault of a process returns to the core with the address: a stack
 ; may grow where it faulted.
 page_fault:
-    add rsp,8
-    test byte [rsp+8],3
+    ; Only an absent data page may be filled. Reject protection,
+    ; reserved-bit and instruction-fetch faults on either processor.
+    test byte [rsp],0x19
+    jnz fault_code
+    test byte [rsp+16],3
     jz kernel_fault
+    test byte [rsp],2
+    lea rsp,[rsp+8]
     SAVE_USER current
     mov rcx,cr2
     mov [rax+144],rcx
     mov eax,2
+    jz leave_user
+    mov eax,3
     jmp leave_user
 
 ; Every system call returns to the Slurb core, which reads the arguments

@@ -293,13 +293,20 @@ worker_%1:
     lea rsi,[bad_cpu]
     jmp fatal
 %%ap_page_fault:
-    add rsp,8
-    test byte [rsp+8],3
+    ; Only an absent data page may be filled. Reject protection,
+    ; reserved-bit and instruction-fetch faults on either processor.
+    test byte [rsp],0x19
+    jnz %%ap_fault_code
+    test byte [rsp+16],3
     jz %%ap_kernel_fault
+    test byte [rsp],2
+    lea rsp,[rsp+8]
     SAVE_USER %%current_ap
     mov rcx,cr2
     mov [rax+144],rcx
     mov eax,2
+    jz %%ap_leave
+    mov eax,3
     jmp %%ap_leave
 %%ap_system_call:
     SAVE_USER %%current_ap
@@ -482,7 +489,7 @@ api Remote,0
     ret
 .take:
     mov eax,[rdx+12]
-    and eax,3
+    and eax,7
     mov ecx,[rdx+4]
     lea eax,[rax+rcx*8]
     mov ecx,[rdx+20]

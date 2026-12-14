@@ -7,6 +7,7 @@ import Platform.Image;
 import Platform.Clock;
 import Platform.Cores;
 import Memory.Count;
+import Memory.Pending;
 import Storage.Get32;
 import Storage.Set32;
 import Storage.Replace;
@@ -292,6 +293,49 @@ int Swarm() {
     }
     if (Count(0) != free || Get32(35116) != Cores() - 1) { ok = 0; }
     return ok == 1 ? Get32(35116) + 1 : -2;
+}
+
+// Run the memory API as a user program and also exchange a read-only
+// mapping between two address spaces. Each fault must be isolated.
+int MemoryTest() {
+    let free = Count(0);
+    let owed = Pending();
+    let job = NextJob();
+    let mut mode = 0;
+    while (mode <= 9) {
+        if (mode != 5 && mode != 6) {
+            let p = Spawn(16, job);
+            if (p < 0) { return 40; }
+            Poke(p, 0, mode);
+            Run(job, 1);
+            let reached = Peek(p, 1);
+            let status = Collect(p);
+            if (mode == 0 && status != 0) { return status; }
+            if (mode != 0 && (reached != 99 || status != -1)) { return 40 + mode; }
+            if (Count(0) != free || Pending() != owed) { return 50 + mode; }
+        }
+        mode += 1;
+    }
+    let c = Create();
+    if (c < 0) { return 60; }
+    let reader = Spawn(16, job);
+    let writer = Spawn(16, job);
+    if (reader < 0 || writer < 0) {
+        if (reader >= 0) { Collect(reader); }
+        if (writer >= 0) { Collect(writer); }
+        Unpin(c);
+        return 61;
+    }
+    Grant(reader, 2, 2, 1, c);
+    Grant(writer, 2, 2, 2, c);
+    Unpin(c);
+    Poke(reader, 0, 6);
+    Poke(writer, 0, 5);
+    let status = Run(job, 1);
+    let a = Collect(reader);
+    let b = Collect(writer);
+    if (status != 0 || a != 0 || b != 0) { return 62; }
+    return Count(0) == free && Pending() == owed ? 0 : 63;
 }
 
 // A process grows its heap to the most its executable allows and is

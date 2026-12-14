@@ -23,6 +23,17 @@ entry_rel: dd 0
 %define USE_Peek
 %define USE_Poke
 %define USE_Grow
+%define USE_Reserve
+%define USE_Commit
+%define USE_Decommit
+%define USE_Unmap
+%define USE_Protect
+%define USE_Shrink
+%define USE_Shared
+%define USE_MapShared
+%define USE_MemoryInfo
+%define USE_Offer
+%define USE_Recover
 %define USE_Channel
 %define USE_Share
 %define USE_Close
@@ -117,6 +128,7 @@ sl_User.ReadFile:                       ; ReadFile(handle)
     int 0x80
     ret
 %endif
+%include "memory_calls.inc"
 %ifdef USE_Grow
 sl_User.Grow:                           ; Grow(pages)
     mov esi,[rsp+8]
@@ -216,6 +228,28 @@ imports:
     dd sl_User.Peek-$$
     db "User.Poke,11",0
     dd sl_User.Poke-$$
+    db "User.Reserve,1",0
+    dd sl_User.Reserve-$$
+    db "User.Commit,11",0
+    dd sl_User.Commit-$$
+    db "User.Decommit,11",0
+    dd sl_User.Decommit-$$
+    db "User.Unmap,11",0
+    dd sl_User.Unmap-$$
+    db "User.Protect,111",0
+    dd sl_User.Protect-$$
+    db "User.Shrink,1",0
+    dd sl_User.Shrink-$$
+    db "User.Shared,1",0
+    dd sl_User.Shared-$$
+    db "User.MapShared,1",0
+    dd sl_User.MapShared-$$
+    db "User.MemoryInfo,1",0
+    dd sl_User.MemoryInfo-$$
+    db "User.Offer,11",0
+    dd sl_User.Offer-$$
+    db "User.Recover,11",0
+    dd sl_User.Recover-$$
     db "User.Grow,1",0
     dd sl_User.Grow-$$
     db "User.Channel,0",0

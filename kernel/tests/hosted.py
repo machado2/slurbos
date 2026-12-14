@@ -50,6 +50,16 @@ def corpus():
     session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
             BANNER + b"disk\nram\n> pages\n65520 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
+    # Keep an unrelated service alive across repeated faults, slot
+    # reuse and reclamation, then check every accounting counter.
+    session(b"pages\nserve\n" + 200 * b"memcheck\n" + b"call 7\nstop\nvmstat\npages\nhalt\n",
+            BANNER + b"pages\n65520 pages free\n> serve\nserving\n> " +
+            200 * b"memcheck\nmemory ok\n> " +
+            b"call 7\ntotal 7\n> stop\nservice ended 0\n> vmstat\n"
+            b"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
+            b"available 65456 system reserve 64 pressure normal\n"
+            b"demand fills 2200 decommitted 400 evicted 400 refused 200\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n", timeout=30)
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
@@ -136,7 +146,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -153,7 +163,7 @@ def corpus():
             b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

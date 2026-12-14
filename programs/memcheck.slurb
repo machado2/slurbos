@@ -1,0 +1,152 @@
+module MemCheck;
+import User.Reserve;
+import User.Offer;
+import User.Recover;
+import User.Commit;
+import User.Decommit;
+import User.Unmap;
+import User.Protect;
+import User.Shrink;
+import User.Shared;
+import User.MapShared;
+import User.MemoryInfo;
+import User.Grow;
+import User.Get;
+import User.Set;
+import User.Peek;
+import User.Poke;
+import User.Share;
+import User.Close;
+import User.Pass;
+import User.Receive;
+import User.Channel;
+
+int Private() {
+    let held = MemoryInfo(2);
+    let room = MemoryInfo(4);
+    let base = Reserve(1025);
+    if (base < 0 || MemoryInfo(0) != 1025 || MemoryInfo(1) != 0 || MemoryInfo(2) != held) { return 1; }
+    if (Commit(base, 1025) != -1 || Commit(base + 1, 1) != -1 || Commit(base, 0) != -1) { return 2; }
+    if (Commit(base, 2) != 0 || Commit(base, 1) != -1) { return 3; }
+    if (MemoryInfo(1) != 2 || MemoryInfo(2) != held || MemoryInfo(4) != room - 2) { return 4; }
+    // An invalid third page must leave the first two unchanged.
+    if (Protect(base, 3, 0) != -1 || Decommit(base, 3) != -1) { return 5; }
+    Poke(base, 73);
+    if (MemoryInfo(1) != 1 || MemoryInfo(2) != held + 1 || Peek(base) != 73) { return 6; }
+    if (Protect(base, 2, 0) != 0 || Peek(base + 8191) != 0 || MemoryInfo(1) != 0) { return 7; }
+    if (Protect(base, 2, 1) != 0) { return 8; }
+    Poke(base + 8191, 17);
+    if (Decommit(base, 2) != 0 || MemoryInfo(2) != held || MemoryInfo(4) != room) { return 9; }
+    if (Commit(base, 2) != 0 || Peek(base) != 0 || Peek(base + 8191) != 0) { return 10; }
+    if (Unmap(base + 4096, 1) != 0 || Unmap(base, 2) != -1 || Peek(base) != 0) { return 11; }
+    if (Reserve(1) != base + 4096 || Unmap(base, 1025) != 0 || MemoryInfo(0) != 0) { return 12; }
+    if (Unmap(0, 1) != -1 || Protect(131072, 1, 0) != -1 || Reserve(-1) != -1) { return 13; }
+    let heap = Grow(4);
+    if (heap < 0) { return 14; }
+    Poke(heap, 21);
+    Poke(heap + 16383, 42);
+    if (Shrink(5) != -1 || Shrink(3) != 0 || Grow(3) != heap + 4096) { return 15; }
+    if (Peek(heap) != 21 || Peek(heap + 16383) != 0 || Shrink(4) != 0) { return 16; }
+    let cache = Reserve(2);
+    if (Commit(cache, 2) != 0 || Offer(cache, 2) != -1) { return 36; }
+    Poke(cache, 91);
+    Poke(cache + 8191, 92);
+    if (Offer(cache, 2) != 0 || MemoryInfo(7) != 2 || MemoryInfo(2) != held) { return 37; }
+    if (Recover(cache, 1) != -1 || Protect(cache, 2, 1) != -1 || Unmap(cache, 2) != -1) { return 38; }
+    if (Recover(cache, 2) != 1 || Peek(cache) != 91 || Peek(cache + 8191) != 92) { return 39; }
+    if (Offer(cache, 2) != 0) { return 70; }
+    // Reach this process's quota exactly. Its disposable pages must
+    // make way for the new commitment, without touching the live heap.
+    let all = Reserve(room);
+    if (Commit(all, room) != 0 || MemoryInfo(4) != 0 || Recover(cache, 2) != 0) { return 74; }
+    if (Unmap(all, room) != 0 || Commit(cache, 2) != 0 || Peek(cache) != 0 || Peek(cache + 8191) != 0) { return 75; }
+    if (Offer(cache, 2) != 0) { return 76; }
+    // Leave both an untouched commitment and a live reservation for exit.
+    let pending = Reserve(9);
+    if (Commit(pending, 8) != 0 || MemoryInfo(1) != 8) { return 17; }
+    return 0;
+}
+
+int Aliases() {
+    let h = Shared(2);
+    let r = Share(h, 1);
+    if (h < 1 || r < 1 || Share(r, 3) != -1 || Share(h, 2) != -1) { return 18; }
+    let a = MapShared(h);
+    let b = MapShared(r);
+    if (a < 0 || b < 0 || a == b || MemoryInfo(3) != 4) { return 19; }
+    if (Close(h) != 0 || Close(r) != 0 || MapShared(h) != -1) { return 20; }
+    if (Protect(b, 2, 1) != -1 || Decommit(b, 2) != -1) { return 21; }
+    Poke(a + 8191, 132);
+    if (Peek(b + 8191) != 132 || Unmap(a, 2) != 0 || Peek(b + 8191) != 132) { return 22; }
+    if (Unmap(b, 1) != 0 || MemoryInfo(3) != 1) { return 23; }
+    // Let the last handle disappear while a message is still queued.
+    let c = Channel();
+    let m = Shared(3);
+    if (c < 1 || m < 1 || Pass(c, 0, m) != 0 || Close(c) != 0) { return 24; }
+    return 0;
+}
+
+int Main() {
+    let mode = Get(0);
+    if (mode == 0) {
+        let check = Private();
+        if (check != 0) { return check; }
+        return Aliases();
+    }
+    if (mode == 5) {
+        let h = Shared(2);
+        let a = MapShared(h);
+        if (h < 1 || a < 0) { return 25; }
+        Poke(a + 4097, 91);
+        let r = Share(h, 1);
+        if (Pass(2, 0, r) != 0 || Unmap(a, 2) != 0 || Close(h) != 0) { return 26; }
+        return 0;
+    }
+    if (mode == 6) {
+        let h = Receive(2) / 256;
+        let a = MapShared(h);
+        if (h < 1 || a < 0 || Close(h) != 0 || Peek(a + 4097) != 91) { return 27; }
+        if (Protect(a, 2, 1) != -1) { return 28; }
+        return 0;
+    }
+    // The kernel must see the marker and a contained fault, never a
+    // normal return or a fault during setup.
+    let a = Reserve(1);
+    if (a < 0) { return 29; }
+    if (mode == 1) {
+        if (Commit(a, 1) != 0) { return 30; }
+        Poke(a, 1);
+        if (Protect(a, 1, 0) != 0) { return 31; }
+        Set(1, 99);
+        Poke(a, 2);
+    }
+    if (mode == 2) { Set(1, 99); return Peek(a); }
+    if (mode == 3) {
+        if (Commit(a, 1) != 0) { return 32; }
+        Poke(a, 3);
+        if (Unmap(a, 1) != 0) { return 33; }
+        Set(1, 99);
+        return Peek(a);
+    }
+    if (mode == 4) { Set(1, 99); Poke(0, 4); }
+    if (mode == 8) {
+        if (Commit(a, 1) != 0 || Protect(a, 1, 0) != 0) { return 71; }
+        Set(1, 99);
+        Poke(a, 6);
+    }
+    if (mode == 9) {
+        if (Commit(a, 1) != 0) { return 72; }
+        Poke(a, 73);
+        if (Offer(a, 1) != 0) { return 73; }
+        Set(1, 99);
+        return Peek(a);
+    }
+    if (mode == 7) {
+        let h = Shared(1);
+        let b = MapShared(Share(h, 1));
+        if (b < 0) { return 34; }
+        Set(1, 99);
+        Poke(b, 5);
+    }
+    return 35;
+}

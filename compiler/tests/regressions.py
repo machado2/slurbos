@@ -707,7 +707,7 @@ int KernelMain() {
     Print("intact after scrub\\n");
     return 0;
 }"""}
-objects = ['platform','console','hostproc', *build.HOSTED, 'memory','storage','loader','processes','jobs','channel','ledger','digest','hello']
+objects = ['platform','console','hostproc', *build.HOSTED, 'memory','virtual','storage','loader','processes','jobs','channel','ledger','digest','hello']
 
 def core_tests(work):
     original = build.OUT

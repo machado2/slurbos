@@ -2,6 +2,31 @@ module Kernel;
 import Channel.ProbeService;
 import Memory.ProbePages;
 import Memory.Count;
+import Memory.Resident;
+import Memory.Available;
+import Memory.Promise;
+import Memory.Pending;
+import Memory.Cancel;
+import Memory.Cached;
+import Memory.Evicted;
+import Memory.Allocate;
+import Memory.FreeBlock;
+import Memory.ReadByte;
+import Memory.WriteByte;
+import Memory.BlockPage;
+import Virtual.ReserveRange;
+import Virtual.CommitRange;
+import Virtual.Protect;
+import Virtual.Remove;
+import Virtual.Reserved;
+import Virtual.Owed;
+import Virtual.Offer;
+import Virtual.Recover;
+import Virtual.Backing;
+import Processes.MemoryCall;
+import Processes.Drop;
+import Processes.Grant;
+import Processes.Lookup;
 import Processes.NextJob;
 import Processes.Spawn;
 import Loader.Programs;
@@ -77,6 +102,50 @@ int Chain() {
     return 0;
 }
 
+// Leave a tiny amount of usable backing without relying on host RAM.
+// Exercise rollback, demand faults through kernel copies, and eviction.
+int MemoryChecks(int p) {
+    let free = Count(0);
+    let resident = Resident();
+    // Reserve more than the entire physical pool. Only metadata is
+    // resident, no backing is promised until CommitRange succeeds.
+    let sparse = ReserveRange(p, free + 1);
+    if (sparse < 0 || Pending() != 0 || free - Count(0) > 130) { return 18; }
+    if (Remove(p, sparse, free + 1, 0) != 0 || Count(0) != free) { return 19; }
+    let hold = Available() - 1;
+    if (Promise(hold) != 0 || ReserveRange(p, 513) != -1) { return 1; }
+    if (Reserved(p) != 0 || Count(0) != free || Allocate(1) != -1 || Cancel(hold) != 0) { return 2; }
+    let block = Allocate(8193);
+    if (block < 0 || WriteByte(block, 8192, 84) != 0 || ReadByte(block, 8192) != 84) { return 3; }
+    if (ReadByte(block, 8193) != -1 || WriteByte(block, -1, 1) != -1) { return 4; }
+    if (FreeBlock(BlockPage(block, 0)) != -1 || FreeBlock(block) != 0 || FreeBlock(block) != -1) { return 5; }
+    let handle = MemoryCall(p, 21, 0, 20, 0);
+    if (handle < 0 || MemoryCall(p, 21, 0, 20, 0) != -1 || Backing(p) != 20) { return 6; }
+    if (Drop(p, handle) != 0 || Backing(p) != 0) { return 7; }
+    let creator = Spawn(0, NextJob());
+    let external = MemoryCall(creator, 21, 0, 2, 0);
+    if (external < 0 || Grant(p, 15, 4, 1, Lookup(creator, external, 4, 1)) != 0) { return 20; }
+    if (Collect(creator) != 0 || Spawn(0, NextJob()) != creator) { return 21; }
+    if (MemoryCall(creator, 21, 0, 1, 0) < 0 || Drop(p, 15) != 0 || Backing(creator) != 1) { return 22; }
+    if (Collect(creator) != 0 || Count(0) != free) { return 23; }
+    let base = ReserveRange(p, 3);
+    if (base < 0 || CommitRange(p, base, 3) != 0 || Protect(p, base, 1, 0) != 0) { return 8; }
+    if (Translate(p, base, 4, 1) != -1 || Owed(p) != 3) { return 9; }
+    let live = Translate(p, base, 4, 0);
+    if (live < 0 || FrameRead(live, 0) != 0 || FrameWrite(live, 0, 29) != 0) { return 10; }
+    let temp = Translate(p, base + 4096, 1, 1);
+    if (temp < 0 || FrameWrite(temp, 0, 87) != 0 || Offer(p, base + 4096, 1) != 0) { return 11; }
+    let need = Available() + 1;
+    let before = Evicted();
+    if (Cached() != 1 || Promise(need) != 0 || Cached() != 0 || Evicted() != before + 1) { return 12; }
+    if (Recover(p, base + 4096, 1) != 0 || CommitRange(p, base + 4096, 1) != -1) { return 13; }
+    if (Translate(p, base + 8192, 1, 1) < 0 || Pending() != need || Cancel(need) != 0) { return 14; }
+    if (CommitRange(p, base + 4096, 1) != 0 || FrameRead(Translate(p, base + 4096, 1, 0), 0) != 0) { return 15; }
+    if (FrameRead(live, 0) != 29 || Remove(p, base, 3, 0) != 0 || Count(0) != free) { return 16; }
+    if (Resident() != resident || Pending() != 0) { return 17; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -94,6 +163,8 @@ int KernelMain() {
     // The outermost span costs just its live mapping and shadow. A
     // rollback must release both without disturbing the first span.
     let sample = Spawn(0, NextJob());
+    let check = MemoryChecks(sample);
+    if (check != 0) { return 100 + check; }
     let baseline = Count(0);
     let last = VirtualPages() - 1;
     let frame = Attach(sample, last, 2);

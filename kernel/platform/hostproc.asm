@@ -18,7 +18,7 @@ META
     db "+Platform.Fault 1", 10
     db "-Hello.Main 0", 10, "-Digest.Compute 0", 10, "-Ping.Main 0", 10
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
-    db "-Transfer.Main 0",10
+    db "-Transfer.Main 0",10,"-MemCheck.Main 0",10
     db "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.Send 11", 10, "+User.Receive 1", 10, "+User.Yield 0", 10
@@ -27,8 +27,19 @@ META
     db "+User.Set 11", 10, "+User.Grow 1", 10, "+User.Channel 0", 10
     db "+User.Share 11", 10, "+User.Close 1", 10, "+User.Pass 111", 10
     db "+User.Peek 1", 10, "+User.Poke 11", 10
+    db "+User.Reserve 1", 10
+    db "+User.Commit 11", 10
+    db "+User.Decommit 11", 10
+    db "+User.Unmap 11", 10
+    db "+User.Protect 111", 10
+    db "+User.Shrink 1", 10
+    db "+User.Shared 1", 10
+    db "+User.MapShared 1", 10
+    db "+User.MemoryInfo 1", 10
+    db "+User.Offer 11", 10
+    db "+User.Recover 11", 10
 extern arena, extension, extent, current_slot, trap_entry
-extern sl_Transfer.Main
+extern sl_Transfer.Main, sl_MemCheck.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
@@ -44,7 +55,7 @@ align 8
 ; probes and the spinner need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,0
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -271,7 +282,12 @@ host_print:
 
 ; The host address of byte eax of the running process's address space in
 ; rdx. An address it has not mapped is a fault. Keeps rax, rcx, rsi.
+write_address:
+    mov r11d,3
+    jmp lookup_address
 address:
+    mov r11d,2
+lookup_address:
     cmp eax,SPACE
     jae host_fault
     mov edx,[current_slot]
@@ -287,9 +303,10 @@ address:
     mov edx,eax
     shr edx,12
     and edx,511
+    movzx r10d,byte [r8+rdx+2072]
+    cmp dword [r8+rdx*4],0
+    je .missing
     mov edx,[r8+rdx*4]
-    test edx,edx
-    jz host_fault
     cmp edx,1024
     jae .more
     shl rdx,12
@@ -304,6 +321,40 @@ address:
     and r8d,4095
     add rdx,r8
     ret
+
+.missing:
+    ; Resume the interrupted address lookup after a demand fault. Keep
+    ; the offset and copy-loop registers on the suspended twin's stack.
+    movzx r10d,byte [r8+rdx+2584]
+    cmp r10d,2
+    jb host_fault
+    cmp r10d,3
+    ja host_fault
+    mov edx,[current_slot]
+    dec edx
+    shl edx,5
+    lea r8,[regs]
+    mov [r8+rdx+24],eax
+    push rsi
+    push rcx
+    push rax
+    lea rdx,[.retry]
+    push rdx
+    push rbp
+    mov edx,[current_slot]
+    dec edx
+    lea r8,[saved]
+    mov [r8+rdx*8],rsp
+    mov rsp,[kernel_sp]
+    mov rbp,[kernel_bp]
+    mov dword [current_slot],0
+    mov eax,r11d
+    ret
+.retry:
+    pop rax
+    pop rcx
+    pop rsi
+    jmp address
 
 ; Reg(slot, index): 0 eax, 1 ebx, 2 the address as an offset into the
 ; process's address space or -1, 3 esi, 4 edx, 5 edi.
@@ -339,9 +390,14 @@ sl_Platform.Reply:
     xor eax,eax
     ret
 
-; A host process takes no page faults: its stack is the host's.
 sl_Platform.Fault:
-    jmp invalid
+    mov ecx,[rsp+8]
+    cmp ecx,SLOTS
+    jae invalid
+    shl ecx,5
+    lea rdx,[regs]
+    mov eax,[rdx+rcx+24]
+    ret
 
 sl_User.Send:                           ; Send(handle, length)
     mov ebx,[rsp+24]
@@ -386,6 +442,30 @@ sl_User.ReadFile:                       ; ReadFile(handle)
     mov edi,BUFFER
     mov eax,6
     jmp host_call
+%define HOST_MEMORY
+%define USE_Reserve
+%define USE_Commit
+%define USE_Decommit
+%define USE_Unmap
+%define USE_Protect
+%define USE_Shrink
+%define USE_Shared
+%define USE_MapShared
+%define USE_MemoryInfo
+%define USE_Offer
+%define USE_Recover
+global sl_User.Reserve
+global sl_User.Commit
+global sl_User.Decommit
+global sl_User.Unmap
+global sl_User.Protect
+global sl_User.Shrink
+global sl_User.Shared
+global sl_User.MapShared
+global sl_User.MemoryInfo
+global sl_User.Offer
+global sl_User.Recover
+%include "memory_calls.inc"
 sl_User.Grow:                           ; Grow(pages)
     mov esi,[rsp+8]
     mov eax,7
@@ -430,7 +510,9 @@ peek:
 sl_User.Poke:                           ; Poke(address, value)
     mov eax,[rsp+24]
 poke:
-    call address
+    call write_address
+    cmp r10d,2
+    jne host_fault
     mov ecx,[rsp+8]
     mov [rdx],cl
     xor eax,eax

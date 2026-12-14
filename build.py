@@ -26,8 +26,9 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("adder", "Adder.Main", 4, 0), ("spin", "Spin.Main", 4, 0), ("wave", "Wave.Main", 4, 0),
             ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 2048),
             ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
-            ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0))
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer")
+            ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0),
+            ("memcheck", "MemCheck.Main", 8, 128))
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck")
 
 
 def run(*args, **options):
@@ -185,7 +186,7 @@ def volume(folder):
     native = PLATFORM / "x86_64"
     run("nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", str(seed.ROOT / "src") + "/",
         "-o", folder / "kit.bin", native / "compiler.asm")
-    run("nasm", "-Werror", "-f", "bin", "-DTOOLKIT",
+    run("nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", str(PLATFORM) + "/",
         "-o", folder / "userkit.bin", native / "user.asm")
     files = []
     for name, entry, stack, heap in PROGRAMS:
@@ -195,7 +196,7 @@ def volume(folder):
             source = (folder / (name + ".asm")).read_text(encoding="ascii")
             calls = sorted(set(re.findall(r"\b(?:User|Console|Channel)\.(\w+)", source)))
             run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
-                "-DTARGET='user-x64'", "-DENTRY=sl_" + entry, f"-DSOURCE='{name}.asm'",
+                "-I", str(PLATFORM) + "/", "-DTARGET='user-x64'", "-DENTRY=sl_" + entry, f"-DSOURCE='{name}.asm'",
                 *("-DUSE_" + call for call in calls), "-o", binary, native / "user.asm", cwd=folder)
         else:
             run("nasm", "-Werror", "-f", "bin", "-DPROBE=" + name, "-o", binary, native / "probes.asm",
@@ -228,7 +229,7 @@ def system(target):
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    core = ["console", "memory", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
+    core = ["console", "memory", "virtual", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
     objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in core]
     objects.insert(-1, programs["digest"])
     if not guest:

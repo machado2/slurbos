@@ -1,0 +1,331 @@
+module Virtual;
+import Platform.VirtualPages;
+import Platform.Slots;
+import Platform.Extent;
+import Memory.Count;
+import Memory.Cached;
+import Memory.CacheDelta;
+import Memory.Evict;
+import Memory.Available;
+import Memory.StoreWord;
+import Memory.ForgetCreator;
+import Platform.Span;
+import Platform.Mapping;
+import Platform.Map;
+import Platform.PageTag;
+import Platform.TagPage;
+import Platform.PageMode;
+import Memory.Promise;
+import Memory.Cancel;
+import Memory.Materialize;
+import Memory.Refuse;
+import Memory.Release;
+import Memory.Pin;
+import Memory.Unpin;
+import Memory.BlockSize;
+import Memory.BlockPage;
+import Memory.ReturnedPages;
+import Memory.FrameWord;
+import Processes.Record;
+import Processes.EnsureSpan;
+import Processes.TrimSpan;
+import Processes.Held;
+import Storage.Get32;
+import Storage.Set32;
+
+// Only the scheduler changes a stopped process's mappings. A tag is
+// independent of hardware presence. 0 = system-managed or absent,
+// 1 = address only, 2/3 = private RW/R, 4/5 = shared RW/R with write
+// authority, 6 = shared R without write authority, 7 = offered cache.
+// None of these ranges grants execute permission.
+// Per-slot counts cover virtual ranges, promised but untouched private
+// pages, and shared mappings. Held includes present aliases, whereas
+// the physical allocator counts the underlying frames just once.
+// In the last MiB of kernel workspace, each slot also has space
+// for one explicitly offered 128-page cache and shared-object charges.
+int Info(int p) => 0x51500000 + p * 544;
+int Reserved(int p) => Get32(Info(p));
+int Owed(int p) => Get32(Info(p) + 4);
+int Shared(int p) => Get32(Info(p) + 8);
+int Limit(int p) => Get32(Record(p) + 40);
+int Offered(int p) => Get32(Info(p) + 12);
+int Room(int p) => Limit(p) - Held(p) - Owed(p) - Offered(p);
+int Backing(int p) => Get32(Info(p) + 24);
+// A separate creation budget follows directories even while handles
+// are in transit. On exit they stay in the global pool. A reused slot
+// must never receive credit for an old process's final close.
+int CanCreate(int p, int n) {
+    if (n > Limit(p) - Backing(p)) { return Refuse(); }
+    if (Count(1534) + Count(1535) + n + 1 > (Extent() - 16) / 4) { return Refuse(); }
+    return 0;
+}
+int Charge(int p, int dir, int n) {
+    StoreWord(dir, 4, p + 1);
+    return Set32(Info(p) + 24, Backing(p) + n);
+}
+int Uncharge(int token, int n) {
+    if (token <= 0) { return 0; }
+    let p = token - 1;
+    return Set32(Info(p) + 24, Backing(p) - n);
+}
+int CloseBudget(int p) {
+    if (Backing(p) > 0) { ForgetCreator(p); }
+    return Set32(Info(p) + 24, 0);
+}
+int Admit(int p, int pages) {
+    if (pages <= Room(p)) { return 0; }
+    if (pages > Room(p) + Offered(p)) { return Refuse(); }
+    Evict(Discard(p));
+    return 0;
+}
+int Valid(int p, int base, int n) {
+    if (base < 64 * 4096 || base % 4096 != 0 || n <= 0) { return 0; }
+    return n <= Get32(Record(p) + 8) - base / 4096 ? 1 : 0;
+}
+
+// First fit downwards, opposite to heap growth. Skip missing spans
+// without walking the virtual pages they represent.
+int Find(int p, int n) {
+    let floor = 64 + Get32(Record(p) + 44);
+    let mut v = Get32(Record(p) + 8);
+    if (n < 1 || n > v - floor) { return -1; }
+    let mut end = v;
+    while (v > floor) {
+        v -= 1;
+        if (Span(p, v) == 0) {
+            v = v / 512 * 512;
+            if (v < floor) { v = floor; }
+        } else if (PageTag(p, v) != 0 || Mapping(p, v) != 0) { end = v; }
+        if (end - v >= n) { return end - n; }
+    }
+    return -1;
+}
+
+// An offered range is inaccessible. Retain its frames off the hardware
+// map so even a running worker's cache can be discarded by the scheduler.
+// Tag 7 covers the entire offer until Recover. Unmap and Protect
+// reject it, even if the underlying frames were already reclaimed.
+int Offer(int p, int base, int n) {
+    if (Valid(p, base, n) == 0 || n > 128 || Get32(Info(p) + 16) != 0) { return -1; }
+    let first = base / 4096;
+    let mut i = 0;
+    while (i < n) {
+        if (PageTag(p, first + i) != 2 || Mapping(p, first + i) <= 0) { return -1; }
+        i += 1;
+    }
+    while (i > 0) {
+        i -= 1;
+        Set32(Info(p) + 32 + i * 4, Mapping(p, first + i));
+        Map(p, first + i, 0, 0);
+        TagPage(p, first + i, 7);
+    }
+    Set32(Record(p) + 56, Held(p) - n);
+    Set32(Info(p) + 12, n);
+    Set32(Info(p) + 16, base);
+    Set32(Info(p) + 28, n);
+    return CacheDelta(n);
+}
+int Discard(int p) {
+    let n = Offered(p);
+    let mut i = 0;
+    while (i < n) {
+        Release(16 + p, Get32(Info(p) + 32 + i * 4));
+        i += 1;
+    }
+    CacheDelta(0 - n);
+    Set32(Info(p) + 12, 0);
+    return n;
+}
+int TrimCaches(int pages) {
+    let mut p = 0;
+    while (p < Slots() && Cached() > 0 && Available() < pages) {
+        if (Offered(p) > 0) { Evict(Discard(p)); }
+        p += 1;
+    }
+    return 0;
+}
+// 1 restores the same contents, 0 leaves an address-only reservation.
+int Recover(int p, int base, int n) {
+    if (Valid(p, base, n) == 0 || Get32(Info(p) + 16) != base || Get32(Info(p) + 28) != n) { return -1; }
+    let saved = Offered(p);
+    let mut i = 0;
+    while (i < n) {
+        let v = base / 4096 + i;
+        if (saved > 0) { Map(p, v, Get32(Info(p) + 32 + i * 4), 2); }
+        TagPage(p, v, saved > 0 ? 2 : 1);
+        i += 1;
+    }
+    Set32(Record(p) + 56, Held(p) + saved);
+    CacheDelta(0 - saved);
+    Set32(Info(p) + 12, 0);
+    Set32(Info(p) + 16, 0);
+    return saved > 0 ? 1 : 0;
+}
+
+int FreeOne(int p, int v, int keep) {
+    let tag = PageTag(p, v);
+    let page = Mapping(p, v);
+    if (page > 0) {
+        Map(p, v, 0, 0);
+        if (tag >= 4) {
+            Unpin(page);
+            Set32(Info(p) + 8, Shared(p) - 1);
+        } else { Release(16 + p, page); }
+        Set32(Record(p) + 56, Held(p) - 1);
+    } else if (tag == 2 || tag == 3) {
+        Cancel(1);
+        Set32(Info(p) + 4, Owed(p) - 1);
+    }
+    TagPage(p, v, keep);
+    if (keep == 0) {
+        Set32(Info(p), Reserved(p) - 1);
+        TrimSpan(p, v);
+    }
+    return 0;
+}
+
+// Reserve page-table capacity up front. The transaction leaves no
+// partially published address range on exhaustion.
+int ReserveRange(int p, int n) {
+    if (n <= 0 || n > VirtualPages() - Reserved(p)) { return -1; }
+    let first = Find(p, n);
+    if (first < 0) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        let v = first + i;
+        if (EnsureSpan(p, v) != 0) {
+            while (i > 0) {
+                i -= 1;
+                FreeOne(p, first + i, 0);
+            }
+            return -1;
+        }
+        TagPage(p, v, 1);
+        Set32(Info(p), Reserved(p) + 1);
+        i += 1;
+    }
+    return first * 4096;
+}
+
+int CommitRange(int p, int base, int n) {
+    if (Valid(p, base, n) == 0) { return -1; }
+    let first = base / 4096;
+    let mut i = 0;
+    while (i < n) {
+        if (PageTag(p, first + i) != 1) { return -1; }
+        i += 1;
+    }
+    if (Admit(p, n) != 0 || Promise(n) != 0) { return -1; }
+    Set32(Info(p) + 4, Owed(p) + n);
+    while (i > 0) {
+        i -= 1;
+        TagPage(p, first + i, 2);
+    }
+    return 0;
+}
+
+// On a guest fault or kernel copy, convert the promised charge to a
+// zero-filled page. A fault on a present page is a protection violation.
+int Touch(int p, int v, int write) {
+    let tag = PageTag(p, v);
+    if (tag != 2 && tag != 3) { return -1; }
+    if (write != 0 && tag != 2) { return -1; }
+    if (Mapping(p, v) != 0 || Owed(p) == 0) { return -1; }
+    let page = Materialize(16 + p);
+    if (page < 0) { return -1; }
+    if (Map(p, v, page, tag) != 0) {
+        Release(16 + p, page);
+        TagPage(p, v, 1);
+        Set32(Info(p) + 4, Owed(p) - 1);
+        return -1;
+    }
+    Set32(Info(p) + 4, Owed(p) - 1);
+    Set32(Record(p) + 56, Held(p) + 1);
+    return 0;
+}
+
+// Validate every page before changing any of them. Decommit keeps
+// the virtual addresses, unmap makes them available for reuse.
+int Remove(int p, int base, int n, int keep) {
+    if (Valid(p, base, n) == 0) { return -1; }
+    let first = base / 4096;
+    let mut i = 0;
+    while (i < n) {
+        let tag = PageTag(p, first + i);
+        if (tag <= 0 || tag == 7 || (keep == 1 && tag != 2 && tag != 3)) { return -1; }
+        i += 1;
+    }
+    while (i > 0) {
+        i -= 1;
+        FreeOne(p, first + i, keep);
+    }
+    if (keep == 1) { ReturnedPages(n); }
+    return 0;
+}
+
+int Protect(int p, int base, int n, int writable) {
+    if (Valid(p, base, n) == 0 || writable < 0 || writable > 1) { return -1; }
+    let first = base / 4096;
+    let mut i = 0;
+    while (i < n) {
+        let tag = PageTag(p, first + i);
+        if (tag < 2 || tag == 7 || (tag == 6 && writable != 0)) { return -1; }
+        i += 1;
+    }
+    let mode = writable == 1 ? 2 : 3;
+    while (i > 0) {
+        i -= 1;
+        let v = first + i;
+        let tag = PageTag(p, v);
+        let page = Mapping(p, v);
+        if (page != 0 && PageMode(p, v) != mode) {
+            Map(p, v, 0, 0);
+            Map(p, v, page, mode);
+        }
+        if (tag != 6) { TagPage(p, v, tag >= 4 ? mode + 2 : mode); }
+    }
+    return 0;
+}
+
+int MapShared(int p, int dir, int writable) {
+    let n = BlockSize(dir) / 4096;
+    if (n <= 0 || Admit(p, n) != 0) { return -1; }
+    let base = ReserveRange(p, n);
+    if (base < 0) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        let v = base / 4096 + i;
+        let page = BlockPage(dir, i * 4096);
+        if (Pin(page) != 0) { Remove(p, base, n, 0); return -1; }
+        if (Map(p, v, page, writable == 1 ? 2 : 3) != 0) {
+            Unpin(page);
+            Remove(p, base, n, 0);
+            return -1;
+        }
+        TagPage(p, v, writable == 1 ? 4 : 6);
+        Set32(Record(p) + 56, Held(p) + 1);
+        Set32(Info(p) + 8, Shared(p) + 1);
+        i += 1;
+    }
+    return base;
+}
+
+// Drop ranges when the process stops. Keep the image, heap, stack
+// and message buffer for inspection until its parent collects it.
+int CloseRanges(int p) {
+    Discard(p);
+    Set32(Info(p) + 16, 0);
+    let mut v = 0;
+    while (Reserved(p) > 0 && v < VirtualPages()) {
+        let shadow = Span(p, v);
+        if (shadow <= 0 || FrameWord(shadow, 2060) == 0) { v += 512; }
+        else {
+            let end = v + 512;
+            while (v < end && Reserved(p) > 0) {
+                if (PageTag(p, v) > 0) { FreeOne(p, v, 0); }
+                v += 1;
+            }
+        }
+    }
+    return 0;
+}

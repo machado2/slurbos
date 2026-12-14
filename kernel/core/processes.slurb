@@ -7,6 +7,34 @@ import Platform.Span;
 import Platform.Slots;
 import Platform.VirtualPages;
 import Platform.Mapping;
+import Platform.PageMode;
+import Platform.PageTag;
+import Platform.Extent;
+import Memory.Allocate;
+import Memory.Pin;
+import Memory.FreeBlock;
+import Memory.Available;
+import Memory.Pressure;
+import Memory.NewFrame;
+import Virtual.ReserveRange;
+import Virtual.CommitRange;
+import Virtual.Protect;
+import Virtual.Remove;
+import Virtual.Touch;
+import Virtual.CloseRanges;
+import Virtual.CloseBudget;
+import Virtual.Admit;
+import Virtual.Reserved;
+import Virtual.Owed;
+import Virtual.Offered;
+import Virtual.Offer;
+import Virtual.Recover;
+import Virtual.CanCreate;
+import Virtual.Charge;
+import Memory.BlockSize;
+import Virtual.Room;
+import Virtual.Shared;
+import Virtual.MapShared;
 import Platform.Start;
 import Platform.Enter;
 import Platform.Reg;
@@ -54,7 +82,7 @@ import Loader.Length;
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
 //   44 heap pages, 48 most stack pages, 52 most heap pages, 56 pages held,
 //   60 ticks used when its budget last began
-//   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file),
+//   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file, 4 shared memory),
 //      rights (1 read or receive, 2 write or send) and a 32-bit object
 // The adapter records 32-bit page indices alongside native mappings.
 // Channels: Slots() records of 336 bytes at 0x50d40000: 0 first message, 4 count,
@@ -83,13 +111,6 @@ int NextJob() {
 // A sparse span covers 512 virtual pages. Its shadow and (in the
 // guest) hardware leaf are ordinary owned frames. Prepare disconnects
 // all directories before Reap returns the frames at process exit.
-int NewFrame(int owner) {
-    let page = Reserve(owner);
-    if (page < 0) { return -1; }
-    if (Commit(owner, page) == 0) { return page; }
-    Release(owner, page);
-    return -1;
-}
 int EnsureSpan(int p, int v) {
     if (Span(p, v) > 0) { return 0; }
     let owner = 16 + p;
@@ -103,7 +124,7 @@ int EnsureSpan(int p, int v) {
 }
 int TrimSpan(int p, int v) {
     let shadow = Span(p, v);
-    if (shadow <= 0 || FrameWord(shadow, 2056) != 0) { return 0; }
+    if (shadow <= 0 || FrameWord(shadow, 2056) != 0 || FrameWord(shadow, 2060) != 0) { return 0; }
     let leaf = FrameWord(shadow, 2052);
     if (Bind(p, v, 0, 0) != 0) { return -1; }
     if (leaf > 0) { Release(16 + p, leaf); }
@@ -115,8 +136,9 @@ int TrimSpan(int p, int v) {
 // taken, the process holds all it may, or the pool is empty.
 int Attach(int p, int v, int mode) {
     let a = Record(p);
-    if (v < 0 || v >= VirtualPages() || Mapped(p, v) != 0) { return -1; }
-    if (Get32(a + 56) >= Get32(a + 40)) { return -1; }
+    if (p < 0 || p >= Slots() || State(p) == 5 || (mode != 1 && mode != 2)) { return -1; }
+    if (v < 0 || v >= VirtualPages() || Mapped(p, v) != 0 || PageTag(p, v) != 0) { return -1; }
+    if (Admit(p, 1) != 0) { return -1; }
     let owner = 16 + p;
     let page = Reserve(owner);
     if (page < 0) { return -1; }
@@ -130,7 +152,7 @@ int Attach(int p, int v, int mode) {
 }
 int Detach(int p, int v) {
     let page = Mapped(p, v);
-    if (page == 0) { return -1; }
+    if (page <= 0 || State(p) == 5 || PageTag(p, v) != 0) { return -1; }
     if (Map(p, v, 0, 0) != 0) { return -1; }
     TrimSpan(p, v);
     Release(16 + p, page);
@@ -143,6 +165,7 @@ int Limits(int p, int stack, int heap) {
 // A stack grows where it is touched, down to its limit.
 int GrowStack(int p, int v) {
     if (v > 63 || v < 64 - Get32(Record(p) + 48)) { return -1; }
+    if (v < 63 && Mapping(p, v + 1) == 0) { return -1; }
     if (Attach(p, v, 2) < 0) { return -1; }
     Set32(35112, Get32(35112) % 1000000 + 1);
     return 0;
@@ -175,6 +198,11 @@ int Launch(int kind, int base, int limit, int program, int job) {
         Reap(16 + p);
         return -3;
     }
+    // Image, message buffer and maximum stack, plus the requested heap.
+    // The launcher can further restrict or raise this policy limit.
+    let wanted = Held(p) + Get32(a + 48) - 1 + Get32(a + 52);
+    let fair = Extent() / 4;
+    if (wanted > Get32(a + 40)) { Allow(p, wanted < fair ? wanted : fair); }
     Set32(a, 1);
     Set32(a + 4, program);
     let high = VirtualPages() - 1024;
@@ -235,13 +263,15 @@ int Drop(int p, int handle) {
     Put(h + 1, 0);
     Set32(h + 4, 0);
     if (kind == 2) { Hold(object, rights, -1); }
+    if (kind == 4) { FreeBlock(object); }
     return 0;
 }
 int Grant(int p, int handle, int kind, int rights, int object) {
     if (p < 0 || p >= Slots() || handle < 0 || handle > 15) { return -1; }
-    if (State(p) == 0 || State(p) >= 4 || kind < 1 || kind > 3 || rights < 1 || rights > 3) { return -1; }
+    if (State(p) == 0 || State(p) >= 4 || kind < 1 || kind > 4 || rights < 1 || rights > 3) { return -1; }
     if (kind == 2 && (object < 0 || object >= Slots() || Get32(Queue(object) + 8) + Get32(Queue(object) + 12) == 0)) { return -1; }
     // Pin before replacing a handle, even when it holds the last reference.
+    if (kind == 4 && ((rights & 1) == 0 || BlockSize(object) <= 0 || Pin(object) != 0)) { return -1; }
     if (kind == 2) { Hold(object, rights, 1); }
     Drop(p, handle);
     let h = Entry(p, handle);
@@ -263,7 +293,10 @@ int Spare(int p) {
     return handle == 16 ? -1 : handle;
 }
 int Budget(int p, int ticks) => Set32(Record(p) + 28, ticks);
-int Allow(int p, int pages) => Set32(Record(p) + 40, pages);
+int Allow(int p, int pages) {
+    if (p < 0 || p >= Slots() || pages < Held(p) + Owed(p) + Offered(p) || pages > VirtualPages()) { return -1; }
+    return Set32(Record(p) + 40, pages);
+}
 int Poke(int p, int i, int value) => FrameWrite(Mapped(p, 32), i, value);
 int Peek(int p, int i) => FrameRead(Mapped(p, 32), i);
 int Used(int p) => Get32(Record(p) + 20);
@@ -286,13 +319,15 @@ int Translate(int p, int offset, int length, int write) {
     if (offset < 0 || length < 0 || length > 4096) { return -1; }
     if (offset % 4096 + length > 4096) { return -1; }
     let v = offset / 4096;
-    if (v >= VirtualPages() || (write != 0 && (v < 16 || v >= Get32(Record(p) + 8)))) { return -1; }
-    if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
+    if (p < 0 || p >= Slots() || v >= VirtualPages() || State(p) == 5) { return -1; }
+    if (Mapped(p, v) == 0 && Touch(p, v, write) != 0 && GrowStack(p, v) != 0) { return -1; }
+    if (write != 0 && PageMode(p, v) != 2) { return -1; }
     return Mapped(p, v);
 }
 int Stop(int p, int status) {
     Set32(Record(p), 4);
     Set32(Record(p) + 16, status);
+    CloseRanges(p);
     // Release channel ends now so blocked peers see EOF before the next
     // scheduling decision. Collection may happen much later.
     let mut handle = 0;
@@ -300,7 +335,7 @@ int Stop(int p, int status) {
         Drop(p, handle);
         handle += 1;
     }
-    return 0;
+    return CloseBudget(p);
 }
 
 // Work triggered by closing or delivering an endpoint can wake or
@@ -336,6 +371,7 @@ int Wake(int c, int state) {
                 Set32(ch, (Get32(ch) + 1) % 4);
                 Set32(ch + 4, Get32(ch + 4) - 1);
                 if (Fetch(m + 72) == 2) { Hold(Get32(m + 76), Fetch(m + 73), -1); }
+                if (Fetch(m + 72) == 4) { FreeBlock(Get32(m + 76)); }
             }
         } else {
             let mut q = 0;
@@ -596,7 +632,7 @@ int Service(int p) {
         let h = Entry(p, handle);
         let spare = Spare(p);
         if (Fetch(h) == 0 || (Fetch(h + 1) & rights) != rights || spare < 0) { return Reply(p, -1); }
-        Grant(p, spare, Fetch(h), rights, Get32(h + 4));
+        if (Grant(p, spare, Fetch(h), rights, Get32(h + 4)) != 0) { return Reply(p, -1); }
         return Reply(p, spare);
     }
     if (number == 10) {
@@ -605,11 +641,64 @@ int Service(int p) {
         return 0;
     }
     if (number == 11) { return Deliver(p, Reg(p, 4)); }
+    if (number >= 15 && number <= 25) {
+        return Reply(p, MemoryCall(p, number, Reg(p, 1), Reg(p, 3), Reg(p, 4)));
+    }
     return Stop(p, -2);
 }
 
+// The address is an offset in the slot, not a kernel pointer. Counts
+// are in pages. No mapping operation accepts executable permissions.
+int MemoryCall(int p, int number, int base, int n, int flag) {
+    if (number == 15) { return ReserveRange(p, n); }
+    if (number == 16) { return CommitRange(p, base, n); }
+    if (number == 17) { return Remove(p, base, n, 1); }
+    if (number == 18) { return Remove(p, base, n, 0); }
+    if (number == 19) { return Protect(p, base, n, flag); }
+    if (number == 20) {
+        let a = Record(p);
+        let heap = Get32(a + 44);
+        if (n < 0 || n > heap) { return -1; }
+        let mut i = heap;
+        while (i > heap - n) {
+            i -= 1;
+            if (Detach(p, 64 + i) != 0) { return -1; }
+        }
+        Set32(a + 44, i);
+        return 0;
+    }
+    if (number == 21) {
+        let handle = Spare(p);
+        if (handle < 0 || n <= 0 || n > 1022 || CanCreate(p, n) != 0) { return -1; }
+        let dir = Allocate(n * 4096);
+        if (dir < 0) { return -1; }
+        Charge(p, dir, n);
+        let status = Grant(p, handle, 4, 3, dir);
+        FreeBlock(dir);
+        return status == 0 ? handle : -1;
+    }
+    if (number == 22) {
+        let dir = Lookup(p, n, 4, 1);
+        if (dir < 0) { return -1; }
+        return MapShared(p, dir, Lookup(p, n, 4, 2) < 0 ? 0 : 1);
+    }
+    if (number == 23) {
+        if (n == 0) { return Reserved(p); }
+        if (n == 1) { return Owed(p); }
+        if (n == 2) { return Held(p); }
+        if (n == 3) { return Shared(p); }
+        if (n == 4) { return Room(p); }
+        if (n == 5) { return Available(); }
+        if (n == 6) { return Pressure(); }
+        if (n == 7) { return Offered(p); }
+    }
+    if (number == 24) { return Offer(p, base, n); }
+    if (number == 25) { return Recover(p, base, n); }
+    return -1;
+}
+
 // What became of a process after it ran: 0 a system call, 1 the end of
-// its quantum, 2 a page fault, anything else a fault that ends it. A
+// its quantum, 2/3 a missing page on read/write, anything else fatal. A
 // process that used its tick budget stops with status -1, like one that
 // faults.
 int Settle(int p, int event, int ticks, int background) {
@@ -619,9 +708,9 @@ int Settle(int p, int event, int ticks, int background) {
     Set32(35076, Get32(35076) % 1000000 + 1);
     if (event == 0) { Service(p); }
     else if (event == 1) { Set32(35080, Get32(35080) % 1000000 + 1); }
-    else if (event == 2) {
+    else if (event == 2 || event == 3) {
         let spot = Fault(p);
-        if (spot < 0 || GrowStack(p, spot / 4096) != 0) { Stop(p, -1); }
+        if (spot < 0 || (Touch(p, spot / 4096, event - 2) != 0 && GrowStack(p, spot / 4096) != 0)) { Stop(p, -1); }
     }
     else { Stop(p, -1); }
     if (State(p) != 4 && Get32(a + 20) - Get32(a + 60) >= Get32(a + 28)) { Stop(p, -1); }
