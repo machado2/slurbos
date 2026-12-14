@@ -377,7 +377,7 @@ int Service(int p) {
         if (n > cap) { return Stop(p, -2); }
         if (ReadFile(id) != n) { return Reply(p, -1); }
         let mut i = 0;
-        while (i < n) { Put(target + i, Fetch(36864 + i)); i += 1; }
+        while (i < n) { Put(target + i, Fetch(0x50100000 + i)); i += 1; }
         return Reply(p, n);
     }
     if (number == 7) {

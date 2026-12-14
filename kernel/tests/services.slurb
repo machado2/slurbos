@@ -9,6 +9,9 @@ import Storage.Resolve;
 import Storage.OpenId;
 import Storage.Install;
 import Storage.ReadFile;
+import Storage.Get32;
+import Storage.Stage;
+import Storage.Record;
 import Platform.ReadPart;
 import Platform.WritePart;
 import Platform.Fetch;
@@ -22,7 +25,7 @@ int KernelMain() {
     if (Clock() != 0 || WaitEvent(2, 2) != 1 || Clock() != 2) { return 2; }
     if (WaitEvent(3, 2) != 0 || Clock() != 4 || WaitEvent(-1, 0) != 0) { return 3; }
     if (Execute(0, 0) != -2) { return 4; }
-    if (BlockRead(32) != -1 || BlockWrite(-1) != -1 || Mount() != 0) { return 5; }
+    if (BlockRead(256) != -1 || BlockWrite(-1) != -1 || Mount() != 0) { return 5; }
     if (ProbeService() != 0) { return 17; }
     Put(0, 65);
     Put(2, 97);
@@ -45,29 +48,32 @@ int KernelMain() {
     if (Replace(0, 1, 0, 0, 1, 0) != 0 || Mount() != 0 || OpenId(id) != -1) { return 13; }
     if (Replace(0, 1, 2, 1, 0, 0) != 0 || OpenId(id) != -1 || Resolve(0, 1) == id) { return 14; }
     i = 1;
-    while (i < 16) {
-        Put(0, 65 + i);
-        if (Replace(0, 1, 2, 1, 0, 0) != 0) { return 15; }
+    while (i < 128) {
+        Put(0, 65 + i / 16);
+        Put(1, 65 + i % 16);
+        if (Replace(0, 2, 2, 1, 0, 0) != 0) { return 15; }
         i += 1;
     }
-    // The final slot exercises the highest LBA. Damage the newest tail
-    // and verify that no partial read succeeds and remount rolls back.
-    if (ReadPart(-1) != -1 || WritePart(256) != -1) { return 18; }
+    // Use the final directory entry, cross both the old 4 KiB bound
+    // and the 16-bit size boundary, then damage the newer generation.
+    if (ReadPart(-1) != -1 || WritePart(32511) != -1) { return 18; }
+    let size = 131079;
     i = 0;
-    while (i < 4096) { Put(36864 + i, i % 251); i += 1; }
-    if (Install(0, 1, 4097) != 3 || Install(0, 1, 4096) != 0) { return 19; }
-    let large = Resolve(0, 1);
-    if (Mount() != 0 || ReadFile(large) != 4096) { return 20; }
+    while (i < size) { Put(Stage() + i, i % 251); i += 1; }
+    if (Install(0, 2, 65569) != 3 || Record(0, 2, Stage(), size, 0, 0, 0) != 0) { return 19; }
+    let large = Resolve(0, 2);
+    if (Mount() != 0 || ReadFile(large) != size) { return 20; }
     i = 0;
-    while (i < 4096) {
-        if (Fetch(36864 + i) != i % 251) { return 21; }
+    while (i < size) {
+        if (Fetch(Stage() + i) != i % 251) { return 21; }
         i += 1;
     }
-    Put(40959, 255);
-    if (Install(0, 1, 4096) != 0 || ReadFile(large) != 4096 || Fetch(40959) != 255) { return 22; }
-    if (ReadPart(255) != 0 || Put(36352, 0) != 0 || WritePart(255) != 0) { return 23; }
-    if (ReadFile(large) != -1 || Mount() != 0 || ReadFile(large) != 4096) { return 24; }
-    if (Fetch(40959) != 4095 % 251) { return 25; }
+    Put(Stage() + size - 1, 255);
+    if (Record(0, 2, Stage(), size, 0, 0, 0) != 0 || ReadFile(large) != size || Fetch(Stage() + size - 1) != 255) { return 22; }
+    let head = Get32(OpenId(large) + 504);
+    if (ReadPart(head - 1) != 0 || Put(36352, 0) != 0 || WritePart(head - 1) != 0) { return 23; }
+    if (ReadFile(large) != -1 || Mount() != 0 || ReadFile(large) != size) { return 24; }
+    if (Fetch(Stage() + size - 1) != (size - 1) % 251) { return 25; }
     Put(0, 90);
     if (Replace(0, 1, 2, 1, 0, 0) != 2) { return 16; }
     return 0;

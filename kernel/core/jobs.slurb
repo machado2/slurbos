@@ -328,37 +328,37 @@ int Deep() {
 // a staged copy of the first program with one defect at a time. The sound
 // copy then runs from the arena as it does from the boot volume.
 int Defect(int at, int value, int size, int expected) {
-    let kept = Fetch(36864 + at);
-    Put(36864 + at, value);
-    let verdict = Check(1, 36864, size);
-    Put(36864 + at, kept);
+    let kept = Fetch(0x50100000 + at);
+    Put(0x50100000 + at, value);
+    let verdict = Check(1, 0x50100000, size);
+    Put(0x50100000 + at, kept);
     return verdict == expected ? 0 : 1;
 }
 int ProbeLoader() {
     let at = Locate(0);
     let size = Length(0);
-    if (at < 0 || size < 48 || size > 4096) { return 1; }
+    if (at < 0 || size < 48 || size > 65568) { return 1; }
     let mut i = 0;
     while (i < size) {
-        Put(36864 + i, Image(at + i));
+        Put(0x50100000 + i, Image(at + i));
         i += 1;
     }
-    if (Check(1, 36864, size) != 0 || Twin(1, 36864) != 0) { return 2; }
-    if (Defect(0, 84, size, -10) != 0 || Check(1, 36864, 31) != -10) { return 3; }
-    if (Check(1, 36864, size - 1) != -11 || Defect(12, Fetch(36876) ^ 1, size, -11) != 0) { return 4; }
+    if (Check(1, 0x50100000, size) != 0 || Twin(1, 0x50100000) != 0) { return 2; }
+    if (Defect(0, 84, size, -10) != 0 || Check(1, 0x50100000, 31) != -10) { return 3; }
+    if (Check(1, 0x50100000, size - 1) != -11 || Defect(12, Fetch(0x5010000c) ^ 1, size, -11) != 0) { return 4; }
     // An entry beyond the image.
     if (Defect(10, 1, size, -11) != 0) { return 5; }
     if (Defect(16, 17, size, -12) != 0 || Defect(16, 0, size, -12) != 0) { return 6; }
     if (Defect(21, 128, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
-    if (Defect(40, Fetch(36904) ^ 1, size, -13) != 0 || Defect(24, Fetch(36888) ^ 1, size, -13) != 0) { return 8; }
+    if (Defect(40, Fetch(0x50100028) ^ 1, size, -13) != 0 || Defect(24, Fetch(0x50100018) ^ 1, size, -13) != 0) { return 8; }
     let free = Count(0);
     let job = NextJob();
-    Put(36904, Fetch(36904) ^ 1);
-    let refused = Launch(1, 36864, size, 0, job);
-    Put(36904, Fetch(36904) ^ 1);
+    Put(0x50100028, Fetch(0x50100028) ^ 1);
+    let refused = Launch(1, 0x50100000, size, 0, job);
+    Put(0x50100028, Fetch(0x50100028) ^ 1);
     if (refused != -13 || Count(0) != free) { return 9; }
     // Without a console the program ends at its first call: it ran.
-    let p = Launch(1, 36864, size, 0, job);
+    let p = Launch(1, 0x50100000, size, 0, job);
     if (p < 0) { return 10; }
     Run(job, 1);
     if (Collect(p) != -2) { return 11; }
@@ -369,7 +369,7 @@ int ProbeLoader() {
 int ProgramFile(int first, int n) {
     if (Get32(13320) != 0) { return -1; }
     let size = ReadFile(Resolve(first, n));
-    if (size < 32 || Check(1, 36864, size) != 0) { return -1; }
+    if (size < 32 || Check(1, 0x50100000, size) != 0) { return -1; }
     return size;
 }
 // Run the program the shell line names at an address, with the console.
@@ -382,7 +382,7 @@ int RunNamed(int first, int n) {
     let mut p = -7;
     let size = ProgramFile(first, n);
     if (size >= 0) {
-        p = Launch(1, 36864, size, Twin(1, 36864), job);
+        p = Launch(1, 0x50100000, size, Twin(1, 0x50100000), job);
     } else {
         let program = Named(first, n);
         if (program >= 0) { p = Spawn(program, job); }
@@ -407,10 +407,10 @@ int InstallNamed(int first, int n) {
     if (program < 0) { return -1; }
     let at = Locate(program);
     let size = Length(program);
-    if (size > 4096) { return -2; }
+    if (size > 65568) { return -2; }
     let mut i = 0;
     while (i < size) {
-        Put(36864 + i, Image(at + i));
+        Put(0x50100000 + i, Image(at + i));
         i += 1;
     }
     return Install(first, n, size);

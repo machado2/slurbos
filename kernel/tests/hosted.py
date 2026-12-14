@@ -50,11 +50,23 @@ def corpus():
     session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
             BANNER + b"disk\nram\n> pages\n65520 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
+    # Directory traversal, copy independence and append across a block boundary.
+    chunk = b"x" * 96
+    steps = [(b"mkdir docs", b""), (b"mkdir docs/a", b""), (b"write docs/a/x abc", b"")]
+    steps += [(b"append docs/a/x " + chunk, b"")] * 8
+    steps += [(b"cp docs/a/x docs/copy", b""), (b"ls docs", b"a/\ncopy\n"),
+              (b"rm docs/a", b"invalid path or file kind\n"), (b"rm docs/a/x", b""),
+              (b"rm docs/a", b""), (b"cat docs/copy", b"abc" + chunk * 8 + b"\n"),
+              (b"write ../x bad", b"invalid path or file kind\n"),
+              (b"mkdir missing/x", b"invalid path or file kind\n"),
+              (b"rm docs/copy", b""), (b"rm docs", b""), (b"ls", b"")]
+    session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
+            BANNER + b"".join(cmd + b"\n" + result + b"> " for cmd, result in steps) + b"halt\nhalted\n")
     # K10-K12 on the host: accounting, the explanation of a stalled request,
     # ledger recovery at each commit step and the one-CPU bench. The hosted
     # clock advances only on waits, so every count is deterministic.
     session(b"account\nwaits\nservice\nwaits\nledger\nledger\nbench\nwrite a b\naccount\nhalt\n",
-            BANNER + b"account\ndisk reads 32 writes 0 flushes 0\nscrub checked 0 damaged 0\n"
+            BANNER + b"account\ndisk reads 256 writes 0 flushes 0\nscrub checked 0 damaged 0\n"
             b"> waits\nno stalled requests\n> service\nservice recovered\n"
             b"> waits\nshell waited on request 2 for 0 ticks\n"
             b"request 2 waited on a direct digest call, generation 0\n"
@@ -62,7 +74,7 @@ def corpus():
             b"> ledger\nledger recovered at 4 commit steps, balance 565\n"
             b"> ledger\nledger recovered at 4 commit steps, balance 1130\n"
             b"> bench\none cpu 0 ticks\n> write a b\n"
-            b"> account\ndisk reads 552 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
+            b"> account\ndisk reads 4360 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n")
     # Processes on the host are coroutines over the same core: a client and
     # a service exchange messages over channels, two floating-point workers
     # take turns, every handle check is enforced and a client left without
@@ -77,7 +89,7 @@ def corpus():
             b"program 6 runs 2 ticks 0 pages 3 status 0\n"
             b"program 8 runs 4 ticks 0 pages 3 status 0\n"
             b"program 9 runs 5 ticks 0 pages 3 status 1\n"
-            b"disk reads 63 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
+            b"disk reads 287 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
             b"> stats\nruns 15 last ticks 0 pages free 65520\n> ram\nrequires guest\n> halt\nhalted\n")
     # Programs come from the boot volume through the loader, which refuses
     # every malformed executable, or from a file an executable was installed
@@ -103,7 +115,7 @@ def corpus():
             b"program 12 runs 1 ticks 0 pages 3 status 0\n"
             b"program 13 runs 1 ticks 0 pages 3 status 0\n"
             b"program 14 runs 2 ticks 0 pages 3 status 0\n"
-            b"disk reads 301 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
+            b"disk reads 525 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
     programs = b"hello digest ping adder wave reader spin grow deep counter caller".split()

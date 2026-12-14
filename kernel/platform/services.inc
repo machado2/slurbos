@@ -1,7 +1,7 @@
 ; Common bounded platform services for the kernel (never the compiler).
 section .bss
 alignb 16
-ram_disk: resb (32 + 32 * 8) * 512
+ram_disk: resb 32767 * 512
 ticks: resd 1
 disk_mode: resb 1
 
@@ -62,7 +62,7 @@ api FlushDisk,0
     xor eax,eax
     ret
 
-; 32 directory sectors. Preserve the original first 16 cache addresses.
+; 256 directory sectors. Preserve the original first 16 cache addresses.
 ; Scrubbing and continuation transfers have separate fixed staging areas.
 api BlockRead,1
     xor r8d,r8d
@@ -72,10 +72,14 @@ api BlockWrite,1
     mov r8d,1
 transfer:
     mov r9d,[ARG1]
-    cmp r9d,32
+    cmp r9d,256
     jae invalid
     mov eax,r9d
     shl eax,9
+    lea rdi,[work]
+    add rdi,rax
+    cmp r9d,32
+    jae disk_io
     mov rdi,[arena]
     lea rdi,[rdi+rax+16384]
     cmp r9d,16
@@ -85,7 +89,7 @@ transfer:
 
 api Inspect,1
     mov r9d,[ARG1]
-    cmp r9d,32
+    cmp r9d,256
     jae invalid
     xor r8d,r8d
     mov rdi,[arena]
@@ -99,9 +103,9 @@ api WritePart,1
     mov r8d,1
 part_transfer:
     mov r9d,[ARG1]
-    cmp r9d,256
+    cmp r9d,32511
     jae invalid
-    add r9d,32
+    add r9d,256
     mov rdi,[arena]
     add rdi,36352
 disk_io:

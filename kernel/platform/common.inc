@@ -59,6 +59,10 @@ invalid:
 ; Private kernel metadata, separate from the process-allocatable pool.
 section .bss
 alignb 16
+; Non-allocatable metadata and staging buffers at a separate offset.
+%define WORK_BASE 0x50000000
+%define WORK_SIZE 0x500000
+work: resb WORK_SIZE
 cells: resd 3 * MAX_PAGES + 512
 global maps
 maps: resb SLOTS * MAP_STRIDE
@@ -105,6 +109,14 @@ locate:
     add rdx,rax
     ret
 .beyond:
+    cmp eax,WORK_BASE
+    jb .pool
+    cmp eax,WORK_BASE+WORK_SIZE
+    jae .outside
+    lea rdx,[work]
+    lea rdx,[rdx+rax-WORK_BASE]
+    ret
+.pool:
     mov edx,[extent]
     shl rdx,12
     cmp rax,rdx

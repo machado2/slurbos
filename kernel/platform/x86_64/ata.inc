@@ -1,7 +1,7 @@
 ; Optional primary master (legacy IDE PIO, 512 byte sectors). Only the
 ; disposable SlurbOS fixture carries the full marker in sector zero.
 section .rdata
-disk_signature: db "SlurbOS scratch disk v2",0
+disk_signature: db "SlurbOS scratch disk v3",0
 signature_len equ $-disk_signature
 section .text
 disk_init:

@@ -77,7 +77,7 @@ def exercise(folder, name, send, capture, extra):
 def scratch_disk(folder, vmx):
     """Private test media only. Never accept or reuse an existing disk path."""
     with (folder / "scratch-flat.vmdk").open("xb") as file:
-        file.write(b"SlurbOS scratch disk v2\0")
+        file.write(b"SlurbOS scratch disk v3\0")
         file.truncate(32768 * 512)
     with (folder / "scratch.vmdk").open("x", encoding="ascii") as file:
         file.write("""# Disk DescriptorFile
@@ -155,7 +155,8 @@ def disk_session(folder, send, capture, second, smp):
     # An executable installed in a file on the first boot is found on the
     # disk and loaded from it on the second.
     if second:
-        steps += [("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
+        steps += [("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
+                  ("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
                   ("which hello", "disk"), ("run hello", "Hello, world!"), ("rm hello", ""),
                   ("which ping", "disk"), ("rm ping", ""), ("which ping", "boot"),
                   ("which hello", "boot"), ("run hello", "Hello, world!")]
@@ -163,7 +164,8 @@ def disk_session(folder, send, capture, second, smp):
         steps += [("write note before", ""), ("cat note", "before"),
                   ("write note after", ""), ("which hello", "boot"), ("install hello", ""),
                   ("which hello", "disk"), ("cat hello", "executable"), ("run hello", "Hello, world!"),
-                  ("ls", "ledger\nnote\nhello"), ("install ping", ""), ("which ping", "disk")]
+                  ("ls", "ledger\nnote\nhello"), ("install ping", ""), ("which ping", "disk"),
+                  ("mkdir docs", ""), ("write docs/msg one", ""), ("append docs/msg two", "")]
     steps += [("hello", "Hello, world!"), ("halt", "halted")]
     expected = MARK + b"> "
     free = 0
