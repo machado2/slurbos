@@ -28,10 +28,15 @@ def contracts(path, work):
     found = {}
     for module, header in provider["headers"].items():
         found["profile of " + module] = header.rsplit(" ", 1)[0]
+    # Private definitions also have compact link contracts. Their reachable
+    # layouts already participate in the shape of each public declaration.
+    exported = {item["name"] for unit in provider["units"].values()
+                for table in ("types", "functions", "data") for item in unit[table] if item["public"]}
     for record in provider["records"]:
         if record.startswith("+"):
             name, _, contract = record[1:].partition(" ")
-            found[name] = contract
+            if name.partition("/")[0] in exported:
+                found[name] = contract
     for symbol in provider["public"]:
         found.setdefault(symbol, "public")
     return found

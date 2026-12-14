@@ -145,7 +145,7 @@ int Next() {
     }
     if (c == 36) {
         if (At(p) != 34) { Die("unexpected character"); }
-        p = Interpolated(p + 1);
+        p = Interpolated(p + 1, 0);
     }
     if ((c - 34) * (c - 39) == 0) {
         while (At(p) != c) {
@@ -179,13 +179,18 @@ int Braced(int pos) {
     } }
     return p;
 }
-int Interpolated(int origin) {
+// During last-use lookahead, return zero for a use in an expression.
+// Text, escapes, doubled braces and quoted strings do not name locals.
+int Interpolated(int origin, int loan) {
     let mut p = origin;
     let mut depth = 0;
     let mut open = 1;
     while (open == 1) {
         let c = At(p);
         if (c < 32) { Die("unterminated string"); }
+        if (loan > 0) { if (depth > 0) { if (Letter(c) == 1) {
+            if (Ident(At(p - 1)) == 0) { if (Same(loan, p) == 1) { return 0; } }
+        } } }
         if (c == 92) { p = Braced(p + 1); }
         else {
             if (c == 34) {
@@ -494,7 +499,8 @@ int Interpolation() {
             first = 0;
         }
         if (q < end) {
-            if (first == 0) { Push(); }
+            let pending = Load(38);
+            if (first == 0) { Protect(3); Push(); }
             // Global 5499982 marks the end of the string being read, for
             // scans that look ahead from inside one of its expressions.
             let enclosing = Load(5499982);
@@ -506,7 +512,7 @@ int Interpolation() {
             if (Is("}") == 0) { Die("expected } in interpolation"); }
             p = Load(2);
             Store(0, resume);
-            if (first == 0) { Concat(); }
+            if (first == 0) { Transfer(pending); Concat(); }
             first = 0;
         } else { p = end; }
     }
@@ -1103,6 +1109,7 @@ int Declare(int name, int kind, int writable) {
             let k = Load(38);
             if (k >= 4000) { Die("too many owned locals"); }
             Store(4200000 + k, kind);
+            Store(16560000 + k, 0);
             Store(1009000 + i - 2048, k + 1);
             Store(38, k + 1);
         }
@@ -1159,6 +1166,7 @@ int Duplicated(int t) {
 int Flat(int t) {
     if (Shared(t) == 0) { return 0; }
     if (t == 7) { return 0; }
+    if (t == 57) { return 0; }
     if (Duplicated(t) == 1) { return 0; }
     if (Ctor(t) == 3) { return 1 - NeedsDrop(Arg(t)); }
     if (Ctor(t) == 2) {
@@ -1316,6 +1324,30 @@ int TakeItem(int e) {
 }
 // The owned value in rax is used without being stored: a hidden local
 // holds it until the statement ends. rax keeps the value.
+// A value pushed while evaluating later operands still belongs to this
+// frame. Unwinding drains its slot. On success ownership passes once,
+// immediately before the callee or aggregate takes responsibility.
+int Protect(int t) {
+    if (NeedsDrop(t) == 0) { return t; }
+    let k = Load(38);
+    if (k >= 4000) { Die("too many owned locals"); }
+    Store(4200000 + k, t);
+    Store(16560000 + k, 1);
+    Store(38, k + 1);
+    Out("mov "); SlotK(k); Line(",rax");
+    return t;
+}
+int Transfer(int first) {
+    let mut k = first;
+    while (k < Load(38)) {
+        if (Load(16560000 + k) == 1) {
+            Out("mov qword "); SlotK(k); Line(",0");
+            Store(16560000 + k, 0);
+        }
+        k = k + 1;
+    }
+    return 0;
+}
 int Park(int t) {
     if (NeedsDrop(t) == 0) { return t; }
     let held = Declare(-1, t, 0);
@@ -1652,6 +1684,15 @@ int CloneBody(int t) {
     Line("push rax"); Line("push rax"); Line("push rax"); Line("push rax");
     Line("push rdx"); Line("push rax");
     let c = Ctor(t);
+    // Derived composites own a growing prefix while a component's custom
+    // Clone can still fail. A custom method builds its own return value.
+    let mut partial = 0;
+    if (c == 1) { partial = 1; }
+    if (c == 2) { partial = 1; }
+    if (c == 6) { partial = 1; }
+    if (EnumOf(t) != 0) { partial = 1; }
+    if (t >= 60) { if (t < 92) { if (CloneMethod(t) == 0) { partial = 1; } } }
+    if (partial == 1) { Line("sl_capture .partial"); }
     if (t >= 60) {
         if (t < 92) {
             let base = Class(t);
@@ -1754,7 +1795,7 @@ int CloneBody(int t) {
             Line("mov rax,[rax+16]");
             if (CloneWork(Arg2(t)) == 1) { CloneValue(Arg2(t)); }
             TypedResult(1);
-        } else { Line("mov rax,[rax+8]"); Line("call sl_failure"); }
+        } else { Line("mov rax,[rax+8]"); Keep(7); Line("call sl_failure"); }
         Mark(finish);
     }
     if (c == 2) {
@@ -1771,6 +1812,25 @@ int CloneBody(int t) {
         Line("mov rax,[rbp-16]");
     }
     if (c == 6) { DictionaryClone(t); }
+    if (partial == 1) {
+        Line("pop r15"); Line("add rsp,24"); Line("leave"); Line("ret");
+        Line(".partial:");
+        Push();
+        // Aggregate allocations are zeroed. Vector and dictionary clones
+        // start as shallow copies, so exclude every unprocessed source slot.
+        if (c == 6) {
+            Line("mov rdx,[rbp-8]"); Line("mov edi,[rbp-16]");
+            Line("mov ecx,[rdx+4]"); Line("inc ecx"); Line("sub ecx,edi");
+            Line("lea ecx,[rcx+rcx*2]"); Line("lea rdi,[rdi+rdi*2]");
+            Line("mov rax,[rdx+8]"); Line("lea rdi,[rax+rdi*8]");
+            Line("xor eax,eax"); Line("rep stosq"); Line("mov rax,rdx");
+        } else {
+            Line("mov rax,[rbp-16]");
+            if (c == 1) { Line("mov ecx,[rbp-24]"); Line("mov [rax],ecx"); }
+        }
+        Glue(t);
+        Line("pop rax"); Line("pop rax"); Line("jmp sl_rethrow");
+    }
     Line("leave");
     Line(".done:");
     return Line("ret");
@@ -2002,7 +2062,10 @@ int ObjectDescriptors(int k) {
 // Glue bodies keep the caller's descriptor address at [rbp-40].
 int ParamGlue(int t, int offset) {
     Out("mov rdx,[rdx-"); Num((t - 92) * 8); Line("]");
-    Out("jmp [rdx+"); Num(offset); return Line("]");
+    // An open descriptor captures its parameter zero immediately before
+    // the operations. Concrete operations ignore this context.
+    Line("sub rdx,8");
+    Out("jmp [rdx+"); Num(offset + 8); return Line("]");
 }
 int GlueBody(int t) {
     Out("sl_glue_"); Num(t); Line(":");
@@ -2019,7 +2082,15 @@ int GlueBody(int t) {
     if (Ctor(t) == 19) { Line("jmp sl_mutex_unlock"); return Line(".done: ret"); }
     if (t == 53) { Line("jmp sl_pipe_drop"); return Line(".done: ret"); }
     if (IsHandle(t) == 1) {
+        GlueAddress(t % 10000);
+        Line("mov [rax+240],rcx");
         if (t >= 40000) { Line("jmp sl_abandon_local"); } else { Line("jmp sl_abandon"); }
+        return Line(".done: ret");
+    }
+    if (t == 57) {
+        Line("sl_last"); Line("jnz .done");
+        Line("push rax"); Line("mov rax,[rax]"); Line("sl_unerror");
+        Line("pop rax"); Line("jmp sl_free");
         return Line(".done: ret");
     }
     // A shared cell goes when its last holder does.
@@ -2264,8 +2335,11 @@ int DictionaryOp(int kind, int i, int writable) {
     }
     if (action == 3) {
         Need(",");
+        let pending = Load(38);
+        Protect(key);
         Push();
         Expect(value);
+        Transfer(pending);
         Line("mov r9,rax");
         Line("pop rdx"); Line("pop rdx");
     } else { Line("mov rdx,rax"); }
@@ -2487,8 +2561,12 @@ int TypeName(int t) {
     if (t == 7) { return Out("AnyError"); }
     if (t == 8) { return Out("Bytes"); }
     if (t >= 20) { if (t < 50) { return EmitName(Load(1005800 + (t - 20) * 3)); } }
-    if (t >= 60) { if (t < 92) { return EmitName(Load(Class(t))); } }
-    if (IsParam(t) == 1) { return EmitName(Load(4720000 + t - 92)); }
+    if (t >= 60) { if (t < 92) { if (RawGeneric(t) == 0) { return EmitName(Load(Class(t))); } } }
+    if (IsParam(t) == 1) {
+        if (Load(16559500) == 1) { Put(64); return Num(t - 92); }
+        return EmitName(Load(4720000 + t - 92));
+    }
+    if (RawGeneric(t) == 1) { return TypeName(Intern(12, t, Identity(0, Generic(t)))); }
     let c = Ctor(t);
     if (c == 1) { Out("Vector<"); TypeName(Arg(t)); return Out(">"); }
     if (c == 3) { TypeName(Arg(t)); return Out("?"); }
@@ -2574,6 +2652,9 @@ int Bit(int n) {
 }
 int Has(int mask, int n) { return (mask / Bit(n)) % 2; }
 int Either(int a, int b) {
+    if (a == b) { return a; }
+    if (a == 0) { return b; }
+    if (b == 0) { return a; }
     let mut r = 0;
     let mut k = 0;
     while (k < 30) {
@@ -2612,14 +2693,30 @@ int ParamSave(int key, int count) {
     return 0;
 }
 int UsesAgain(int i) {
-    if (Load(10) != 0) { return 1; }
     // A mutex guard holds its mutex until it is released.
     if (Ctor(Load(i + 1)) == 19) { return 1; }
     if (Scoped(Load(i + 1)) == 1) { return 1; }
     let pos = Load(1);
-    let mut depth = 1 + Load(31) - Load(1008500 + i - 2048);
+    let declared = Load(1008500 + i - 2048);
+    let mut depth = 1 + Load(31) - declared;
     let mut found = 0;
-    let inside = Load(5499982);
+    let mut inside = Load(5499982);
+    // A surviving loan may be read on a later iteration, including in
+    // the condition. Start at the outermost loop it can cross.
+    if (Load(10) != 0) { if (i < 2048 + Load(24) * 3) {
+        let mut scope = declared;
+        while (scope <= Load(31)) {
+            let header = Load(16559100 + scope);
+            if (header != 0) {
+                Store(0, header); Next();
+                depth = 1 + scope - declared;
+                inside = 0;
+                scope = Load(31);
+            }
+            scope = scope + 1;
+        }
+    } }
+    let mut path = depth;
     if (inside != 0) {
         // Inside an interpolated string: search the rest of its text, then
         // continue with the tokens after it.
@@ -2635,7 +2732,21 @@ int UsesAgain(int i) {
         if (At(Load(1)) == 0) { depth = 0; }
         else {
             if (Same(Load(i), Load(1)) == 1) { found = 1; depth = 0; }
-            else { depth = depth + Is("{") - Is("}"); Next(); }
+            else {
+                // An interpolated string is one token, but its expressions
+                // can still read this loan.
+                if (At(Load(1)) == 36) {
+                    if (Interpolated(Load(1) + 2, Load(i)) == 0) { found = 1; }
+                }
+                depth = depth + Is("{") - Is("}");
+                Next();
+                // Skip only an alternative to the path already taken.
+                // Both arms of a future conditional remain reachable.
+                if (depth < path) {
+                    path = depth;
+                    if (Is("else") == 1) { if (Peek("{") == 1) { Next(); SkipBody(); } }
+                }
+            }
         }
     }
     Store(0, pos); Next();
@@ -2671,11 +2782,18 @@ int Access(int i, int exclusive) {
     }
     return i;
 }
+// A while condition runs before the body and on every back edge.
+// An inferred foreach body is checked again once its item mode is known.
+int CheckLoopMove(int i) {
+    if (Load(10) == 0) { return 0; }
+    if (Load(10) == Load(16558000)) { return 0; }
+    if (Load(5499981) != 0) { return 0; }
+    if (i < 2048 + Load(24) * 3) { Die("move in loop condition"); }
+    return 0;
+}
 int Move(int i) {
     Access(i, 1);
-    if (Load(10) != 0) {
-        if (i < 2048 + Load(24) * 3) { Die("move across loop back edge"); }
-    }
+    CheckLoopMove(i);
     if (Load(1009000 + i - 2048) != 0) { Out("mov qword "); Slot(i); Line(",0"); }
     return Store(State(i), 1);
 }
@@ -3146,7 +3264,9 @@ int VectorLiteral() {
     let mut element = 11;
     if (Ctor(old) == 1) { element = Arg(old); }
     NewVector();
+    let pending = Load(38);
     if (Is("]") == 0) {
+        Protect(9);
         let mut more = 1;
         while (more == 1) {
             Push();
@@ -3157,11 +3277,13 @@ int VectorLiteral() {
                 if (element == 5) { Die("void element"); }
                 if (element == 10) { Die("None needs expected type"); }
             } else { Expect(element); }
+            if (Load(11) == 2) { Store(4200000 + pending, Intern(1, element, 0)); }
             Line("pop rdi"); Line("pop rdi"); Line("call sl_append");
             more = Take(",");
         }
     }
     Need("]");
+    Transfer(pending);
     return Intern(1, element, 0);
 }
 int VectorMember(int i, int pos) { return VectorOp(Load(i + 1), i, Load(i + 2), pos); }
@@ -3486,7 +3608,7 @@ int ClassMember(int kind, int writable, int owner) {
                 }
             }
         }
-        let value = MethodCall(kind, name, writable);
+        let value = MethodCall(kind, name, writable, owner);
         if (Loan(value) == 1) { Store(23, owner); }
         return value;
     }
@@ -3497,12 +3619,16 @@ int ClassMember(int kind, int writable, int owner) {
             // Assigning a moved field initializes it again.
             if (Is("=") == 0) { Die("use after move"); }
             if (writable == 0) { Die("immutable receiver"); }
-            Store(Mask(owner), Load(Mask(owner)) - Bit(ordinal));
+            // Keep the mask set while checking the right hand side.
         }
     }
     if (Is("=") + Is("+=") + Is("-=") > 0) {
         if (writable == 0) { Die("immutable receiver"); }
-        return FieldWrite(kind, field, 0);
+        let written = FieldWrite(kind, field, 0);
+        if (owner != 0) { if (Has(Load(Mask(owner)), ordinal) == 1) {
+            Store(Mask(owner), Load(Mask(owner)) - Bit(ordinal));
+        } }
+        return written;
     }
     Store(23, owner);
     let value = FieldRead(kind, field, writable);
@@ -3524,9 +3650,7 @@ int MoveField(int kind, int ordinal, int owner, int t) {
     if (IsParam(t) == 1) { Die("cannot move a generic field"); }
     if (ordinal >= 30) { Die("cannot move a later field"); }
     Access(owner, 1);
-    if (Load(10) != 0) {
-        if (owner < 2048 + Load(24) * 3) { Die("move across loop back edge"); }
-    }
+    CheckLoopMove(owner);
     Line("mov rdx,rax");
     Line("mov rax,[rdx]");
     Line("mov qword [rdx],0");
@@ -3668,8 +3792,31 @@ int Joined(int base) {
     }
     return 0;
 }
+// Merge only bindings visible at the destination. Temporaries created
+// along one path have their own slots and no state on the other path.
+int Snapshot(int base, int count, int mode) {
+    let all = Load(5);
+    Store(5, count);
+    StateCopy(base, mode);
+    return Store(5, all);
+}
 int Fallible() {
-    if (Load(25) == 0) { Joined(0); }
+    if (Load(25) == 0) { return Joined(0); }
+    // An exception can bypass any subsequent reinitialization or loan
+    // reassignment. Join the state here without changing the success path.
+    let dest = Load(16559000);
+    if (dest != 0) {
+        let count = Load(16559001);
+        if (Load(16559002) == 1) {
+            Snapshot(dest + 128, count, 0);
+            Snapshot(dest, count, 2);
+            Snapshot(dest, count, 0);
+            Snapshot(dest + 128, count, 1);
+        } else {
+            Snapshot(dest, count, 0);
+            Store(16559002, 1);
+        }
+    }
     return 0;
 }
 // Suspension effects. Each body is a node: a module function by its record,
@@ -3835,11 +3982,14 @@ int Submission(int pos) {
     let result = Arg(f);
     if (result >= 900) { Die("unsupported task result"); }
     if (here == 0) { if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); } }
-    return Submit(result, here, pos, 0);
+    return Submit(f, here, pos, 0);
 }
 // Hand the callable in rax to the module's root entry: on a new thread, or
 // on the current thread's executor.
-int Submit(int result, int here, int pos, int reporter) {
+int Submit(int f, int here, int pos, int reporter) {
+    let result = Arg(f);
+    let pending = Load(38);
+    Protect(f);
     Push();
     Store(16509000, 1);
     Fallible();
@@ -3853,6 +4003,7 @@ int Submit(int result, int here, int pos, int reporter) {
         else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
         Line("call sl_spawn");
     }
+    Transfer(pending);
     Line("add rsp,16");
     Store(23, 0); Store(26, 0);
     return 30000 + here * 10000 + result;
@@ -3871,7 +4022,7 @@ int SpawnCallable(int i, int t, int reporter) {
     Access(i, 0);
     Out("mov rax,"); Slot(i); Put(10);
     if (Copyable(t) == 0) { Line("push rax"); Move(i); Line("pop rax"); }
-    return Submit(result, 0, pos, reporter);
+    return Submit(t, 0, pos, reporter);
 }
 // The entry of every root this module submits: call the callable, then
 // release it on success and on failure.
@@ -4186,6 +4337,7 @@ int Invoke(int name, int print, int mode) {
     let mut count = 0;
     let mut complex = 0;
     let f = Choose(name);
+    let pending = Load(38);
     let mut params = 0;
     if (f != 0) {
         if (Load(f + 1) == 0) { params = Params(f); }
@@ -4249,6 +4401,7 @@ int Invoke(int name, int print, int mode) {
             if (SignatureCode(actual) == 0) { complex = 1; }
             sig = sig * 10 + SignatureDigit(actual);
             Store(16300000 + Load(9) * 8 + count, SignatureCode(actual));
+            if (Is(",") + mode > 0) { Protect(actual); }
             Line("push rax");
             Line("push rax");
             count = count + 1;
@@ -4299,6 +4452,7 @@ int Invoke(int name, int print, int mode) {
                 if (reporter == 0) { Line("xor r11d,r11d"); }
                 else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
                 Line("call sl_spawn");
+                Transfer(pending);
                 if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
                 Store(23, held); Store(26, locked);
                 if (Stays(target) == 1) { Die("a thread-bound value stays on its thread"); }
@@ -4335,6 +4489,7 @@ int Invoke(int name, int print, int mode) {
             if (imported != 1) { Put(44); Num(imported); }
             Put(10);
             if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
+            Transfer(pending);
             Store(23, held); Store(26, locked);
             return 20000 + imported;
         }
@@ -4349,10 +4504,12 @@ int Invoke(int name, int print, int mode) {
             Line("call sl_spawn");
         }
         if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
+        Transfer(pending);
         Store(23, held); Store(26, locked);
         if (mode == 2) { if (Stays(Load(1004200 + f)) == 1) { Die("a thread-bound value stays on its thread"); } }
         return 10000 + mode * 10000 + Load(1004200 + f);
     }
+    Transfer(pending);
     Fallible();
     if (f == 0) {
         if (print == 0) { Die("unknown function"); }
@@ -4670,6 +4827,7 @@ int Payload(int kind, int tag) {
 // Payload enums are cells holding the tag and one word per field.
 int Construct(int kind, int tag, int explicit) {
     if (Boxed(kind) == 0) { Out("mov eax,"); Num(tag); Put(10); return kind; }
+    let pending = Load(38);
     let fields = Payload(kind, tag);
     let mut n = Load(fields);
     let generic = EnumParams(kind);
@@ -4693,7 +4851,8 @@ int Construct(int kind, int tag, int explicit) {
         while (j < n) {
             if (j > 0) { Need(","); }
             let raw = Load(fields + 1 + j);
-            if (inst != 0) { Expect(EnumField(inst, raw)); }
+            let mut fieldType = raw;
+            if (inst != 0) { fieldType = EnumField(inst, raw); Expect(fieldType); }
             else {
                 if (HasParam(raw) == 0) { Expect(raw); }
                 else {
@@ -4707,12 +4866,15 @@ int Construct(int kind, int tag, int explicit) {
                     let saved = Load(54);
                     Store(54, bindings); Unify(raw, actual); Store(54, saved);
                     Store(scratch + j, actual);
+                    fieldType = actual;
                 }
             }
+            if (j + 1 < n) { Protect(fieldType); }
             Push();
             j = j + 1;
         }
         Need(")");
+        Transfer(pending);
     }
     if (inst == 0) {
         Store(53, depth);
@@ -4930,9 +5092,19 @@ int Capture() {
     Jump("sl_capture", error);
     Store(25, Load(25) + 1);
     let owned = Load(38);
+    let enclosing = Load(16559000);
+    let visible = Load(16559001);
+    let reached = Load(16559002);
+    Store(16559000, 1010000 + Load(9) * 256);
+    Store(16559001, Load(5));
+    Store(16559002, 0);
     let mut value = 0;
     if (Is("{") == 1) { value = ValueBlock(); }
     else { value = Expr(13); }
+    if (Load(16559002) == 1) { Snapshot(Load(16559000), Load(16559001), 2); }
+    Store(16559000, enclosing);
+    Store(16559001, visible);
+    Store(16559002, reached);
     Store(25, Load(25) - 1);
     Line("sl_captured");
     Jump("jmp", end);
@@ -5049,7 +5221,7 @@ int Postfix(int kind) {
         if (Loan(current) == 1) { current = Through(current, Load(23)); }
         else {
             if (current == 7) { Park(7); current = ErrorMember(); }
-            else { if (current == 57) { current = Member(57, 0, 0, Load(1)); }
+            else { if (current == 57) { Park(57); current = Member(57, 0, 0, Load(1)); }
             else {
                 if (ResultType(current) == 1) {
                     let site = Load(1);
@@ -5075,6 +5247,7 @@ int Postfix(int kind) {
                         NameTable(plain);
                         Line("call sl_raise");
                     } else {
+                    Fallible();
                     Line("mov rcx,[rax+8]");
                     Line("call sl_free");
                     Line("mov rax,rcx");
@@ -5238,6 +5411,7 @@ int HasParam(int t) {
     }
     if (HasParam(Arg(t)) == 1) { return 1; }
     if (c == 2) { if (Arg2(t) != 0) { return HasParam(Arg2(t)); } }
+    if (c == 4) { return HasParam(Arg2(t)); }
     if (c == 6) { return HasParam(Arg2(t)); }
     return 0;
 }
@@ -5322,6 +5496,7 @@ int Unify(int declared, int actual) {
     }
     Unify(Arg(declared), Arg(actual));
     if (c == 2) { if (Arg2(declared) != 0) { Unify(Arg2(declared), Arg2(actual)); } }
+    if (c == 4) { if (Arg2(declared) != 0) { Unify(Arg2(declared), Arg2(actual)); } }
     if (c == 6) { Unify(Arg2(declared), Arg2(actual)); }
     return 0;
 }
@@ -5578,7 +5753,9 @@ int Descriptor(int t) {
         if (Load(51) == 0) { Die("type parameter outside its function"); }
         Out("mov rax,"); Slot(Load(51) + (t - 92) * 3); return Put(10);
     }
-    if (HasParam(t) == 1) { Die("generic argument must be a type parameter or concrete type"); }
+    if (RawGeneric(t) == 1) { return Descriptor(Intern(12, t, Identity(0, Generic(t)))); }
+    let open = HasParam(t);
+    if (open == 1) { if (Load(51) == 0) { Die("type parameter outside its function"); } }
     let list = 4800000;
     let mut n = 0;
     let mut found = 0;
@@ -5591,7 +5768,13 @@ int Descriptor(int t) {
         Store(list + 1 + n, t);
         Store(list, n + 1);
     }
-    Out("lea rax,[rel sl_desc_"); Num(t); return Line("]");
+    Out("lea rax,[rel sl_desc_"); Num(t); Line("]");
+    if (open == 1) {
+        Out("lea rdx,"); Slot(Load(51)); Put(10);
+        Out("mov ecx,"); Num(Load(52)); Put(10);
+        Line("call sl_specialize");
+    }
+    return 0;
 }
 // Descriptor: drop, clone, equality, then the nominal name as a string.
 int DescriptorBodies() {
@@ -5603,7 +5786,14 @@ int DescriptorBodies() {
     while (n < Load(4800000)) {
         let t = Load(4800001 + n);
         Out("sl_eqfn_"); Num(t); Line(":");
-        if (Equatable(t) == 1) { EqualValue(t); }
+        if (Equatable(t) == 1) {
+            if (HasParam(t) == 1) {
+                Line("push rbp"); Line("mov rbp,rsp"); Line("sub rsp,48");
+                Line("mov [rbp-40],rdx");
+            }
+            EqualValue(t);
+            if (HasParam(t) == 1) { Line("leave"); }
+        }
         Line("ret");
         n = n + 1;
     }
@@ -5622,6 +5812,7 @@ int DescriptorBodies() {
     while (n < Load(4800000)) {
         let t = Load(4800001 + n);
         Line("CONST");
+        Out("; md descriptor "); TypeCode(t); Put(32); Out("sl_desc_"); Num(t); Put(10);
         Out("sl_desc_"); Num(t); Out(": dq ");
         let mut counted = 0;
         if (Shared(t) == 1) { if (Duplicated(t) == 0) { counted = 1; } }
@@ -5642,7 +5833,9 @@ int DescriptorBodies() {
         if (Equatable(t) == 1) { Out("sl_eqfn_"); Num(t); } else { Put(48); }
         Line(",.name");
         Line(".name: dd .end-.start");
+        Store(16559500, 1);
         Out(".start: db "); Put(34); TypeName(t); Put(34); Put(10);
+        Store(16559500, 0);
         Line(".end:");
         Line("section .text");
         n = n + 1;
@@ -5794,13 +5987,23 @@ int InterfaceDecl(int visible, int origin) {
     if (template > 0) { while (Is("{") == 0) { Next(); } }
     Need("{");
     if (visible == 1) { Store(4980000 + i, 1); }
-    if (template + 1 - Is11() > 0) {
+    if (Is11() == 0) {
         while (Take("}") == 0) { Next(); }
         // A public interface publishes its declaration like a public class.
         if (visible == 1) { Publish(name, origin, Load(1)); }
         return 0;
     }
+    // Check the template itself, even if this module never instantiates it.
+    // The same substitution frame used by instances binds its formal types.
+    let mut p = 0;
+    while (p < template) {
+        Store(16505901 + p * 2, Load(16505200 + i * 4 + p));
+        Store(16505902 + p * 2, 92 + p);
+        p = p + 1;
+    }
+    Store(16505900, template);
     InterfaceBody(base);
+    Store(16505900, 0);
     if (visible == 1) { Publish(name, origin, Load(1)); }
     return 0;
 }
@@ -5819,7 +6022,7 @@ int InterfaceBody(int base) {
         Store(m + 11, Take("mut"));
         // A method of a plain interface may have type parameters of its own.
         let mut own = 0;
-        if (Load(16505040 + i) == 0) { own = GenericNamesFrom(0); }
+        if (Load(16505040 + i) + Load(16505000 + i) == 0) { own = GenericNamesFrom(0); }
         let result = Type();
         let method = Name();
         SkipGenerics();
@@ -6013,6 +6216,7 @@ int Unbox(int actual, int declared) {
 }
 // Call a method through an interface loan in rax.
 int InterfaceCall(int kind) {
+    let pending = Load(38);
     let i = Arg(Arg(kind));
     Need(".");
     let name = Name();
@@ -6032,7 +6236,8 @@ int InterfaceCall(int kind) {
         let mut more = 1;
         while (more == 1) {
             if (count >= Load(m + 2)) { Die("wrong argument count"); }
-            IfaceArgument(Load(m + 3 + count), own, bindings);
+            let actual = IfaceArgument(Load(m + 3 + count), own, bindings);
+            if (Is(",") == 1) { Protect(actual); }
             Push();
             count = count + 1;
             more = Take(",");
@@ -6040,6 +6245,7 @@ int InterfaceCall(int kind) {
         Need(")");
     }
     if (count != Load(m + 2)) { Die("wrong argument count"); }
+    Transfer(pending);
     let mut result = Load(m + 1);
     if (own > 0) {
         let r = IfaceGeneric(i, slot);
@@ -6059,6 +6265,7 @@ int InterfaceCall(int kind) {
 }
 // Call an interface method on a value of a type parameter in rax.
 int ParamMember(int t, int writable) {
+    let pending = Load(38);
     Need(".");
     let name = Name();
     let q = t - 92;
@@ -6085,7 +6292,8 @@ int ParamMember(int t, int writable) {
         let mut more = 1;
         while (more == 1) {
             if (count >= Load(m + 2)) { Die("wrong argument count"); }
-            IfaceArgument(Load(m + 3 + count), own, bindings);
+            let actual = IfaceArgument(Load(m + 3 + count), own, bindings);
+            if (Is(",") == 1) { Protect(actual); }
             Push();
             count = count + 1;
             more = Take(",");
@@ -6093,6 +6301,7 @@ int ParamMember(int t, int writable) {
         Need(")");
     }
     if (count != Load(m + 2)) { Die("wrong argument count"); }
+    Transfer(pending);
     let mut result = Load(m + 1);
     if (own > 0) {
         let r = IfaceGeneric(iface, slot);
@@ -7202,6 +7411,8 @@ int LambdaBody(int id) {
 }
 // Call the closure in rax, or behind the loan in rax, after "(".
 int ClosureInvoke(int t) {
+    let loans = 1035000 + Load(9) * 16;
+    let pending = Load(38);
     let mut f = t;
     if (Loan(f) == 1) { f = Arg(f); Line("mov rax,[rax]"); }
     if (Ctor(f) != 13) { Die("expected function"); }
@@ -7213,29 +7424,13 @@ int ClosureInvoke(int t) {
         while (more == 1) {
             if (list == 0) { Die("wrong argument count"); }
             let expected = Arg(list);
-            let mut actual = 0;
-            if (Is("in") + Is("ref") > 0) {
-                let exclusive = Is("ref");
-                Next();
-                let i = Local(Name());
-                if (i == 0) { Die("unknown loan source"); }
-                Access(i, exclusive);
-                let lt = Load(i + 1);
-                if (Loan(lt) == 1) {
-                    if (Ctor(lt) - 8 < exclusive) { Die("exclusive borrow requires an exclusive loan"); }
-                    Out("mov rax,"); Slot(i); Put(10);
-                    actual = Intern(8 + exclusive, Arg(lt), 0);
-                } else {
-                    if (Load(i + 2) < exclusive) { Die("exclusive borrow requires mutable local"); }
-                    Out("lea rax,"); Slot(i); Put(10);
-                    actual = Intern(8 + exclusive, lt, 0);
-                }
-            } else {
-                actual = Expect(expected);
-                if (Ctor(actual) == 9) { Die("explicit loan argument required"); }
-            }
+            if (count >= 8) { Die("too many arguments"); }
+            let slot = loans + count * 2;
+            Store(slot, 0);
+            let mut actual = Argument(expected, expected, 0, slot);
             actual = Coerce(actual, expected);
             Check(actual, expected);
+            if (Is(",") == 1) { Protect(actual); }
             Push();
             count = count + 1;
             list = Arg2(list);
@@ -7244,6 +7439,13 @@ int ClosureInvoke(int t) {
         Need(")");
     }
     if (list != 0) { Die("wrong argument count"); }
+    let mut lender = count;
+    while (lender > 0) {
+        lender = lender - 1;
+        let slot = loans + lender * 2;
+        if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
+    }
+    Transfer(pending);
     Fallible();
     Suspends();
     Out("mov rax,[rsp+"); Num(count * 16); Line("]");
@@ -7836,7 +8038,7 @@ int ValueBlock() {
             if (Take(";") == 0) {
                 if (Is("}") == 0) { Die("expected end of value block"); }
                 result = value;
-            } else { if (ResultType(value) == 1) { Die("discarded Result"); } }
+            } else { if (ResultType(value) == 1) { Die("discarded Result"); } DropValue(value); }
         }
     }
     Need("}");
@@ -8127,8 +8329,11 @@ int Atom() {
         if (Take(",") == 0) { Need(")"); return value; }
         value = Owned(value);
         if (value == 5) { Die("void element"); }
+        let pending = Load(38);
+        let parts = 16565000 + Load(9) * 16;
+        Protect(value);
         Push();
-        Store(2990200, value);
+        Store(parts, value);
         let mut items = 1;
         let mut more = 1;
         while (more == 1) {
@@ -8136,12 +8341,14 @@ int Atom() {
             let item = Owned(Expr(1));
             if (item == 5) { Die("void element"); }
             if (item == 10) { Die("None needs expected type"); }
-            Store(2990200 + items, item);
+            Store(parts + items, item);
+            if (Is(",") == 1) { Protect(item); }
             Push();
             items = items + 1;
             more = Take(",");
         }
         Need(")");
+        Transfer(pending);
         Out("mov ecx,"); Num(items * 8); Put(10);
         Line("call sl_allocate");
         let mut rest = 0;
@@ -8149,7 +8356,7 @@ int Atom() {
             items = items - 1;
             Line("pop rdx"); Line("pop rdx");
             Out("mov [rax+"); Num(items * 8); Line("],rdx");
-            rest = Intern(2, Load(2990200 + items), rest);
+            rest = Intern(2, Load(parts + items), rest);
         }
         return rest;
     }
@@ -8207,9 +8414,9 @@ int Atom() {
             if (Load(m + 5) == 0) { Die("method needs a receiver"); }
             Line("xor eax,eax");
             Store(23, 0);
-            return MethodCall(kind, method, 0);
+            return MethodCall(kind, method, 0, 0);
         }
-        if (Generic(k) == 0) { Allocation(k); return MethodCall(k, pos, 1); }
+        if (Generic(k) == 0) { Allocation(k); return MethodCall(k, pos, 1, 0); }
         Allocation(k);
         Line("push rax");
         let bindings = 4740000 + Load(53) * 8;
@@ -8218,7 +8425,7 @@ int Atom() {
         while (r != 0) { Store(bindings + p, Arg(r)); r = Arg2(r); p = p + 1; }
         Hidden(ClassInfo(k), ClassBounds(k), Generic(k), bindings, Load(Class(k) + 1) * 8);
         Line("pop rax");
-        return MethodCall(kind, pos, 1);
+        return MethodCall(kind, pos, 1, 0);
     }
     let print = Is("Print");
     let name = Name();
@@ -8616,7 +8823,11 @@ int Expr(int min) {
             let end = Fresh();
             Line("test eax,eax");
             if (prec == 3) { Jump("jnz", end); } else { Jump("jz", end); }
+            let state = 1010000 + Load(9) * 256;
+            let base = Load(5);
+            StateCopy(state, 0);
             Check(Value(Expr(prec + 1)), 2);
+            Snapshot(state, base, 2);
             Mark(end);
         } else {
             // An operand that is neither a compared local nor read through
@@ -8705,7 +8916,11 @@ int Expr(int min) {
             Jump("jmp", finish);
             Mark(fallback);
             kind = OptionInner(kind);
+            let state = 1010000 + Load(9) * 256;
+            let base = Load(5);
+            StateCopy(state, 0);
             Check(Expr(2), kind);
+            Snapshot(state, base, 2);
             Mark(finish);
         }
     }
@@ -8716,12 +8931,20 @@ int Expr(int min) {
             let end = Fresh();
             Line("test eax,eax");
             Jump("jz", no);
+            let state = 1010000 + Load(9) * 256;
+            let base = Load(5);
+            StateCopy(state, 0);
             if (hint != 0) { kind = Check(Widen(Typed(hint), hint), hint); }
             else { kind = Value(Expr(1)); }
             Need(":");
+            let origin = Load(23);
+            Snapshot(state + 128, base, 0);
+            Snapshot(state, base, 1);
             Jump("jmp", end);
             Mark(no);
             Check(Widen(Typed(kind), kind), kind);
+            if (Borrows(kind) == 1) { Origin(origin); }
+            Snapshot(state + 128, base, 2);
             Mark(end);
         }
     }
@@ -8743,7 +8966,31 @@ int Condition(int end) {
 // Save only locals that survive the edge, before their scope is dropped.
 int LoopEdge(int stop) {
     if (Load(10) != Load(16558000)) { return 0; }
-    if (stop + Load(16558003) == 0) { return 0; }
+    if (stop == 0) {
+        // Only edges reaching another iteration must leave the values
+        // available at entry initialized. Break and return may consume.
+        let header = Load(16558002) + 128;
+        let mut j = 0;
+        while (j < Load(24)) {
+            let i = 2048 + j * 3;
+            if (Load(State(i)) == 1) { if (Load(header + j) != 1) { Die("move across loop back edge"); } }
+            let before = Load(16100000 + header % 100000 + j);
+            if (Either(before, Load(Mask(i))) != before) { Die("move across loop back edge"); }
+            if (Borrows(Load(i + 1)) == 1) {
+                // Enlarge the header's origin set, keeping the state for
+                // this edge separate from the state for the next iteration.
+                let slot = 13800000 + (header % 100000 + j) * 14;
+                LoanState(j, 16559010, 0);
+                LoanState(j, slot, 1);
+                LoanState(j, 16559010, 2);
+                if (Load(Lenders(i)) != Load(slot + 2)) { Store(16558005, 1); }
+                LoanState(j, slot, 0);
+                LoanState(j, 16559010, 1);
+            }
+            j = j + 1;
+        }
+        if (Load(16558003) == 0) { return 0; }
+    }
     let count = Load(5);
     Store(5, Load(16558001));
     let exit = Load(16558002);
@@ -8752,19 +8999,41 @@ int LoopEdge(int stop) {
     Store(16558004, 1);
     return Store(5, count);
 }
-int LoopBlock(int infinite) {
+int LoopBlock(int infinite, int condition) {
     Enter();
-    let saved = 16558100 + Load(9) * 5;
+    let saved = 16558100 + Load(9) * 6;
     let mut n = 0;
-    while (n < 5) { Store(saved + n, Load(16558000 + n)); n = n + 1; }
+    while (n < 6) { Store(saved + n, Load(16558000 + n)); n = n + 1; }
     let exit = 1010000 + Load(9) * 256;
     Store(16558000, Load(10)); Store(16558001, Load(5));
     Store(16558002, exit); Store(16558003, 1 - infinite); Store(16558004, 1 - infinite);
+    StateCopy(exit + 128, 0);
     if (infinite == 0) { StateCopy(exit, 0); }
+    let bodyPos = Load(1);
+    Store(16558005, 0);
     if (Block() == 0) { LoopEdge(0); }
+    // Recheck with all loop-carried loans until no new origin reaches
+    // the header. Emit only the first pass and reuse its cleanup slots.
+    let silent = Load(62);
+    let drops = Load(38);
+    let closures = Load(60);
+    while (Load(16558005) == 1) {
+        Store(16558005, 0);
+        StateCopy(exit + 128, 1);
+        Store(62, 1);
+        if (condition != 0) {
+            Store(0, condition); Next();
+            let count = Load(5);
+            Check(Expr(1), 2);
+            Store(5, count);
+        }
+        Store(0, bodyPos); Next();
+        if (Block() == 0) { LoopEdge(0); }
+        Store(38, drops); Store(60, closures); Store(62, silent);
+    }
     if (Load(16558004) == 1) { StateCopy(exit, 1); }
     n = 0;
-    while (n < 5) { Store(16558000 + n, Load(saved + n)); n = n + 1; }
+    while (n < 6) { Store(16558000 + n, Load(saved + n)); n = n + 1; }
     return Leave();
 }
 int Branch() {
@@ -8921,7 +9190,7 @@ int Each() {
         Line("movzx eax,byte [rdx+rax+4]");
         Out("mov "); Slot(item); Line(",rax");
         Out("inc dword "); Slot(index); Put(10);
-        LoopBlock(0);
+        LoopBlock(0, 0);
         Jump("jmp", top); Mark(end);
         Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
         if (root != 0) { if (locked == 0) { Store(State(root), 0); } }
@@ -8985,7 +9254,7 @@ int Each() {
     }
     Out("mov "); Slot(item); Line(",rax");
     Out("inc dword "); Slot(index); Put(10);
-    LoopBlock(0);
+    LoopBlock(0, 0);
     Jump("jmp", top); Mark(end);
     if (copy == 1) { if (Shared(e) == 1) { DropLocal(item); } }
     Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
@@ -9059,7 +9328,7 @@ int Consume(int name, int owner, int vector, int temporary, int outside) {
     Line("mov rax,[rdx]"); Line("mov qword [rdx],0");
     Out("mov "); Slot(item); Line(",rax");
     Out("inc dword "); Slot(index); Put(10);
-    LoopBlock(0);
+    LoopBlock(0, 0);
     DropLocal(item);
     Jump("jmp", top); Mark(end);
     Store(5, base); Store(10, origin); Store(24, outer); Store(13, old);
@@ -9111,7 +9380,7 @@ int Iterate(int name, int owner, int kind, int writable, int temporary, int root
     // holder before the cell loses this one; an owned item moves out.
     if (Load(11) == 2) { TakeItem(e); } else { Line("mov rax,[rax]"); }
     Out("mov "); Slot(item); Line(",rax");
-    LoopBlock(0);
+    LoopBlock(0, 0);
     if (NeedsDrop(e) == 1) { DropLocal(item); }
     Jump("jmp", top); Mark(end);
     Store(State(owner), state);
@@ -9203,6 +9472,8 @@ int IteratorMember(int t, int writable, int i) {
     // Adapters and collection consume the iterator.
     if (lent == 1) { Die("cannot move out of a loan"); }
     if (i != 0) { Move(i); }
+    let pending = Load(38);
+    Protect(t);
     Need("(");
     if (action == 3) {
         Need(")");
@@ -9210,6 +9481,7 @@ int IteratorMember(int t, int writable, int i) {
         let end = Fresh();
         Push();
         NewVector();
+        Protect(Intern(1, item, 0));
         Push();
         Mark(top);
         Line("mov rax,[rsp+16]");
@@ -9222,6 +9494,7 @@ int IteratorMember(int t, int writable, int i) {
         Line("call sl_append");
         Jump("jmp", top);
         Mark(end);
+        Transfer(pending);
         Line("mov rax,[rsp+16]");
         Line("call [rax+8]");
         Line("pop rax"); Line("pop rax");
@@ -9249,6 +9522,7 @@ int IteratorMember(int t, int writable, int i) {
     if (Arg2(f) != Arg2(expected)) { Die("adapter function parameter differs"); }
     if (action == 2) { Check(Arg(f), 2); }
     if (Arg(f) == 5) { Die("void operand"); }
+    Transfer(pending);
     Push();
     Line("mov ecx,56");
     Line("call sl_allocate");
@@ -9405,7 +9679,12 @@ int Statement() {
     return exits;
 }
 int Simple() {
-    if (Take("foreach") == 1) { return Each(); }
+    if (Take("foreach") == 1) {
+        Store(16559100 + Load(31), Load(1));
+        let exits = Each();
+        Store(16559100 + Load(31), 0);
+        return exits;
+    }
     if (Take("unsafe") == 1) {
         Store(2043, Load(2043) + 1);
         let exits = Block();
@@ -9509,6 +9788,8 @@ int Simple() {
         Store(13, 0);
         Mark(top);
         Need("(");
+        let condition = Load(1);
+        Store(16559100 + Load(31), condition);
         let mut infinite = Is("true");
         let pos = Load(2);
         let held = Load(5);
@@ -9520,7 +9801,8 @@ int Simple() {
         Need(")");
         Line("test eax,eax");
         Jump("jz", end);
-        LoopBlock(infinite);
+        LoopBlock(infinite, condition);
+        Store(16559100 + Load(31), 0);
         Jump("jmp", top);
         Mark(end);
         Store(10, previous);
@@ -9640,14 +9922,13 @@ int Simple() {
         }
         if (Scoped(Load(i + 1)) == 1) { Die("cannot overwrite scoped handle"); }
         if (Load(i + 2) == 0) { Die("immutable local"); }
-        if (Load(10) != 0) {
-            if (Ctor(Load(i + 1)) == 1) { Access(i, 1); }
-        }
         if (Load(State(i)) != 1) { Access(i, 1); }
+        else { if (Is("=") == 0) { Die("use after move"); } }
         if (Take("=") == 1) {
             Store(23, 0);
             Expect(Load(i + 1));
             Store(State(i), 0);
+            Store(Mask(i), 0);
             RecordOrigin(i, Load(i + 1));
             if (Load(1009000 + i - 2048) != 0) {
                 Push();
@@ -9975,19 +10256,47 @@ int ClassOwner(int kind) {
 }
 // The contract code of a type in method contracts and class layouts. A
 // class or enum is named, since type numbers differ between modules.
+int TypeIdentity(int owner, int name) {
+    if (owner == 0) { EmitName(Load(3)); } else { EmitName(owner); }
+    Put(64);
+    return EmitName(name);
+}
+int InterfaceIdentity(int i) {
+    let mut source = i;
+    if (Load(16505040 + i) != 0) { source = Load(16505040 + i); }
+    return TypeIdentity(Load(4985000 + source), Load(IfaceBase(i)));
+}
 int TypeCode(int t) {
     let code = SignatureCode(t);
     if (code != 0) { return Put(code); }
     if (IsParam(t) == 1) { Put(112); return Put(48 + t - 92); }
-    if (t == 8) { return Put(121); }
-    if (t >= 60) { if (t < 92) { Put(99); EmitName(Load(Class(t))); return Put(46); } }
-    if (t >= 20) { if (t < 50) { Put(101); EmitName(Load(1005800 + (t - 20) * 3)); return Put(46); } }
+    if (t == 7) { return Out("A"); }
+    if (t == 8) { return Out("y"); }
+    if (t == 53) { return Out("P"); }
+    if (t == 54) { return Out("Y"); }
+    if (t == 57) { return Out("U"); }
+    if (IsHandle(t) == 1) {
+        if (t < 30000) { Out("T"); }
+        else { if (t < 40000) { Out("H"); } else { Out("R"); } }
+        return TypeCode(t % 10000);
+    }
+    if (t >= 60) { if (t < 92) {
+        if (RawGeneric(t) == 1) { return TypeCode(Intern(12, t, Identity(0, Generic(t)))); }
+        Out("C"); TypeIdentity(ClassOwner(t), Load(Class(t))); return Put(46);
+    } }
+    if (t >= 20) { if (t < 50) {
+        Out("E"); TypeIdentity(Load(16546000 + t - 20), Load(1005800 + (t - 20) * 3)); return Put(46);
+    } }
     let c = Ctor(t);
+    if (c == 17) { Out("N"); return TypeCode(Arg(t)); }
+    if (c == 19) { Out("G"); return TypeCode(Arg(t)); }
+    if (c == 8) { if (Arg2(t) != 0) { Out("I"); return TypeCode(Arg(t)); } }
+    if (c == 9) { if (Arg2(t) != 0) { Out("J"); return TypeCode(Arg(t)); } }
     if (c == 1) { Put(118); return TypeCode(Arg(t)); }
     if (c == 3) { Put(111); return TypeCode(Arg(t)); }
-    if (c == 5) { Put(98); return TypeCode(Arg(t)); }
+    if (c == 5) { Out("B"); return TypeCode(Arg(t)); }
     if (c == 18) { Put(88); return TypeCode(Arg(t)); }
-    if (c == 6) { Put(100); TypeCode(Arg(t)); return TypeCode(Arg2(t)); }
+    if (c == 6) { Out("D"); TypeCode(Arg(t)); return TypeCode(Arg2(t)); }
     if (c == 8) { Put(105); return TypeCode(Arg(t)); }
     if (c == 9) { Put(114); return TypeCode(Arg(t)); }
     if (c == 2) {
@@ -10001,7 +10310,7 @@ int TypeCode(int t) {
         Put(119); return TypeCode(Arg(t));
     }
     if (c == 11) {
-        Put(110); EmitName(Load(IfaceBase(Arg(t))));
+        Put(110); InterfaceIdentity(Arg(t));
         let template = Load(16505040 + Arg(t));
         if (template != 0) {
             let mut p = 0;
@@ -10012,11 +10321,12 @@ int TypeCode(int t) {
         }
         return Put(46);
     }
-    if (c == 12) { Put(115); EmitName(Load(Class(t))); Put(46); return TypeCodes(Arg2(t)); }
-    if (c == 14) { Put(117); EmitName(Load(1005800 + (Arg(t) - 20) * 3)); Put(46); return TypeCodes(Arg2(t)); }
+    if (c == 12) { Put(115); TypeIdentity(ClassOwner(t), Load(Class(t))); Put(46); return TypeCodes(Arg2(t)); }
+    if (c == 14) { Put(117); TypeIdentity(Load(16546000 + Arg(t) - 20), Load(1005800 + (Arg(t) - 20) * 3)); Put(46); return TypeCodes(Arg2(t)); }
     if (c == 13) { Put(106); TypeCode(Arg(t)); return TypeCodes(Arg2(t)); }
     if (c == 15) { return Put(120); }
     if (c == 16) { Put(108); return TypeCode(Arg(t)); }
+    if (t != 0) { Die("unsupported metadata type"); }
     return Put(122);
 }
 // The codes of a type list, closed by a dot.
@@ -10033,7 +10343,7 @@ int BoundCodes(int g, int bounds, int p) {
     let mut i = 1;
     while (i < 32) {
         if (Load(bounds + p * 32 + i) == 1) {
-            Put(73); Put(48 + p); EmitName(Load(IfaceBase(i)));
+            Put(73); Put(48 + p); InterfaceIdentity(i);
             let template = Load(16505040 + i);
             let mut count = 0;
             if (template != 0) { count = Load(16505000 + template); }
@@ -10061,8 +10371,10 @@ int MethodCode(int m) {
     let mut any = own;
     let mut q = 0;
     while (q < outer) { any = any + Load(MethodBound(m, q, 0)) + Load(MethodBound(m, q, 1)); q = q + 1; }
-    if (any == 0) { return 0; }
+    if (any + Load(m + 2) + Load(m + 5) == 0) { return 0; }
     Put(95);
+    if (Load(m + 2) == 1) { Out("M"); }
+    if (Load(m + 5) == 1) { Out("S"); }
     q = 0;
     while (q < outer) {
         if (Load(MethodBound(m, q, 0)) == 1) { Put(75); Put(48 + q); }
@@ -10097,8 +10409,9 @@ int Layout(int k) {
     if (Load(base + 1) == 0) { Put(48); }
     // Conformances an importer's code depends on, then the type parameters.
     let flags = Load(base + 3) + Load(base + 4) + Load(base + 5) + Load(base + 6) + Load(16000000 + k - 60);
-    if (flags + Generic(k) == 0) { return 0; }
+    if (flags + Generic(k) + Load(16533000 + k - 60) == 0) { return 0; }
     Put(95);
+    if (Load(16533000 + k - 60) == 1) { Out("T"); }
     if (Load(base + 3) == 1) { Put(67); }
     if (Load(base + 4) == 1) { Put(68); }
     if (Load(base + 5) == 1) { Put(76); }
@@ -10115,6 +10428,7 @@ int Layout(int k) {
 // in slot order.
 int InterfaceCode(int i) {
     let base = IfaceBase(i);
+    if (Load(16505000 + i) > 0) { Out("G"); Num(Load(16505000 + i)); Put(95); }
     let mut j = 0;
     while (j < Load(base + 1)) {
         let m = base + 2 + j * 12;
@@ -10122,6 +10436,13 @@ int InterfaceCode(int i) {
         EmitName(Load(m)); Put(46); TypeCode(Load(m + 1)); Put(109);
         let mut q = 0;
         while (q < Load(m + 2)) { TypeCode(Load(m + 3 + q)); q = q + 1; }
+        let r = IfaceGeneric(i, j);
+        if (r != 0) {
+            let g = IfaceInfo(r);
+            Out("Z"); Num(Load(g));
+            q = 0;
+            while (q < Load(g)) { BoundCodes(g, IfaceBounds(r), q); q = q + 1; }
+        }
         Put(95);
         j = j + 1;
     }
@@ -10242,13 +10563,7 @@ int GenericCode(int f) {
     Num(Load(g));
     let mut p = 0;
     while (p < Load(g)) {
-        if (Load(g + 1 + p * 2) == 1) { Put(107); }
-        if (Load(g + 2 + p * 2) == 1) { Put(113); }
-        let mut i = 1;
-        while (i < 32) {
-            if (Load(GenericBounds(f) + p * 32 + i) == 1) { Put(73); Put(48 + p); EmitName(Load(IfaceBase(i))); Put(46); }
-            i = i + 1;
-        }
+        BoundCodes(g, GenericBounds(f), p);
         p = p + 1;
     }
     Put(95);
@@ -10481,6 +10796,9 @@ int FunctionInfo(int f, int result, int borrowed) {
         Put(32); TypeCode(Load(params + i + 1));
         i = i + 1;
     }
+    Put(10);
+    Out("; md signature "); Num(Node()); Put(32);
+    if (f < 2048) { GenericCode(f); } else { MethodCode(f); }
     return Put(10);
 }
 int EnumLayout(int e) {
@@ -10521,7 +10839,7 @@ int UnitInfo() {
             let mut i = 1;
             while (i <= Load(4900000)) {
                 if (Load(5500000 + (k - 60) * 32 + i) == 1) {
-                    Out("; md implements "); EmitName(Load(base)); Put(32); EmitName(Load(IfaceBase(i)));
+                    Out("; md implements "); EmitName(Load(base)); Put(32); TypeCode(Intern(11, i, 0));
                     let mut j = 0;
                     while (j < Load(IfaceBase(i) + 1)) {
                         Put(32); MethodSymbol(k, Method(k, Load(IfaceBase(i) + 2 + j * 12)));
@@ -10658,14 +10976,14 @@ int NamedCall(int name, int print) {
             if (Load(own + 5) == 1) {
                 Line("xor eax,eax");
                 Store(23, 0);
-                return MethodCall(Load(28), name, 0);
+                return MethodCall(Load(28), name, 0, 0);
             }
             if (Load(55) == 0) {
                 if (Load(30) == 1) { Die("a constructor cannot call a method of the object it builds"); }
                 Whole(2048);
                 Access(2048, Load(own + 2) * Load(29));
                 Line("mov rax,[rbp-8]");
-                let value = MethodCall(Load(28), name, Load(29));
+                let value = MethodCall(Load(28), name, Load(29), 0);
                 if (Loan(value) == 1) { Store(23, 2048); }
                 return value;
             }
@@ -10674,7 +10992,7 @@ int NamedCall(int name, int print) {
     Need("(");
     return Call(name, print);
 }
-int MethodCall(int kind, int name, int writable) {
+int MethodCall(int kind, int name, int writable, int receiver) {
     let mut m = Method(kind, name);
     if (m == 0) { Die("unknown method or constructor"); }
     if (MethodCount(kind, name) > 1) { m = ResolveMethod(kind, name); }
@@ -10708,6 +11026,16 @@ int MethodCall(int kind, int name, int writable) {
         q = q + 1;
     }
     if (Load(m + 2) > writable) { Die("method requires mutable receiver"); }
+    let pending = Load(38);
+    if (Same(name, Load(Class(kind))) == 1) { Protect(8); }
+    // Reserve the receiver while evaluating arguments. They can read it
+    // but cannot transfer it out from under the eventual call.
+    let mut saved = 0;
+    if (receiver != 0) {
+        Access(receiver, Load(m + 2));
+        saved = Load(State(receiver));
+        Store(State(receiver), 2);
+    }
     Push();
     Need("(");
     let params = Params(m);
@@ -10732,6 +11060,7 @@ int MethodCall(int kind, int name, int writable) {
                 Unify(declared, actual);
                 Check(actual, Subst(declared));
             } else { Check(actual, expected); }
+            if (Is(",") == 1) { Protect(actual); }
             Push();
             count = count + 1;
             more = Take(",");
@@ -10751,6 +11080,8 @@ int MethodCall(int kind, int name, int writable) {
     }
     Fallible();
     Edge(MethodNode(m));
+    if (receiver != 0) { Store(State(receiver), saved); }
+    Transfer(pending);
     MemberCall(kind, m);
     Out("add rsp,"); Num(count * 16 + 16); Put(10);
     if (instance + passed > 0) { Store(53, depth); Store(54, bindings); return Subst(Load(m + 4)); }

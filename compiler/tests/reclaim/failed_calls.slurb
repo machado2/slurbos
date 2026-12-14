@@ -1,0 +1,31 @@
+//~ steady 0
+module P;
+enum E { Bad }
+class Res { public Vector<int> Items; public Res(int n) { Items = [n]; } }
+
+int Fail(int n) { fail E.Bad; }
+interface I { int F(Res r, int n); }
+class A : I {
+    public A() {}
+    public int F(Res r, int n) => n;
+}
+int Via(in I a, int n) => a.F(Res(n), Fail(n));
+int Bound<T>(in T a, int n) where T : I => a.F(Res(n), Fail(n));
+int Round(int i) {
+    let o = A();
+    let a = try o.F(Res(i), Fail(i));
+    let b = try Via(in o, i);
+    let c = try Bound(in o, i);
+    let fnc = (Res r, int n) => n;
+    let d = try fnc(Res(i), Fail(i));
+    let e = try $"prefix{i} then {Fail(i)}";
+    let f = try { Res(i); 0 };
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) { _ = Round(i); i += 1; }
+    return 0;
+}

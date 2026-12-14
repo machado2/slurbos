@@ -416,14 +416,18 @@ def fixture(path, folder, source, driver, row):
 
 def steady(root, driver):
     """Run each reclamation fixture for three rounds and for nine: the
-    blocks live at exit must not depend on how long the program ran."""
+    blocks live at exit must not depend on how long the program ran.
+    A steady header can also specify the exact live count (* for any
+    stable count) and the output expected once per round."""
     # conformance: steady
     folder = root / "steady"
     folder.mkdir()
     source = folder / "p.slurb"
     counted = dict(os.environ, SLURB_HEAP="count")
     for path in sorted(RECLAIM.glob("*.slurb")):
-        source.write_bytes(path.read_bytes())
+        program = path.read_bytes()
+        checks = program.splitlines()[0].split()[2:]
+        source.write_bytes(program)
         built = subprocess.run([*driver, "build", source], cwd=folder, capture_output=True, timeout=60)
         assert built.returncode == 0, (path.name, built.stderr)
         live = []
@@ -432,6 +436,12 @@ def steady(root, driver):
                                     capture_output=True, timeout=30, env=counted)
             assert result.returncode == 0, (path.name, rounds, result.returncode, result.stderr)
             assert result.stderr.startswith(b"heap live "), (path.name, result.stderr)
+            if checks and checks[0] != b"*":
+                expected = b"heap live " + checks[0] + b"\n"
+                assert result.stderr == expected, (path.name, rounds, result.stderr, expected)
+            if len(checks) > 1:
+                expected = checks[1] * int(rounds)
+                assert result.stdout == expected, (path.name, rounds, result.stdout, expected)
             live.append(result.stderr)
         assert live[0] == live[1], (path.name, live)
 
@@ -1109,6 +1119,15 @@ def nested(root, driver):
     manifest = (top / "slurb.toml").read_text()
     (top / "slurb.toml").write_text(manifest.replace('base = { path = "../base", target = "base" }\n', ""))
     assert b"missing or private provider for Base.Value" in run([*driver, "build"], top, 1).stderr
+    # No direct Base dependency is needed when only Middle uses it.
+    source = (top / "top.slurb").read_text()
+    (top / "top.slurb").write_text(source.replace("import Base.Value;", "").replace("Value(3)", "15"))
+    run([*driver, "build"], top)
+    assert run([app], top, 1).stdout == b"init base\ninit middle\n15 15 8 20\n"
+    replace("public int Reading;", "public long Reading;")
+    result = run([app], top, 1)
+    assert not result.stdout and b"+Base.Meter/layout" in result.stderr, result
+    (top / "top.slurb").write_text(source)
     (top / "slurb.toml").write_text(manifest)
     (base / "slurb.toml").write_text((base / "slurb.toml").read_text().replace(
         "[[target]]", '[dependencies]\nmiddle = { path = "../middle", target = "middle" }\n[[target]]'))
@@ -1324,11 +1343,11 @@ entry = "App.Main"
                 ("public class Shape : Drop {", "public class Shape {", b"+Geometry.Shape/layout 1_F0.1Sides._D"),
                 # A generic class checks its bounds, an interface its methods.
                 ("public class Bag<T> : Drop where T : Sized", "public class Bag<T> : Drop where T : Sized, Clone",
-                 b"+Geometry.Bag/layout vp0_F0.0items._DG1I0Sized."),
+                 b"+Geometry.Bag/layout vp0_F0.0items._DG1I0Geometry@Sized."),
                 ("public interface Sized { int Size(); }", "public interface Sized { int Size(); int Extra(); }",
                  b"+Geometry.Sized/layout Size.1m_"),
                 ("public int Measure(in Sized item)", "public int Measure(in Sized item, int scale)",
-                 b"+Geometry.Measure g0_inSized."),
+                 b"+Geometry.Measure g0_inGeometry@Sized."),
                 ("public int Corners()", "public long Corners()", b"+Geometry.Shape.Corners m"),
                 ("public T First<T>(T a, T b)", "public T First<T>(T a, T b) where T : Clone",
                  b"+Geometry.First g1_p0p0>p0"),

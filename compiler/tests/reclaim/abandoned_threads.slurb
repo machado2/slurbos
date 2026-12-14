@@ -1,0 +1,27 @@
+//~ steady * EE
+module P;
+enum E { Bad }
+class Res { public Vector<int> Items; public Res(int n) { Items = [n]; } }
+
+int Fail(int n) { fail E.Bad; }
+void Report(in UnhandledError u) { Assert(u.Error.Is<E>()); Print("E"); }
+Res Work(int i) => Res(i);
+int Round(int i) {
+    // Drop the first pair immediately, keep the second pair until scope exit.
+    spawn Fail(i);
+    Timer.Sleep(20);
+    spawn Work(i);
+    Timer.Sleep(20);
+    let failed = spawn Fail(i);
+    Timer.Sleep(20);
+    let ok = spawn Work(i);
+    Timer.Sleep(20);
+    return 0;
+}
+[OnUnhandled(Report)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) { _ = Round(i); i += 1; }
+    return 0;
+}

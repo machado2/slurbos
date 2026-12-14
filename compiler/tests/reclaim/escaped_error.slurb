@@ -1,0 +1,32 @@
+//~ steady 1
+module P;
+enum E { Bad }
+
+static let saved: Mutex<UnhandledError?> = Mutex(None);
+int Fail(int n) { fail E.Bad; }
+void Report(in UnhandledError u) {
+    let copy = u.Copy();
+    Assert(copy.Error.Is<E>());
+    Assert(copy.Entry == "thread");
+    *saved.Lock() = Some(copy);
+}
+int Round(int i) {
+    let t = Executor.SubmitLocal(() => Fail(i));
+    Task.Yield();
+    return 0;
+}
+[OnUnhandled(Report)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) {
+        _ = Round(i);
+        // The original report and the task record are gone.
+        let held = *saved.Lock();
+        match held { Some(h) => { Assert(h.Error.Is<E>()); }, None => { Assert(false); }, };
+        i += 1;
+    }
+    // Leave only the module mutex alive.
+    *saved.Lock() = None;
+    return 0;
+}

@@ -1,0 +1,40 @@
+//~ steady 0
+module P;
+enum E { Bad }
+class Item : Clone {
+    public string Name;
+    public bool Bad;
+    public Item(string name, bool bad) { Name = name; Bad = bad; }
+    public Item Clone() {
+        if (Bad) { fail E.Bad; }
+        return Item($"copy{Name}", false);
+    }
+}
+class Pair : Clone {
+    public Item Left;
+    public Item Right;
+    public Pair(int n) { Left = Item($"left{n}", false); Right = Item($"right{n}", true); }
+}
+int Round(int i) {
+    let p = Pair(i);
+    let a = try p.Clone();
+    let v = [Item($"good{i}", false), Item($"bad{i}", true)];
+    let b = try v.Clone();
+    let mut d = Dictionary<string, Item>();
+    d.Insert($"one{i}", Item("one", false));
+    d.Insert($"two{i}", Item("two", true));
+    let c = try d.Clone();
+    let t = (Item("one", false), Item("two", true));
+    let f = try t.Clone();
+    Assert(v.Count == 2);
+    Assert(d.Count == 2);
+    Assert(p.Right.Bad);
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) { _ = Round(i); i += 1; }
+    return 0;
+}

@@ -92,8 +92,15 @@ sl_iter_filter_next:
     je .lend
     call [rdx+48]
 .lend:
+    ; Keep ownership of the option until the predicate accepts the item.
     mov rdx,[rsp+16]
     mov rcx,[rdx+24]
+    push r14
+    push rbp
+    lea rdx,[rel .failed]
+    push rdx
+    push r15
+    mov r15,rsp
     push rcx
     push rcx
     push rax
@@ -101,6 +108,8 @@ sl_iter_filter_next:
     mov rax,[rsp+16]
     call [rax]
     add rsp,32
+    pop r15
+    add rsp,24
     pop rcx
     pop rcx
     test eax,eax
@@ -109,6 +118,15 @@ sl_iter_filter_next:
     mov rax,rcx
     call [rdx+32]
     jmp .again
+.failed:
+    mov rdx,[rsp+16]
+    push rax
+    push rax
+    mov rax,[rsp+16]
+    call [rdx+32]
+    pop rax
+    pop rax
+    jmp sl_rethrow
 .keep:
     mov rax,rcx
 .done:

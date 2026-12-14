@@ -31,7 +31,7 @@ default rel
     db "-Platform.Abort 0", 10
     section .text
     %ifdef APPLICATION
-        extern sl_raise, sl_rethrow, sl_success, sl_failure, sl_allocate, sl_free
+        extern sl_raise, sl_rethrow, sl_success, sl_failure, sl_allocate, sl_free, sl_specialize
         extern sl_report_unhandled
         extern sl_start, sl_spawn, sl_wait, sl_join, sl_yield, sl_start_async, sl_async_enter
         extern sl_read, sl_write, sl_append, sl_clone_vector
@@ -56,6 +56,7 @@ default rel
             %define sl_success sl_success wrt ..plt
             %define sl_failure sl_failure wrt ..plt
             %define sl_allocate sl_allocate wrt ..plt
+            %define sl_specialize sl_specialize wrt ..plt
             %define sl_free sl_free wrt ..plt
             %define sl_report_unhandled sl_report_unhandled wrt ..plt
             %define sl_start sl_start wrt ..plt

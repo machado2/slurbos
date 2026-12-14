@@ -25,6 +25,13 @@ section .bss
 alignb 16
 heap: resb 64*1024*1024
 heap_end:
+; Immutable descriptors can escape into objects and other threads. Intern
+; only the parameters actually used, never a pointer into a caller frame.
+specializations: resb 4*1024*1024
+specializations_end:
+specialization_head: resq 1
+specialization_lock: resd 1
+alignb 8
 lists: resq 96                      ; released blocks by size class
 initial: resq 1                     ; the stack pointer at process entry
 heap_lock: resd 1
@@ -38,6 +45,7 @@ trace_count: resq 1
 
 section .data
 cursor: dq heap
+specialization_next: dq specializations
 section .rodata
 fatal: db "panic: allocation or assertion",10,0
 corrupt: db "panic: heap corruption",10,0
@@ -71,6 +79,122 @@ incompatible: db "slurb: incompatible provider ",0
 lacks: db ": missing ",0
 errors: dq domain,overflow,division,bounds,io,encoding,cancelled,format
 section .text
+; rax = template, rdx = address of parameter zero (descending), ecx = arity.
+; The name template marks parameter indices with @0 through @7. The key is
+; the template address and eight descriptor pointers, zero for unused slots.
+global sl_specialize
+sl_specialize:
+    mov r8,rax
+    mov r9d,ecx
+    sub rsp,64
+    mov rdi,rsp
+    xor eax,eax
+    mov ecx,8
+    rep stosq
+    mov rsi,[r8+24]
+    mov r10d,[rsi]
+    add rsi,4
+    add r10,rsi
+.scan:
+    cmp rsi,r10
+    jae .lock
+    lodsb
+    cmp al,'@'
+    jne .scan
+    lodsb
+    sub al,'0'
+    movzx eax,al
+    cmp eax,r9d
+    jae sl_Platform.Abort
+    neg rax
+    mov rcx,[rdx+rax*8]
+    mov [rsp+56+rax*8],rcx
+    jmp .scan
+.lock:
+    mov eax,1
+    xchg eax,[specialization_lock]
+    test eax,eax
+    jz .lookup
+    pause
+    jmp .lock
+.lookup:
+    mov r11,[specialization_head]
+.compare:
+    test r11,r11
+    jz .new
+    cmp [r11+8],r8
+    jne .next
+    lea rdi,[r11+16]
+    mov rsi,rsp
+    mov ecx,8
+    repe cmpsq
+    je .return
+.next:
+    mov r11,[r11]
+    jmp .compare
+.new:
+    ; link, template, descending context, four operations/name words,
+    ; then the length-prefixed expanded name. Publish only when complete.
+    mov r11,[specialization_next]
+    lea rdx,[specializations_end]
+    lea rax,[r11+116]
+    cmp rax,rdx
+    ja sl_Platform.Abort
+    mov [r11+8],r8
+    lea rdi,[r11+16]
+    mov rsi,rsp
+    mov ecx,8
+    rep movsq
+    mov rsi,r8
+    mov ecx,3
+    rep movsq
+    lea rax,[r11+112]
+    stosq
+    add rdi,4
+    mov rsi,[r8+24]
+    add rsi,4
+.expand:
+    cmp rsi,r10
+    jae .publish
+    lodsb
+    cmp al,'@'
+    je .parameter
+    cmp rdi,rdx
+    jae sl_Platform.Abort
+    stosb
+    jmp .expand
+.parameter:
+    lodsb
+    sub al,'0'
+    movzx eax,al
+    neg rax
+    mov rax,[rsp+56+rax*8]
+    mov rax,[rax+24]
+    mov ecx,[rax]
+    lea r9,[rdi+rcx]
+    cmp r9,rdx
+    ja sl_Platform.Abort
+    mov r9,rsi
+    lea rsi,[rax+4]
+    rep movsb
+    mov rsi,r9
+    jmp .expand
+.publish:
+    lea rax,[rdi-116]
+    sub rax,r11
+    mov [r11+112],eax
+    add rdi,7
+    and rdi,-8
+    mov [specialization_next],rdi
+    mov rax,[specialization_head]
+    mov [r11],rax
+    mov [specialization_head],r11
+.return:
+    lea rax,[r11+80]
+    mov dword [specialization_lock],0
+    add rsp,64
+    ret
+
 global sl_retain,sl_release,sl_last_holder,sl_release_error
 global sl_Platform.Abort,sl_Console.Print,sl_allocate,sl_free,sl_report_unhandled,sl_panic_text,sl_assert_failed,sl_check_provider
 global sl_raise,sl_rethrow,sl_success,sl_failure,sl_read,sl_write
@@ -220,6 +344,7 @@ _start:
 %endif
     mov edi,eax
 exit:
+    call reap_threads
     cmp byte [counting],0
     je .leave
     mov byte [counting],0
@@ -739,7 +864,12 @@ sl_rethrow:
 report:
     xor edx,edx
     lea rcx,[entry_main]
+    push rax
+    push rax
     call unhandled
+    pop rax
+    pop rax
+    call sl_release_error
     jmp failed
 
 ; Report the unhandled occurrence in rax. rdx is the handler a thread was
@@ -761,6 +891,7 @@ unhandled:
     push rdx
     push rax
     push rcx
+    call sl_retain                  ; the wrapper owns an occurrence holder
     mov ecx,16
     call sl_allocate
     pop qword [rax+8]
@@ -780,7 +911,14 @@ unhandled:
     push rax
     call rdx
     mov rax,[r15+32]                ; the slot, unless the handler kept it
-    call sl_release
+    call sl_last_holder
+    jnz .kept
+    push rax
+    mov rax,[rax]
+    call sl_release_error
+    pop rax
+    call sl_free
+.kept:
     mov r15,[r15]
     mov rbx,[rbp-8]
     mov r12,[rbp-16]

@@ -1,0 +1,32 @@
+//~ steady 0
+module P;
+enum E { Bad }
+
+int Fail(int n) { fail E.Bad; }
+class Words {
+    int At;
+    public Words() { At = 0; }
+    public mut string? Next() {
+        if (At == 3) { return None; }
+        At += 1;
+        return Some($"item {At}");
+    }
+}
+bool Filter(string word) { fail E.Bad; }
+string Map(string word) { if (word == "item 2") { fail E.Bad; } return word; }
+int Round(int i) {
+    let mut d = Dictionary<string, int>();
+    let a = try d.Insert($"key {i}", Fail(i));
+    let mut x = Words();
+    let b = try x.Filter(Filter).Collect();
+    let mut y = Words();
+    let c = try y.Map(Map).Collect();
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) { _ = Round(i); i += 1; }
+    return 0;
+}

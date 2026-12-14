@@ -3,7 +3,7 @@
 ;   request, 28 Linux TID of a thread, 32 executor, 40 waiting task,
 ;   48 next ready task, 56 stack mapping, 64 arguments, 192 runtime call
 ;   site, 200 saved stack pointer, 208 protection depth, 212 thread
-;   outcome state (1 failed, 2 abandoned), 216 linked cancellation token,
+;   outcome bits (1 failed, 2 abandoned, 4 worker done, 8 owner done), 216 linked cancellation token,
 ;   224 thread entry, 232 the handler a thread reports an abandoned failure
 ;   to (zero for the executable's), 248 detached: no task waits for this one.
 ; Thread outcome state 4 marks a thread that finished. A record goes back
@@ -128,6 +128,14 @@ map_stack:
     xor edx,edx
     mov eax,10
     system
+    test rax,rax
+    jns .mapped
+    pop rdi
+    push rax
+    mov esi,STACK_BYTES
+    mov eax,11
+    system
+.mapped:
     pop rax
 .done:
     ret
@@ -168,7 +176,9 @@ sl_start:
     pop rax
     ret
 .failed:
-    pop rdx
+    xchg rax,[rsp]
+    call sl_free
+    pop rax
     jmp io_error
 
 task_start:
@@ -265,21 +275,62 @@ suspend:
     mov edi,134
     jmp exit
 
+; The handle's drop glue supplies the result destructor at offset 240.
+; Only detached roots use it. A reference entry has already delivered
+; its result. Preserve the scheduler's registers across user Drop hooks.
+drop_outcome:
+    push rbp
+    mov rbp,rsp
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    and rsp,-16
+    mov rbx,[rax+16]
+    test rbx,rbx
+    jz .done
+    mov rcx,[rax+240]
+    mov rax,[rbx+8]
+    test rax,rax
+    jz .value
+    call sl_release_error
+    jmp .free
+.value:
+    test rcx,rcx
+    jz .free
+    mov rax,[rbx]
+    call rcx
+    mov rbx,[rbp-8]
+    mov rbx,[rbx+16]
+.free:
+    mov rax,rbx
+    call sl_free
+.done:
+    lea rsp,[rbp-88]
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    pop rbp
+    ret
+
 ; Release the stack, outcome cell and record a finished detached task
 ; left behind. It runs on the stack of the next task. Preserves rsi, rdi
 ; and r8-r10.
-; Release the outcome cell in rax that nobody waits for. A failure's
-; occurrence goes with it; a value that owns storage is not known here.
-drop_outcome:
-    test rax,rax
-    jz .none
-    push rax
-    mov rax,[rax+8]
-    call sl_release_error
-    pop rax
-    jmp sl_free
-.none:
-    ret
 reap:
     mov rdx,[r13+32]
     mov rax,[rdx+72]
@@ -293,8 +344,7 @@ reap:
     mov esi,STACK_BYTES
     mov eax,11
     system
-    mov rdx,[rsp]
-    mov rax,[rdx+16]
+    mov rax,[rsp]
     call drop_outcome
     pop rax
     call sl_release
@@ -658,6 +708,8 @@ sl_async_enter:
     mov rdi,[rbx+104]
     call [rbx+112]
 %endif
+    mov rax,rbx
+    call sl_free
 .return:
     pop r13
     pop r12
@@ -734,6 +786,10 @@ sl_spawn:
     call release_stack
     pop rax
 .failed:
+    push rax
+    mov rax,r13
+    call sl_free
+    pop rax
     pop r13
     jmp io_error
 
@@ -818,7 +874,7 @@ thread_entry:
     ; next spawn or abandon, which runs after the thread is gone.
     mov eax,4
     lock xadd [r13+212],eax
-    test eax,2
+    test eax,8
     jz .kept
     mov rdi,r13
     call bury
@@ -866,10 +922,8 @@ reap_threads:
     mov esi,STACK_BYTES
     mov eax,11
     system
-    pop rdx
-    mov rax,[rdx+16]
+    pop rax
     call drop_outcome
-    mov rax,rdx
     call sl_release
     jmp .next
 .done:
@@ -890,29 +944,24 @@ sl_abandon:
     call reap_threads
     mov edx,2
     lock xadd [rax+212],edx
-    xor ecx,ecx
-    xor r8d,r8d
     test edx,1
-    jz .quiet
-    mov r8,[rax+232]
-    mov rcx,[rax+16]
-    mov rcx,[rcx+8]
-.quiet:
+    jz .reported
+    push rax
+    mov rdx,[rax+232]
+    mov rax,[rax+16]
+    mov rax,[rax+8]
+    lea rcx,[entry_thread]
+    call unhandled
+    pop rax
+.reported:
+    ; Both sides must finish using the occurrence before a third thread
+    ; can reclaim it. The second side to finish publishes the record.
+    mov edx,8
+    lock xadd [rax+212],edx
     test edx,4
-    jz .running
-    push rcx
-    push r8
+    jz .done
     mov rdi,rax
     call bury
-    pop r8
-    pop rcx
-.running:
-    test rcx,rcx
-    jz .done
-    mov rax,rcx
-    mov rdx,r8
-    lea rcx,[entry_thread]
-    jmp unhandled
 .done:
     ret
 
@@ -1415,17 +1464,17 @@ sl_abandon_local:
     system
 .unmapped:
     mov rax,[rbx+16]
-    mov rcx,[rax+8]
-    call sl_free
-    mov rdx,[rbx+232]
-    mov rax,rbx
-    call sl_release
-    mov rax,rcx
-    pop rbx
+    mov rax,[rax+8]
     test rax,rax
-    jz .done
+    jz .release
+    mov rdx,[rbx+232]
     lea rcx,[entry_thread]
-    jmp unhandled
+    call unhandled
+.release:
+    mov rax,rbx
+    call drop_outcome
+    call sl_release
+    pop rbx
 .done:
     ret
 

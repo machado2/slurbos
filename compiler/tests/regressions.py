@@ -4,6 +4,7 @@ Run python build.py --host-only first. These checks exercise the local compiler,
 its runtime, and the hosted kernel. No VM, real disk or source changes are needed.
 Returns 1 for observed regressions. A traceback indicates a setup or harness error.
 """
+import copy
 import os
 from pathlib import Path
 import re
@@ -120,6 +121,127 @@ public class Pair {
            f"old client {prior.stdout!r}, init {initialized}, rebuilt client {fresh!r}")
 
 
+def generic_metadata(work):
+    provider = package(work, "genericapi", ["lib.slurb"], "dll")
+    app = package(work, "genericclient", ["app.slurb"], dependency="genericapi")
+    source = """module Lib;
+static let Scale: int = Prepare();
+int Prepare() { File.WriteText("marker.txt", "init"); return 1; }
+int Unused(int x) => x;
+public interface Source<T> { T Read(); }
+public class Adapter : Source<int> {
+    public Adapter() {}
+    public int Read() => 7;
+}
+public class Node<T> {
+    public Vector<Node<T>> Children;
+    public T Item;
+    public Node(T value) { Item = value; Children = Vector<Node<T>>(); }
+}
+public class Holder<T> where T : Source<int> {
+    public T Item;
+    public Holder(T value) { Item = value; }
+}
+public int Choose<T,U>(T x, U y) where T : Clone => 3;
+public int Probe<T>(in T value) where T : Source<int> => 4;
+string Describe<T>(in T value) => typeOf<T>();
+public string Nested<T>(T value) {
+    let values = [value];
+    return Describe(in values);
+}
+"""
+    put(provider, "lib.slurb", source)
+    put(app, "app.slurb", """module App;
+import Lib.Source; import Lib.Adapter; import Lib.Choose; import Lib.Probe; import Lib.Nested;
+class Feed : Source<int> { public Feed() {} public int Read() => 7; }
+""" + MAIN + """ {
+    let adapter = Adapter();
+    Assert(Choose(1, 2) + Probe(in Feed()) == adapter.Read());
+    Assert(Nested("x") == "Vector<string>");
+    return 0;
+}""")
+    run(app, *DRIVER, "build")
+    image = binary(app, "genericclient")
+    old, new = library(app, "genericapi"), library(provider, "genericapi")
+    marker = app / "marker.txt"
+    run(app, image)
+    assert marker.exists()
+    marker.unlink()
+    section = work / "generic.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", old, section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Lib"]
+    types = {t["name"]: t for t in unit["types"]}
+    probe = next(f for f in unit["functions"] if f["name"] == "Lib.Probe")
+    template = next(d for d in unit["descriptors"] if d["type"] == "vp0")
+    node = types["Lib.Node"]
+    shape = metadata.shapes(unit)["Lib.Node/shape"]
+    expect("SLMD recursive generic identity",
+           unit["typeGraph"][node["fields"][0]["type"]]["arguments"] == ["sLib@Node.p0."]
+           and shape.count("Lib.Node=") == 1, shape)
+    expect("SLMD generic slot, bound and hidden argument layout",
+           types["Lib.Source"]["slots"][0]["result"] == "p0" and
+           [a["offset"] for a in types["Lib.Holder"]["hidden"]] == [8, 16] and
+           [a["offset"] for a in probe["hidden"]] == [32, 16] and
+           probe["hidden"][1]["interface"] == "nLib@Source$1." and
+           template["context"] == [dict(parameter=0, offset=-8)], probe["hidden"])
+    for table, index, key, value in [
+            ("functions", unit["functions"].index(probe), "hidden", []),
+            ("types", unit["types"].index(types["Lib.Source"]), "parameters", 2),
+            ("descriptors", unit["descriptors"].index(template), "context", []),
+            ("typeGraph", "vp0", "arguments", ["p1"])]:
+        invalid = copy.deepcopy(unit)
+        invalid[table][index][key] = value
+        try:
+            metadata.encode(invalid, build.HOST)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted inconsistent {table} {key}")
+    expect("SLMD rejects inconsistent generic records", True, "four tables")
+    original = old.read_bytes()
+    for before, after, compatible in [
+            ("int Unused(int x) => x;", "bool Unused(bool x) => x;", True),
+            ("where T : Clone", "where U : Clone", False),
+            ("where T : Source<int> =>", "where T : Source<long> =>", False),
+            ("Adapter : Source<int>", "Adapter", False),
+            ("T Read()", "T? Read()", False)]:
+        replacement = source.replace(before, after)
+        if before == "T Read()":
+            # Update the implementation so the replacement itself remains valid.
+            replacement = replacement.replace("int Read() => 7", "int? Read() => Some(7)")
+        put(provider, "lib.slurb", replacement)
+        run(provider, *DRIVER, "build")
+        report = run(app, sys.executable, ROOT / "compiler/tools/abi.py", old, new, must_pass=False)
+        old.write_bytes(new.read_bytes())
+        result = run(app, image, must_pass=False)
+        expect("Generic replacement " + after, report.returncode == (0 if compatible else 1)
+               and marker.exists() == compatible and (result.returncode == 0) == compatible
+               and (compatible or b"incompatible provider" in result.stderr)
+               and (after != "Adapter" or b"Adapter/shape" in result.stderr),
+               (report.stdout.splitlines()[-1:], result.returncode, result.stderr[:90]))
+        marker.unlink(missing_ok=True)
+        old.write_bytes(original)
+
+
+def transitive_metadata(work):
+    # Consumers explicitly import every name needed to parse a declaration.
+    # Binding must still close over indirect types, independent of unit order.
+    folder = package(work, "depth", ["tree.slurb", "branch.slurb", "leaf.slurb"], "dll")
+    put(folder, "leaf.slurb", """module Leaf;
+public class Item<T> { public T Value; public Item(T v) { Value = v; } }""")
+    put(folder, "branch.slurb", """module Branch; import Leaf.Item;
+public class Twig<T> { public Item<T> Child; public Twig(T v) { Child = Item<T>(v); } }""")
+    put(folder, "tree.slurb", """module Tree; import Leaf.Item; import Branch.Twig;
+public class Root<T> { public Twig<T> Left; public Root(T v) { Left = Twig<T>(v); } }""")
+    run(folder, *DRIVER, "build")
+    section = work / "depth.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", library(folder, "depth"), section)
+    units = metadata.decode(section.read_bytes(), build.HOST)
+    shape = metadata.shapes(units["Tree"])["Tree.Root/shape"]
+    expect("SLMD transitive generic representation",
+           [part.split("=")[0] for part in shape.split("|")[2:]] ==
+           ["Branch.Twig", "Leaf.Item", "Tree.Root"], shape)
+
+
 def publication(work):
     provider = package(work, "mathlib", ["lib.slurb"], "dll")
     app = package(work, "consumer", ["app.slurb"], dependency="mathlib")
@@ -165,6 +287,63 @@ def semantics(work):
         ("C7d Both branches replace the same loan", True,
          MAIN + " { let mut a = [1]; let mut b = [2]; let mut r = a[0]; "
          "if (true) { r = b[0]; } else { r = b[0]; } a.Add(3); return r.Copy(); }"),
+        ("C7e Each back edge restores its owner", True,
+         MAIN + " { let mut v = [1]; while (true) { let w = v; "
+         "if (w.Count > 0) { v = [2]; continue; } break; } return 0; }"),
+        ("C7f A continue skips reinitialization", False,
+         MAIN + " { let mut v = [1]; while (true) { let w = v; "
+         "if (w.Count > 0) { continue; } v = [2]; } return 0; }"),
+        ("C7g A break carries a move to the exit", False,
+         MAIN + " { let v = [1]; while (true) { let w = v; break; } return v.Count; }"),
+        ("C7h A loop-carried loan invalidates an earlier mutation", False,
+         MAIN + " { let a = [1]; let mut b = [2]; let mut r = a[0]; "
+         "while (true) { b.Add(3); let n = r.Copy(); r = b[0]; } return 0; }"),
+        ("C7i A loan ends within its iteration", True,
+         MAIN + " { let mut a = [1]; while (a.Count < 5) { "
+         "let r = a[0]; let n = r.Copy(); a.Add(n); } return 0; }"),
+        ("C7j Both alternatives may consume the same owner", True,
+         MAIN + " { let v = [1]; let w = true ? v : v; return w.Count; }"),
+        ("C7k A failure bypasses reinitialization", False,
+         "int Consume(Vector<int> v) => 1 / v.Count; " + MAIN +
+         " { let mut v = [1]; let z = try { let n = Consume(v); v = [2]; n }; return v.Count; }"),
+        ("C7l A moved field cannot initialize itself", False,
+         "class A { public Vector<int> V; public A() { V = [1]; } } " + MAIN +
+         " { let mut a = A(); let v: Vector<int> = a.V; a.V = a.V; return 0; }"),
+        ("C7m An outer field must be restored on continue", False,
+         "class A { public Vector<int> V; public A() { V = [1]; } } " + MAIN +
+         " { let mut a = A(); while (true) { let v: Vector<int> = a.V; continue; } return 0; }"),
+        ("C7n A later iteration can invalidate a condition loan", False,
+         MAIN + " { let a = [1]; let mut b = [2]; let mut r = a[0]; "
+         "while (b.RemoveAt(0) > r.Copy()) { r = b[0]; } return 0; }"),
+        ("C7o Interpolation keeps an element loan live", False,
+         MAIN + ' { let mut v = [1]; let r = v[0]; v.Add(2); Print($"{r.Copy()}"); return 0; }'),
+        ("C7p An outer loan is dead before a loop", True,
+         MAIN + " { let mut a = [1]; let r = a[0]; let n = r.Copy(); "
+         "while (a.Count < 5) { a.Add(n); } return 0; }"),
+        ("C7q A closure cannot take conflicting ref arguments", False,
+         "int Sum(ref int a, ref int b) => *a + *b; " + MAIN +
+         " { let f = Sum; let mut n = 0; return f(ref n, ref n); }"),
+        ("C7r An argument cannot move its receiver", False,
+         "class A { public A() {} public int Read(A other) => 0; } " + MAIN +
+         " { let a = A(); return a.Read(a); }"),
+        ("C7s A loan used only by the other branch is dead here", True,
+         MAIN + " { let mut a = [1]; let r = a[0]; if (true) { a.Add(2); } "
+         "else { return r.Copy(); } return 0; }"),
+        ("C7t Literal text and escapes do not extend a loan", True,
+         MAIN + ' { let mut a = [1]; let n = a[0]; let x = n.Copy(); '
+         r'a.Add(x); Print($"n {{n}} {x}\n"); return 0; }'),
+        ("C7u A loan origin can take two iterations to reach a use", False,
+         MAIN + " { let a = [1]; let b = [2]; let mut c = [3]; let mut r = a[0]; "
+         "let mut s = b[0]; while (true) { c.Add(0); let n = r.Copy(); r = s; s = c[0]; } return 0; }"),
+        ("C7v A move on an inner break reaches the outer continue", False,
+         MAIN + " { let mut v = [1]; while (true) { while (true) { let w = v; break; } "
+         "continue; } return 0; }"),
+        ("C7w Reinitialization after the inner break is sufficient", True,
+         MAIN + " { let mut v = [1]; while (true) { while (true) { let w = v; break; } "
+         "v = [2]; continue; } return 0; }"),
+        ("C7x A failure preserves the previous loan origin", False,
+         MAIN + " { let v = [1]; let a = [2]; let mut r = v[0]; "
+         "let z = try { let x = 1/0; r = a[0]; x }; let w = v; return r.Copy(); }"),
         ("C3a Incomparable overloads are ambiguous", False,
          "int F(int x, int y, long z) => 1; int F(long x, long y, int z) => 2; " +
          MAIN + " => F(1,2,3);"),
@@ -370,7 +549,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, publication, semantics, overloads, runtime, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, transitive_metadata, publication, semantics, overloads, runtime, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

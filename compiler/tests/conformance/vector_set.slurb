@@ -6,12 +6,14 @@ int Main() {
     let mut items = [1, 2, 3];
     let mut n = items[0];
     n = items[2];
+    // Keep the value across a mutation that shifts the element out of its slot.
+    let before = n.Copy();
     let mut owned = items[1].Copy();
     owned += 7;
     let g = items.GetMut(1);
     *g = 5;
     let removed = items.RemoveAt(0);
-    Print($"{*n} {owned} {items.Count} {items[0]} ");
+    Print($"{before} {owned} {items.Count} {items[0]} ");
     let mut rs = Vector<Res>();
     rs.Add(Res("a")); rs.Add(Res("b")); rs.Add(Res("c"));
     rs.Set(1, Res("c"));

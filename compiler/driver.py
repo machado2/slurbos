@@ -267,7 +267,8 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             public |= provider["public"]
         # Load only the libraries this target imports from.
         used = {symbol for _, symbol in imports}
-        providers = [provider for provider in providers if provider["public"] & used]
+        providers = [provider for provider in providers if provider["public"] & used
+                     or any(c.partition(".")[0] in provider["headers"] for c in layouts)]
         if shared:
             if entries:
                 raise ValueError(f"{name}: a library cannot select Main")
@@ -288,9 +289,12 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                         [(provider["path"], provider["records"]) for provider in providers])
         # The linker has checked the compact projection extracted by
         # build.contracts. Retain the complete aligned unit in the image.
-        for obj, assembly in zip(objects, outputs):
-            contracts = metadata(obj).decode("ascii").splitlines()
-            record = slmd.unit(build.HOST, package or name, assembly, contracts)
+        typed = [slmd.unit(build.HOST, package or name, assembly,
+                           metadata(obj).decode("ascii").splitlines())
+                 for obj, assembly in zip(objects, outputs)]
+        slmd.bind(typed, [unit for provider in providers for unit in provider["units"].values()])
+        for obj, record in zip(objects, typed):
+            obj.with_suffix(".slmeta").write_bytes(("\n".join(record["contracts"]) + "\n").encode("ascii"))
             payload = obj.with_suffix(".slmd")
             payload.write_bytes(slmd.encode(record, build.HOST))
             build.run("objcopy", "--update-section", f".slmeta={payload}",
@@ -661,6 +665,8 @@ def records(sources, providers):
         for line in provider["records"]:
             if line.startswith("+"):
                 name, signature = line[1:].split()
+                if name.endswith("/shape"):
+                    continue
                 if name.endswith("/effect"):
                     effects[name[:-7]] = signature == "1"
                 else:
@@ -723,8 +729,13 @@ def load_provider(path, work):
             records.append(line)
         elif line.startswith("public "):
             public.add(line[7:])
-        elif line[:1] in "+-":
+        elif line.startswith("+"):
             records.append(line)
+        elif line.startswith("-"):
+            # This library's own imports are retained in its SLMD units
+            # and checked by its verification entry. They are not imports
+            # of the next client, which sees only direct dependencies.
+            continue
         else:
             raise ValueError(f"{path.name}: invalid library metadata")
     if WINDOWS:
@@ -732,11 +743,21 @@ def load_provider(path, work):
     else:
         listing = subprocess.run(["nm", "-D", "--defined-only", path], check=True, capture_output=True)
         exports = {line.split()[-1] for line in listing.stdout.decode("ascii").splitlines() if line.strip()}
+    declared = {item["name"] for unit in units.values() for table in ("functions", "data")
+                for item in unit[table] if item["public"]}
+    if public != declared:
+        raise ValueError(f"{path.name}: public symbols disagree with SLMD")
+    for unit in units.values():
+        for function in unit["functions"]:
+            if function["public"]:
+                for native in function["native"]:
+                    if native not in exports:
+                        raise ValueError(f"{path.name}: missing native definition of {native}")
     for symbol in public:
         if "sl_" + symbol not in exports:
             raise ValueError(f"{path.name}: missing native definition of {symbol}")
     return {"path": path, "name": library_name(path.name), "records": records, "public": public,
-            "headers": headers, "file": path.name, "classes": classes}
+            "headers": headers, "file": path.name, "classes": classes, "units": units}
 
 
 def ordered(inits, units):
@@ -763,10 +784,11 @@ def expected(provider, imports, layouts):
     # of each module it imports from, the contract of each imported
     # function, the layout of each imported type and each public identity.
     used = sorted({symbol for _, symbol in imports if symbol in provider["public"]})
-    lines = sorted({provider["headers"][symbol.split(".")[0]] for symbol in used})
+    types = {name for name in layouts if name.partition(".")[0] in provider["headers"]}
+    lines = sorted({provider["headers"][symbol.split(".")[0]] for symbol in set(used) | types})
     lines += [record for record in provider["records"]
               if record[:1] == "+" and (record[1:].split()[0].partition("/")[0] in used
-                                        or record[1:].split()[0] in {f"{c}/layout" for c in layouts})]
+                                        or record[1:].split()[0].partition("/")[0] in types)]
     return lines + [f"public {symbol}" for symbol in used]
 
 
