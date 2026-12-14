@@ -3,6 +3,7 @@
 section .rdata
 disk_signature: db "SlurbOS scratch disk v3",0
 signature_len equ $-disk_signature
+geometry_signature: db "SlurbOS scratch disk v4",0
 section .text
 disk_init:
     mov dx,0x3f6
@@ -18,7 +19,44 @@ disk_init:
     lea rsi,[disk_signature]
     mov ecx,signature_len
     repe cmpsb
+    jne .geometry
+    mov dword [volume_version],3
+    mov dword [directory_blocks],256
+    mov dword [data_sectors],32511
+    jmp .mounted
+.geometry:
+    lea rdi,[ram_disk]
+    lea rsi,[geometry_signature]
+    mov ecx,signature_len
+    repe cmpsb
     jne .absent
+    ; Four little-endian words: sector count, directory sector count
+    ; and their complements. Reject inconsistent or oversized fixtures.
+    mov eax,[rdi]
+    mov ecx,[rdi+4]
+    mov edx,[rdi+8]
+    not edx
+    cmp eax,edx
+    jne .absent
+    mov edx,[rdi+12]
+    not edx
+    cmp ecx,edx
+    jne .absent
+    cmp eax,32768
+    jb .absent
+    cmp eax,524288
+    ja .absent
+    test ecx,1
+    jnz .absent
+    cmp ecx,256
+    jb .absent
+    cmp ecx,4096
+    ja .absent
+    sub eax,ecx
+    dec eax
+    mov [directory_blocks],ecx
+    mov [data_sectors],eax
+.mounted:
     mov byte [disk_mode],1
 .absent:
     lea rdi,[ram_disk]

@@ -5,6 +5,21 @@ ram_disk: resb 32767 * 512
 ticks: resd 1
 disk_mode: resb 1
 
+; RAM volumes and v4 IDE media share the same variable geometry.
+; Physical sector zero is reserved for the opt-in disk marker.
+section .data
+align 4
+directory_blocks: dd 1024
+data_sectors: dd 32768-1-1024
+volume_version: dd 4
+api DiskField,1
+    mov ecx,[ARG1]
+    cmp ecx,2
+    ja invalid
+    lea rax,[directory_blocks]
+    mov eax,[rax+rcx*4]
+    ret
+
 api ClearPage,1
     mov eax,[ARG1]
     cmp eax,16
@@ -97,7 +112,7 @@ api FlushDisk,0
     xor eax,eax
     ret
 
-; 256 directory sectors. Preserve the original first 16 cache addresses.
+; Up to 4096 directory sectors. Preserve the original first 16 cache addresses.
 ; Scrubbing and continuation transfers have separate fixed staging areas.
 api BlockRead,1
     xor r8d,r8d
@@ -107,11 +122,11 @@ api BlockWrite,1
     mov r8d,1
 transfer:
     mov r9d,[ARG1]
-    cmp r9d,256
+    cmp r9d,[directory_blocks]
     jae invalid
     mov eax,r9d
     shl eax,9
-    lea rdi,[work]
+    lea rdi,[work+0xe00000]
     add rdi,rax
     cmp r9d,16
     jae disk_io
@@ -121,7 +136,7 @@ transfer:
 
 api Inspect,1
     mov r9d,[ARG1]
-    cmp r9d,256
+    cmp r9d,[directory_blocks]
     jae invalid
     xor r8d,r8d
     mov rdi,[arena]
@@ -135,9 +150,9 @@ api WritePart,1
     mov r8d,1
 part_transfer:
     mov r9d,[ARG1]
-    cmp r9d,32511
+    cmp r9d,[data_sectors]
     jae invalid
-    add r9d,256
+    add r9d,[directory_blocks]
     mov rdi,[arena]
     add rdi,36352
 disk_io:

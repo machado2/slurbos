@@ -3,6 +3,7 @@ import Platform.Fetch;
 import Platform.Put;
 import Platform.Write;
 import Platform.BlockRead;
+import Platform.DiskField;
 import Platform.BlockWrite;
 import Platform.FlushDisk;
 import Platform.Inspect;
@@ -11,11 +12,19 @@ import Platform.WritePart;
 import Channel.DigestBlock;
 import Channel.Request;
 
-// The v3 scratch volume has 128 directory entries with two generations
-// each. Each 512-byte header holds magic, sequence, birth sequence, path
-// length at 12, kind at 15 (ordinary, ledger, executable, directory),
-// path at 16, 452 inline bytes at 48, size at 500, first link at 504
-// and CRC at 510. Disk links are one-based and zero ends the chain.
+// Each entry has two 512-byte generations. Both versions store the
+// sequence, birth and path length at offsets 4, 8 and 12, kind at 15,
+// path at 16, size at 500, first link at 504 and CRC at 510.
+// V4 expands paths to 127 bytes and derives capacity from sector zero.
+// The legacy layout and its file identities remain unchanged.
+int Blocks() => DiskField(0);
+int Entries() => Blocks() / 2;
+int Sectors() => DiskField(1);
+int PathLimit() => DiskField(2) == 3 ? 31 : 127;
+int Magic() => DiskField(2) == 3 ? 0x33534653 : 0x34534653;
+int Payload(int a) => a + PathLimit() + 17;
+int InlineSize() => 500 - Payload(0);
+int LastSequence() => (2147483647 - (Entries() - 1)) / Entries();
 // Directory and allocation caches live outside allocatable physical RAM.
 int Get32(int a) {
     return Fetch(a) | (Fetch(a + 1) << 8) | (Fetch(a + 2) << 16) | (Fetch(a + 3) << 24);
@@ -29,12 +38,12 @@ int Set32(int a, int n) {
 int Stage() => 0x50100000;
 int Size(int a) => Get32(a + 500);
 int Area(int block) {
-    return block < 16 ? 16384 + block * 512 : 0x50000000 + block * 512;
+    return block < 16 ? 16384 + block * 512 : 0x50e00000 + block * 512;
 }
 int Bank(int slot) => 0x50040000 + slot;
 int Active(int slot) => slot * 2 + Fetch(Bank(slot));
 // A cached link stores successor + 1. Zero denotes a free sector.
-int Link(int sector) => 0x50020000 + (sector - 1) * 4;
+int Link(int sector) => 0x51000000 + (sector - 1) * 4;
 int Chain(int block) => 0x50041000 + block * 4;
 int Forget(int block) {
     let mut sector = Get32(Chain(block));
@@ -47,12 +56,12 @@ int Forget(int block) {
 }
 int TakeSector() {
     let mut i = 0;
-    let mut pos = Get32(0x50040100);
-    while (i < 32511) {
-        pos = pos % 32511 + 1;
+    let mut pos = Get32(0x50040f00);
+    while (i < Sectors()) {
+        pos = pos % Sectors() + 1;
         if (Get32(Link(pos)) == 0) {
             Set32(Link(pos), 1);
-            Set32(0x50040100, pos);
+            Set32(0x50040f00, pos);
             return pos;
         }
         i += 1;
@@ -66,19 +75,19 @@ int Parts(int header, int block, int mode) {
     let size = Size(header);
     let seq = Get32(header + 4);
     let mut sector = Get32(header + 504);
-    let mut offset = 452;
+    let mut offset = InlineSize();
     let mut index = 0;
     let a = 36352;
     while (offset < size) {
-        if (sector < 1 || sector > 32511) { return -1; }
+        if (sector < 1 || sector > Sectors()) { return -1; }
         if (mode == 0 && Get32(Link(sector)) != 0) { return -1; }
         Set32(13520, Get32(13520) + 1);
-        if (ReadPart(sector - 1) != 0 || Get32(a) != seq || Get32(a + 4) != index * 256 + block) { return -1; }
+        if (ReadPart(sector - 1) != 0 || Get32(a) != seq || Get32(a + 4) != index * Blocks() + block) { return -1; }
         if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return -1; }
         let next = Get32(a + 8);
-        if (next < 0 || next > 32511) { return -1; }
+        if (next < 0 || next > Sectors()) { return -1; }
         if (mode == 0) {
-            Set32(0x50050000 + index * 4, sector);
+            Set32(0x51200000 + index * 4, sector);
         } else {
             if (Get32(Link(sector)) != next + 1) { return -1; }
             if (mode == 1) {
@@ -97,7 +106,7 @@ int Parts(int header, int block, int mode) {
     if (mode == 0) {
         while (index > 0) {
             index -= 1;
-            let item = Get32(0x50050000 + index * 4);
+            let item = Get32(0x51200000 + index * 4);
             Set32(Link(item), sector + 1);
             sector = item;
         }
@@ -106,11 +115,11 @@ int Parts(int header, int block, int mode) {
     return 0;
 }
 int Valid(int a, int block, int mode) {
-    if (Get32(a) != 0x33534653 || Fetch(a + 12) > 31 || Size(a) < 0 || Size(a) > 4194304 || Fetch(a + 15) > 3) { return 0; }
+    if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > 4194304 || Fetch(a + 15) > 3) { return 0; }
     if (Fetch(a + 15) == 1 && Size(a) != 4) { return 0; }
     if ((Fetch(a + 12) == 0 || Fetch(a + 15) == 3) && Size(a) != 0) { return 0; }
     let seq = Get32(a + 4);
-    if (seq <= 0 || seq > 0x00ff_ffff || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
+    if (seq <= 0 || seq > LastSequence() || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
     if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return 0; }
     if (Parts(a, block, mode) != 0) { return 0; }
     return seq;
@@ -119,7 +128,7 @@ int Valid(int a, int block, int mode) {
 // generation remains pinned until the header has been flushed.
 int WriteChain(int header, int block, int size, int data) {
     Forget(block);
-    let mut count = size > 452 ? (size - 452 + 497) / 498 : 0;
+    let mut count = size > InlineSize() ? (size - InlineSize() + 497) / 498 : 0;
     let a = 36352;
     while (count > 0) {
         count -= 1;
@@ -129,9 +138,9 @@ int WriteChain(int header, int block, int size, int data) {
         Set32(Link(sector), next + 1);
         Set32(Chain(block), sector);
         Set32(a, Get32(header + 4));
-        Set32(a + 4, count * 256 + block);
+        Set32(a + 4, count * Blocks() + block);
         Set32(a + 8, next);
-        let offset = 452 + count * 498;
+        let offset = InlineSize() + count * 498;
         let mut i = 0;
         while (i < 498) {
             Put(a + 12 + i, offset + i < size ? Fetch(data + offset + i) : 0);
@@ -164,7 +173,7 @@ int Flush() {
 // block, 13536 the blocks checked and 13540 the damaged blocks found.
 int Scrub() {
     if (Fetch(13320) != 0) { return 0; }
-    let block = Get32(13532) % 256;
+    let block = Get32(13532) % Blocks();
     Set32(13532, block + 1);
     // Never DMA into the live directory. Even an all-zero read is
     // damage when the active cached generation was nonempty.
@@ -183,10 +192,13 @@ int Scrub() {
 }
 int Mount() {
     Put(13320, 1);
-    let mut clear = 0x50020000;
-    while (clear < 0x50041400) { Set32(clear, 0); clear += 4; }
+    let mut clear = Link(1);
+    let end = Link(Sectors() + 1);
+    while (clear < end) { Set32(clear, 0); clear += 4; }
+    clear = 0x50040000;
+    while (clear < 0x50050000) { Set32(clear, 0); clear += 4; }
     let mut slot = 0;
-    while (slot < 128) {
+    while (slot < Entries()) {
         let block = slot * 2;
         if (ReadBlock(block) != 0 || ReadBlock(block + 1) != 0) { return -1; }
         let left = Valid(Area(block), block, 0);
@@ -205,7 +217,7 @@ int Mount() {
     }
     Put(13320, 0);
     slot = 0;
-    while (slot < 128) {
+    while (slot < Entries()) {
         let file = Area(Active(slot));
         let length = Fetch(file + 12);
         if (length > 0 && (Path(file + 16, length) == 0 || Find(file + 16, length) != slot)) {
@@ -219,7 +231,7 @@ int Mount() {
 int Find(int first, int length) {
     if (Fetch(13320) != 0) { return -1; }
     let mut slot = 0;
-    while (slot < 128) {
+    while (slot < Entries()) {
         let a = Area(Active(slot));
         if (Fetch(a + 12) == length) {
             let mut i = 0;
@@ -231,15 +243,15 @@ int Find(int first, int length) {
     return -1;
 }
 int Resolve(int first, int length) {
-    if (length < 1 || length > 31) { return -1; }
+    if (length < 1 || length > PathLimit()) { return -1; }
     let slot = Find(first, length);
     if (slot < 0) { return -1; }
-    return Get32(Area(Active(slot)) + 8) * 128 + slot;
+    return Get32(Area(Active(slot)) + 8) * Entries() + slot;
 }
 int OpenId(int id) {
-    if (Fetch(13320) != 0 || id < 128) { return -1; }
-    let a = Area(Active(id % 128));
-    if (Get32(a + 8) != id / 128 || Fetch(a + 12) == 0) { return -1; }
+    if (Fetch(13320) != 0 || id < Entries()) { return -1; }
+    let a = Area(Active(id % Entries()));
+    if (Get32(a + 8) != id / Entries() || Fetch(a + 12) == 0) { return -1; }
     return a;
 }
 // Stage exactly one validated file in the staging buffer. A failed
@@ -248,10 +260,10 @@ int ReadFile(int id) {
     let a = OpenId(id);
     if (a < 0) { return -1; }
     let size = Size(a);
-    if (Parts(a, Active(id % 128), 1) != 0) { return -1; }
+    if (Parts(a, Active(id % Entries()), 1) != 0) { return -1; }
     let mut i = 0;
-    while (i < size && i < 452) {
-        Put(Stage() + i, Fetch(a + 48 + i));
+    while (i < size && i < InlineSize()) {
+        Put(Stage() + i, Fetch(Payload(a) + i));
         i += 1;
     }
     return size;
@@ -274,7 +286,7 @@ int Install(int first, int n, int size) {
 }
 int Record(int first, int n, int data, int size, int remove, int interrupt, int kind) {
     if (Fetch(13320) != 0) { return 4; }
-    if (n < 1 || n > 31 || first < 0 || first > 127 - n || Path(first, n) == 0) { return 3; }
+    if (n < 1 || n > PathLimit() || first < 0 || first > 127 - n || Path(first, n) == 0) { return 3; }
     if (size < 0 || size > 4194304 || kind < 0 || kind > 3) { return 3; }
     if (size > 0 && data != Stage() && (data < 0 || data > 127 - size)) { return 3; }
     if ((kind == 1 && size != 4) || (kind == 3 && size != 0)) { return 3; }
@@ -292,12 +304,12 @@ int Record(int first, int n, int data, int size, int remove, int interrupt, int 
         } else if (kind == 3) { return 3; }
     }
     let seq = Get32(old + 4) + 1;
-    if (seq > 0x00ff_ffff) { return 2; }
+    if (seq > LastSequence()) { return 2; }
     let block = Active(slot) ^ 1;
     let a = Area(block);
     let mut i = 0;
     while (i < 512) { Put(a + i, 0); i += 1; }
-    Set32(a, 0x33534653);
+    Set32(a, Magic());
     Set32(a + 4, seq);
     Set32(a + 8, fresh ? seq : Get32(old + 8));
     if (remove == 0) {
@@ -307,7 +319,7 @@ int Record(int first, int n, int data, int size, int remove, int interrupt, int 
         i = 0;
         while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
         i = 0;
-        while (i < size && i < 452) { Put(a + 48 + i, Fetch(data + i)); i += 1; }
+        while (i < size && i < InlineSize()) { Put(Payload(a) + i, Fetch(data + i)); i += 1; }
     }
     if (interrupt == 1) { return 6; }
     let outcome = WriteChain(a, block, Size(a), data);
@@ -316,7 +328,7 @@ int Record(int first, int n, int data, int size, int remove, int interrupt, int 
     if (crc < 0) { return 4; }
     Put(a + 510, crc & 255);
     Put(a + 511, crc >> 8);
-    if (size > 452 && Flush() != 0) { return 4; }
+    if (size > InlineSize() && Flush() != 0) { return 4; }
     if (WriteBlock(block) != 0 || interrupt == 2 || Flush() != 0 || interrupt == 3) {
         Put(13320, 1);
         return 5;
@@ -332,7 +344,7 @@ int Show(int first, int length) {
 // Paths are relative to the volume root. Reject aliases and require
 // every parent to be a live directory.
 int Path(int first, int n) {
-    if (n < 1 || n > 31) { return 0; }
+    if (n < 1 || n > PathLimit()) { return 0; }
     let mut begin = 0;
     let mut i = 0;
     while (i <= n) {
@@ -361,7 +373,7 @@ int Below(int a, int first, int n) {
 }
 int Children(int first, int n, int list) {
     let mut slot = 0;
-    while (slot < 128) {
+    while (slot < Entries()) {
         let a = Area(Active(slot));
         let length = Fetch(a + 12);
         if (length > 0 && Below(a, first, n) == 1) {
@@ -398,7 +410,7 @@ int FileCommand(int op, int first, int end) {
     let mut i = first;
     while (i < end && Fetch(i) != 32) { i += 1; }
     let n = i - first;
-    if (n < 1 || n > 31 || ((op == 2 || op == 5 || op == 6) != (i < end))) { return Print("invalid arguments\n"); }
+    if (n < 1 || n > PathLimit() || ((op == 2 || op == 5 || op == 6) != (i < end))) { return Print("invalid arguments\n"); }
     let id = Resolve(first, n);
     let a = OpenId(id);
     if (op == 4) { return ResultMessage(Record(first, n, 0, 0, 0, 0, 3)); }

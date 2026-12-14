@@ -61,7 +61,7 @@ section .bss
 alignb 16
 ; Non-allocatable metadata and staging buffers at a separate offset.
 %define WORK_BASE 0x50000000
-%define WORK_SIZE 0xe00000
+%define WORK_SIZE 0x1600000
 work: resb WORK_SIZE
 %if TARGET_ID = 3
 ; Firmware-backed metadata, a 4 KiB slab per 256 frames. The directory

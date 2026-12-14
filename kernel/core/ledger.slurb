@@ -3,6 +3,7 @@ import Platform.Put;
 import Storage.Mount;
 import Platform.Fetch;
 import Storage.Size;
+import Storage.Payload;
 import Storage.SaveBalance;
 import Storage.Resolve;
 import Storage.OpenId;
@@ -28,7 +29,7 @@ int Balance() {
     let a = OpenId(Resolve(100, 6));
     if (a < 0) { return 0; }
     if (Fetch(a + 15) != 1 || Size(a) != 4) { return -1; }
-    return Get32(a + 48);
+    return Get32(Payload(a));
 }
 int Waiting() => Get32(13596);
 int Enqueue(int deposit) {

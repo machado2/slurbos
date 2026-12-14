@@ -39,6 +39,7 @@ import Platform.FrameRead;
 import Platform.FrameWrite;
 import Platform.Cores;
 import Platform.DiskMode;
+import Platform.DiskField;
 import Platform.Clock;
 import Platform.Info;
 import Platform.Ram;
@@ -123,7 +124,7 @@ int Dispatch(int length) {
         Print("account waits ledger bench tasks handles fair ram\n");
         Print("programs run NAME install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
-        Print("disk ls [PATH] mkdir PATH write PATH TEXT append PATH TEXT\n");
+        Print("disk volume ls [PATH] mkdir PATH write PATH TEXT append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
         return Print("cat PATH cp FROM TO rm PATH\n");
     }
@@ -390,6 +391,12 @@ int Dispatch(int length) {
         Print("runs "); Decimal(Get32(13400));
         Print(" last ticks "); Decimal(Get32(13404));
         Print(" pages free "); Decimal(Count(0));
+        return Write(10);
+    }
+    if (Matches(length, "volume") == 1) {
+        Print("v"); Decimal(DiskField(2));
+        Print(" entries "); Decimal(DiskField(0) / 2);
+        Print(" data sectors "); Decimal(DiskField(1));
         return Write(10);
     }
     if (Matches(length, "disk") == 1) {

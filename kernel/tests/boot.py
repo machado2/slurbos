@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from time import monotonic, sleep
@@ -74,20 +75,26 @@ def exercise(folder, name, send, capture, extra):
     print(f"{name} passed, {len(expected)} shell bytes. Evidence in {folder}")
 
 
-def scratch_disk(folder, vmx):
+def scratch_disk(folder, vmx, mib=128):
     """Private test media only. Never accept or reuse an existing disk path."""
+    sectors = mib * 2048
+    headers = min(4096, mib * 16)
     with (folder / "scratch-flat.vmdk").open("xb") as file:
-        file.write(b"SlurbOS scratch disk v3\0")
-        file.truncate(32768 * 512)
+        if mib == 16:
+            file.write(b"SlurbOS scratch disk v3\0")
+        else:
+            file.write(b"SlurbOS scratch disk v4\0")
+            file.write(struct.pack("<IIII", sectors, headers, sectors ^ 0xffffffff, headers ^ 0xffffffff))
+        file.truncate(sectors * 512)
     with (folder / "scratch.vmdk").open("x", encoding="ascii") as file:
-        file.write("""# Disk DescriptorFile
+        file.write(f"""# Disk DescriptorFile
 version=1
 CID=12345678
 parentCID=ffffffff
 createType="monolithicFlat"
-RW 32768 FLAT "scratch-flat.vmdk" 0
+RW {sectors} FLAT "scratch-flat.vmdk" 0
 ddb.adapterType = "ide"
-ddb.geometry.cylinders = "32"
+ddb.geometry.cylinders = "{sectors // (16 * 63)}"
 ddb.geometry.heads = "16"
 ddb.geometry.sectors = "63"
 """)
@@ -110,12 +117,14 @@ def settle(log, expected, pattern, timeout=30):
     raise TimeoutError(f"No reply matching {pattern!r} in {log}")
 
 
-def disk_session(folder, send, capture, second, smp):
+def disk_session(folder, send, capture, second, smp, mib):
     log = folder / "COM1.log"
     wait_for(log, MARK + b"> ", 120)
     pages = re.compile(r"(\d+) pages free\n")
     steps = [("cores", f"{smp or 1} online"), ("disk", "ide"), ("pages", pages), ("isolate", "isolation ok"),
              ("waits", "no stalled requests"), ("service", "service recovered")]
+    headers = min(4096, mib * 16)
+    steps.append(("volume", f"v{3 if mib == 16 else 4} entries {headers // 2} data sectors {mib * 2048 - headers - 1}"))
     # The interrupted digest request is explained across the shell, the
     # channel and the digest process. Accounting covers the processes run.
     steps += [("waits", re.compile(r"shell waited on request (\d+) for \d+ ticks\nrequest \1 waited on the digest "
@@ -175,6 +184,12 @@ def disk_session(folder, send, capture, second, smp):
                   ("write check module Check; import User.Yield; int Main() { Yield(); return 0; }", ""),
                   ("test check", "test passed"), ("rm check", ""),
                   ("selfhost", "self-host verified"), ("pages", pages)]
+    if mib > 16:
+        path = "persistent-name-longer-than-thirty-one"
+        if second:
+            steps += [("cat " + path, "saved"), ("rm " + path, "")]
+        else:
+            steps += [("write " + path + " saved", "")]
     steps += [("hello", "Hello, world!"), ("halt", "halted")]
     expected = MARK + b"> "
     free = 0
@@ -215,7 +230,7 @@ def disk_session(folder, send, capture, second, smp):
     (folder / f"boot-{int(second)}.log").write_bytes(transcript(log, expected))
 
 
-def vmware(folder, extra, disk, smp):
+def vmware(folder, extra, disk, smp, disk_mib=128):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
@@ -236,12 +251,12 @@ def vmware(folder, extra, disk, smp):
         config = config.replace('numvcpus = "1"', f'numvcpus = "{smp}"')
         vmx.write_text(config + f'\ncpuid.coresPerSocket = "{smp}"\n')
     if disk:
-        scratch_disk(folder, vmx)
+        scratch_disk(folder, vmx, disk_mib)
     for i in range(2 if disk else 1):
         run(runner, "-T", "ws", "start", vmx, "nogui")
         try:
             if disk:
-                disk_session(folder, send, capture, i == 1, smp)
+                disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
                 exercise(folder, "VMware", send, capture, extra)
         finally:
@@ -298,7 +313,11 @@ if __name__ == "__main__":
     parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4), help="vCPUs with --disk")
     parser.add_argument("--memory", type=int, choices=(256, 1024, 3072, 5120),
                         help="VMware RAM in MiB, including high physical frame tests")
+    parser.add_argument("--disk-mib", type=int, choices=(16, 64, 128, 256),
+                        help="size of a fresh test disk (16 selects legacy v3)")
     args = parser.parse_args()
+    if args.disk_mib and not args.disk:
+        parser.error("--disk-mib requires --disk")
     if args.memory:
         if args.engine != "vmware":
             parser.error("--memory requires VMware")
@@ -310,6 +329,6 @@ if __name__ == "__main__":
     dest = Path(tempfile.mkdtemp(dir=ISO.parent.parent, prefix=args.engine + "-"))
     (dest / "iso.sha256").write_text(sha256(ISO.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
-        vmware(dest, args.extra, args.disk, args.smp)
+        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128)
     else:
         virtualbox(dest, args.extra, args.interpreter)

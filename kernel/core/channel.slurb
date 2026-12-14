@@ -23,7 +23,7 @@ int Get(int i) {
 int Terminate() => -1;
 
 int Request(int a, int isolate, int interrupt) {
-    let cached = (a >= 0x50002000 && a < 0x50020000) || (a >= 16384 && a < 24576);
+    let cached = (a >= 0x50e02000 && a < 0x51000000) || (a >= 16384 && a < 24576);
     if ((!cached && a != 35840 && a != 36352) || a % 512 != 0 || Fetch(13412) != 0) { return -1; }
     Put(13412, 1);
     let id = Get32(13416) % 32767 + 1;

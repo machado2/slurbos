@@ -21,6 +21,10 @@ import Processes.Collect;
 import Processes.WaitEvent;
 import Processes.Execute;
 import Storage.Mount;
+import Storage.Payload;
+import Storage.Blocks;
+import Storage.Entries;
+import Storage.Sectors;
 import Storage.Replace;
 import Storage.Resolve;
 import Storage.OpenId;
@@ -87,7 +91,7 @@ int KernelMain() {
     if (Attach(sample, last + 1, 2) != -1 || Attach(sample, last, 2) != -1) { return 32; }
     if (Detach(sample, last) != 0 || Mapped(sample, last) != 0 || Count(0) != baseline) { return 33; }
     if (Mapped(sample, 0) == 0 || Collect(sample) != 0 || Count(0) != free) { return 34; }
-    if (BlockRead(256) != -1 || BlockWrite(-1) != -1 || Mount() != 0) { return 5; }
+    if (BlockRead(Blocks()) != -1 || BlockWrite(-1) != -1 || Mount() != 0) { return 5; }
     if (ProbeService() != 0) { return 17; }
     Put(0, 65);
     Put(2, 97);
@@ -99,20 +103,20 @@ int KernelMain() {
         Put(2, 97 + i);
         if (Replace(0, 1, 2, 1, 0, i) != (i == 1 ? 6 : 5)) { return 8; }
         if (Mount() != 0 || Resolve(0, 1) != id) { return 9; }
-        if (Fetch(OpenId(id) + 48) != (i == 1 ? 97 : 97 + i)) { return 10; }
+        if (Fetch(Payload(OpenId(id))) != (i == 1 ? 97 : 97 + i)) { return 10; }
         i += 1;
     }
     // Corrupt the most recent sector and verify rollback to the prior copy.
     let current = OpenId(id);
-    Put(current + 48, 0);
+    Put(Payload(current), 0);
     if (BlockWrite((current - 16384) / 512) != 0 || Mount() != 0) { return 11; }
-    if (Fetch(OpenId(id) + 48) != 100) { return 12; }
+    if (Fetch(Payload(OpenId(id))) != 100) { return 12; }
     if (Replace(0, 1, 0, 0, 1, 0) != 0 || Mount() != 0 || OpenId(id) != -1) { return 13; }
     if (Replace(0, 1, 2, 1, 0, 0) != 0 || OpenId(id) != -1 || Resolve(0, 1) == id) { return 14; }
     i = 1;
-    while (i < 128) {
-        Put(0, 65 + i / 16);
-        Put(1, 65 + i % 16);
+    while (i < Entries()) {
+        Put(0, 65 + i / 64);
+        Put(1, 65 + i % 64 + (i % 64 >= 27 ? 1 : 0));
         if (Replace(0, 2, 2, 1, 0, 0) != 0) { return 15; }
         i += 1;
     }
@@ -123,7 +127,7 @@ int KernelMain() {
     if (Mount() != 0 || Fetch(4096) != 50 || Fetch(8192) != 65) { return 26; }
     // Use the final directory entry, cross both the old 4 KiB bound
     // and the 16-bit size boundary, then damage the newer generation.
-    if (ReadPart(-1) != -1 || WritePart(32511) != -1) { return 18; }
+    if (ReadPart(-1) != -1 || WritePart(Sectors()) != -1) { return 18; }
     let size = 131079;
     i = 0;
     while (i < size) { Put(Stage() + i, i % 251); i += 1; }

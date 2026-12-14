@@ -487,6 +487,7 @@ int KernelMain() {
 "scrub":"""module Kernel;
 import Storage.Mount;
 import Storage.Scrub;
+import Storage.Payload;
 import Storage.Replace;
 import Storage.OpenId;
 import Storage.Resolve;
@@ -504,20 +505,20 @@ int KernelMain() {
     if (Replace(0,1,2,1,0,0) != 0) { return 3; }
     let id = Resolve(0,1);
     let newest = OpenId(id);
-    if (Fetch(newest+48) != 98) { return 4; }
+    if (Fetch(Payload(newest)) != 98) { return 4; }
     let block = (newest - 16384) / 512;
     // Damage one byte on the RAM disk. Keep the live cached data intact.
-    Put(newest+48,99);
+    Put(Payload(newest),99);
     if (BlockWrite(block) != 0) { return 5; }
-    Put(newest+48,98);
+    Put(Payload(newest),98);
     Set32(13532,block);
     let errors = Get32(13540);
     Scrub();
     if (Get32(13540) != errors + 1) { return 6; }
     let cached = OpenId(id);
     if (cached < 0) { Print("quarantined\\n"); return 0; }
-    let bad = Fetch(cached+48) == 99;
-    if (Mount() != 0 || Fetch(OpenId(id)+48) != 97) { return 7; }
+    let bad = Fetch(Payload(cached)) == 99;
+    if (Mount() != 0 || Fetch(Payload(OpenId(id))) != 97) { return 7; }
     if (bad) { Print("damaged byte visible after scrub, previous generation recovered on remount\\n"); return 8; }
     Print("intact after scrub\\n");
     return 0;
