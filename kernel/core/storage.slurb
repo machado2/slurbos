@@ -9,6 +9,7 @@ import Platform.FlushDisk;
 import Platform.Inspect;
 import Platform.ReadPart;
 import Platform.BeginPart;
+import Platform.BeginOutput;
 import Platform.EndPart;
 import Platform.WritePart;
 import Channel.DigestBlock;
@@ -193,7 +194,8 @@ int Flush() {
 // rereads a block from the device and checks its CRC. 13532 holds the next
 // block, 13536 the blocks checked and 13540 the damaged blocks found.
 int Scrub() {
-    if (Fetch(13320) != 0) { return 0; }
+    // Never force a pending transfer to drain for background work.
+    if (Fetch(13320) != 0 || Get32(35132) != 0 || ChangePhase() != 0) { return 0; }
     let block = Get32(13532) % Blocks();
     Set32(13532, block + 1);
     // Never DMA into the live directory. Even an all-zero read is
@@ -212,6 +214,7 @@ int Scrub() {
     return 0;
 }
 int Mount() {
+    if (ChangePhase() != 0) { return -1; }
     Put(13320, 1);
     let mut clear = Link(1);
     let end = Link(Sectors() + 1);
@@ -442,36 +445,43 @@ int Truncate(int id, int size) {
 }
 // Kind 4 publishes a tombstone and 5 shortens an ordinary file. Interrupt -1 selects an in-scheduler
 // call with a direct digest. Positive interrupts are crash test steps.
-int Publish(int first, int n, int data, int added, int interrupt, int op, int source, int begin) {
+// Build only the inactive header. Return its block number or a
+// negative status. No operation here submits disk I/O. The inline
+// fragment is entirely in the already validated directory cache.
+int PrepareHeader(int first, int n, int data, int added, int op, int source, int begin) {
+    if (ChangePhase() != 0) { return -4; }
+    if (data == WriteBuffer() && added > 4096) { return -3; }
     let kind = op == 5 ? 0 : op;
     let remove = kind == 4 ? 1 : 0;
-    if (Fetch(13320) != 0) { return 4; }
-    if (n < 1 || n > PathLimit() || first < 0) { return 3; }
+    if (Fetch(13320) != 0) { return -4; }
+    if (n < 1 || n > PathLimit() || first < 0) { return -3; }
     let original = source >= 0 ? OpenId(source) : -1;
-    if (source >= 0 && original < 0) { return 1; }
-    if (first > 127 - n && (original < 0 || first != original + 16)) { return 3; }
-    if (Path(first, n) == 0) { return 3; }
+    if (source >= 0 && original < 0) { return -1; }
+    if (first > 127 - n && (original < 0 || first != original + 16)) { return -3; }
+    if (Path(first, n) == 0) { return -3; }
     let previous = original < 0 ? 0 : Size(original);
-    if (begin < 0 || begin > previous || added < 0 || added > 4194304 || added > FileLimit() - begin) { return 3; }
-    if (added > 0 && data != Stage() && (data < 0 || data > 127 - added)) { return 3; }
+    if (begin < 0 || begin > previous || added < 0 || added > 4194304 || added > FileLimit() - begin) { return -3; }
+    if (added > 0 && data != Stage() && data != WriteBuffer() && (data < 0 || data > 127 - added)) { return -3; }
     let size = op == 5 ? begin : (begin + added > previous ? begin + added : previous);
-    if (kind < 0 || kind > 4 || (kind == 2 && size > 4194304)) { return 3; }
-    if ((kind == 1 && size != 4) || (kind == 3 && size != 0)) { return 3; }
-    let mut slot = Find(first, n);
+    if (kind < 0 || kind > 4 || (kind == 2 && size > 4194304)) { return -3; }
+    if ((kind == 1 && size != 4) || (kind == 3 && size != 0)) { return -3; }
+    // A path copy uses the old file only as its input. Only an
+    // identity-based in-place write names the old header itself.
+    let mut slot = source >= 0 && first == original + 16 ? source % Entries() : Find(first, n);
     let fresh = slot == -1;
     if (fresh) {
-        if (remove != 0) { return 1; }
+        if (remove != 0) { return -1; }
         slot = Find(0, 0);
-        if (slot < 0) { return 2; }
+        if (slot < 0) { return -2; }
     }
     let old = Area(Active(slot));
     if (!fresh) {
         if (Fetch(old + 15) == 3) {
-            if (remove == 0 || Children(first, n, 0) != 0) { return 3; }
-        } else if (kind == 3) { return 3; }
+            if (remove == 0 || Children(first, n, 0) != 0) { return -3; }
+        } else if (kind == 3) { return -3; }
     }
     let seq = Get32(old + 4) + 1;
-    if (seq > LastSequence()) { return 2; }
+    if (seq > LastSequence()) { return -2; }
     let block = Active(slot) ^ 1;
     let a = Area(block);
     let mut i = 0;
@@ -487,8 +497,16 @@ int Publish(int first, int n, int data, int added, int interrupt, int op, int so
         while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
         i = 0;
         let inline = size < InlineSize() ? size : InlineSize();
-        if (Fragment(Payload(a), 0, inline, source, data, begin, added) != 0) { return 4; }
+        if (Fragment(Payload(a), 0, inline, source, data, begin, added) != 0) { return -4; }
     }
+    return block;
+}
+int Publish(int first, int n, int data, int added, int interrupt, int op, int source, int begin) {
+    let block = PrepareHeader(first, n, data, added, op, source, begin);
+    if (block < 0) { return 0 - block; }
+    let slot = block / 2;
+    let a = Area(block);
+    let size = Size(a);
     if (interrupt == 1) { return 6; }
     let outcome = WriteChain(a, block, Size(a), data, source, begin, added);
     if (outcome != 0) { return outcome; }
@@ -505,6 +523,184 @@ int Publish(int first, int n, int data, int added, int interrupt, int op, int so
     }
     Put(Bank(slot), block & 1);
     return interrupt == 4 ? 5 : 0;
+}
+// A single controller owns the active replacement. The FIFO keeps
+// queued submissions separate. Change fields in bytes are phase, block,
+// source ID, patch offset, patch length, remaining sectors to reserve,
+// ordinal, destination sector, source sector, failure and search length.
+// Every visit does bounded CPU work or polls one outstanding command.
+int WriteBuffer() => 0x5140b000;
+int Change() => 0x5140c000;
+int ChangePhase() => Get32(Change());
+int Phase(int phase) {
+    Set32(Change(), phase);
+    return -2;
+}
+int StartModify(int id, int begin, int added, int trim) {
+    let old = OpenId(id);
+    if (old < 0 || Fetch(old + 15) != 0 || begin < 0 || begin > Size(old)) { return 3; }
+    if (trim < 0 || trim > 1 || added < 0 || added > 4096 || (trim == 1 && added != 0)) { return 3; }
+    if (ChangePhase() != 0) { return 4; }
+    if (added == 0 && (trim == 0 || begin == Size(old))) { return 0; }
+    let block = PrepareHeader(old + 16, Fetch(old + 12), WriteBuffer(), added, trim == 1 ? 5 : 0, id, begin);
+    if (block < 0) { return 0 - block; }
+    let size = Size(Area(block));
+    let r = Change();
+    Set32(r + 4, block);
+    Set32(r + 8, id);
+    Set32(r + 12, begin);
+    Set32(r + 16, added);
+    Set32(r + 20, size > InlineSize() ? (size - InlineSize() + 497) / 498 : 0);
+    Set32(r + 24, 0);
+    Set32(r + 28, 0);
+    Set32(r + 32, Get32(old + 504));
+    Set32(r + 36, 0);
+    Set32(r + 40, 0);
+    return Phase(1);
+}
+// Once submission of the header could have changed the disk, an
+// unresolved device failure fences the volume until recovery by mount.
+int FailChange(int code) {
+    if (code == 5) {
+        Put(13320, 1);
+        Set32(Change(), 0);
+        return 5;
+    }
+    Set32(Change() + 36, code);
+    return Phase(9);
+}
+int ReleaseChain(int block) {
+    let mut left = 64;
+    let mut sector = Get32(Chain(block));
+    while (left > 0 && sector != 0) {
+        let next = Get32(Link(sector)) - 1;
+        Set32(Link(sector), 0);
+        sector = next;
+        left -= 1;
+    }
+    Set32(Chain(block), sector);
+    return sector;
+}
+int ReserveChain(int r, int block) {
+    let mut left = Get32(r + 20);
+    let mut pos = Get32(0x50040f00);
+    let mut scanned = Get32(r + 40);
+    let mut steps = 64;
+    while (left > 0 && steps > 0 && scanned < Sectors()) {
+        pos = pos % Sectors() + 1;
+        if (Get32(Link(pos)) == 0) {
+            Set32(Link(pos), Get32(Chain(block)) + 1);
+            Set32(Chain(block), pos);
+            left -= 1;
+        }
+        steps -= 1;
+        scanned += 1;
+    }
+    Set32(0x50040f00, pos);
+    Set32(r + 20, left);
+    Set32(r + 40, scanned);
+    if (left == 0) {
+        Set32(r + 28, Get32(Chain(block)));
+        Set32(Area(block) + 504, Get32(Chain(block)));
+        return Phase(3);
+    }
+    if (scanned == Sectors()) { return FailChange(2); }
+    return -2;
+}
+int SubmitOutput(int mode, int index, int phase) {
+    if (mode == 3) { Set32(13528, Get32(13528) + 1); }
+    else { Set32(13524, Get32(13524) + 1); }
+    if (BeginOutput(mode, index) != 0) { return FailChange(phase >= 7 ? 5 : 4); }
+    return Phase(phase);
+}
+int SubmitHeader(int block) {
+    let a = Area(block);
+    let crc = Request(a, 0, 0);
+    if (crc < 0) { return FailChange(4); }
+    Put(a + 510, crc & 255);
+    Put(a + 511, crc >> 8);
+    return SubmitOutput(2, block, 7);
+}
+// Merge the staged bytes with one validated old sector. A new sector
+// and the final short sector always have deterministic zero padding.
+int SubmitPart(int r, int block, int old) {
+    let a = 36352;
+    let part = Get32(r + 28);
+    let index = Get32(r + 24);
+    let offset = InlineSize() + index * 498;
+    let begin = Get32(r + 12);
+    let added = Get32(r + 16);
+    let size = Size(Area(block));
+    let previous = Size(old);
+    let next = Get32(Link(part)) - 1;
+    Set32(a, Get32(Area(block) + 4));
+    Set32(a + 4, index * Blocks() + block);
+    Set32(a + 8, next);
+    let mut i = 0;
+    while (i < 498) {
+        let at = offset + i;
+        if (at >= size) { Put(a + 12 + i, 0); }
+        else if (at >= begin && at - begin < added) { Put(a + 12 + i, Fetch(WriteBuffer() + at - begin)); }
+        else if (at >= previous) { Put(a + 12 + i, 0); }
+        i += 1;
+    }
+    let crc = Request(a, 0, 0);
+    if (crc < 0) { return FailChange(4); }
+    Put(a + 510, crc & 255);
+    Put(a + 511, crc >> 8);
+    Set32(r + 28, next);
+    Set32(r + 24, index + 1);
+    return SubmitOutput(1, part - 1, 5);
+}
+// 1 retire inactive sectors, 2 reserve the full replacement, 3 choose
+// the next sector, 4 read old bytes, 5 write new bytes, 6 data barrier,
+// 7 publish header, 8 durability barrier, 9 unwind a refused replacement.
+// A cancelled writer drains device ownership. After header submission
+// the commit must be resolved even if nobody will receive its reply.
+int AdvanceModify(int cancelled) {
+    let r = Change();
+    let phase = ChangePhase();
+    if (phase == 0) { return 3; }
+    let block = Get32(r + 4);
+    if (phase == 9 || phase == 1) {
+        if (ReleaseChain(block) != 0) { return -2; }
+        if (phase == 9) { Set32(r, 0); return Get32(r + 36); }
+        if (cancelled != 0) { Set32(r, 0); return 6; }
+        return Phase(2);
+    }
+    if (phase >= 4) {
+        let result = EndPart();
+        if (result == 1) { return -2; }
+        if (result != 0) { return FailChange(phase >= 7 ? 5 : 4); }
+        if (phase == 7) { return SubmitOutput(3, 0, 8); }
+        if (phase == 8) {
+            Put(Bank(block / 2), block & 1);
+            Set32(r, 0);
+            return 0;
+        }
+    }
+    if (cancelled != 0) { return FailChange(6); }
+    if (phase == 2) { return ReserveChain(r, block); }
+    if (phase == 6) { return SubmitHeader(block); }
+    if (phase == 5) { return Phase(3); }
+    let old = OpenId(Get32(r + 8));
+    if (old < 0 || Get32(old + 4) + 1 != Get32(Area(block) + 4)) { return FailChange(4); }
+    let sector = Get32(r + 32);
+    let index = Get32(r + 24);
+    if (phase == 4) {
+        if (CheckPart(old, block ^ 1, index, sector) != 0) { return FailChange(4); }
+        Set32(r + 32, Get32(Link(sector)) - 1);
+        return SubmitPart(r, block, old);
+    }
+    if (Get32(r + 28) == 0) {
+        if (index == 0) { return SubmitHeader(block); }
+        return SubmitOutput(3, 0, 6);
+    }
+    if (InlineSize() + index * 498 >= Size(old)) { return SubmitPart(r, block, old); }
+    if (sector < 1 || sector > Sectors()) { return FailChange(4); }
+    Set32(13520, Get32(13520) + 1);
+    if (BeginPart(sector - 1) != 0) { return FailChange(4); }
+    return Phase(4);
 }
 int Show(int first, int length) {
     let mut i = 0;

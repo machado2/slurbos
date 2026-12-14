@@ -7,6 +7,8 @@ disk_mode: resb 1
 ; Only one primary-master PIO command may own the data register.
 ; 0 idle, 1 issued, 2 buffered, 3 failed.
 pending_state: resb 1
+pending_output: resb 1              ; 0 read, 1 write, 2 flush
+pending_finish: resb 1              ; wait for BSY and DRQ to clear
 alignb 4
 pending_tick: resd 1
 pending_block: resb 512
@@ -181,9 +183,8 @@ disk_io:
     xor eax,eax
     ret
 
-; BeginPart submits a continuation read without waiting for DRQ.
-; A synchronous caller may drain a pending command, but its result
-; remains in the private buffer until the scheduler calls EndPart.
+; One outstanding transfer owns a private sector. Other kernel users
+; may drain its command but cannot consume or overwrite its completion.
 api BeginPart,1
     cmp byte [pending_state],0
     jne invalid
@@ -191,13 +192,71 @@ api BeginPart,1
     cmp r9d,[data_sectors]
     jae invalid
     add r9d,[directory_blocks]
+    mov byte [pending_output],0
+    jmp begin_io
+
+; BeginOutput(mode, index). Copy bytes before returning to the
+; scheduler. Mode 1 writes data, 2 writes a header, 3 flushes.
+api BeginOutput,11
+    cmp byte [pending_state],0
+    jne invalid
+    mov r9d,[ARG1]
+    mov eax,[ARG2]
+    cmp eax,3
+    je .flush
+    cmp eax,2
+    je .header
+    cmp eax,1
+    jne invalid
+    cmp r9d,[data_sectors]
+    jae invalid
+    add r9d,[directory_blocks]
+    mov rsi,[arena]
+    add rsi,36352
+    jmp .copy
+.header:
+    cmp r9d,[directory_blocks]
+    jae invalid
+    mov eax,r9d
+    shl eax,9
+    lea rsi,[work+0xe00000]
+    add rsi,rax
+    cmp r9d,16
+    jae .copy
+    mov rsi,[arena]
+    lea rsi,[rsi+rax+16384]
+.copy:
+    lea rdi,[pending_block]
+    mov ecx,64
+    rep movsq
+    mov byte [pending_output],1
+    jmp begin_io
+.flush:
+    test r9d,r9d
+    jnz invalid
+    mov byte [pending_output],2
+begin_io:
+    mov byte [pending_finish],0
 %if TARGET_ID = 3
     cmp byte [disk_mode],1
     jne .ram
-    mov r8d,2
+    movzx r8d,byte [pending_output]
+    cmp r8d,2
+    je .flush
+    add r8d,2
     call ata_transfer
     test eax,eax
     jnz invalid
+    jmp .issued
+.flush:
+    cmp byte [channel_failed],0
+    jne invalid
+    mov byte [pending_finish],1
+    mov dx,0x1f7
+    mov al,0xe7
+    out dx,al
+    call ata_delay
+.issued:
     mov eax,[ticks]
     mov [pending_tick],eax
     mov byte [pending_state],1
@@ -205,12 +264,19 @@ api BeginPart,1
     ret
 .ram:
 %endif
+    cmp byte [pending_output],2
+    je .done
     shl r9d,9
     lea rsi,[ram_disk]
     add rsi,r9
     lea rdi,[pending_block]
+    cmp byte [pending_output],0
+    je .copy
+    xchg rdi,rsi
+.copy:
     mov ecx,64
     rep movsq
+.done:
     mov byte [pending_state],2
     xor eax,eax
     ret
@@ -230,11 +296,14 @@ api EndPart,0
     mov byte [pending_state],0
     cmp eax,2
     jne invalid
+    cmp byte [pending_output],0
+    jne .done
     lea rsi,[pending_block]
     mov rdi,[arena]
     add rdi,36352
     mov ecx,64
     rep movsq
+.done:
     xor eax,eax
     ret
 

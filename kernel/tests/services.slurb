@@ -69,6 +69,11 @@ import Storage.StartRead;
 import Storage.AdvanceRead;
 import Storage.ReadBuffer;
 import Platform.BeginPart;
+import Platform.BeginOutput;
+import Storage.StartModify;
+import Storage.AdvanceModify;
+import Storage.ChangePhase;
+import Storage.WriteBuffer;
 import Platform.EndPart;
 import Storage.WriteAt;
 import Storage.Truncate;
@@ -239,6 +244,61 @@ int FullPager(int p) {
     return Count(0) == free && Pending() == 0 && Compressed() == 0 && Parked(p) == 0 ? 0 : 9;
 }
 
+// Drive each phase separately, including cancellation with a
+// continuation read, write, data barrier or header still outstanding.
+int WriteChecks(int id) {
+    if (BeginOutput(1, Sectors()) != -1 || BeginOutput(2, Blocks()) != -1 ||
+        BeginOutput(3, 1) != -1 || BeginOutput(-1, 0) != -1) { return 1; }
+    if (BeginOutput(3, 0) != 0 || BeginPart(0) != -1 || BeginOutput(3, 0) != -1 ||
+        EndPart() != 0 || EndPart() != -1) { return 2; }
+    if (StartModify(id, -1, 1, 0) != 3 || StartModify(id, 0, 4097, 0) != 3 ||
+        StartModify(id, 0, 1, 1) != 3 || StartModify(id, 0, 0, 0) != 0) { return 3; }
+    let mut i = 0;
+    while (i < 4096) {
+        Put(WriteBuffer() + i, i % 239);
+        i += 1;
+    }
+    if (StartModify(id, 17, 4096, 0) != -2 || Mount() != -1 || StartModify(id, 1, 1, 0) != 4) { return 4; }
+    let mut result = -2;
+    let mut visits = 0;
+    while (result == -2 && visits < 1000) {
+        if (Size(OpenId(id)) != 17) { return 5; }
+        result = AdvanceModify(0);
+        visits += 1;
+    }
+    if (result != 0 || visits < 20 || Mount() != 0 || ReadFile(id) != 4113) { return 6; }
+    i = 0;
+    while (i < 4096) {
+        if (Fetch(Stage() + 17 + i) != i % 239) { return 7; }
+        i += 1;
+    }
+    let mut stop = 1;
+    let mut current = 0;
+    while (stop <= 8) {
+        Put(WriteBuffer(), stop);
+        if (StartModify(id, 17, 1, 0) != -2) { return 8; }
+        visits = 0;
+        while (ChangePhase() != stop && visits < 200) {
+            if (AdvanceModify(0) != -2) { return 9; }
+            visits += 1;
+        }
+        if (visits == 200 || ReadAt(id, 17, 1) != 1 || Fetch(Stage()) != current) { return 10; }
+        result = -2;
+        while (result == -2 && visits < 400) { result = AdvanceModify(1); visits += 1; }
+        if (stop >= 7) { current = stop; }
+        if (result != (stop >= 7 ? 0 : 6) || ChangePhase() != 0 || EndPart() != -1 ||
+            Mount() != 0 || ReadAt(id, 17, 1) != 1 || Fetch(Stage()) != current) { return 11; }
+        stop += 1;
+    }
+    // Lose an acknowledgement after header submission. The volume
+    // must be fenced until mount determines the surviving generation.
+    if (StartModify(id, 17, 0, 1) != -2) { return 12; }
+    while (ChangePhase() != 7) { if (AdvanceModify(0) != -2) { return 13; } }
+    if (EndPart() != 0 || AdvanceModify(0) != 5 || OpenId(id) != -1 ||
+        Mount() != 0 || ReadFile(id) != 17 || Fetch(Stage() + 16) != 16) { return 14; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -360,6 +420,8 @@ int KernelMain() {
     if (Fetch(Stage()) != (boundary - 2) % 251 || Fetch(Stage() + 1) != 252 ||
         Fetch(Stage() + 2) != 253 || Fetch(Stage() + 3) != (boundary + 1) % 251) { return 41; }
     if (Truncate(large, size + 1) == 0 || Truncate(large, 17) != 0 || ReadFile(large) != 17) { return 42; }
+    let checking = WriteChecks(large);
+    if (checking != 0) { return 150 + checking; }
     // Grow beyond the staging buffer. The final write fits in
     // 4 MiB and must preserve the old prefix across remount.
     Put(Stage(), 211);

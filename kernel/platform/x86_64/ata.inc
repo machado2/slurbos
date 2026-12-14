@@ -148,18 +148,14 @@ ata_sector:
     out dx,al
     mov dx,0x1f7
     mov al,0x20
-    cmp r8d,1
-    jne .send
+    test r8b,1
+    jz .send
     mov al,0x30
 .send:
     out dx,al
     cmp r8d,2
-    jne .sync
-    mov dx,0x3f6
-    in al,dx
-    in al,dx
-    in al,dx
-    in al,dx
+    jb .sync
+    call ata_delay
     xor eax,eax
     ret
 .sync:
@@ -210,24 +206,49 @@ ata_poll:
     xor eax,eax
     ret
 
-; Try one status sample per scheduler visit. Finish the single-sector
-; transfer only when DRQ is set. The normal timer bounds a stuck drive.
+ata_delay:
+    mov dx,0x3f6
+    in al,dx
+    in al,dx
+    in al,dx
+    in al,dx
+    ret
+
+; One status sample per scheduler visit. Read or write the sector at
+; DRQ, then poll for completion on later visits, including cache flush.
+; A completion observed on the deadline wins. On timeout fence the
+; device before releasing its private buffer or accepting another call.
 poll_part:
     mov dx,0x1f7
     in al,dx
+    cmp al,0xff
+    je .failed
+    test al,al
+    jz .failed
     test al,0x80
     jnz .wait
     test al,0x21
     jnz .failed
     test al,8
-    jz .wait
-    lea rdi,[pending_block]
+    jz .idle
+    cmp byte [pending_finish],0
+    jne .wait
     mov dx,0x1f0
     mov ecx,256
+    cmp byte [pending_output],0
+    jne .write
+    lea rdi,[pending_block]
     rep insw
-    call ata_done
-    test eax,eax
-    jnz .failed
+    jmp .finish
+.write:
+    lea rsi,[pending_block]
+    rep outsw
+.finish:
+    mov byte [pending_finish],1
+    jmp ata_delay
+.idle:
+    cmp byte [pending_finish],0
+    je .wait
     mov byte [pending_state],2
     ret
 .wait:
@@ -236,7 +257,6 @@ poll_part:
     cmp eax,100
     jb .out
 .failed:
-    ; Reject later commands if the transfer phase is uncertain.
     mov byte [channel_failed],1
     mov byte [pending_state],3
 .out:
@@ -246,6 +266,7 @@ drain_part:
     cmp byte [pending_state],1
     jne .done
     push rdi
+    push rsi
     push rax
     push r8
     push r9
@@ -263,6 +284,7 @@ drain_part:
     pop r9
     pop r8
     pop rax
+    pop rsi
     pop rdi
 .done:
     ret

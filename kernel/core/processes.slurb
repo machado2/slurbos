@@ -67,13 +67,13 @@ import Storage.Set32;
 import Storage.Get32;
 import Storage.Scrub;
 import Storage.OpenId;
-import Storage.ReadFile;
 import Storage.StartRead;
 import Storage.AdvanceRead;
 import Storage.ReadBuffer;
-import Storage.WriteAt;
-import Storage.Truncate;
-import Storage.Stage;
+import Storage.StartModify;
+import Storage.AdvanceModify;
+import Storage.WriteBuffer;
+import Platform.EndPart;
 import Storage.Size;
 import Loader.Check;
 import Loader.Load;
@@ -82,7 +82,7 @@ import Loader.Length;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
-//     on a worker, 6 waiting for a file read
+//     on a worker, 6 waiting for file I/O
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
@@ -475,37 +475,96 @@ int Deliver(int p, int moved) {
     return Wake(c, 2);
 }
 
-// A stopped reader keeps its saved registers and pages. The queue
-// links are disjoint from ready links so a late completion can never
-// enqueue the same process twice. The scheduler drains outstanding
-// requests, including cancelled ones, before returning to its caller.
+// File requests share one FIFO. Offset 24 is the link, 28 the call.
+// Resolve the active file generation at the head so reads following a
+// write observe the committed data. Queued writes own a snapshot frame
+// (owner 1533), never an application pointer or a shared mutable page.
 int RequestSlot(int p) => 0x51401000 + p * 32;
-int SubmitRead(int p, int id, int position, int n) {
+int SubmitFile(int p, int id, int position, int n, int page) {
     let r = RequestSlot(p);
-    if (StartRead(r, id, position, n) < 0) { return Reply(p, -1); }
-    let tail = Get32(35136);
+    let op = Reg(p, 0);
+    let mut snapshot = 0;
+    if (op == 13 && n > 0) {
+        snapshot = NewFrame(1533);
+        if (snapshot < 0) { return Reply(p, -2); }
+        let offset = Reg(p, 2) % 4096;
+        let mut i = 0;
+        while (i < n) {
+            FrameWrite(snapshot, i, FrameRead(page, offset + i));
+            i += 1;
+        }
+    }
+    Set32(r, id);
+    Set32(r + 8, position);
+    Set32(r + 12, n);
+    Set32(r + 16, snapshot);
+    Set32(r + 20, -1);
     Set32(r + 24, 0);
+    Set32(r + 28, op);
+    let tail = Get32(35136);
     if (tail == 0) { Set32(35132, p + 1); }
     else { Set32(RequestSlot(tail - 1) + 24, p + 1); }
     Set32(35136, p + 1);
+    Set32(35140, Get32(35140) % 1000000000 + 1);
     return Set32(Record(p), 6);
 }
-int ProgressRead() {
+int WriteStep(int p, int r) {
+    let cancelled = State(p) != 6;
+    if (Get32(r + 20) != -1) { return AdvanceModify(cancelled ? 1 : 0); }
+    let n = Get32(r + 12);
+    let page = Get32(r + 16);
+    if (page > 0) {
+        if (!cancelled) {
+            let mut i = 0;
+            while (i < n) { Put(WriteBuffer() + i, FrameRead(page, i)); i += 1; }
+        }
+        Release(1533, page);
+        Set32(r + 16, 0);
+    }
+    if (cancelled) { return 6; }
+    Set32(r + 20, 0);
+    return StartModify(Get32(r), Get32(r + 8), n, Get32(r + 28) == 14 ? 1 : 0);
+}
+int ReadStep(int p, int r) {
+    if (State(p) != 6) {
+        if (Get32(r + 20) > 0 && EndPart() == 1) { return -2; }
+        return -1;
+    }
+    if (Get32(r + 20) == -1) {
+        let id = Get32(r);
+        if (Get32(r + 28) == 6) {
+            let file = OpenId(id);
+            if (file < 0) { return -1; }
+            if (Size(file) > Get32(r + 12)) { Stop(p, -2); return -1; }
+        }
+        if (StartRead(r, id, Get32(r + 8), Get32(r + 12)) < 0) { return -1; }
+    }
+    return AdvanceRead(r);
+}
+// Retire once, even when the process hit its budget immediately after
+// submitting. Never copy a late completion into a stopped process.
+int ProgressFile() {
     let p = Get32(35132) - 1;
     if (p < 0) { return 0; }
     let r = RequestSlot(p);
-    let got = AdvanceRead(r);
-    if (got == -2) { return 0; }
+    let op = Get32(r + 28);
+    let writing = op == 13 || op == 14;
+    let result = writing ? WriteStep(p, r) : ReadStep(p, r);
+    if (result == -2) { return 0; }
     let next = Get32(r + 24);
     Set32(35132, next);
     if (next == 0) { Set32(35136, 0); }
+    Set32(35144, Get32(35144) % 1000000000 + 1);
     if (State(p) != 6) { return 0; }
-    let offset = Reg(p, 2);
-    let page = Translate(p, offset, Reg(p, 3), 1);
-    if (page < 0) { return Stop(p, -2); }
-    let mut i = 0;
-    while (i < got) { FrameWrite(page, offset % 4096 + i, Fetch(ReadBuffer() + i)); i += 1; }
-    Reply(p, got);
+    if (writing) { Reply(p, result == 0 ? Get32(r + 12) : 0 - result); }
+    else {
+        let offset = Reg(p, 2);
+        let page = Translate(p, offset, Reg(p, 3), 1);
+        if (page < 0) { return Stop(p, -2); }
+        let mut i = 0;
+        while (i < result) { FrameWrite(page, offset % 4096 + i, Fetch(ReadBuffer() + i)); i += 1; }
+        Reply(p, result);
+    }
     Set32(Record(p), 1);
     return Ready(p);
 }
@@ -576,14 +635,7 @@ int Service(int p) {
         let offset = Reg(p, 2);
         let target = Translate(p, offset, cap, 1);
         if (target < 0) { return Stop(p, -2); }
-        let file = OpenId(id);
-        if (file < 0) { return Reply(p, -1); }
-        let n = Size(file);
-        if (n > cap) { return Stop(p, -2); }
-        if (ReadFile(id) != n) { return Reply(p, -1); }
-        let mut i = 0;
-        while (i < n) { FrameWrite(target, offset % 4096 + i, Fetch(0x50100000 + i)); i += 1; }
-        return Reply(p, n);
+        return SubmitFile(p, id, 0, cap, target);
     }
     if (number == 12 || number == 13 || number == 14) {
         // Explicit offsets make progress independent of handle sharing.
@@ -592,17 +644,13 @@ int Service(int p) {
         let id = Lookup(p, Reg(p, 1), 3, reading ? 1 : 2);
         if (id < 0) { return Stop(p, -2); }
         let position = Reg(p, 4);
-        if (number == 14) { return Reply(p, 0 - Truncate(id, position)); }
+        if (number == 14) { return SubmitFile(p, id, position, 0, 0); }
         let n = Reg(p, 3);
         if (n < 0 || n > 4096) { return Stop(p, -2); }
         let offset = Reg(p, 2);
         let page = Translate(p, offset, n, reading ? 1 : 0);
         if (page < 0) { return Stop(p, -2); }
-        let mut i = 0;
-        if (reading) { return SubmitRead(p, id, position, n); }
-        while (i < n) { Put(Stage() + i, FrameRead(page, offset % 4096 + i)); i += 1; }
-        let result = WriteAt(id, position, n);
-        return Reply(p, result == 0 ? n : 0 - result);
+        return SubmitFile(p, id, position, n, page);
     }
     if (number == 7) {
         // Grow the heap by whole pages. The reply is where they begin.
@@ -798,7 +846,7 @@ int Run(int job, int background) {
             Settle(finished, outcome % 8, RemoteTicks(), background);
             away -= 1;
         }
-        if (Get32(35132) != 0) { ProgressRead(); }
+        if (Get32(35132) != 0) { ProgressFile(); }
         let chosen = TakeReady();
         if (chosen < 0) {
             if (away > 0 || Get32(35132) != 0) { continue; }
