@@ -101,6 +101,8 @@ os_call:
     je os_unmap
     cmp eax,24
     je os_yield
+    cmp eax,28
+    je os_heap_pages
     cmp eax,53
     je os_pair
     cmp eax,56
@@ -655,6 +657,24 @@ os_protect:
     test eax,eax
     jz os_error
     xor eax,eax
+    jmp os_done
+; The shared allocator keeps the region header and its reservation.
+; Recommit just the decommitted payload when it is reused.
+os_heap_pages:
+    mov rcx,rdi
+    test edx,edx
+    mov rdx,rsi
+    jz .commit
+    mov r8d,0x4000                     ; MEM_DECOMMIT
+    call VirtualFree
+    jmp os_done
+.commit:
+    mov r8d,0x1000                     ; MEM_COMMIT
+    mov r9d,4                          ; PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jnz os_done
+    mov rax,-12
     jmp os_done
 ; munmap of a whole mapping: rdi address.
 os_unmap:

@@ -408,6 +408,40 @@ def overloads(work):
            b"Types.Tone/layout" in report.stdout, report.stdout.splitlines()[-1])
 
 
+def expanding_heap(work):
+    # Force several simultaneously live mappings and an individual size
+    # class above 64 MiB. Repeat to exercise discard and recommit.
+    path = work / "large.bin"
+    with path.open("wb") as stream:
+        stream.write(b"A")
+        stream.seek(33554432)
+        stream.write(b"Z")
+    put(work, "expand.slurb", """module Expand;
+int Check() {
+    let first = File.ReadBytes("large.bin");
+    let second = File.ReadBytes("large.bin");
+    if (first.Count != 33554433 || second.Count != first.Count) { return 1; }
+    if (first[0] != (byte)65 || first[33554432] != (byte)90) { return 2; }
+    if (second[0] != (byte)65 || second[4194304] != (byte)0 || second[33554432] != (byte)90) { return 3; }
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+    let mut i = 0;
+    while (i < 3) {
+        let result = Check();
+        if (result != 0) { return result; }
+        i += 1;
+    }
+    return 0;
+}""")
+    run(work, *DRIVER, "build", "expand.slurb")
+    for mode in ("", "count"):
+        result = run(work, binary(work, "expand"), SLURB_HEAP=mode, must_pass=False)
+        expected = b"heap live 0\n" if mode else b""
+        expect("Growing heap " + (mode or "reuse"), result.returncode == 0 and result.stderr == expected,
+               (result.returncode, result.stderr[:120]))
+
+
 def runtime(work):
     put(work, "split.slurb", """module Split;
 int Round() {
@@ -550,7 +584,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, transitive_metadata, publication, semantics, overloads, runtime, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, transitive_metadata, publication, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

@@ -707,7 +707,7 @@ def applications(root, cases):
     # other tasks of the thread continue. With synchronous calls the reader
     # of this FIFO would wait forever for the writer queued behind it.
     # conformance: reclaim
-    # Storage is reused: the rounds allocate several times the heap region.
+    # Exercise storage reuse across repeated construction and cleanup.
     # The same result must come out with and without poisoned releases.
     source.write_bytes(cases[40])
     run([*driver, "build", source], root)

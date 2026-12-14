@@ -101,8 +101,7 @@ long Round(int seed) {
     return total + (long)grid.Count;
 }
 
-// Four thousand rounds allocate several times the 64 MiB region. They
-// complete only because storage is released when its owner goes away.
+// Exercise repeated allocation and reuse across four thousand rounds.
 [OnUnhandled(Std.ReportUnhandled)]
 int Main() {
     let mut total = (long)0;

@@ -1,5 +1,5 @@
 ; Linux application adapter for the private synchronous profile. All
-; persistent values live in a checked per-process allocation region.
+; persistent values live in checked, demand-mapped allocation regions.
 ; windows.asm assembles the same adapter for Windows: "system" is then a
 ; call into a layer that supplies these Linux system calls over kernel32.
 bits 64
@@ -23,8 +23,8 @@ section sltrace progbits alloc noexec nowrite align=8
 %endif
 section .bss
 alignb 16
-heap: resb 64*1024*1024
-heap_end:
+heap_regions: resq 1                ; append-only address ranges
+heap_current: resq 1                ; current small-block region
 ; Immutable descriptors can escape into objects and other threads. Intern
 ; only the parameters actually used, never a pointer into a caller frame.
 specializations: resb 4*1024*1024
@@ -44,7 +44,6 @@ traces: resq 2*16                   ; trace tables of checked providers
 trace_count: resq 1
 
 section .data
-cursor: dq heap
 specialization_next: dq specializations
 section .rodata
 fatal: db "panic: allocation or assertion",10,0
@@ -370,11 +369,89 @@ exit:
 ; Heap blocks carry a 16-byte header: the size class, the count of owners
 ; beyond the first (for values that share storage) and a state mark.
 ; Classes 1 to 64 hold multiples of 16 bytes up to 1024, and class k+54
-; holds 2^k bytes for k from 11 to 26. A released block waits in the list
+; holds 2^k bytes for k from 11 to 31. A released block waits in the list
 ; of its class and is zeroed when it is handed out again, so every block
-; starts as zeros. New blocks come from the end of the region.
+; starts as zeros. Fresh blocks come from private zero-filled mappings.
 %define ALLOCATED 0x6b636f6c62206c73
 %define RELEASED 0x646565726620736c
+%define REGION_BYTES (4*1024*1024)
+%define LARGE_CLASS (54+20)
+
+; Membership test for constant vs managed values. ZF set for constants.
+; Mappings keep their header page for the lifetime of this process.
+; Aligned loads are sufficient on x64: each new region is initialized
+; in full before publication, and its used end can only advance.
+heap_member:
+    mov rcx,[heap_regions]
+.next:
+    test rcx,rcx
+    jz .done
+    cmp rax,rcx
+    jb .outside
+    cmp rax,[rcx+8]
+    jb .done
+.outside:
+    mov rcx,[rcx]
+    jmp .next
+.done:
+    ret
+
+; Map rsi bytes of zero-filled memory, preserving the private ABI.
+heap_map:
+    push rcx
+    push rdx
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    xor edi,edi
+    mov edx,3
+    mov r10d,0x22
+    mov r8,-1
+    xor r9d,r9d
+    mov eax,9
+    system
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rdx
+    pop rcx
+    ret
+
+; A large block owns its mapping. Keep the first page (region, block
+; header and free-list link), and give the remaining pages back to the
+; OS while idle. Poison mode deliberately keeps the overwritten bytes.
+; RAX payload, RDX class, EDI 4 for discard or 0 for Windows recommit.
+heap_pages:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r11
+    lea ecx,[rdx-54]
+    mov esi,1
+    shl rsi,cl
+    mov edx,edi
+    lea rdi,[rax+4096-48]
+    mov eax,28                         ; madvise(MADV_DONTNEED)
+    system
+    test edx,edx
+    jnz .done                           ; discard is a best-effort hint
+    test rax,rax
+    js sl_Platform.Abort
+.done:
+    pop r11
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
 ; Input rcx byte count, result rax. Preserve all other registers except rcx.
 sl_allocate:
     add rcx,15
@@ -391,7 +468,7 @@ sl_allocate:
     jbe .list
     lea rdx,[rcx-1]
     bsr rdx,rdx
-    cmp edx,25
+    cmp edx,30
     ja sl_Platform.Abort
     lea ecx,[rdx+1]
     mov eax,1
@@ -415,6 +492,15 @@ sl_allocate:
     push qword [rax]
     pop qword [rdi]
     mov dword [heap_lock],0
+%ifdef WINDOWS
+    cmp edx,LARGE_CLASS
+    jb .committed
+    cmp byte [poison],0
+    jne .committed
+    xor edi,edi
+    call heap_pages
+.committed:
+%endif
     lock inc qword [live]
     mov rdi,ALLOCATED
     mov [rax-8],rdi
@@ -428,26 +514,57 @@ sl_allocate:
     pop rdx
     ret
 .fresh:
-    mov dword [heap_lock],0
-    mov rdi,rdx
-    lea rdx,[rcx+16]
-.retry:
-    mov rax,[cursor]
-    lea rcx,[heap_end]
-    sub rcx,rax                     ; room left in the region
-    cmp rcx,rdx
-    jb sl_Platform.Abort
-    lea rcx,[rax+rdx]
-    lock cmpxchg [cursor],rcx
-    jne .retry
-    mov [rax],rdi
+    ; The size-class lock also serializes carving and publication.
+    ; Region header: previous, used end, mapping end, reserved.
+    cmp edx,LARGE_CLASS
+    jae .large
+    mov rdi,[heap_current]
+    test rdi,rdi
+    jz .small
+    mov rax,[rdi+8]
+    lea rcx,[rax+rcx+16]
+    cmp rcx,[rdi+16]
+    jbe .carve
+    sub rcx,rax
+    sub rcx,16
+.small:
+    push rsi
+    mov esi,REGION_BYTES
+    jmp .map
+.large:
+    push rsi
+    lea rsi,[rcx+4096]
+.map:
+    call heap_map
+    test rax,rax
+    jle .failed
+    mov rdi,rax
+    add rsi,rax
+    mov [rdi+16],rsi
+    pop rsi
+    mov rax,[heap_regions]
+    mov [rdi],rax
+    lea rax,[rdi+32]
+    lea rcx,[rax+rcx+16]
+    mov [rdi+8],rcx
+    mov [heap_regions],rdi
+    cmp edx,LARGE_CLASS
+    jae .carve
+    mov [heap_current],rdi
+.carve:
+    mov [rdi+8],rcx
+    mov [rax],rdx
     mov rdi,ALLOCATED
     mov [rax+8],rdi
+    mov dword [heap_lock],0
     add rax,16
     lock inc qword [live]
     pop rdi
     pop rdx
     ret
+.failed:
+    mov dword [heap_lock],0
+    jmp sl_Platform.Abort
 
 ; Release the block at rax. Null and addresses outside the heap, such as
 ; constant data, are ignored. Releasing anything but a live block is a
@@ -456,11 +573,8 @@ sl_allocate:
 ; no plausible value.
 sl_free:
     push rcx
-    lea rcx,[heap+16]
-    cmp rax,rcx
-    jb .done
-    cmp rax,[cursor]
-    jae .done
+    call heap_member
+    jz .done
     mov rcx,ALLOCATED
     cmp [rax-8],rcx
     jne .corrupt
@@ -470,7 +584,15 @@ sl_free:
     push rdx
     mov edx,[rax-16]
     cmp byte [poison],0
-    je .link
+    jne .poison
+    cmp edx,LARGE_CLASS
+    jb .link
+    push rdi
+    mov edi,4
+    call heap_pages
+    pop rdi
+    jmp .link
+.poison:
     push rdi
     push rax
     mov rdi,rax
@@ -517,11 +639,8 @@ sl_free:
 ; data and preserve every register.
 sl_retain:
     push rcx
-    lea rcx,[heap+16]
-    cmp rax,rcx
-    jb .done
-    cmp rax,[cursor]
-    jae .done
+    call heap_member
+    jz .done
     mov rcx,ALLOCATED
     cmp [rax-8],rcx
     jne sl_free.corrupt
@@ -531,11 +650,8 @@ sl_retain:
     ret
 sl_release:
     push rcx
-    lea rcx,[heap+16]
-    cmp rax,rcx
-    jb .done
-    cmp rax,[cursor]
-    jae .done
+    call heap_member
+    jz .done
     mov rcx,ALLOCATED
     cmp [rax-8],rcx
     jne sl_free.corrupt
@@ -552,11 +668,8 @@ sl_release:
 ; A null or constant value has no last holder.
 sl_last_holder:
     push rcx
-    lea rcx,[heap+16]
-    cmp rax,rcx
-    jb .held
-    cmp rax,[cursor]
-    jae .held
+    call heap_member
+    jz .held
     mov rcx,ALLOCATED
     cmp [rax-8],rcx
     jne sl_free.corrupt
@@ -1202,7 +1315,7 @@ read_descriptor:
     sub rdx,rsi
     jnz .space
     push rdi
-    lea ecx,[r8*2+4]
+    lea rcx,[r8*2+4]
     call sl_allocate
     mov rsi,r9
     mov rdi,rax
@@ -1277,13 +1390,14 @@ read_descriptor:
     jne .start
     add rsi,3
 .start:
-    ; Decode into the original region for strict text. Lossy decoding
-    ; may grow, so start its output after the original byte buffer.
+    ; Strict decoding never writes more bytes than it consumes.
+    ; Lossy decoding expands each input byte to at most three bytes,
+    ; with one padding byte for the final four-byte replacement store.
     mov r8,r10
     test ebx,ebx
     jz .decode
     mov ecx,[r9]
-    lea ecx,[rcx+rcx*2+4]
+    lea rcx,[rcx+rcx*2+5]
     call sl_allocate
     mov r9,rax
     lea r8,[r9+4]
@@ -1339,9 +1453,6 @@ read_descriptor:
     dec ecx
     jnz .continuation
 .copy:
-    lea rax,[heap_end-4]
-    cmp r8,rax
-    ja sl_Platform.Abort
     mov al,[rdx]
     mov [r8],al
     inc rdx
@@ -1358,9 +1469,6 @@ read_descriptor:
     mov eax,5
     jmp raise_runtime
 .replace:
-    lea rax,[heap_end-4]
-    cmp r8,rax
-    ja sl_Platform.Abort
     mov dword [r8],0xbdbfef
     add r8,3
     jmp .decode
