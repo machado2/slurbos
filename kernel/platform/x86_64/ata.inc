@@ -1,5 +1,7 @@
 ; Optional primary master (legacy IDE PIO, 512 byte sectors). Only the
 ; disposable SlurbOS fixture carries the full marker in sector zero.
+section .bss
+channel_failed: resb 1
 section .rdata
 disk_signature: db "SlurbOS scratch disk v3",0
 signature_len equ $-disk_signature
@@ -66,6 +68,8 @@ disk_init:
     ret
 
 ata_transfer:
+    cmp byte [channel_failed],0
+    jne invalid
     inc r9d
 ata_sector:
     mov dx,0x1f6
@@ -103,11 +107,21 @@ ata_sector:
     out dx,al
     mov dx,0x1f7
     mov al,0x20
-    test r8d,r8d
-    jz .send
+    cmp r8d,1
+    jne .send
     mov al,0x30
 .send:
     out dx,al
+    cmp r8d,2
+    jne .sync
+    mov dx,0x3f6
+    in al,dx
+    in al,dx
+    in al,dx
+    in al,dx
+    xor eax,eax
+    ret
+.sync:
     mov r10b,8
     call ata_poll
     test eax,eax
@@ -123,6 +137,8 @@ ata_sector:
     rep outsw
     jmp ata_done
 ata_flush:
+    cmp byte [channel_failed],0
+    jne invalid
     mov dx,0x1f7
     mov al,0xe7
     out dx,al
@@ -151,4 +167,61 @@ ata_poll:
     jmp invalid
 .ok:
     xor eax,eax
+    ret
+
+; Try one status sample per scheduler visit. Finish the single-sector
+; transfer only when DRQ is set. The normal timer bounds a stuck drive.
+poll_part:
+    mov dx,0x1f7
+    in al,dx
+    test al,0x80
+    jnz .wait
+    test al,0x21
+    jnz .failed
+    test al,8
+    jz .wait
+    lea rdi,[pending_block]
+    mov dx,0x1f0
+    mov ecx,256
+    rep insw
+    call ata_done
+    test eax,eax
+    jnz .failed
+    mov byte [pending_state],2
+    ret
+.wait:
+    mov eax,[ticks]
+    sub eax,[pending_tick]
+    cmp eax,100
+    jb .out
+.failed:
+    ; Reject later commands if the transfer phase is uncertain.
+    mov byte [channel_failed],1
+    mov byte [pending_state],3
+.out:
+    ret
+
+drain_part:
+    cmp byte [pending_state],1
+    jne .done
+    push rdi
+    push rax
+    push r8
+    push r9
+    mov r11d,1000000
+.next:
+    call poll_part
+    cmp byte [pending_state],1
+    jne .restore
+    pause
+    dec r11d
+    jnz .next
+    mov byte [channel_failed],1
+    mov byte [pending_state],3
+.restore:
+    pop r9
+    pop r8
+    pop rax
+    pop rdi
+.done:
     ret

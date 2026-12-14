@@ -126,7 +126,7 @@ int Dispatch(int length) {
         Print("pair swarm serve call N stop\n");
         Print("disk volume ls [PATH] mkdir PATH write PATH TEXT append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
-        return Print("cat PATH cp FROM TO rm PATH\n");
+        return Print("cat PATH cp FROM TO cmp LEFT RIGHT rm PATH\n");
     }
     if (Matches(length, "trace") == 1) {
         let last = Get32(13416);
@@ -407,6 +407,7 @@ int Dispatch(int length) {
     if (Matches(length, "ls") == 1) { return FileCommand(0, 0, 0); }
     if (length > 6 && Matches(6, "mkdir ") == 1) { return FileCommand(4, 6, length); }
     if (length > 7 && Matches(7, "append ") == 1) { return FileCommand(5, 7, length); }
+    if (length > 4 && Matches(4, "cmp ") == 1) { return FileCommand(8, 4, length); }
     if (length > 3 && Matches(3, "cp ") == 1) { return FileCommand(6, 3, length); }
     if (length > 3 && Matches(3, "ls ") == 1) { return FileCommand(7, 3, length); }
     if (length > 4 && Matches(4, "cat ") == 1) { return FileCommand(1, 4, length); }

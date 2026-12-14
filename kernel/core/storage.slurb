@@ -8,6 +8,8 @@ import Platform.BlockWrite;
 import Platform.FlushDisk;
 import Platform.Inspect;
 import Platform.ReadPart;
+import Platform.BeginPart;
+import Platform.EndPart;
 import Platform.WritePart;
 import Channel.DigestBlock;
 import Channel.Request;
@@ -294,6 +296,75 @@ int IndexFile(int block, int a) {
     Set32(tag + 4, seq);
     return Set32(tag, a);
 }
+int CheckPart(int a, int block, int index, int sector) {
+    let part = 36352;
+    if (Get32(part) != Get32(a + 4) || Get32(part + 4) != index * Blocks() + block ||
+        Get32(part + 8) != Get32(Link(sector)) - 1 ||
+        Request(part, 0, 0) != Fetch(part + 510) + Fetch(part + 511) * 256) { return -1; }
+    return 0;
+}
+
+// A pending request owns a file identity and sequence, never a cached
+// header pointer. One controller works on the head of the FIFO, and
+// only that request may use the private output page. A changed file
+// invalidates the request without exposing a partial or mixed result.
+int ReadBuffer() => 0x51400000;
+int StartRead(int r, int id, int offset, int count) {
+    let a = OpenId(id);
+    if (a < 0 || offset < 0 || count < 0 || count > 4096 || Fetch(a + 15) == 3) { return -1; }
+    let size = Size(a);
+    let left = offset >= size ? 0 : size - offset;
+    Set32(r, id);
+    Set32(r + 4, Get32(a + 4));
+    Set32(r + 8, offset);
+    Set32(r + 12, count < left ? count : left);
+    Set32(r + 16, 0);
+    return Set32(r + 20, 0);
+}
+// Return -2 while the device owns a read, -1 for an error, or the
+// completed byte count. At most one data sector is copied per visit.
+int AdvanceRead(int r) {
+    let sector = Get32(r + 20);
+    if (sector != 0) {
+        let result = EndPart();
+        if (result == 1) { return -2; }
+        Set32(r + 20, 0);
+        if (result != 0) { return -1; }
+    }
+    let id = Get32(r);
+    let a = OpenId(id);
+    if (a < 0 || Get32(a + 4) != Get32(r + 4)) { return -1; }
+    let offset = Get32(r + 8);
+    let n = Get32(r + 12);
+    let mut i = Get32(r + 16);
+    if (n == 0) { return 0; }
+    let prefix = InlineSize();
+    let block = Active(id % Entries());
+    if (sector == 0) {
+        while (i < n && offset + i < prefix) {
+            Put(ReadBuffer() + i, Fetch(Payload(a) + offset + i));
+            i += 1;
+        }
+    } else {
+        let pos = offset + i - prefix;
+        if (CheckPart(a, block, pos / 498, sector) != 0) { return -1; }
+        let mut j = pos % 498;
+        while (i < n && j < 498) {
+            Put(ReadBuffer() + i, Fetch(36364 + j));
+            i += 1;
+            j += 1;
+        }
+    }
+    if (i == n) { return n; }
+    if (IndexFile(block, a) != 0) { return -1; }
+    let next = Get32(0x51200000 + (offset + i - prefix) / 498 * 4);
+    Set32(13520, Get32(13520) + 1);
+    if (BeginPart(next - 1) != 0) { return -1; }
+    Set32(r + 16, i);
+    Set32(r + 20, next);
+    return -2;
+}
+
 int ReadAt(int id, int offset, int count) {
     if (count < 0 || count > 4194304) { return -1; }
     return Window(id, offset, count, Stage());
@@ -318,9 +389,7 @@ int Window(int id, int offset, int count, int dest) {
         let index = pos / 498;
         let sector = Get32(0x51200000 + index * 4);
         Set32(13520, Get32(13520) + 1);
-        if (ReadPart(sector - 1) != 0 || Get32(part) != Get32(a + 4) ||
-            Get32(part + 4) != index * Blocks() + block || Get32(part + 8) != Get32(Link(sector)) - 1 ||
-            Request(part, 0, 0) != Fetch(part + 510) + Fetch(part + 511) * 256) { return -1; }
+        if (ReadPart(sector - 1) != 0 || CheckPart(a, block, index, sector) != 0) { return -1; }
         let mut j = pos % 498;
         while (i < n && j < 498) {
             Put(dest + i, Fetch(part + 12 + j));
@@ -505,15 +574,36 @@ int ResultMessage(int result) {
     if (result != 0) { return Print("write failed\n"); }
     return 0;
 }
+int CompareFiles(int left, int right) {
+    let a = OpenId(left);
+    let b = OpenId(right);
+    if (a < 0 || b < 0) { return Print("not found\n"); }
+    if (Fetch(a + 15) == 3 || Fetch(b + 15) == 3) { return Print("directory\n"); }
+    let size = Size(a);
+    if (size != Size(b)) { return Print("different\n"); }
+    let mut pos = 0;
+    while (pos < size) {
+        let n = Window(left, pos, 2097152, Stage());
+        if (n <= 0 || Window(right, pos, n, Stage() + 2097152) != n) { return Print("read failed\n"); }
+        let mut i = 0;
+        while (i < n) {
+            if (Fetch(Stage() + i) != Fetch(Stage() + 2097152 + i)) { return Print("different\n"); }
+            i += 1;
+        }
+        pos += n;
+    }
+    return Print("equal\n");
+}
 int FileCommand(int op, int first, int end) {
     if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
     if (op == 0) { return Children(0, 0, 1); }
     let mut i = first;
     while (i < end && Fetch(i) != 32) { i += 1; }
     let n = i - first;
-    if (n < 1 || n > PathLimit() || ((op == 2 || op == 5 || op == 6) != (i < end))) { return Print("invalid arguments\n"); }
+    if (n < 1 || n > PathLimit() || ((op == 2 || op == 5 || op == 6 || op == 8) != (i < end))) { return Print("invalid arguments\n"); }
     let id = Resolve(first, n);
     let a = OpenId(id);
+    if (op == 8) { return CompareFiles(id, Resolve(i + 1, end - i - 1)); }
     if (op == 4) { return ResultMessage(Record(first, n, 0, 0, 0, 0, 3)); }
     if (op == 7) {
         if (a < 0 || Fetch(a + 15) != 3) { return Print("not a directory\n"); }

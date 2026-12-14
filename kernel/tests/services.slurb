@@ -23,6 +23,11 @@ import Processes.WaitEvent;
 import Processes.Execute;
 import Storage.Mount;
 import Storage.ReadAt;
+import Storage.StartRead;
+import Storage.AdvanceRead;
+import Storage.ReadBuffer;
+import Platform.BeginPart;
+import Platform.EndPart;
 import Storage.WriteAt;
 import Storage.Truncate;
 import Storage.Size;
@@ -158,9 +163,22 @@ int KernelMain() {
     if (Fetch(Stage()) != boundary % 251 || ReadAt(large, size - 2, 16) != 2) { return 37; }
     if (ReadAt(large, size, 1) != 0 || ReadAt(large, -1, 1) != -1 || ReadAt(id, 0, 1) != -1) { return 38; }
     if (WriteAt(id, 0, 1) == 0 || WriteAt(large, size + 1, 1) == 0 || WriteAt(large, size, 4194305) == 0) { return 39; }
+    // Keep a device result isolated across a synchronous sector read.
+    let request = 0x51410000;
+    if (EndPart() != -1 || BeginPart(Sectors()) != -1) { return 46; }
+    if (StartRead(request, large, boundary - 2, 516) != 0 || AdvanceRead(request) != -2) { return 47; }
+    if (BeginPart(1) != -1 || ReadPart(9) != 0 || AdvanceRead(request) != -2 ||
+        AdvanceRead(request) != -2 || AdvanceRead(request) != 516) { return 48; }
+    i = 0;
+    while (i < 516) {
+        if (Fetch(ReadBuffer() + i) != (boundary - 2 + i) % 251) { return 49; }
+        i += 1;
+    }
+    if (StartRead(request, large, boundary, 6) != 0 || AdvanceRead(request) != -2) { return 50; }
     Put(Stage(), 252);
     Put(Stage() + 1, 253);
     if (WriteAt(large, boundary - 1, 2) != 0 || ReadAt(large, boundary - 2, 4) != 4) { return 40; }
+    if (AdvanceRead(request) != -1 || EndPart() != -1) { return 51; }
     if (Fetch(Stage()) != (boundary - 2) % 251 || Fetch(Stage() + 1) != 252 ||
         Fetch(Stage() + 2) != 253 || Fetch(Stage() + 3) != (boundary + 1) % 251) { return 41; }
     if (Truncate(large, size + 1) == 0 || Truncate(large, 17) != 0 || ReadFile(large) != 17) { return 42; }

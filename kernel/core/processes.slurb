@@ -34,7 +34,9 @@ import Storage.Get32;
 import Storage.Scrub;
 import Storage.OpenId;
 import Storage.ReadFile;
-import Storage.ReadAt;
+import Storage.StartRead;
+import Storage.AdvanceRead;
+import Storage.ReadBuffer;
 import Storage.WriteAt;
 import Storage.Truncate;
 import Storage.Stage;
@@ -46,7 +48,7 @@ import Loader.Length;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
-//     on the second processor
+//     on a worker, 6 waiting for a file read
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
@@ -431,6 +433,41 @@ int Deliver(int p, int moved) {
     return Wake(c, 2);
 }
 
+// A stopped reader keeps its saved registers and pages. The queue
+// links are disjoint from ready links so a late completion can never
+// enqueue the same process twice. The scheduler drains outstanding
+// requests, including cancelled ones, before returning to its caller.
+int RequestSlot(int p) => 0x51401000 + p * 32;
+int SubmitRead(int p, int id, int position, int n) {
+    let r = RequestSlot(p);
+    if (StartRead(r, id, position, n) < 0) { return Reply(p, -1); }
+    let tail = Get32(35136);
+    Set32(r + 24, 0);
+    if (tail == 0) { Set32(35132, p + 1); }
+    else { Set32(RequestSlot(tail - 1) + 24, p + 1); }
+    Set32(35136, p + 1);
+    return Set32(Record(p), 6);
+}
+int ProgressRead() {
+    let p = Get32(35132) - 1;
+    if (p < 0) { return 0; }
+    let r = RequestSlot(p);
+    let got = AdvanceRead(r);
+    if (got == -2) { return 0; }
+    let next = Get32(r + 24);
+    Set32(35132, next);
+    if (next == 0) { Set32(35136, 0); }
+    if (State(p) != 6) { return 0; }
+    let offset = Reg(p, 2);
+    let page = Translate(p, offset, Reg(p, 3), 1);
+    if (page < 0) { return Stop(p, -2); }
+    let mut i = 0;
+    while (i < got) { FrameWrite(page, offset % 4096 + i, Fetch(ReadBuffer() + i)); i += 1; }
+    Reply(p, got);
+    Set32(Record(p), 1);
+    return Ready(p);
+}
+
 // Handle the system call a process is stopped in. A call that cannot
 // complete yet leaves the process blocked with its arguments in place and
 // is retried when the channel changes. A call without the handle, right or
@@ -520,11 +557,7 @@ int Service(int p) {
         let page = Translate(p, offset, n, reading ? 1 : 0);
         if (page < 0) { return Stop(p, -2); }
         let mut i = 0;
-        if (reading) {
-            let got = ReadAt(id, position, n);
-            while (i < got) { FrameWrite(page, offset % 4096 + i, Fetch(Stage() + i)); i += 1; }
-            return Reply(p, got);
-        }
+        if (reading) { return SubmitRead(p, id, position, n); }
         while (i < n) { Put(Stage() + i, FrameRead(page, offset % 4096 + i)); i += 1; }
         let result = WriteAt(id, position, n);
         return Reply(p, result == 0 ? n : 0 - result);
@@ -658,9 +691,10 @@ int Run(int job, int background) {
             Settle(finished, outcome % 8, RemoteTicks(), background);
             away -= 1;
         }
+        if (Get32(35132) != 0) { ProgressRead(); }
         let chosen = TakeReady();
         if (chosen < 0) {
-            if (away > 0) { continue; }
+            if (away > 0 || Get32(35132) != 0) { continue; }
             let mut stuck = 0;
             p = 0;
             while (p < limit) {

@@ -2,7 +2,9 @@
 
 ## 14 December 2026
 
-The Windows-built ISO has SHA-256 `de4210f87fd16c51fab2edb236fe2a8ca74246aadf6d9fc4aa812b58fabf3ad2`. Reproduce the disk run with `python kernel/tests/boot.py vmware --disk --smp 4` after building the ISO. This run uses a fresh 16 MiB v3 scratch disk.
+The [eight-CPU run](vmware-eight-1.log) and [reboot](vmware-eight-2.log) used the Windows ISO with SHA-256 `3f0600968ec4da5177f63c8102390be56d9477ba5c29db152059afecac9e981e`. Run `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120` with a fresh 128 MiB v4 scratch disk to exercise this configuration. The scheduler ran 1,024 processes. The guest copied generated assembly through positional I/O and compared both files before and after reboot. Self-hosting returned the free page count to 1,282,284.
+
+The earlier four-CPU Windows-built ISO has SHA-256 `de4210f87fd16c51fab2edb236fe2a8ca74246aadf6d9fc4aa812b58fabf3ad2`. Reproduce the disk run with `python kernel/tests/boot.py vmware --disk --smp 4` after building the ISO. This run uses a fresh 16 MiB v3 scratch disk.
 
 The [first boot](vmware-four-1.log) exercised 32 processes across four vCPUs, built a program from a source file, ran it, rejected a syntax error and ran the previous executable again. A temporary test called `User.Yield`. The guest compiled the embedded compiler source, assembled and ran the new compiler, and compared both assembly outputs byte for byte. The free page count returned to 42,872. The [second boot](vmware-four-2.log) ran the saved program from disk and removed the test files.
 

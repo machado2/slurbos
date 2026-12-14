@@ -165,6 +165,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # An executable installed in a file on the first boot is found on the
     # disk and loaded from it on the second.
     if second:
+        steps += [("cmp assembly output", "equal"), ("rm assembly", ""), ("rm output", "")]
         steps += [("cat copied", "onetwo"), ("rm copied", ""), ("run demo", "okexit 42"), ("rm demo", ""), ("rm src", ""), ("pages", pages),
                   ("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
                   ("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
@@ -180,6 +181,8 @@ def disk_session(folder, send, capture, second, smp, mib):
         steps += [("write copied obsolete", ""), ("run transfer docs/msg copied", ""),
                   ("run transfer docs/msg", "exit -2"), ("cat copied", "onetwo")]
         steps += [('write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }', ""),
+                  ("compile src assembly", "compiled"), ("write output empty", ""),
+                  ("run transfer assembly output", ""), ("cmp assembly output", "equal"),
                   ("build src demo", "built"), ("run demo", "okexit 42"),
                   ("write bad module Bad; int Missing(", ""), ("build bad demo", "1:25: expected type"),
                   ("run demo", "okexit 42"), ("rm bad", ""),

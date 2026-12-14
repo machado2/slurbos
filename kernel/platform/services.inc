@@ -4,6 +4,12 @@ alignb 16
 ram_disk: resb 32767 * 512
 ticks: resd 1
 disk_mode: resb 1
+; Only one primary-master PIO command may own the data register.
+; 0 idle, 1 issued, 2 buffered, 3 failed.
+pending_state: resb 1
+alignb 4
+pending_tick: resd 1
+pending_block: resb 512
 
 ; RAM volumes and v4 IDE media share the same variable geometry.
 ; Physical sector zero is reserved for the opt-in disk marker.
@@ -106,6 +112,7 @@ api DiskMode,0
 
 api FlushDisk,0
 %if TARGET_ID = 3
+    call drain_part
     cmp byte [disk_mode],1
     je ata_flush
 %endif
@@ -159,6 +166,7 @@ disk_io:
     mov eax,r9d
     shl eax,9
 %if TARGET_ID = 3
+    call drain_part
     cmp byte [disk_mode],1
     je ata_transfer
 %endif
@@ -168,6 +176,63 @@ disk_io:
     jz .copy
     xchg rdi,rsi
 .copy:
+    mov ecx,64
+    rep movsq
+    xor eax,eax
+    ret
+
+; BeginPart submits a continuation read without waiting for DRQ.
+; A synchronous caller may drain a pending command, but its result
+; remains in the private buffer until the scheduler calls EndPart.
+api BeginPart,1
+    cmp byte [pending_state],0
+    jne invalid
+    mov r9d,[ARG1]
+    cmp r9d,[data_sectors]
+    jae invalid
+    add r9d,[directory_blocks]
+%if TARGET_ID = 3
+    cmp byte [disk_mode],1
+    jne .ram
+    mov r8d,2
+    call ata_transfer
+    test eax,eax
+    jnz invalid
+    mov eax,[ticks]
+    mov [pending_tick],eax
+    mov byte [pending_state],1
+    xor eax,eax
+    ret
+.ram:
+%endif
+    shl r9d,9
+    lea rsi,[ram_disk]
+    add rsi,r9
+    lea rdi,[pending_block]
+    mov ecx,64
+    rep movsq
+    mov byte [pending_state],2
+    xor eax,eax
+    ret
+
+api EndPart,0
+%if TARGET_ID = 3
+    cmp byte [pending_state],1
+    jne .ready
+    call poll_part
+    cmp byte [pending_state],1
+    jne .ready
+    mov eax,1
+    ret
+.ready:
+%endif
+    movzx eax,byte [pending_state]
+    mov byte [pending_state],0
+    cmp eax,2
+    jne invalid
+    lea rsi,[pending_block]
+    mov rdi,[arena]
+    add rdi,36352
     mov ecx,64
     rep movsq
     xor eax,eax
