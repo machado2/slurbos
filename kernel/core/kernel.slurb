@@ -9,6 +9,7 @@ import Memory.Count;
 import Memory.ProbePages;
 import Storage.Mount;
 import Storage.FileCommand;
+import Storage.EchoFile;
 import Storage.Get32;
 import Processes.Execute;
 import Processes.ProbeClock;
@@ -115,6 +116,51 @@ int Matches(int count, string word) {
     return 1;
 }
 
+int FileHelp() {
+    Print("ls [PATH]  mkdir PATH  rmdir PATH  touch PATH  rm PATH\n");
+    Print("echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)\n");
+    return Print("cat PATH  cp FROM TO  cmp LEFT RIGHT  disk  volume\n");
+}
+
+// Only echo interprets redirection. Keep write and append literal so
+// source lines can contain arbitrary operators.
+int Echo(int end) {
+    let mut first = end > 4 && Fetch(4) == 32 ? 5 : 4;
+    let mut i = first;
+    let mut last = end;
+    if (i < end && (Fetch(i) == 34 || Fetch(i) == 39)) {
+        let quote = Fetch(i);
+        first += 1;
+        i = first;
+        while (i < end && Fetch(i) != quote) { i += 1; }
+        if (i == end) { return Print("missing closing quote\n"); }
+        last = i;
+        i += 1;
+        while (i < end && Fetch(i) == 32) { i += 1; }
+        if (i < end && Fetch(i) != 62) { return Print("invalid arguments\n"); }
+    } else {
+        while (i < end && Fetch(i) != 62) { i += 1; }
+        last = i;
+        if (i < end) {
+            while (last > first && Fetch(last - 1) == 32) { last -= 1; }
+        }
+    }
+    if (i == end) {
+        while (first < last) { Write(Fetch(first)); first += 1; }
+        return Write(10);
+    }
+    i += 1;
+    let append = i < end && Fetch(i) == 62;
+    if (append) { i += 1; }
+    while (i < end && Fetch(i) == 32) { i += 1; }
+    let path = i;
+    while (i < end && Fetch(i) != 32 && Fetch(i) != 62) { i += 1; }
+    let n = i - path;
+    while (i < end && Fetch(i) == 32) { i += 1; }
+    if (n == 0 || i != end) { return Print("expected one output path\n"); }
+    return EchoFile(path, n, first, last - first, append ? 1 : 0);
+}
+
 // 0 resumes the shell and 1 halts. A failed application is retired first.
 int Dispatch(int length) {
     if (length == 0) { return 0; }
@@ -124,9 +170,9 @@ int Dispatch(int length) {
         Print("account waits ledger bench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
-        Print("disk volume ls [PATH] mkdir PATH write PATH TEXT append PATH TEXT\n");
+        Print("write PATH TEXT  append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
-        return Print("cat PATH cp FROM TO cmp LEFT RIGHT rm PATH\n");
+        return FileHelp();
     }
     if (Matches(length, "trace") == 1) {
         let last = Get32(13416);
@@ -142,7 +188,9 @@ int Dispatch(int length) {
         return 0;
     }
     if (Matches(length, "help") == 1) {
-        return Print("help echo mem hello halt\n");
+        Print("help echo mem hello halt\n");
+        FileHelp();
+        return Print("Type help all for more commands.\n");
     }
     if (Matches(length, "hello") == 1) {
         if (Execute(0, 1) != 0) { Print("hello failed\n"); }
@@ -405,6 +453,8 @@ int Dispatch(int length) {
         return Print("ram\n");
     }
     if (Matches(length, "ls") == 1) { return FileCommand(0, 0, 0); }
+    if (length >= 6 && Matches(6, "touch ") == 1) { return FileCommand(9, 6, length); }
+    if (length >= 6 && Matches(6, "rmdir ") == 1) { return FileCommand(10, 6, length); }
     if (length > 6 && Matches(6, "mkdir ") == 1) { return FileCommand(4, 6, length); }
     if (length > 7 && Matches(7, "append ") == 1) { return FileCommand(5, 7, length); }
     if (length > 4 && Matches(4, "cmp ") == 1) { return FileCommand(8, 4, length); }
@@ -413,18 +463,8 @@ int Dispatch(int length) {
     if (length > 4 && Matches(4, "cat ") == 1) { return FileCommand(1, 4, length); }
     if (length > 6 && Matches(6, "write ") == 1) { return FileCommand(2, 6, length); }
     if (length > 3 && Matches(3, "rm ") == 1) { return FileCommand(3, 3, length); }
-    if (length >= 4) {
-        if (Matches(4, "echo") == 1) {
-            if (length == 4) { return Write(10); }
-            if (Fetch(4) == 32) {
-                let mut i = 5;
-                while (i < length) {
-                    Write(Fetch(i));
-                    i = i + 1;
-                }
-                return Write(10);
-            }
-        }
+    if (length >= 4 && Matches(4, "echo") == 1) {
+        if (length == 4 || Fetch(4) == 32 || Fetch(4) == 62) { return Echo(length); }
     }
     return Print("unknown command\n");
 }

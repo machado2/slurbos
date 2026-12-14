@@ -594,6 +594,21 @@ int CompareFiles(int left, int right) {
     }
     return Print("equal\n");
 }
+// Commit text and LF together, including when >> creates a missing file.
+int EchoFile(int path, int n, int first, int count, int append) {
+    if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
+    let id = Resolve(path, n);
+    let a = OpenId(id);
+    if (a >= 0 && Fetch(a + 15) != 0) { return ResultMessage(3); }
+    let mut i = 0;
+    while (i < count) { Put(Stage() + i, Fetch(first + i)); i += 1; }
+    Put(Stage() + count, 10);
+    if (append != 0 && a >= 0) {
+        return ResultMessage(Publish(path, n, Stage(), count + 1, 0, 0, id, Size(a)));
+    }
+    return ResultMessage(Record(path, n, Stage(), count + 1, 0, 0, 0));
+}
+
 int FileCommand(int op, int first, int end) {
     if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
     if (op == 0) { return Children(0, 0, 1); }
@@ -604,7 +619,21 @@ int FileCommand(int op, int first, int end) {
     let id = Resolve(first, n);
     let a = OpenId(id);
     if (op == 8) { return CompareFiles(id, Resolve(i + 1, end - i - 1)); }
-    if (op == 4) { return ResultMessage(Record(first, n, 0, 0, 0, 0, 3)); }
+    if (op == 4) {
+        if (a >= 0) { return Print("already exists\n"); }
+        return ResultMessage(Record(first, n, 0, 0, 0, 0, 3));
+    }
+    if (op == 9) {
+        if (a < 0) { return ResultMessage(Replace(first, n, 0, 0, 0, 0)); }
+        if (Fetch(a + 15) != 0) { return ResultMessage(3); }
+        return 0;
+    }
+    if (op == 10) {
+        if (a < 0) { return ResultMessage(1); }
+        if (Fetch(a + 15) != 3) { return Print("not a directory\n"); }
+        if (Children(first, n, 0) != 0) { return Print("directory not empty\n"); }
+        return ResultMessage(Replace(first, n, 0, 0, 1, 0));
+    }
     if (op == 7) {
         if (a < 0 || Fetch(a + 15) != 3) { return Print("not a directory\n"); }
         return Children(first, n, 1);
@@ -632,6 +661,7 @@ int FileCommand(int op, int first, int end) {
         let mut j = 0;
         while (j < count) { Write(Fetch(Stage() + j)); j += 1; }
         pos += count;
+        if (pos == size && Fetch(Stage() + count - 1) != 10) { Write(10); }
     }
-    return Write(10);
+    return 0;
 }

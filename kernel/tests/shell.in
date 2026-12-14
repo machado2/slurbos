@@ -3,5 +3,16 @@ hello
 mem
 unknown
 echo still running
+mkdir docs
+touch docs/note
+echo first > docs/note
+echo second >> docs/note
+ls
+ls docs
+cat docs/note
+rmdir docs
+rm docs/note
+rmdir docs
+ls
 hello
 halt

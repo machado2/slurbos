@@ -48,12 +48,12 @@ Treat the 4 MiB as an explicit arena budget, independent of total guest RAM. Mak
 
 | Command | Behavior |
 | --- | --- |
-| `help` | Print `help echo mem hello halt` |
-| `echo TEXT` | Print the bytes after the first separating space. Bare `echo` prints an empty line. |
+| `help` | List basic commands, file operations and the `help all` hint |
+| `echo TEXT` | Print the bytes after the first separating space. Bare `echo` prints an empty line. An unquoted `>` or `>>` redirects the line to a file. See the [file commands](../IMPLEMENTATION.md#slurbos). |
 | `mem` | Report the actual arena size in KiB, initially `arena 4096 KiB` |
 | `hello` | Invoke `Hello.Main` once. It prints `Hello, world!` with one LF and returns 0. Resume the loop with a fresh prompt. |
 | `halt` | Print `halted` and stop. Ignore later input. |
-| Any other nonempty command | Print `unknown command` and continue |
+| Unknown nonempty command | Print `unknown command` and continue |
 
 Commands are case-sensitive. A blank line produces another prompt. Backspace and delete remove one byte if present. Limit the line to 127 printable ASCII bytes. On overflow discard through the next newline, print `line too long` once and accept the next command. Ignore other control bytes. In scripted mode EOF before `halt` means the test input was incomplete. Treat it as a failure instead of waiting forever.
 

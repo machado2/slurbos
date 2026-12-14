@@ -2,6 +2,8 @@
 
 ## 14 December 2026
 
+The [file shell session](vmware-files.log) used the Windows-built ISO with SHA-256 `b460cc1cadca126f771440900a167bd6c0a4b35bf8c852c67266c58d2cf28fec`. Windows, Linux and a diskless VMware guest matched the expanded 591-byte [reference transcript](../../shell.out). The test creates a directory and file, redirects and appends two lines, checks their contents, rejects removal of the nonempty directory and removes both entries. The results below predate this shell change.
+
 Two Linux source-only builds in separate temporary directories produced [matching SHA-256 digests](linux-clean.sha256) for the seed sample object, stage-three compiler object, hosted kernel and ISO. Reproduce the comparison with `python3 compiler/tests/clean.py`. Windows and Linux generated identical compiler assembly at stages two and three. Both hosts passed 206 conformance fixtures and 82 focused regressions. The new tests cover borrowed results across modules, reborrows, generic field moves, shared field cleanup and heap growth.
 
 The Windows-built ISO with SHA-256 `61e32f41117e016eb96b3d27389453dbbced030b3de43c882e508cb3c38f9b02` passed both VMware diskless sessions. Its [reference](vmware-1.log) and [extended](vmware-extra.log) serial transcripts matched the saved logs byte for byte after normalizing line endings. VirtualBox remains unverified for this build because the host lacks VBoxManage.

@@ -53,6 +53,27 @@ def corpus():
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
+    # Redirection writes exactly one LF, even when the file is missing.
+    # Syntax errors and mismatched file kinds must leave the target intact.
+    steps = [(b"mkdir d", b""), (b"mkdir d", b"already exists\n"),
+             (b"touch d/x", b""), (b"cat d/x", b""), (b"echo old>d/x", b""),
+             (b"touch d/x", b""), (b"cat d/x", b"old\n"),
+             (b'echo "one > two" > d/x', b""), (b"echo>>d/x", b""),
+             (b"echo 'three four' >>d/x  ", b""), (b"rmdir d/x", b"not a directory\n"),
+             (b"echo bad > d/x other", b"expected one output path\n"),
+             (b"echo bad >>> d/x", b"expected one output path\n"),
+             (b"echo bad >", b"expected one output path\n"),
+             (b"echo bad >> d", b"invalid path or file kind\n"),
+             (b"echo bad > missing/x", b"invalid path or file kind\n"),
+             (b"cat d/x", b"one > two\n\nthree four\n"),
+             (b"echo new >> d/y", b""), (b"cat d/y", b"new\n"),
+             (b"echo > d/y", b""), (b"cat d/y", b"\n"),
+             (b"echo replace > d/x", b""), (b"cat d/x", b"replace\n")]
+    line = b"a" * 115
+    steps += [(b"echo " + line + b" >> d/y", b"")] * 9
+    steps += [(b"cat d/y", b"\n" + (line + b"\n") * 9)]
+    session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
+            BANNER + b"".join(cmd + b"\n" + reply + b"> " for cmd, reply in steps) + b"halt\nhalted\n")
     # Directory traversal, copy independence and append across a block boundary.
     chunk = b"x" * 96
     steps = [(b"mkdir docs", b""), (b"mkdir docs/a", b""), (b"write docs/a/x abc", b"")]
@@ -155,7 +176,7 @@ def native_tools():
     source = b'module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }'
     assembly = subprocess.run([build.SLURB], input=source, capture_output=True, check=True, timeout=5).stdout
     steps = [(b"pages", b"65520 pages free\n"), (b"write src " + source, b""),
-             (b"compile src out", b"compiled\n"), (b"cat out", assembly + b"\n"),
+             (b"compile src out", b"compiled\n"), (b"cat out", assembly),
              (b"build src demo", b"built\n"), (b"run demo", b"cannot run here\n"),
              (b"build src src", b"output would replace source\n"), (b"cat src", source + b"\n"),
              (b"write bad module Bad; int Missing(", b""), (b"build bad demo", b"1:25: expected type\n"),

@@ -13,17 +13,21 @@ On an x86-64 host, install Python 3.8 or later, NASM and GNU binutils. Building 
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
 
-At the prompt, type `hello` to run the greeting or `help all` to list the extended commands. Commands are case-sensitive.
+Type `help` for file commands or `help all` for the full list. Commands are case-sensitive. Try this at the shell prompt to create a directory, write two lines, read them back and remove the test files.
 
 ```text
-SlurbOS kernel
-> help
-help echo mem hello halt
-> hello
-Hello, world!
-> mem
-arena 4096 KiB
+mkdir docs
+touch docs/note
+echo first > docs/note
+echo second >> docs/note
+ls docs
+cat docs/note
+rm docs/note
+rmdir docs
+ls
 ```
+
+You should see `note` in the directory listing and `first` and `second` on separate lines. Paths start at the volume root. Use `disk` to check the storage type. On `ram`, all files disappear at reboot.
 
 Type `halt` to end the session. The build also accepts `--host-only` to skip the ISO and `--compiler-only` to stop after rebuilding the compiler.
 
