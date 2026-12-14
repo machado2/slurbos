@@ -1,5 +1,8 @@
 module Kernel;
 import Channel.ProbeService;
+import Channel.TraceSlot;
+import Channel.IpcBench;
+import Channel.Median;
 import Memory.ProbePages;
 import Memory.Count;
 import Memory.Resident;
@@ -491,7 +494,13 @@ int KernelMain() {
     if (Detach(sample, last) != 0 || Mapped(sample, last) != 0 || Count(0) != baseline) { return 33; }
     if (Mapped(sample, 0) == 0 || Collect(sample) != 0 || Count(0) != free) { return 34; }
     if (BlockRead(Blocks()) != -1 || BlockWrite(-1) != -1 || Mount() != 0) { return 5; }
+    Set32(13416, 32764);
     if (ProbeService() != 0) { return 17; }
+    if (Get32(TraceSlot(7)) != 32767 || Get32(TraceSlot(6)) != 1 ||
+        Get32(TraceSlot(8) + 8) != -1 || Get32(TraceSlot(7) + 4) != Get32(TraceSlot(8) + 4) + 1) { return 181; }
+    if (IpcBench() != 0 || Count(0) != free || Median(0) <= 0 || Median(1) <= 0 ||
+        Median(2) <= 0 || Median(3) <= 0 || Get32(TraceSlot(31)) != 39 ||
+        Get32(TraceSlot(0)) != 70 || TraceSlot(-1) != -1 || TraceSlot(32) != -1) { return 182; }
     Put(0, 65);
     Put(2, 97);
     if (Replace(0, 1, 2, 1, 0, 0) != 0) { return 6; }

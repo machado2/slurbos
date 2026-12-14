@@ -161,6 +161,8 @@ def disk_session(folder, send, capture, second, smp, mib):
               ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 5 status -2\n(program [123] runs 1 ticks \d+ "
                                      r"pages 5 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 5 status \d+\n"
                                      r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
+              ("ipcbench", re.compile(r"31 calls each, median TSC direct [1-9]\d* process [1-9]\d* "
+                                      r"trace [1-9]\d* probe [1-9]\d*\n")),
               ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}"),
               ("balance", f"balance {1130 if second else 565}"), ("run bank", "exit -2"),
               ("run shell", "exit -2"), ("install shell", ""), ("which shell", "disk"),

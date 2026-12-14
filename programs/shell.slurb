@@ -79,7 +79,7 @@ int Command(int length) {
     if (Matches(length, "halt") == 1) { return 1; }
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
-        Print("account waits timers iostat ledger balance deposit N bench tasks handles fair ram\n");
+        Print("account waits timers iostat ledger balance deposit N bench ipcbench tasks handles fair ram\n");
         Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
         Print("write PATH TEXT  append PATH TEXT\n");
@@ -112,6 +112,7 @@ int Command(int length) {
     if (Matches(length, "account") == 1) { return 23; }
     if (Matches(length, "waits") == 1) { return 24; }
     if (Matches(length, "ledger") == 1) { return 25; }
+    if (Matches(length, "ipcbench") == 1) { return 51; }
     if (Matches(length, "bench") == 1) { return 26; }
     if (Matches(length, "tasks") == 1) { return 27; }
     if (Matches(length, "handles") == 1) { return 28; }

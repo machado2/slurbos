@@ -91,6 +91,15 @@ api Image,1
     movzx eax,byte [rdx+rax]
     ret
 
+; Serialized timestamp samples for short diagnostics on the supervisor CPU.
+; The scheduler and all deadlines continue to use the platform clock.
+api Stamp,0
+    lfence
+    rdtsc
+    lfence
+    and eax,0x3fffffff
+    ret
+
 api Clock,0
     mov eax,[ticks]
     ret

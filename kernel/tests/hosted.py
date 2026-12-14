@@ -1,5 +1,6 @@
 """Byte-for-byte kernel, compiler and static link checks for the current host."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -116,6 +117,16 @@ def corpus():
     session(b"volume\nwrite " + path + b" value\ncat " + path + b"\nhalt\n",
             BANNER + b"volume\nv4 entries 512 data sectors 31743\n> write " + path +
             b" value\n> cat " + path + b"\nvalue\n> halt\nhalted\n")
+    measured = subprocess.run([build.SHELL], input=b"ipcbench\ntrace\naccount\nhalt\n",
+                              capture_output=True, timeout=10, check=True)
+    compare(measured.stderr, b"")
+    timing = re.search(rb"31 calls each, median TSC direct [1-9]\d* process [1-9]\d* "
+                       rb"trace [1-9]\d* probe [1-9]\d*\n", measured.stdout)
+    assert timing, measured.stdout
+    compare(measured.stdout, BANNER + b"ipcbench\n" + timing.group() + b"> trace\n" +
+            b"".join(f"request {i} generation 0 ticks 0 ok\n".encode() for i in range(56, 64)) +
+            b"> account\nprogram 4 runs 31 ticks 0 pages 4 status 4146359\n"
+            b"disk reads 1026 writes 0 flushes 0\nscrub checked 2 damaged 0\n> halt\nhalted\n")
     # K10-K12 on the host: accounting, the explanation of a stalled request,
     # ledger recovery at each commit step and the one-CPU bench. The hosted
     # clock advances only on waits, so every count is deterministic.

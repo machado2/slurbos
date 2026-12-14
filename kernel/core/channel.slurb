@@ -3,6 +3,7 @@ import Platform.Fetch;
 import Platform.Put;
 import Platform.Info;
 import Platform.Clock;
+import Platform.Stamp;
 import Waits.Elapsed;
 import Platform.Cores;
 import Platform.Submit;
@@ -23,7 +24,26 @@ int Get(int i) {
 }
 int Terminate() => -1;
 
-int Request(int a, int isolate, int interrupt) {
+// The ring cursor and count are independent of the 15-bit wire ID,
+// which skips zero on wrap. Age zero is the most recent completed call.
+int TraceSlot(int age) {
+    if (age < 0 || age >= Get32(14856)) { return -1; }
+    return 15360 + (Get32(14852) + 31 - age) % 32 * 16;
+}
+int Record(int id, int generation, int status, int ticks) {
+    let next = Get32(14852);
+    let slot = 15360 + next * 16;
+    Set32(slot, id);
+    Set32(slot + 4, generation);
+    Set32(slot + 8, status);
+    Set32(slot + 12, ticks);
+    Set32(14852, (next + 1) % 32);
+    let count = Get32(14856);
+    if (count < 32) { Set32(14856, count + 1); }
+    return 0;
+}
+
+int Dispatch(int a, int worker, int interrupt, int measure) {
     let cached = (a >= 0x50e02000 && a < 0x51000000) || (a >= 16384 && a < 24576);
     if ((!cached && a != 35840 && a != 36352) || a % 512 != 0 || Fetch(13412) != 0) { return -1; }
     Put(13412, 1);
@@ -48,8 +68,8 @@ int Request(int a, int isolate, int interrupt) {
     Set32(13552, id);
     Set32(13556, generation);
     Set32(13560, before);
-    Set32(13564, isolate == 1 && Info(2) == 3 ? 2 : 1);
-    let response = isolate == 1 && Info(2) == 3 ? Execute(4, 2) : Compute();
+    Set32(13564, worker == 1 ? 2 : 1);
+    let response = worker == 1 ? Execute(4, 2) : Compute();
     let ok = (response >> 16) == id;
     if (!ok) {
         Set32(13568, id);
@@ -59,19 +79,55 @@ int Request(int a, int isolate, int interrupt) {
         Set32(13584, Get32(13564));
     }
     Set32(13564, 0);
-    // Retain the last 32 request IDs, service generations, status and timing.
-    // Application data and object names never enter this ring.
-    let slot = 15360 + (id % 32) * 16;
-    Set32(slot, id);
-    Set32(slot + 4, Get32(13420));
-    Set32(slot + 8, ok ? 0 : -1);
-    Set32(slot + 12, Elapsed(Clock(), before));
+    // No application data or names. Only the benchmark reads the TSC.
+    let stamp = measure == 1 ? Stamp() : 0;
+    Record(id, generation, ok ? 0 : -1, Elapsed(Clock(), before));
+    if (measure == 1) { Set32(14860, Elapsed(Stamp(), stamp)); }
     Put(13412, 0);
     if (!ok) {
         Set32(13420, (Get32(13420) + 1) % 32768);
         return -1;
     }
     return response & 65535;
+}
+int Request(int a, int isolate, int interrupt) {
+    return Dispatch(a, isolate == 1 && Info(2) == 3 ? 1 : 0, interrupt, 0);
+}
+
+// Four sorted sets of 31 timestamp samples at 14864..15359. Each
+// individual measurement is modulo 2^30. Do not sum the intervals.
+int Sample(int group, int n, int value) {
+    let base = 14864 + group * 124;
+    let mut i = n;
+    while (i > 0 && Get32(base + (i - 1) * 4) > value) {
+        Set32(base + i * 4, Get32(base + (i - 1) * 4));
+        i -= 1;
+    }
+    return Set32(base + i * 4, value);
+}
+int Median(int group) => Get32(14924 + group * 124);
+int IpcBench() {
+    let free = Count(0);
+    let reference = Request(16384, 0, 0);
+    if (reference < 0) { return -1; }
+    let mut i = 0;
+    while (i < 31) {
+        let first = Stamp();
+        Sample(3, i, Elapsed(Stamp(), first));
+        let mut j = 0;
+        while (j < 2) {
+            let worker = (i + j) % 2;
+            let began = Stamp();
+            let crc = Dispatch(16384, worker, 0, 1);
+            let cost = Elapsed(Stamp(), began);
+            if (crc != reference || Count(0) != free) { return -1; }
+            Sample(worker, i, cost);
+            if (worker == 1) { Sample(2, i, Get32(14860)); }
+            j += 1;
+        }
+        i += 1;
+    }
+    return 0;
 }
 int DigestBlock(int a) {
     let crc = Request(a, 1, 0);
