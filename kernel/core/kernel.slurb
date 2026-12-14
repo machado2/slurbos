@@ -67,10 +67,16 @@ import Platform.Info;
 import Platform.Ram;
 import Platform.Fetch;
 import Platform.Put;
-import Platform.Read;
+import Processes.Spawn;
+import Processes.NextJob;
+import Processes.Grant;
+import Processes.Run;
+import Processes.Retire;
+import Processes.State;
+import Processes.Poke;
+import Processes.Peek;
 import Platform.Write;
-import Platform.Byte;
-import Platform.Length;
+
 
 // Info exposes version, record size, machine, console flags and capacity.
 // Probe both ends of our reservation before lending its first 127 bytes to the shell.
@@ -127,75 +133,53 @@ int Number(int first, int end, int limit) {
     return value > limit ? -1 : value;
 }
 
-int Matches(int count, string word) {
-    if (count != Length(word)) { return 0; }
+// The shell returns two slices of its private 127-byte line. Copy
+// only the declared bytes before releasing its address space. A
+// foreground application can never submit a supervisor request.
+int Request(int p) {
+    if (State(p) != 4 || Peek(p, 128) != 1) { return -1; }
+    let op = Peek(p, 129);
+    let end = Peek(p, 130);
+    let cr = Peek(p, 131);
+    let first = Peek(p, 132);
+    let n = Peek(p, 133);
+    let path = Peek(p, 134);
+    let size = Peek(p, 135);
+    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 76) { return -1; }
+    if (first < 0 || n < 0 || first + n > end || path < 0 || size < 0 || path + size > end) { return -1; }
+    if (op == 75 || op == 76) {
+        if (size == 0 || first + n > path) { return -1; }
+    } else if (size != 0) { return -1; }
     let mut i = 0;
-    while (i < count) {
-        if (Fetch(i) != Byte(word, i)) { return 0; }
-        i = i + 1;
-    }
-    return 1;
-}
-
-int FileHelp() {
-    Print("ls [PATH]  mkdir PATH  rmdir PATH  touch PATH  rm PATH\n");
-    Print("echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)\n");
-    return Print("cat PATH  cp FROM TO  cmp LEFT RIGHT  disk  volume\n");
-}
-
-// Only echo interprets redirection. Keep write and append literal so
-// source lines can contain arbitrary operators.
-int Echo(int end) {
-    let mut first = end > 4 && Fetch(4) == 32 ? 5 : 4;
-    let mut i = first;
-    let mut last = end;
-    if (i < end && (Fetch(i) == 34 || Fetch(i) == 39)) {
-        let quote = Fetch(i);
-        first += 1;
-        i = first;
-        while (i < end && Fetch(i) != quote) { i += 1; }
-        if (i == end) { return Print("missing closing quote\n"); }
-        last = i;
+    while (i < n + size) {
+        let c = Peek(p, i < n ? first + i : path + i - n);
+        if (c < 32 || c > 126) { return -1; }
+        Put(i, c);
         i += 1;
-        while (i < end && Fetch(i) == 32) { i += 1; }
-        if (i < end && Fetch(i) != 62) { return Print("invalid arguments\n"); }
-    } else {
-        while (i < end && Fetch(i) != 62) { i += 1; }
-        last = i;
-        if (i < end) {
-            while (last > first && Fetch(last - 1) == 32) { last -= 1; }
-        }
     }
-    if (i == end) {
-        while (first < last) { Write(Fetch(first)); first += 1; }
-        return Write(10);
-    }
-    i += 1;
-    let append = i < end && Fetch(i) == 62;
-    if (append) { i += 1; }
-    while (i < end && Fetch(i) == 32) { i += 1; }
-    let path = i;
-    while (i < end && Fetch(i) != 32 && Fetch(i) != 62) { i += 1; }
-    let n = i - path;
-    while (i < end && Fetch(i) == 32) { i += 1; }
-    if (n == 0 || i != end) { return Print("expected one output path\n"); }
-    return EchoFile(path, n, first, last - first, append ? 1 : 0);
+    return op + cr * 256 + n * 512 + size * 65536;
 }
 
-// 0 resumes the shell and 1 halts. A failed application is retired first.
-int Dispatch(int length) {
-    if (length == 0) { return 0; }
-    if (Matches(length, "halt") == 1) { return 1; }
-    if (Matches(length, "help all") == 1) {
-        Print("help echo mem hello halt pages vmstat memcheck pagecheck clock cores isolate service stats trace\n");
-        Print("account waits timers iostat ledger balance deposit N bench tasks handles fair ram\n");
-        Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
-        Print("pair swarm serve call N stop\n");
-        Print("write PATH TEXT  append PATH TEXT\n");
-        Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
-        return FileHelp();
+int ReadCommand(int cr) {
+    // Always launch the original boot image. Installing a file named
+    // shell must never give it the console read right.
+    let job = NextJob();
+    let p = Spawn(19, job);
+    if (p < 0) { return -1; }
+    let mut reply = -1;
+    if (Grant(p, 1, 1, 3, 0) == 0) {
+        Poke(p, 128, 1);
+        Poke(p, 131, cr);
+        Run(job, 2);
+        reply = Request(p);
     }
-    if (Matches(length, "trace") == 1) {
+    if (Retire(p, 0) != 0) { return -1; }
+    return reply;
+}
+
+int Dispatch(int op, int length, int size) {
+    if (op == 0) { return 0; }
+    if (op == 10) {  // trace
         let last = Get32(13416);
         let mut id = last > 7 ? last - 7 : 1;
         while (id <= last) {
@@ -208,21 +192,16 @@ int Dispatch(int length) {
         }
         return 0;
     }
-    if (Matches(length, "help") == 1) {
-        Print("help echo mem hello halt\n");
-        FileHelp();
-        return Print("Type help all for more commands.\n");
-    }
-    if (Matches(length, "hello") == 1) {
+    if (op == 11) {  // hello
         if (Execute(0, 1) != 0) { Print("hello failed\n"); }
         return 0;
     }
-    if (Matches(length, "mem") == 1) {
+    if (op == 12) {  // mem
         Print("arena ");
         Decimal(Info(4) / 1024);
         return Print(" KiB\n");
     }
-    if (Matches(length, "vmstat") == 1) {
+    if (op == 13) {  // vmstat
         Print("4 KiB frames: resident "); Decimal(Resident());
         Print(" pending "); Decimal(Pending());
         Print(" shared pool "); Decimal(Count(1534) + Count(1535));
@@ -244,45 +223,47 @@ int Dispatch(int length) {
         Print(" stall ticks "); Decimal(Stalls());
         return Write(10);
     }
-    if (Matches(length, "pagecheck") == 1) {
+    if (op == 14) {  // pagecheck
         let result = PagingTest();
         if (result == 0) { return Print("paging ok\n"); }
         Print("paging failed "); Signed(result);
         return Write(10);
     }
-    if (Matches(length, "memcheck") == 1) {
+    if (op == 15) {  // memcheck
         let result = MemoryTest();
         if (result == 0) { return Print("memory ok\n"); }
         Print("memory failed "); Signed(result);
         return Write(10);
     }
-    if (Matches(length, "pages") == 1) {
+    if (op == 16) {  // pages
         if (ProbePages() != 0) { return Print("page test failed\n"); }
         Decimal(Count(0));
         return Print(" pages free\n");
     }
-    if (Matches(length, "clock") == 1) {
+    if (op == 17) {  // clock
         Decimal(Clock());
         return Print(" ticks\n");
     }
-    if (Matches(length, "isolate") == 1) { return ProbeUser(); }
-    if (Matches(length, "cores") == 1) {
+    if (op == 18) {  // isolate
+        return ProbeUser();
+    }
+    if (op == 19) {  // cores
         let online = ProbeCores();
         if (online < 1) { return Print("queue failed\n"); }
         Decimal(online);
         return Print(" online\n");
     }
-    if (Matches(length, "service") == 1) {
+    if (op == 20) {  // service
         if (ProbeService() == 0) { return Print("service recovered\n"); }
         return Print("service failed\n");
     }
-    if (Matches(length, "timers") == 1) {
+    if (op == 21) {  // timers
         let result = Timers();
         if (result == 0) { return Print("timers ok\n"); }
         Print("timers failed "); Signed(result);
         return Write(10);
     }
-    if (Matches(length, "iostat") == 1) {
+    if (op == 22) {  // iostat
         Print("file requests "); Decimal(Get32(35140)); Print(" retired "); Decimal(Get32(35144));
         Print(" pending "); Decimal(Get32(35180)); Print(" peak "); Decimal(Get32(35184));
         Print(" concurrent dispatches "); Decimal(Get32(35188));
@@ -293,7 +274,7 @@ int Dispatch(int length) {
         Print(" ticks "); Decimal(Get32(35168));
         return Write(10);
     }
-    if (Matches(length, "account") == 1) {
+    if (op == 23) {  // account
         let mut program = 0;
         while (program <= 20) {
             let row = Row(program);
@@ -314,7 +295,7 @@ int Dispatch(int length) {
         Print(" damaged "); Decimal(Get32(13540));
         return Write(10);
     }
-    if (Matches(length, "waits") == 1) {
+    if (op == 24) {  // waits
         // The last job that ended with processes still blocked: nothing
         // outside a job can complete its channels, so they were stopped.
         if (Get32(35088) > 0) {
@@ -341,10 +322,10 @@ int Dispatch(int length) {
         if (status == -4) { return Print("\nno pages were available for the process\n"); }
         return Print("\nthe reply did not match the request\n");
     }
-    if (Matches(length, "balance") == 1 || (length >= 8 && Matches(8, "deposit ") == 1)) {
+    if (op == 8 || op == 9) {  // balance, deposit
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
-        if (length >= 8) {
-            let amount = Number(8, length, 1000000);
+        if (op == 9) {
+            let amount = Number(0, length, 1000000);
             if (amount <= 0) { return Print("invalid arguments\n"); }
             let outcome = Deposit(amount);
             if (outcome == 2) { return Print("not committed\n"); }
@@ -355,14 +336,14 @@ int Dispatch(int length) {
         Print("balance "); Decimal(current);
         return Write(10);
     }
-    if (Matches(length, "ledger") == 1) {
+    if (op == 25) {  // ledger
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
         if (Probe() != 0) { return Print("ledger failed\n"); }
         Print("ledger recovered at 4 commit steps, balance ");
         Decimal(Balance());
         return Write(10);
     }
-    if (Matches(length, "bench") == 1) {
+    if (op == 26) {  // bench
         let cores = Bench(4000);
         if (cores < 0) { return Print("bench failed\n"); }
         Print("one cpu "); Decimal(Get32(13588)); Print(" ticks");
@@ -373,20 +354,20 @@ int Dispatch(int length) {
         }
         return Write(10);
     }
-    if (Matches(length, "tasks") == 1) {
+    if (op == 27) {  // tasks
         let outcome = Tasks();
         if (outcome == 0) { return Print("tasks ok\n"); }
         Print("tasks failed "); Decimal(outcome);
         return Write(10);
     }
-    if (Matches(length, "handles") == 1) {
+    if (op == 28) {  // handles
         let outcome = Handles();
         if (outcome == 9) { return Print("disk unavailable\n"); }
         if (outcome == 0) { return Print("handles ok\n"); }
         Print("handles failed "); Decimal(outcome);
         return Write(10);
     }
-    if (Matches(length, "fair") == 1) {
+    if (op == 29) {  // fair
         if (Info(2) != 3) { return Print("requires guest\n"); }
         let switches = Fair();
         if (switches < 0) {
@@ -396,18 +377,26 @@ int Dispatch(int length) {
         Print("fair after "); Decimal(switches);
         return Print(" preemptions\n");
     }
-    if (Matches(length, "ram") == 1) {
+    if (op == 30) {  // ram
         if (Ram(0) < 0) { return Print("requires guest\n"); }
         Print("ram "); Decimal(Ram(0));
         Print(" MiB free in "); Decimal(Ram(1));
         Print(" map entries, largest "); Decimal(Ram(2));
         return Print(" MiB\n");
     }
-    if (length > 5 && Matches(5, "test ") == 1) { return Compile(5, length, 2); }
-    if (Matches(length, "selfhost") == 1) { return SelfHost(); }
-    if (length > 6 && Matches(6, "build ") == 1) { return Compile(6, length, 1); }
-    if (length > 8 && Matches(8, "compile ") == 1) { return Compile(8, length, 0); }
-    if (Matches(length, "programs") == 1) {
+    if (op == 31) {  // test
+        return Compile(0, length, 2);
+    }
+    if (op == 32) {  // selfhost
+        return SelfHost();
+    }
+    if (op == 33) {  // build
+        return Compile(0, length, 1);
+    }
+    if (op == 34) {  // compile
+        return Compile(0, length, 0);
+    }
+    if (op == 35) {  // programs
         let mut program = 0;
         while (program < Programs()) {
             if (program > 0) { Write(32); }
@@ -420,8 +409,8 @@ int Dispatch(int length) {
         }
         return Write(10);
     }
-    if (length > 4 && Matches(4, "run ") == 1) {
-        let outcome = RunNamed(4, length - 4);
+    if (op == 36) {  // run
+        let outcome = RunNamed(0, length);
         if (outcome == -8) { return Print("invalid file grant\n"); }
         if (outcome == -7) { return Print("not found\n"); }
         if (outcome == -3) { return Print("cannot run here\n"); }
@@ -433,34 +422,34 @@ int Dispatch(int length) {
         }
         return 0;
     }
-    if (length > 6 && Matches(6, "which ") == 1) {
-        let place = Where(6, length - 6);
+    if (op == 37) {  // which
+        let place = Where(0, length);
         if (place == 1) { return Print("disk\n"); }
         if (place == 0) { return Print("boot\n"); }
         return Print("not found\n");
     }
-    if (length > 8 && Matches(8, "install ") == 1) {
+    if (op == 38) {  // install
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
-        let result = InstallNamed(8, length - 8);
+        let result = InstallNamed(0, length);
         if (result == -1) { return Print("not found\n"); }
         if (result == -2) { return Print("too large\n"); }
         if (result == 2) { return Print("disk full\n"); }
         if (result != 0) { return Print("write failed\n"); }
         return 0;
     }
-    if (Matches(length, "loader") == 1) {
+    if (op == 39) {  // loader
         let outcome = ProbeLoader();
         if (outcome == 0) { return Print("loader ok\n"); }
         Print("loader failed "); Decimal(outcome);
         return Write(10);
     }
-    if (Matches(length, "heap") == 1) {
+    if (op == 40) {  // heap
         let outcome = Heap();
         if (outcome == 0) { return Print("heap ok\n"); }
         Print("heap failed "); Decimal(outcome);
         return Write(10);
     }
-    if (Matches(length, "fill") == 1) {
+    if (op == 41) {  // fill
         let resident = Fill();
         if (resident < 0) {
             Print("fill failed "); Signed(resident);
@@ -470,7 +459,7 @@ int Dispatch(int length) {
         Print(" pages resident of "); Decimal(Extent() - 16);
         return Write(10);
     }
-    if (Matches(length, "deep") == 1) {
+    if (op == 42) {  // deep
         let pages = Deep();
         if (pages < 0) {
             Print("deep failed "); Signed(pages);
@@ -479,14 +468,14 @@ int Dispatch(int length) {
         Print("deep ok, stack "); Decimal(pages);
         return Print(pages == 1 ? " page\n" : " pages\n");
     }
-    if (Matches(length, "swarm") == 1) {
+    if (op == 43) {  // swarm
         let workers = Swarm();
         if (workers == -1) { return Print("busy\n"); }
         if (workers < 1) { return Print("swarm failed\n"); }
         Decimal(Slots()); Print(" processes on "); Decimal(workers);
         return Print(" online\n");
     }
-    if (Matches(length, "pair") == 1) {
+    if (op == 44) {  // pair
         if (Info(2) != 3) { return Print("requires guest\n"); }
         let outcome = Pair();
         if (outcome != 0) {
@@ -499,14 +488,14 @@ int Dispatch(int length) {
         Decimal(Get32(35624));
         return Print(" given away\n");
     }
-    if (Matches(length, "serve") == 1) {
+    if (op == 45) {  // serve
         let outcome = Serve();
         if (outcome == 0) { return Print("serving\n"); }
         if (outcome == 1) { return Print("already serving\n"); }
         return Print("serve failed\n");
     }
-    if (length > 5 && Matches(5, "call ") == 1) {
-        let amount = Number(5, length, 255);
+    if (op == 46) {  // call
+        let amount = Number(0, length, 255);
         if (amount < 0) { return Print("invalid arguments\n"); }
         let outcome = Call(amount);
         if (outcome == -6) { return Print("no service\n"); }
@@ -516,51 +505,31 @@ int Dispatch(int length) {
         }
         return 0;
     }
-    if (Matches(length, "stop") == 1) {
+    if (op == 47) {  // stop
         let outcome = Stop();
         if (outcome == -6) { return Print("no service\n"); }
         Print("service ended "); Signed(outcome);
         return Write(10);
     }
-    if (Matches(length, "stats") == 1) {
+    if (op == 48) {  // stats
         Print("runs "); Decimal(Get32(13400));
         Print(" last ticks "); Decimal(Get32(13404));
         Print(" pages free "); Decimal(Count(0));
         return Write(10);
     }
-    if (Matches(length, "volume") == 1) {
+    if (op == 49) {  // volume
         Print("v"); Decimal(DiskField(2));
         Print(" entries "); Decimal(DiskField(0) / 2);
         Print(" data sectors "); Decimal(DiskField(1));
         return Write(10);
     }
-    if (Matches(length, "disk") == 1) {
+    if (op == 50) {  // disk
         if (DiskMode() == 1) { return Print("ide\n"); }
         return Print("ram\n");
     }
-    if (Matches(length, "ls") == 1) { return FileCommand(0, 0, 0); }
-    if (length >= 6 && Matches(6, "touch ") == 1) { return FileCommand(9, 6, length); }
-    if (length >= 6 && Matches(6, "rmdir ") == 1) { return FileCommand(10, 6, length); }
-    if (length > 6 && Matches(6, "mkdir ") == 1) { return FileCommand(4, 6, length); }
-    if (length > 7 && Matches(7, "append ") == 1) { return FileCommand(5, 7, length); }
-    if (length > 4 && Matches(4, "cmp ") == 1) { return FileCommand(8, 4, length); }
-    if (length > 3 && Matches(3, "cp ") == 1) { return FileCommand(6, 3, length); }
-    if (length > 3 && Matches(3, "ls ") == 1) { return FileCommand(7, 3, length); }
-    if (length > 4 && Matches(4, "cat ") == 1) { return FileCommand(1, 4, length); }
-    if (length > 6 && Matches(6, "write ") == 1) { return FileCommand(2, 6, length); }
-    if (length > 3 && Matches(3, "rm ") == 1) { return FileCommand(3, 3, length); }
-    if (length >= 4 && Matches(4, "echo") == 1) {
-        if (length == 4 || Fetch(4) == 32 || Fetch(4) == 62) { return Echo(length); }
-    }
-    return Print("unknown command\n");
-}
-
-int Erase(int count) {
-    if (count == 0) { return 0; }
-    Write(8);
-    Write(32);
-    Write(8);
-    return count - 1;
+    if (op >= 64 && op <= 74) { return FileCommand(op - 64, 0, length); }
+    if (op == 75 || op == 76) { return EchoFile(length, size, 0, length, op - 75); }
+    return Print("invalid shell request\n");
 }
 
 int KernelMain() {
@@ -571,48 +540,18 @@ int KernelMain() {
         else { Print("fatal: arena\n"); }
         return status;
     }
-    Print("SlurbOS kernel\n> ");
-    let mut count = 0;
-    let mut overflow = false;
-    let mut cr = false;
+    Print("SlurbOS kernel\n");
+    let mut cr = 0;
     while (true) {
-        let c = Read();
-        if (c < 0) {
-            if (c == -1) { Print("\nfatal: EOF before halt\n"); }
-            else { Print("\nfatal: input\n"); }
-            return 1;
-        }
-        if (cr) {
-            cr = false;
-            if (c == 10) { continue; }
-        }
-        if (c == 13) { cr = true; }
-        if (c != 10) {
-            if (!cr) {
-                if (overflow) { continue; }
-                if (c == 8) { count = Erase(count); continue; }
-                if (c == 127) { count = Erase(count); continue; }
-                if (c < 32) { continue; }
-                if (c > 126) { continue; }
-                if (count == 127) { overflow = true; continue; }
-                Put(count, c);
-                count = count + 1;
-                Write(c);
-                continue;
-            }
-        }
-        Write(10);
-        if (overflow) {
-            Print("line too long\n");
-        } else {
-            let action = Dispatch(count);
-            if (action == 1) { Print("halted\n"); return 0; }
-            // Background work advances between foreground commands.
-            Scrub();
-        }
-        overflow = false;
-        count = 0;
-        Print("> ");
+        let request = ReadCommand(cr);
+        if (request < 0) { Print("fatal: shell\n"); return 1; }
+        let op = request & 255;
+        cr = (request >> 8) & 1;
+        if (op == 1) { Print("halted\n"); return 0; }
+        if (op == 2) { continue; }
+        if (op == 3) { return 1; }
+        Dispatch(op, (request >> 9) & 127, request >> 16);
+        Scrub();
     }
     return 1;
 }

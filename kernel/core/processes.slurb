@@ -58,6 +58,7 @@ import Waits.Late;
 import Waits.TimerHead;
 import Waits.Elapsed;
 import Platform.Write;
+import Platform.Read;
 import Platform.Cores;
 import Platform.Dispatch;
 import Platform.Remote;
@@ -654,6 +655,40 @@ int WakeTimers() {
 // complete yet leaves the process blocked with its arguments in place and
 // is retried when the channel changes. A call without the handle, right or
 // memory it needs ends the process with status -2.
+// Verify the whole string before the first byte is printed. Header and
+// payload together can span at most two pages, including an unaligned
+// four-byte length. Resolve any fault before using a physical address.
+int ConsoleText(int p, int offset) {
+    if (offset < 0 || offset / 4096 >= VirtualPages()) { return -1; }
+    let head = 4096 - offset % 4096;
+    let page = offset / 4096;
+    if (Translate(p, offset, head, 0) < 0) { return -1; }
+    if (head < 4 && page + 1 >= VirtualPages()) { return -1; }
+    if (head < 4 && Translate(p, offset + head, 4 - head, 0) < 0) { return -1; }
+    let mut first = Mapped(p, page);
+    if (first <= 0) { return -1; }
+    let mut n = 0;
+    let mut i = 0;
+    while (i < 4) {
+        let c = i < head ? FrameRead(first, offset % 4096 + i) : FrameRead(Mapped(p, page + 1), i - head);
+        n = n | (c << (i * 8));
+        i += 1;
+    }
+    if (n < 0 || n > 4092) { return -1; }
+    let mut second = 0;
+    if (n + 4 > head) {
+        if (page + 1 >= VirtualPages() || Translate(p, offset + head, n + 4 - head, 0) < 0) { return -1; }
+        first = Mapped(p, page);
+        second = Mapped(p, page + 1);
+        if (first <= 0 || second <= 0) { return -1; }
+    }
+    while (i < n + 4) {
+        if (i < head) { Write(FrameRead(first, offset % 4096 + i)); }
+        else { Write(FrameRead(second, i - head)); }
+        i += 1;
+    }
+    return 0;
+}
 int Service(int p) {
     let a = Record(p);
     let number = Reg(p, 0);
@@ -661,14 +696,20 @@ int Service(int p) {
     if (number == 0) { return Stop(p, Reg(p, 5)); }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
-        let offset = Reg(p, 2);
-        let text = Translate(p, offset, 4, 0);
-        if (text < 0) { return Stop(p, -2); }
-        let n = FrameWord(text, offset % 4096);
-        if (n < 0 || n > 4092 || Translate(p, Reg(p, 2), n + 4, 0) < 0) { return Stop(p, -2); }
-        let mut i = 0;
-        while (i < n) { Write(FrameRead(text, offset % 4096 + 4 + i)); i += 1; }
+        if (ConsoleText(p, Reg(p, 2)) != 0) { return Stop(p, -2); }
         return Reply(p, 0);
+    }
+    if (number == 32) {
+        // The boot shell is the only reader. It runs between jobs,
+        // when no file request or runnable worker waits on this CPU.
+        if (Lookup(p, Reg(p, 1), 1, 1) < 0) { return Stop(p, -2); }
+        return Reply(p, Read());
+    }
+    if (number == 33) {
+        if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
+        let c = Reg(p, 3);
+        if (c != 8 && c != 10 && (c < 32 || c > 126)) { return Reply(p, -1); }
+        return Reply(p, Write(c));
     }
     if (number >= 29 && number <= 31) {
         let ticks = Reg(p, 4);
@@ -857,7 +898,7 @@ int Settle(int p, int event, int ticks, int background) {
     let a = Record(p);
     Set32(a, 1);
     Set32(a + 20, Get32(a + 20) + ticks);
-    Set32(35076, Get32(35076) % 1000000 + 1);
+    if (background != 2) { Set32(35076, Get32(35076) % 1000000 + 1); }
     if (event == 0) { Service(p); }
     else if (event == 1) { Set32(35080, Get32(35080) % 1000000 + 1); }
     else if (event == 2 || event == 3) {
@@ -1002,7 +1043,8 @@ int Row(int program) {
 
 // Retire a process: close its handles, account it, release its pages and
 // free its slot. Returns its status.
-int Collect(int p) {
+int Collect(int p) => Retire(p, 1);
+int Retire(int p, int account) {
     if (p < 0 || p >= Slots() || State(p) == 0 || State(p) == 5) { return -4; }
     let a = Record(p);
     let program = Get32(a + 4);
@@ -1016,6 +1058,9 @@ int Collect(int p) {
     let mut limit = Get32(35120);
     while (limit > 0 && State(limit - 1) == 0) { limit -= 1; }
     Set32(35120, limit);
+    // A console control process is reaped between commands. Its
+    // input and output must leave foreground job accounting intact.
+    if (account == 0) { return left != 0 ? -4 : status; }
     if (program >= 0 && program <= 20) {
         let row = Row(program);
         Set32(row, Get32(row) + 1);

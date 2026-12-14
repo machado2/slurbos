@@ -109,6 +109,7 @@ import Waits.Earlier;
 import Processes.Run;
 import Processes.Poke;
 import Processes.Budget;
+import Processes.ConsoleText;
 import Processes.Post;
 import Processes.TakeReply;
 import Ledger.Begin;
@@ -426,6 +427,32 @@ int BrokerChecks() {
     return 0;
 }
 
+// Slide a four-byte header and a one-byte payload across a page
+// boundary. The final byte must never be printed on a failed lookup.
+int ConsoleChecks(int p) {
+    let base = 100;
+    let page = Attach(p, base, 2);
+    if (page < 0) { return 1; }
+    let edge = 4096 * (base + 1);
+    FrameWrite(page, 4092, 1);
+    if (ConsoleText(p, edge - 4) != -1 || ConsoleText(p, edge - 1) != -1) { return 2; }
+    let next = Attach(p, base + 1, 2);
+    if (next < 0) { return 3; }
+    let mut split = 4;
+    while (split >= 1) {
+        FrameWrite(page, 4096 - split, 1);
+        FrameWrite(next, 4 - split, 48 + split);
+        if (ConsoleText(p, edge - split) != 0) { return 4; }
+        FrameWrite(page, 4096 - split, 0);
+        FrameWrite(next, 4 - split, 0);
+        split -= 1;
+    }
+    FrameWrite(next, 2, 255);
+    if (ConsoleText(p, edge - 1) != -1 || ConsoleText(p, 2147483647) != -1) { return 5; }
+    if (Detach(p, base + 1) != 0 || Detach(p, base) != 0) { return 6; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -447,6 +474,8 @@ int KernelMain() {
     // The outermost span costs just its live mapping and shadow. A
     // rollback must release both without disturbing the first span.
     let sample = Spawn(0, NextJob());
+    let text = ConsoleChecks(sample);
+    if (text != 0) { return 220 + text; }
     let check = MemoryChecks(sample);
     if (check != 0) { return 100 + check; }
     let paging = PagerChecks(sample);

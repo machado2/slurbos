@@ -162,7 +162,9 @@ def disk_session(folder, send, capture, second, smp, mib):
                                      r"pages 5 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 5 status \d+\n"
                                      r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
               ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}"),
-              ("balance", f"balance {1130 if second else 565}"), ("run bank", "exit -2")]
+              ("balance", f"balance {1130 if second else 565}"), ("run bank", "exit -2"),
+              ("run shell", "exit -2"), ("install shell", ""), ("which shell", "disk"),
+              ("run shell", "exit -2"), ("rm shell", "")]
     # Processes: a client and a service over channels and two preempted
     # floating-point workers, handle and right checks with a stalled client
     # explained, and two spinners sharing the processor by timer.
@@ -179,7 +181,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank slc"),
+                           "counter caller transfer memcheck waitcheck bank shell slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"

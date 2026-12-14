@@ -16,6 +16,10 @@ section .text
     db 0xe8
 entry_rel: dd 0
 %define USE_Print
+%define USE_ReadKey
+%define USE_PutChar
+%define USE_TextLength
+%define USE_TextByte
 %define USE_Sleep
 %define USE_SendFor
 %define USE_ReceiveFor
@@ -86,6 +90,7 @@ sl_User.Receive:                        ; Receive(handle)
     ret
 %endif
 %include "waitcalls.inc"
+%include "userconsole.inc"
 %ifdef USE_Yield
 sl_User.Yield:
     mov eax,4
@@ -223,6 +228,14 @@ sl_User.Poke:                           ; Poke(address, value)
 imports:
     db "Console.Print,3",0
     dd sl_Console.Print-$$
+    db "User.ReadKey,0",0
+    dd sl_User.ReadKey-$$
+    db "User.PutChar,1",0
+    dd sl_User.PutChar-$$
+    db "User.TextLength,3",0
+    dd sl_User.TextLength-$$
+    db "User.TextByte,31",0
+    dd sl_User.TextByte-$$
     db "User.Sleep,1",0
     dd sl_User.Sleep-$$
     db "User.SendFor,111",0

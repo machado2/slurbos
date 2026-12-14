@@ -159,7 +159,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -175,8 +175,13 @@ def corpus():
             b"program 14 runs 2 ticks 0 pages 4 status 0\n"
             b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
+    # The boot controller is the only console reader. The installed
+    # twin must remain ordinary code even when it shadows the boot name.
+    session(b"run shell\ninstall shell\nwhich shell\nrun shell\necho ok\nrm shell\npages\nhalt\n",
+            BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
+            b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -284,7 +289,7 @@ int KernelMain() {
 
     code = build.module(HERE / "services.slurb", "services", build.HOST)
     build.link(exe, [adapter, console, *core, code, hello])
-    session(b"", b"", exe=exe, timeout=120)
+    session(b"", b"4321", exe=exe, timeout=120)
 
     src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
     bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))
