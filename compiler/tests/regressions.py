@@ -324,6 +324,31 @@ def publication(work):
                f"old client exit {prior.returncode} {prior.stderr.strip()!r}")
 
 
+def reborrows(work):
+    prelude = """module Loans;
+in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
+void Touch(in int r, ref int v) { *v = 4; Print($"{r.Copy()}"); }
+ref int Forward(ref int a) => a;
+in int Read(in int a) => a;
+ref int Relay(ref int a) { let r = Forward(ref a); return Forward(ref r); }
+"""
+    choose = "let r = Either(in x, in y, false); "
+    borrow = "let r = Relay(ref x); "
+    for label, valid, body in [
+            ("First owner in a later argument", False, choose + "Touch(in r, ref x);"),
+            ("Second owner in a later argument", False, choose + "Touch(in r, ref y);"),
+            ("Independent owner in a later argument", True, choose + "Touch(in r, ref z);"),
+            ("Active exclusive child", False, borrow + "let s = Forward(ref r); *r = 4; *s = 3;"),
+            ("Last use of exclusive child", True, borrow + "let s = Forward(ref r); *s = 4; *r = 3;"),
+            ("Shared child prevents write", False, borrow + "let s = Read(in r); *r = 4; let k = *s;"),
+            ("Shared child permits read", True, borrow + "let s = Read(in r); let k = *r + *s;")]:
+        put(work, "loans.slurb", prelude + MAIN + " { let mut x = 1; let mut y = 2; let mut z = 3; "
+            + body + " return 0; }")
+        result = run(work, *DRIVER, "check", "loans.slurb", must_pass=False)
+        expect(label, result.returncode == (0 if valid else 1) and
+               (valid or b"conflicting live loan" in result.stderr), result.stderr[:160])
+
+
 def generic_moves(work):
     source = """module Moves;
 class Duo<T> {
@@ -681,7 +706,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)

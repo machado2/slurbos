@@ -2752,6 +2752,12 @@ int UsesAgain(int i) {
     Store(0, pos); Next();
     return found;
 }
+// Passing a loan keeps it live through evaluation of the remaining
+// arguments, even if the argument was its final textual use.
+int LoanLive(int i) {
+    if (Load(State(i)) >= 2) { return 1; }
+    return UsesAgain(i);
+}
 int Access(int i, int exclusive) {
     let state = Load(State(i));
     if (state == 1) { Die("use after move"); }
@@ -2764,7 +2770,7 @@ int Access(int i, int exclusive) {
         if (Load(State(j) + 1) == i) {
             if (Load(State(j)) != 1) {
                 if (exclusive + Load(State(j) + 2) > 0) {
-                    if (UsesAgain(j) == 1) { Die("conflicting live loan"); }
+                    if (LoanLive(j) == 1) { Die("conflicting live loan"); }
                 }
             }
         }
@@ -2773,7 +2779,7 @@ int Access(int i, int exclusive) {
             let lender = Load(Lenders(j) + n);
             if (lender / 2 == i) { if (Load(State(j)) != 1) {
                 if (exclusive + lender % 2 > 0) {
-                    if (UsesAgain(j) == 1) {
+                    if (LoanLive(j) == 1) {
                         if (Borrows(Load(j + 1)) == 1) { Die("conflicting live loan"); }
                         Die("conflicting use of a captured local");
                     }
@@ -4555,7 +4561,7 @@ int Invoke(int name, int print, int mode) {
         let borrowed = Load(2960000 + f);
         if (borrowed > 0) {
             let source = Load(loans + (borrowed - 1) * 2);
-            if (source == 0) { Store(23, 0); } else { FurtherOrigins(source); Store(23, Root(source)); }
+            if (source == 0) { Store(23, 0); } else { RelayOrigins(source); Store(23, Root(source)); }
         }
         if (borrowed == -1) {
             // Every borrowed argument with enough access may lend the result.
@@ -4577,7 +4583,7 @@ int Invoke(int name, int print, int mode) {
                     candidates = candidates + 1;
                     let source = Load(loans + a * 2);
                     if (source != 0) {
-                        FurtherOrigins(source);
+                        RelayOrigins(source);
                         if (first == 0) { first = Root(source); } else { Origin(Root(source)); }
                     }
                 } }
@@ -9116,7 +9122,7 @@ int ReturnValue() {
                 if (Lends(Load(23), result) == 0) { Die("returned borrow must come from the borrowed parameter"); }
                 let mut j = 0;
                 while (j < Load(16509100)) {
-                    if (Lends(Load(16509101 + j), result) == 0) { Die("returned borrow must come from the borrowed parameter"); }
+                    if (Lends(Root(Load(16509101 + j)), result) == 0) { Die("returned borrow must come from the borrowed parameter"); }
                     j = j + 1;
                 }
             }
@@ -9579,7 +9585,7 @@ int Is5(int t) { if (Ctor(t) == 5) { return 1; } return 0; }
 int LoanStore(int i) {
     if (Ctor(Load(i + 1)) == 5) { if (Load(i + 2) == 0) { Die("immutable local"); } }
     else { if (Ctor(Load(i + 1)) != 9) { Die("expected exclusive loan"); } }
-    Access(i, 0);
+    Access(i, 1);
     if (Take("=") == 1) { Expect(Arg(Load(i + 1))); }
     else {
         // The operation is checked before the store, so a failure
@@ -11523,6 +11529,11 @@ int HoldOrigins(int exclusive) {
     return 0;
 }
 // A relayed loan keeps the secondary owners of the original loan.
+int RelayOrigins(int i) {
+    // A live reborrow also restricts use through its exclusive parent.
+    if (Ctor(Load(i + 1)) == 9) { if (Root(i) != i) { Origin(i); } }
+    return FurtherOrigins(i);
+}
 int FurtherOrigins(int i) {
     let mut extra = Load(Lenders(i));
     while (extra > 0) {
