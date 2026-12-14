@@ -1,5 +1,5 @@
 module Callbacks;
-extern "native" void qsort(void* items, ulong count, ulong size, void* compare);
+extern "native" void qsort(void* items, ulong count, ulong size, native fn(int*, int*) -> int compare);
 extern "native" void* malloc(ulong size);
 extern "native" void free(void* p);
 extern "native" int Order(int* a, int* b) {

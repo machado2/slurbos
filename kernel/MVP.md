@@ -28,7 +28,7 @@ build/linux/slurb < programs/hello.slurb > build/linux/example.asm
 
 The build driver handles assembly, typed static linking, image inspection and packaging. The compiler supports functions, recursion, block-scoped locals, conditional branches, loops, `break`, `continue`, checked signed arithmetic, comparisons, Boolean values and read-only string literals. It collects signatures before compiling bodies. Module imports bring a single function into scope. `Print` resolves to `Console.Print`. The shell imports `Hello.Main` from the separately compiled module. A relink test replaces only the program object and checks both greetings.
 
-This synchronous profile supports integer results and up to eight scalar or literal-reference parameters, 128 active locals, 512 functions including imports, 96 nested parser levels and 1,000,000 input bytes. Keep identifiers ASCII. Strings expose immutable bytes. General ownership, recoverable errors, packages, Unicode text handling and suspension belong to the full edition. Runtime arithmetic failure ends the whole MVP session. There is no stack growth or recovery for unbounded recursion.
+This synchronous profile supports integer results and up to eight scalar or literal-reference parameters, 128 active locals, 624 functions including imports, 96 nested parser levels and 1,000,000 input bytes. Keep identifiers ASCII. Strings expose immutable bytes. General ownership, recoverable errors, packages, Unicode text handling and suspension belong to the full edition. Runtime arithmetic failure ends the whole MVP session. There is no stack growth or recovery for unbounded recursion.
 
 ### Private x64 convention
 

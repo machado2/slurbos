@@ -463,19 +463,38 @@ sl_ref.%1:
     call sl_start_async
 %endmacro
 
-; Record the calling task in its thread's executor for callbacks made
-; during a native call.
-%macro sl_native_save 0
+; Raw scalar calls use the platform ABI. A nested callback may issue
+; another native call on a different task. Restore the previous
+; registration on every successful return, including nested calls.
+%macro sl_native_begin 1
     mov rax,[r13+32]
+    push qword [rax+48]
     mov [rax+48],r13
+    push rbx
+    mov rbx,rsp
+    and rsp,-16
+    ; Each argument needs at most one slot. Windows always requires
+    ; four home slots. Only actual spills are written on System V.
+    %ifdef PE_APPLICATION
+        %if %1 < 4
+            sub rsp,32
+        %else
+            sub rsp,((%1+1)&~1)*8
+        %endif
+    %elif %1 > 6
+        sub rsp,((%1+1)&~1)*8
+    %endif
+    %assign sl_spill 0
+%endmacro
+%macro sl_native_finish 0
+    mov rsp,rbx
+    pop rbx
+    mov rdx,[r13+32]
+    pop qword [rdx+48]
 %endmacro
 
-; sl_native_entry name, public: a System V entry for a Slurb body. It keeps
-; the registers native code expects preserved and resumes the task of the
-; current thread's last native call with no enclosing capture, so an
-; escaping failure is reported and ends the process instead of unwinding
-; foreign frames. The body cannot suspend, so the thread's other tasks stay
-; queued until the native call returns.
+; Save incoming registers before finding the calling thread. In
+; particular, a Windows thread-id lookup may change volatile XMM state.
 %macro sl_native_entry 2
     section .text
     %if %2
@@ -487,29 +506,32 @@ sl_ref.%1:
     %endif
 $%1:
     push rbp
+    mov rbp,rsp
     push rbx
     push r12
     push r13
     push r14
     push r15
     %ifdef PE_APPLICATION
-        push rdi                    ; the Windows convention preserves these
+        push rdi
         push rsi
+        sub rsp,160
+        %assign sl_xmm 6
+        %rep 10
+            movdqu [rsp+(sl_xmm-6)*16],xmm%+sl_xmm
+            %assign sl_xmm sl_xmm+1
+        %endrep
     %endif
-    call sl_native_resume
-    xor r14d,r14d
-    xor r15d,r15d
+    %assign sl_spill 0
 %endmacro
-; sl_native_param position, index, kind: push one parameter of a native
-; entry as a Slurb argument. Kind 0 is an integer or pointer and the index
-; counts those. Kind 1 is a double and 2 a float, and the index counts the
-; floating parameters. System V numbers the registers of each class apart.
-; Windows passes the first four parameters in the register of their
-; position and the others above the caller's 32 bytes of home space.
-%macro sl_native_param 3
+; position, register class index, kind (integer, double, float),
+; scalar type. Memory arguments preserve declaration order across
+; register classes, and narrow native integers may have undefined
+; upper bits. The incoming frame pointer stays fixed as we push.
+%macro sl_native_param 4
     %ifdef PE_APPLICATION
         %if %1 > 3
-            mov rax,[rsp + 64 + 16 * %1 + 8 + 32 + 8 * (%1 - 4)]
+            mov rax,[rbp+16+8*%1]
         %elif %3 == 1
             movq rax,xmm%1
         %elif %3 == 2
@@ -523,6 +545,9 @@ $%1:
         %else
             mov rax,r9
         %endif
+    %elif (%3 == 0 && %2 >= 6) || (%3 != 0 && %2 >= 8)
+        mov rax,[rbp+16+8*sl_spill]
+        %assign sl_spill sl_spill+1
     %elif %3 == 1
         movq rax,xmm%2
     %elif %3 == 2
@@ -540,58 +565,73 @@ $%1:
     %else
         mov rax,r9
     %endif
+    %if %4 == 14
+        movsx eax,al
+    %elif %4 == 15
+        movsx eax,ax
+    %elif %4 == 6
+        movzx eax,al
+    %elif %4 == 16
+        movzx eax,ax
+    %endif
     push rax
     push rax
 %endmacro
-; sl_native_arg position, index, kind, offset: load one argument of a
-; native call from the expression stack, with the same numbering. Windows
-; also copies a floating argument to the integer register of its position,
-; where a variadic function reads it, and keeps a fifth and sixth argument
-; in r10 and r11 until sl_native has made room for them.
+%macro sl_native_ready 0
+    call sl_native_resume
+    xor r14d,r14d
+    xor r15d,r15d
+%endmacro
+; Arguments were evaluated once, left to right, before alignment.
+; rbx points to the saved registration and the original stack.
 %macro sl_native_arg 4
     %ifdef PE_APPLICATION
-        %if %1 > 5
-            %error "a native call on Windows takes at most six arguments"
-        %elif %1 == 5
-            mov r11,[rsp+%4]
-        %elif %1 == 4
-            mov r10,[rsp+%4]
+        %if %1 >= 4
+            mov rax,[rbx+16+%4]
+            mov [rsp+8*%1],rax
+        %elif %3 == 1
+            movq xmm%1,[rbx+16+%4]
+        %elif %3 == 2
+            movd xmm%1,[rbx+16+%4]
+        %elif %1 == 0
+            mov rcx,[rbx+16+%4]
+        %elif %1 == 1
+            mov rdx,[rbx+16+%4]
+        %elif %1 == 2
+            mov r8,[rbx+16+%4]
         %else
-            %if %1 == 0
-                mov rcx,[rsp+%4]
-            %elif %1 == 1
-                mov rdx,[rsp+%4]
-            %elif %1 == 2
-                mov r8,[rsp+%4]
-            %else
-                mov r9,[rsp+%4]
-            %endif
-            %if %3 == 1
-                movq xmm%1,[rsp+%4]
-            %elif %3 == 2
-                movd xmm%1,[rsp+%4]
-            %endif
+            mov r9,[rbx+16+%4]
         %endif
+    %elif (%3 == 0 && %2 >= 6) || (%3 != 0 && %2 >= 8)
+        mov rax,[rbx+16+%4]
+        mov [rsp+8*sl_spill],rax
+        %assign sl_spill sl_spill+1
     %elif %3 == 1
-        movq xmm%2,[rsp+%4]
+        movq xmm%2,[rbx+16+%4]
     %elif %3 == 2
-        movd xmm%2,[rsp+%4]
+        movd xmm%2,[rbx+16+%4]
     %elif %2 == 0
-        mov rdi,[rsp+%4]
+        mov rdi,[rbx+16+%4]
     %elif %2 == 1
-        mov rsi,[rsp+%4]
+        mov rsi,[rbx+16+%4]
     %elif %2 == 2
-        mov rdx,[rsp+%4]
+        mov rdx,[rbx+16+%4]
     %elif %2 == 3
-        mov rcx,[rsp+%4]
+        mov rcx,[rbx+16+%4]
     %elif %2 == 4
-        mov r8,[rsp+%4]
+        mov r8,[rbx+16+%4]
     %else
-        mov r9,[rsp+%4]
+        mov r9,[rbx+16+%4]
     %endif
 %endmacro
 %macro sl_native_leave 0
     %ifdef PE_APPLICATION
+        %assign sl_xmm 6
+        %rep 10
+            movdqu xmm%+sl_xmm,[rsp+(sl_xmm-6)*16]
+            %assign sl_xmm sl_xmm+1
+        %endrep
+        add rsp,160
         pop rsi
         pop rdi
     %endif
@@ -657,14 +697,20 @@ thread@%1:
 ; A foreign function, bound by the system loader. The $ prefix in the call keeps names
 ; such as abs from reading as assembler keywords. A Windows callee owns 32
 ; bytes of home space below any arguments passed in memory.
+%macro sl_native_address 1
+    extern %1
+    %ifdef PE_APPLICATION
+        lea rax,[rel $%1]
+    %else
+        mov rax,[rel $%1 wrt ..got]
+    %endif
+%endmacro
+
 %macro sl_native 1
     %ifnidn __?OUTPUT_FORMAT?__,bin
         extern %1
     %endif
     %ifdef PE_APPLICATION
-        sub rsp,48
-        mov [rsp+32],r10
-        mov [rsp+40],r11
         call $%1
     %else
         call $%1 wrt ..plt

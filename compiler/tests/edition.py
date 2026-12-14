@@ -38,7 +38,7 @@ def exported(image):
 EXAMPLES = build.ROOT / "compiler/examples"
 CONFORMANCE = Path(__file__).with_name("conformance")
 RECLAIM = Path(__file__).with_name("reclaim")
-FEATURES = ["shapes", "text", "drops", "trace", "config", "borrows", "clones", "dictionary", "equality", "bytes", "generics", "dispatch", "containers", "closures", "statics", "iterators", "keys", "wide", "overloads", "variants", "initialization", "numbers", "floats", "moves", "views", "methods", "slices", "adapters", "parsing", "native", "callbacks", "suspension", "bridge", "files", "reclaim", "handlers", "payloads"]
+FEATURES = ["shapes", "text", "drops", "trace", "config", "borrows", "clones", "dictionary", "equality", "bytes", "generics", "dispatch", "containers", "closures", "statics", "iterators", "keys", "wide", "overloads", "variants", "initialization", "numbers", "floats", "moves", "views", "methods", "slices", "adapters", "parsing", "native", "callbacks", "suspension", "bridge", "files", "reclaim", "handlers", "payloads", "native_stack"]
 DROPS = b"""drop c
 consume b
 drop b
@@ -291,6 +291,15 @@ def test():
             'extern "native" int getpid(); int G() { unsafe { let p = getpid; } return 0; }',
             'extern "native" int f(int v) => v; int G() { let p = f; return 0; }',
             'extern "native" int f(int v) => v; int f(long v) => 0;',
+            'extern "native" int f(int v) => v; int G() { unsafe { let p: native fn(long) -> int = f; } return 0; }',
+            'extern "native" int f(int v); int G() { unsafe { let p: native fn(int) -> long = f; } return 0; }',
+            'extern "native" int f(int v) => v; int G() { unsafe { let p = f; return p(); } }',
+            'extern "native" int f(int v) => v; int G() { unsafe { let p = f; return p(false); } }',
+            'extern "native" int f(int v) => v; int G() { unsafe { let p = f; let q = p + 1; } return 0; }',
+            'extern "native" int f(int v) => v; int G() { unsafe { let p = f; let q = *p; } return 0; }',
+            'extern "native" void use(native fn(string) -> int f);',
+            'extern "native" void use(native fn(void) -> int f);',
+            'extern "native" int f(' + ','.join('int x' + str(i) for i in range(65)) + ');',
             'int G(byte* p) => 0;',
             'extern "native" void* m(ulong n); int G() { unsafe { let p = m(8); let x = *p; } return 0; }',
             'extern "native" byte* m(ulong n); int G() { unsafe { let p = m(8); return (int)p; } }',
@@ -776,6 +785,16 @@ def applications(root, cases):
     run([*driver, "build", source], root)
     assert run([binary], root).stdout == b"0123456789 5\n"
     assert "Scaled" in exported(binary)
+    source.write_bytes(cases[-1])
+    run([*driver, "build", source], root)
+    assert run([binary], root).stdout == b"210 230 42 24\n"
+    # Last register and stack slots at the declared scalar limit.
+    params = ", ".join(f"int a{i}" for i in range(64))
+    values = ", ".join(str(i) for i in range(64))
+    source.write_text(f'module Slots; extern "native" int AtEnd({params}) => a0 + a3 + a5 + a63;\n'
+                      f'{ENTRY} {{ unsafe {{ let p = AtEnd; return p({values}); }} }}')
+    run([*driver, "build", source], root)
+    run([binary], root, 71)
     # The C library differs: long is 32 bits wide on Windows, and msvcrt
     # names the process identifier _getpid.
     source.write_bytes(cases[35].replace(b"labs", b"_abs64").replace(b"getpid", b"_getpid") if WINDOWS

@@ -15,7 +15,7 @@ import Platform.Error;
 
 // 12 result type, 13 loop has break, 14 active capture, 15 previous line
 // offset, 16 line, 17 source start, 18 function identity.
-// Return types are indexed by function table position at 1004200.
+// Return types are indexed by function table position at 3150000.
 int At(int pos) { return Load(4096 + pos); }
 int Digit(int c) {
     if (c < 48) { return 0; }
@@ -1062,7 +1062,9 @@ int Function(int name) {
     return 0;
 }
 int Bind(int name, int owner, int signature, int result) {
-    if (Load(4) >= 512) { Die("too many functions"); }
+    // The highest function key is 1933. It must stay below the
+    // scratch words at 2040 and the next table after GenericBounds.
+    if (Load(4) >= 624) { Die("too many functions"); }
     let earlier = Function(name);
     if (earlier != 0) {
         let from = Load(earlier + 1);
@@ -1076,7 +1078,7 @@ int Bind(int name, int owner, int signature, int result) {
     Store(i, name);
     Store(i + 1, owner);
     Store(i + 2, signature);
-    Store(1004200 + i, result);
+    Store(3150000 + i, result);
     return Store(4, Load(4) + 1);
 }
 int Local(int name) {
@@ -2420,7 +2422,7 @@ int Check(int actual, int expected) {
     } } }
     if (IsOption(expected) == 1) {
         if (actual == 10) { return expected; }
-        if (IsOption(actual) == 1) { Check(OptionInner(actual), OptionInner(expected)); return expected; }
+        if (IsOption(actual) == 1) { Check(Arg(actual), Arg(expected)); return expected; }
     }
     if (actual == 11) { if (Ctor(expected) == 1) { return expected; } }
     if (actual == 12) { if (ResultType(expected) == 1) { if (Arg2(expected) == 0) { return expected; } } }
@@ -2489,7 +2491,6 @@ int Intern(int ctor, int a, int b) {
     return 100000 + e;
 }
 int IsOption(int t) { if (Ctor(t) == 3) { return 1; } return 0; }
-int OptionInner(int t) { return Arg(t); }
 int MakeOption(int t) { return Intern(3, t, 0); }
 // Pack rax as the success (0) or the error (1) of a Result<T,E>.
 int TypedResult(int failed) {
@@ -2502,7 +2503,6 @@ int TypedResult(int failed) {
     return Line("mov qword [rax+16],0");
 }
 int ResultType(int kind) { if (Ctor(kind) == 4) { return 1; } return 0; }
-int ResultInner(int t) { return Arg(t); }
 int MakeResult(int t) { return Intern(4, t, 0); }
 int Element(int t) {
     if (Ctor(t) != 1) { Die("expected Vector"); }
@@ -2539,7 +2539,10 @@ int Scalar64(int t) {
 // Type names for diagnostics and textual metadata. No spaces are emitted.
 int TypeName(int t) {
     if (t == 1) { return Out("int"); }
-    if (Ctor(t) == 17) { TypeName(Arg(t)); return Out("*"); }
+    if (Ctor(t) == 17) {
+        if (Ctor(Arg(t)) == 13) { Out("native "); return TypeName(Arg(t)); }
+        TypeName(Arg(t)); return Out("*");
+    }
     if (t == 13) { return Out("long"); }
     if (t == 14) { return Out("sbyte"); }
     if (t == 15) { return Out("short"); }
@@ -2681,7 +2684,12 @@ int Peek(string word) {
     Next();
     return found;
 }
-int Params(int key) { return 3000000 + key * 9; }
+int Params(int key) {
+    // Native entries can take up to 64 scalar parameters. Method
+    // records use a separate index range and keep their compact layout.
+    if (key < 2048) { return 3200000 + key * 65; }
+    return 3000000 + key * 9;
+}
 int ParamSave(int key, int count) {
     let p = Params(key);
     Store(p, count);
@@ -2833,6 +2841,7 @@ int SignatureCode(int t) {
 // numeric type selects the x form with one code per parameter.
 int EmitSignature(int base, int count, int sig) {
     let mut wide = 0;
+    if (count > 8) { wide = 1; }
     let mut j = 0;
     while (j < count) { if (Load(base + j) > 96) { wide = 1; } j = j + 1; }
     if (wide == 0) { return Num(sig); }
@@ -3033,6 +3042,7 @@ int Deref(int t) {
     Unsafe();
     let e = Arg(t);
     if (e == 5) { Die("cannot dereference void*"); }
+    if (Ctor(e) == 13) { Die("cannot dereference a native function"); }
     let size = PointeeSize(e);
     if (size == 1) { if (Signed(e) == 1) { Line("movsx eax,byte [rax]"); } else { Line("movzx eax,byte [rax]"); } }
     if (size == 2) { if (Signed(e) == 1) { Line("movsx eax,word [rax]"); } else { Line("movzx eax,word [rax]"); } }
@@ -3045,6 +3055,7 @@ int StoreThrough(int t) {
     Unsafe();
     let e = Arg(t);
     if (e == 5) { Die("cannot dereference void*"); }
+    if (Ctor(e) == 13) { Die("cannot dereference a native function"); }
     let size = PointeeSize(e);
     if (size == 1) { Line("mov [rdx],al"); }
     if (size == 2) { Line("mov [rdx],ax"); }
@@ -3066,6 +3077,7 @@ int PointerOp(int pos, int width, int prec, int kind) {
         Line("movzx eax,al");
         return 2;
     }
+    if (Ctor(Arg(kind)) == 13) { Die("cannot offset a native function"); }
     if (width != 1) { Die("unsupported pointer operation"); }
     if ((op - 43) * (op - 45) != 0) { Die("unsupported pointer operation"); }
     if (IsInteger(right) == 0) { Die("pointer offset must be an integer"); }
@@ -3089,7 +3101,7 @@ int PointerCast(int src, int dest) {
     if (Bits(dest) != 64) { Die("a pointer converts only to long or ulong"); }
     return dest;
 }
-int NativeRecord(int k) { return 16320100 + k * 20; }
+int NativeRecord(int k) { return 16320100 + k * 68; }
 int NativeIndex(int name) {
     let mut k = 0;
     while (k < Load(16320000)) {
@@ -3120,7 +3132,7 @@ int NativeDecl(int visible) {
     if (Take(")") == 0) {
         let mut more = 1;
         while (more == 1) {
-            if (count >= 14) { Die("too many parameters"); }
+            if (count >= 64) { Die("too many parameters"); }
             Store(rec + 3 + count, NativeValue(Type(), 0));
             Name();
             count = count + 1;
@@ -3140,7 +3152,7 @@ int NativeDecl(int visible) {
         Store(rec, name);
         Store(rec + 1, result);
         Store(rec + 2, count);
-        Store(rec + 17, entry);
+        Store(rec + 67, entry);
         Store(16320000, k + 1);
     }
     let mut index = k;
@@ -3178,17 +3190,17 @@ int NativeEntry(int k, int visible) {
         // for a double and 2 for a float.
         Out("sl_native_param "); Num(i); Put(44);
         if (IsFloat(t) == 1) {
-            if (floats >= 8) { Die("too many native floating arguments"); }
             Num(floats);
-            if (t == 50) { Line(",1"); } else { Line(",2"); }
+            if (t == 50) { Out(",1,"); } else { Out(",2,"); }
             floats = floats + 1;
         } else {
-            if (ints >= 6) { Die("too many native integer arguments"); }
-            Num(ints); Line(",0");
+            Num(ints); Out(",0,");
             ints = ints + 1;
         }
+        Num(t); Put(10);
         i = i + 1;
     }
+    Line("sl_native_ready");
     // The entry reaches the body through its drive stub, emitted with the
     // suspension effects: directly, or driven when the body may suspend.
     Out("mov ecx,"); Num(count); Put(10);
@@ -3207,16 +3219,25 @@ int NativeEntry(int k, int visible) {
 // passes integer and pointer arguments in rdi, rsi, rdx, rcx, r8 and r9 and
 // floating arguments in xmm0-xmm7. The profile loads each argument from
 // its place on the expression stack.
-int NativeCall(int k) {
-    Unsafe();
+int NativePointer(int k) {
     let rec = NativeRecord(k);
-    let count = Load(rec + 2);
+    return Intern(17, Intern(13, Load(rec + 1), Signature(rec + 2, 0)), 0);
+}
+// A negative index denotes a pointer saved below the arguments. The
+// signature is immutable, so parsing a nested call cannot replace it.
+int NativeCall(int k, int signature) {
+    let mut body = 0;
+    if (k >= 0) { body = Load(NativeRecord(k) + 67); }
+    if (body == 0) { Unsafe(); }
+    let mut list = Arg2(signature);
+    let count = Count2(list);
     let mut i = 0;
     if (Take(")") == 0) {
         let mut more = 1;
         while (more == 1) {
             if (i >= count) { Die("wrong argument count"); }
-            Expect(Load(rec + 3 + i));
+            Expect(Arg(list));
+            list = Arg2(list);
             Push();
             i = i + 1;
             more = Take(",");
@@ -3226,33 +3247,45 @@ int NativeCall(int k) {
     if (i != count) { Die("wrong argument count"); }
     let mut ints = 0;
     let mut floats = 0;
+    // A direct Slurb call uses the ordinary failure and suspension
+    // path, even when the native entry has more than eight arguments.
+    if (body == 1) {
+        let name = Load(NativeRecord(k));
+        Fallible(); Edge(Function(name));
+        Out("call sl_"); EmitName(Load(3)); Put(46); EmitName(name); Put(10);
+        Out("add rsp,"); Num(count * 16); Put(10);
+        Store(23, 0);
+        return Arg(signature);
+    }
+    Out("sl_native_begin "); Num(count); Put(10);
+    list = Arg2(signature);
     i = 0;
     while (i < count) {
-        let t = Load(rec + 3 + i);
+        let t = Arg(list);
+        list = Arg2(list);
         let offset = (count - 1 - i) * 16;
         Out("sl_native_arg "); Num(i); Put(44);
         if (IsFloat(t) == 1) {
-            if (floats >= 8) { Die("too many native floating arguments"); }
             Num(floats);
             if (t == 50) { Out(",1,"); } else { Out(",2,"); }
             floats = floats + 1;
         } else {
-            if (ints >= 6) { Die("too many native integer arguments"); }
             Num(ints); Out(",0,");
             ints = ints + 1;
         }
         Num(offset); Put(10);
         i = i + 1;
     }
-    Line("sl_native_save");
-    Line("push rbx");
-    Line("mov rbx,rsp");
-    Line("and rsp,-16");
-    Out("sl_native "); EmitName(Load(rec)); Put(10);
-    Line("mov rsp,rbx");
-    Line("pop rbx");
-    if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
-    let result = Load(rec + 1);
+    let mut slots = count;
+    if (k < 0) {
+        Out("call qword [rbx+"); Num(16 + count * 16); Line("]");
+        slots = slots + 1;
+    } else {
+        Out("sl_native "); EmitName(Load(NativeRecord(k))); Put(10);
+    }
+    Line("sl_native_finish");
+    if (slots > 0) { Out("add rsp,"); Num(slots * 16); Put(10); }
+    let result = Arg(signature);
     if (result == 50) { Line("movq rax,xmm0"); }
     if (result == 19) { Line("movd eax,xmm0"); }
     if (result == 14) { Line("movsx eax,al"); }
@@ -3944,7 +3977,7 @@ int Reporter(int name) {
     let params = Params(f);
     let mut fits = 0;
     if (Load(params) == 1) { if (Load(params + 1) == Intern(8, 57, 0)) { fits = 1; } }
-    if (Load(1004200 + f) != 5) { fits = 0; }
+    if (Load(3150000 + f) != 5) { fits = 0; }
     if (Load(GenericInfo(f)) > 0) { fits = 0; }
     if (fits == 0) { Die("a handler is void (in UnhandledError)"); }
     return f;
@@ -3962,7 +3995,7 @@ int ReporterImport(int name) {
     if (Load(f + 1) == 0) { return 0; }
     Store(5480000 + f, 1);
     Out("sl_bind "); ReporterName(name); Put(44);
-    GenericCode(f); Put(44); TypeCode(Load(1004200 + f));
+    GenericCode(f); Put(44); TypeCode(Load(3150000 + f));
     return Put(10);
 }
 // Executor.Submit(callable) runs an owned root on a worker thread and
@@ -4069,7 +4102,7 @@ int Launch(int mode) {
     Need("(");
     let f = Function(name);
     if (f == 0) { Die("unknown task function"); }
-    let value = Load(1004200 + f);
+    let value = Load(3150000 + f);
     if (value >= 900) { Die("unsupported task result"); }
     if (mode == 2) {
         Fallible();
@@ -4093,6 +4126,13 @@ int Call(int name, int print) {
         let t = Load(i + 1);
         let mut f = t;
         if (Loan(t) == 1) { f = Arg(t); }
+        if (Pointer(f) == 1) { if (Ctor(Arg(f)) == 13) {
+            Access(i, 0);
+            Out("mov rax,"); Slot(i); Put(10);
+            if (Loan(t) == 1) { Line("mov rax,[rax]"); }
+            Push();
+            return NativeCall(-1, Arg(f));
+        } }
         if (Ctor(f) == 13) {
             Access(i, 0);
             Out("mov rax,"); Slot(i); Put(10);
@@ -4100,7 +4140,11 @@ int Call(int name, int print) {
         }
     }
     let k = NativeIndex(name);
-    if (k >= 0) { if (Load(NativeRecord(k) + 17) == 0) { return NativeCall(k); } }
+    if (k >= 0) {
+        let rec = NativeRecord(k);
+        if (Load(rec + 67) == 0) { return NativeCall(k, Arg(NativePointer(k))); }
+        if (Load(rec + 2) > 8) { return NativeCall(k, Arg(NativePointer(k))); }
+    }
     return Invoke(name, print, 0);
 }
 // One call argument: an owned value, or a loan of a local or of a
@@ -4428,7 +4472,7 @@ int Invoke(int name, int print, int mode) {
         let mut b = 0;
         while (b < generic) { if (Load(bindings + b) == 0) { open = 1; } b = b + 1; }
         if (open == 1) { if (wanted != 0) { if (wanted != 10) { if (wanted != 11) {
-            Unify(Load(1004200 + f), wanted);
+            Unify(Load(3150000 + f), wanted);
         } } } }
         count = count + TypeArguments(f, generic, bindings);
         Store(53, depth);
@@ -4442,7 +4486,7 @@ int Invoke(int name, int print, int mode) {
                 // import, behind an entry of this module.
                 if (Load(5498000 + f) == 0) { if (complex == 1) { Die("unsupported import argument"); } }
                 Store(5480000 + f, 1);
-                let target = Load(1004200 + f);
+                let target = Load(3150000 + f);
                 Out("sl_bind "); EmitName(origin); Put(46); EmitName(name); Suffix(f); Put(44);
                 if (Load(5498000 + f) == 1) { GenericCode(f); Put(44); TypeCode(target); }
                 else {
@@ -4468,7 +4512,7 @@ int Invoke(int name, int print, int mode) {
             if (Load(5498000 + f) == 1) { Die("a task target in another module must be a plain function"); }
             if (complex == 1) { Die("unsupported import argument"); }
             Store(5480000 + f, 1);
-            let imported = Load(1004200 + f);
+            let imported = Load(3150000 + f);
             let mut mask = 0;
             let mut bit = 1;
             let mut j = 0;
@@ -4511,8 +4555,8 @@ int Invoke(int name, int print, int mode) {
         if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
         Transfer(pending);
         Store(23, held); Store(26, locked);
-        if (mode == 2) { if (Stays(Load(1004200 + f)) == 1) { Die("a thread-bound value stays on its thread"); } }
-        return 10000 + mode * 10000 + Load(1004200 + f);
+        if (mode == 2) { if (Stays(Load(3150000 + f)) == 1) { Die("a thread-bound value stays on its thread"); } }
+        return 10000 + mode * 10000 + Load(3150000 + f);
     }
     Transfer(pending);
     Fallible();
@@ -4532,12 +4576,12 @@ int Invoke(int name, int print, int mode) {
             if (Load(5470000 + f) == 1) { Suspends(); }
             if (Load(5498000 + f) == 1) {
                 Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Suffix(f); Put(44);
-                GenericCode(f); Put(44); TypeCode(Load(1004200 + f));
+                GenericCode(f); Put(44); TypeCode(Load(3150000 + f));
             } else {
             // Plain imports can lack a declaration. Recover all possible
             // lenders from the parameter codes checked by the linker.
-            if (Loan(Load(1004200 + f)) == 1) { Store(2960000 + f, -1); }
-            let imported = Load(1004200 + f);
+            if (Loan(Load(3150000 + f)) == 1) { Store(2960000 + f, -1); }
+            let imported = Load(3150000 + f);
             Line("%ifdef APPLICATION");
             let frame = ReferenceCall(count, imported);
             Out("sl_refcall "); EmitName(owner); Put(46); EmitName(name); Suffix(f);
@@ -4565,7 +4609,7 @@ int Invoke(int name, int print, int mode) {
         }
         if (borrowed == -1) {
             // Every borrowed argument with enough access may lend the result.
-            let result = Load(1004200 + f);
+            let result = Load(3150000 + f);
             let mut first = 0;
             let mut a = 0;
             let mut inputs = count;
@@ -4592,8 +4636,8 @@ int Invoke(int name, int print, int mode) {
             if (candidates == 0) { Die("borrowed return requires a compatible borrowed parameter"); }
             Store(23, first);
         }
-        if (generic > 0) { Store(54, bindings); return Subst(Load(1004200 + f)); }
-        return Load(1004200 + f);
+        if (generic > 0) { Store(54, bindings); return Subst(Load(3150000 + f)); }
+        return Load(3150000 + f);
     }
     return 1;
 }
@@ -5155,7 +5199,7 @@ int Handle(int kind) {
     Store(14, Load(14) + 1);
     if (Is("{") == 1) { replacement = ValueBlock(); }
     else {
-        let inner = ResultInner(kind);
+        let inner = Arg(kind);
         if (IsInteger(inner) + IsFloat(inner) == 1) {
             Store(2042, inner);
             replacement = Widen(Typed(inner), inner);
@@ -5167,7 +5211,7 @@ int Handle(int kind) {
     Store(5, base);
     if (replacement != 0) { StateCopy(entry, 2); } else { StateCopy(entry, 1); }
     Store(16509093, nesting);
-    if (replacement != 0) { Check(replacement, ResultInner(kind)); }
+    if (replacement != 0) { Check(replacement, Arg(kind)); }
     Line("pop r14"); Line("pop r14");
     Jump("jmp", end);
     Mark(ok);
@@ -5175,7 +5219,7 @@ int Handle(int kind) {
     Line("call sl_free");
     Line("mov rax,rcx");
     Mark(end);
-    return ResultInner(kind);
+    return Arg(kind);
 }
 // The token "?" immediately followed by "." begins optional chaining.
 int Chain() {
@@ -5208,7 +5252,7 @@ int Optional(int kind) {
     let none = Fresh();
     let done = Fresh();
     Line("test rax,rax"); Jump("jz", none);
-    let mut member = Value(Postfix(Through(Intern(8 + writable, OptionInner(t), 0), owner)));
+    let mut member = Value(Postfix(Through(Intern(8 + writable, Arg(t), 0), owner)));
     if (member == 5) { Mark(none); return 5; }
     if (IsOption(member) == 0) {
         Line("call sl_success");
@@ -5264,7 +5308,7 @@ int Postfix(int kind) {
                     Line("mov rcx,[rax]");
                     Line("call sl_free");
                     Line("mov rax,rcx");
-                    current = ResultInner(current);
+                    current = Arg(current);
                 } else {
                     let mut owner = 0;
                     if (NeedsDrop(current) == 1) {
@@ -7469,7 +7513,7 @@ int FunctionValue(int f, int name) {
     if (Load(f + 1) != 0) { Die("imported function cannot be a value"); }
     if (Overloads(name) > 1) { Die("overloaded function cannot be a value"); }
     if (Load(GenericInfo(f)) > 0) { Die("generic function cannot be a value"); }
-    let result = Load(1004200 + f);
+    let result = Load(3150000 + f);
     if (Loan(result) == 1) { Die("function returning a borrow cannot be a value"); }
     let t = Intern(13, result, Signature(Params(f), 0));
     Line("mov ecx,16");
@@ -7534,9 +7578,9 @@ int Arity(int t, int c) {
     return 0;
 }
 int FieldType(int t, int c, int j) {
-    if (IsOption(t) == 1) { return OptionInner(t); }
+    if (IsOption(t) == 1) { return Arg(t); }
     if (ResultType(t) == 1) {
-        if (c == 1) { return ResultInner(t); }
+        if (c == 1) { return Arg(t); }
         if (Arg2(t) != 0) { return Arg2(t); }
         return 7;
     }
@@ -7719,7 +7763,7 @@ int NamedPattern(int s, int t, int miss) {
             Out("mov rax,"); Slot(s); Put(10);
             Line("test rax,rax"); Jump("jz", miss);
             Need("(");
-            let inner = Part(s, OptionInner(t), 0, miss);
+            let inner = Part(s, Arg(t), 0, miss);
             let some = PatternNode(1, 1, 1);
             Store(some + 3, Load(45));
             Store(45, some);
@@ -7739,8 +7783,8 @@ int NamedPattern(int s, int t, int miss) {
             let mut inner = -1;
             Store(45, Wild());
             if (ok == 1) {
-                if (ResultInner(t) == 5) { Take("_"); }
-                else { inner = Part(s, ResultInner(t), 0, miss); }
+                if (Arg(t) == 5) { Take("_"); }
+                else { inner = Part(s, Arg(t), 0, miss); }
             } else {
                 if (Arg2(t) != 0) { inner = Part(s, Arg2(t), 16, miss); }
                 else { inner = Part(s, 7, 8, miss); }
@@ -8203,10 +8247,10 @@ int Atom() {
         let entry = Name();
         let k = NativeIndex(entry);
         if (k < 0) { Die("sync names a native entry"); }
-        if (Load(NativeRecord(k) + 17) == 0) { Die("a foreign function is not a callback"); }
+        if (Load(NativeRecord(k) + 67) == 0) { Die("a foreign function is not a callback"); }
         Unsafe();
         Out("lea rax,[rel $"); EmitName(entry); Line("]");
-        return Intern(17, 5, 0);
+        return NativePointer(k);
     }
     if (Take("try") == 1) { return Capture(); }
     if (Is("WrappingAdd") + Is("WrappingSub") + Is("WrappingMul") > 0) { return Arithmetic(1); }
@@ -8255,7 +8299,7 @@ int Atom() {
         let wanted = Load(22);
         let mut nested = 0;
         if (IsOption(wanted) == 1) {
-            let inner = OptionInner(wanted);
+            let inner = Arg(wanted);
             Store(22, inner);
             nested = Owned(Widen(Typed(inner), inner));
             Store(22, wanted);
@@ -8311,7 +8355,7 @@ int Atom() {
     }
     if (Take("(") == 1) {
         let mut native = 0;
-        if (Load(2043) > 0) { native = Is("void"); }
+        if (Load(2043) > 0) { native = Is("void") + Is("native"); }
         if (Is("int") + Is("byte") + Is("char") + NumberWord() + native > 0) {
             let dest = Type();
             Need(")");
@@ -8457,13 +8501,18 @@ int Atom() {
             if (g != 0) { return GlobalValue(g); }
             let k = NativeIndex(name);
             if (k >= 0) {
-                // A native entry used as a value is a raw callback pointer.
-                // Without sync its body must not suspend.
                 Unsafe();
-                if (Load(NativeRecord(k) + 17) == 0) { Die("a foreign function is not a callback"); }
+                if (Load(NativeRecord(k) + 67) == 0) {
+                    // A foreign declaration can be taken as a value when
+                    // the exact ABI is supplied at the use site.
+                    if (Load(22) != NativePointer(k)) { Die("expected matching native function type"); }
+                    Out("sl_native_address "); EmitName(name); Put(10);
+                    return NativePointer(k);
+                }
+                // Without sync a Slurb callback must not suspend.
                 if (Load(11) == 2) { Synchronous(Function(name), pos, 1); }
                 Out("lea rax,[rel $"); EmitName(name); Line("]");
-                return Intern(17, 5, 0);
+                return NativePointer(k);
             }
             let f = Function(name);
             if (f == 0) { Die("unknown local"); }
@@ -8772,6 +8821,9 @@ int Widen(int given, int expected) {
         if (Ctor(expected) != 16) { actual = Value(actual); }
         if (actual == expected) { return actual; }
     } } }
+    if (Pointer(expected) * Pointer(actual) == 1) {
+        if (Arg(expected) == 5) { if (Ctor(Arg(actual)) == 13) { Unsafe(); return expected; } }
+    }
     if (expected == 3) { return Owned(actual); }
     if (Ctor(expected) == 16) {
         if (ClassOf(actual) != 0) {
@@ -8918,10 +8970,10 @@ int Expr(int min) {
             let fallback = Fresh();
             let finish = Fresh();
             Line("test rax,rax"); Jump("jz", fallback);
-            if (Load(11) == 2) { TakeItem(OptionInner(kind)); } else { Line("mov rax,[rax]"); }
+            if (Load(11) == 2) { TakeItem(Arg(kind)); } else { Line("mov rax,[rax]"); }
             Jump("jmp", finish);
             Mark(fallback);
-            kind = OptionInner(kind);
+            kind = Arg(kind);
             let state = 1010000 + Load(9) * 256;
             let base = Load(5);
             StateCopy(state, 0);
@@ -10093,6 +10145,17 @@ int BaseType() {
         if (Count2(list) != Generic(k)) { Die("wrong type argument count"); }
         return Instance(k, list);
     }
+    if (Load(2043) > 0) { if (Take("native") == 1) {
+        Need("fn");
+        Need("(");
+        let mut list = 0;
+        if (Take(")") == 0) { list = TypeList(); Need(")"); }
+        if (Count2(list) > 64) { Die("too many parameters"); }
+        let mut rest = list;
+        while (rest != 0) { NativeValue(Arg(rest), 0); rest = Arg2(rest); }
+        Need("->");
+        return Intern(17, Intern(13, NativeValue(Type(), 1), list), 0);
+    } }
     if (Take("fn") == 1) {
         // fn(A, B) -> R is Intern(13, R, parameter list).
         Need("(");
@@ -10476,7 +10539,7 @@ int RefLoad(int t) {
 // and the result cross modules.
 int Referable(int f) {
     if (Load(GenericInfo(f)) > 0) { return 0; }
-    let r = Load(1004200 + f);
+    let r = Load(3150000 + f);
     if (r != 5) { if (ImportableResult(r) == 0) { return 0; } }
     let params = Params(f);
     let mut j = 0;
@@ -10502,7 +10565,7 @@ int ReferenceEntry(int f, int name) {
     }
     Out("call sl_"); EmitName(Load(3)); Put(46); EmitName(name); Suffix(f); Put(10);
     if (count > 0) { Out("add rsp,"); Num(count * 16); Put(10); }
-    Out("sl_reference_leave "); Num(RefSize(Load(1004200 + f))); Put(10);
+    Out("sl_reference_leave "); Num(RefSize(Load(3150000 + f))); Put(10);
     return Line("%endif");
 }
 // Call an imported function through its reference entry. The arguments are
@@ -11613,11 +11676,12 @@ int Definition() {
     if (Take(")") == 0) {
         let mut more = 1;
         while (more == 1) {
-            if (Load(5) == 8) { Die("too many parameters"); }
+            if (Load(5) == 8) { if (Load(2043) == 0) { Die("too many parameters"); } }
+            if (Load(5) == 64) { Die("too many parameters"); }
             let t = Type();
             if (t == 5) { Die("void parameter"); }
             if (IsHandle(t) == 1) { if (t < 30000) { Die("a scoped task handle cannot leave its scope"); } }
-            sig = sig * 10 + SignatureDigit(t);
+            if (Load(5) < 8) { sig = sig * 10 + SignatureDigit(t); }
             let mut code = SignatureCode(t);
             if (code == 0) { code = 48; }
             Store(16300800 + Load(5), code);

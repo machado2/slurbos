@@ -1,0 +1,23 @@
+module NativeStack;
+extern "native" int abs(int x);
+extern "native" double Combine(int a, double b, int c, double d, int e, double f,
+    int g, double h, int i, double j, int k, double l, int m, double n,
+    int o, double p, int q, double r, int s, double t) {
+    let x = a + c + e + g + i + k + m + o + q + s;
+    return (double)x + b + d + f + h + j + l + n + p + r + t;
+}
+extern "native" long Zero() => 42;
+extern "native" long Forward(native fn() -> long callback) => callback();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    unsafe {
+        let cb: native fn(int, double, int, double, int, double, int, double, int, double,
+          int, double, int, double, int, double, int, double, int, double) -> double = Combine;
+        let sum = cb(1,2.0,3,4.0,5,6.0,7,8.0,9,10.0,11,12.0,13,14.0,15,16.0,17,18.0,19,20.0);
+        let two = Combine(2,3.0,4,5.0,6,7.0,8,9.0,10,11.0,12,13.0,14,15.0,16,17.0,18,19.0,20,21.0);
+        let distance: native fn(int) -> int = abs;
+        let fwd = Forward;
+        Print($"{sum} {two} {fwd(Zero)} {distance(-24)}\n");
+    }
+    return 0;
+}
