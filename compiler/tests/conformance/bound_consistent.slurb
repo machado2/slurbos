@@ -1,0 +1,11 @@
+//= int string\n
+module P;
+interface Tag<T> { int Code(); }
+class Both : Tag<int>, Tag<string> { public Both() {} public int Code() => 1; }
+string Name<S, T>(in S value, T sample) where S : Tag<T> => typeOf<T>();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = Both();
+    Print($"{Name(in v, 1)} {Name(in v, "ok")}\n");
+    return 0;
+}

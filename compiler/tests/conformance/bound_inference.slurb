@@ -1,0 +1,52 @@
+//= 8 x 13 8 x 15 x 8 x 8\n
+module P;
+public interface Source<T> { T Read(); }
+public class Number : Source<int> {
+    public Number() {}
+    public int Read() => 8;
+}
+public class Value<T> : Source<T> where T : Clone {
+    T item;
+    public Value(T value) { item = value; }
+    public T Read() => item.Clone();
+}
+public T Fetch<S, T>(in S value) where S : Source<T> => value.Read();
+public T Direct<T>(in Source<T> source) => source.Read();
+public T Relay<S, T>(in S value) where S : Source<T> => Fetch(in value);
+public T Twice<S, T>(in S value, fn(T) -> T transform) where S : Source<T> => transform(value.Read());
+public T Inner<S, T>(in S value) where S : Source<Vector<T>>, T : Clone {
+    let values = value.Read();
+    return values[0].Clone();
+}
+public class Shelf : Source<Number> {
+    public Shelf() {}
+    public Number Read() => Number();
+}
+public U Deep<T, S, U>(in S outer) where T : Source<U>, S : Source<T> {
+    let middle = outer.Read();
+    return middle.Read();
+}
+public T DirectRelay<S, T>(in S value) where S : Source<T> => Direct(in value);
+public class Reader {
+    public Reader() {}
+    public T Load<S, T>(in S value) where S : Source<T> => value.Read();
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Number();
+    let b = Value<string>("x");
+    let v = Value<Vector<int>>([13, 14]);
+    let x = Fetch(in a);
+    let y = Fetch(in b);
+    let z = Inner(in v);
+    let u = Direct(in a);
+    let w = Direct(in b);
+    let next = Twice(in a, (n) => n + 7);
+    let shelf = Shelf();
+    let deep = Deep(in shelf);
+    let reader = Reader();
+    let byMethod = reader.Load(in b);
+    let relayed = DirectRelay(in a);
+    Print($"{x} {y} {z} {u} {w} {next} {Relay(in b)} {deep} {byMethod} {relayed}\n");
+    return 0;
+}

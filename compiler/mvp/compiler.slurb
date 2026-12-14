@@ -4832,6 +4832,7 @@ int Invoke(int name, int print, int mode) {
                 expected = 0;
                 // A lambda takes its type from the arguments bound so far.
                 if (generic > 0) {
+                    if (count > 0) { InferBounds(GenericBounds(f), generic, bindings); }
                     Store(54, bindings);
                     if (Resolved(declared) == 1) { expected = Subst(declared); }
                     else { if (Ctor(declared) == 13) { if (Load(52) == 0) { expected = Subst(declared); } } }
@@ -4841,6 +4842,7 @@ int Invoke(int name, int print, int mode) {
             if (mode == 2) { if (Ctor(actual) == 22) { Die("a local root handle stays on its thread"); } }
             if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
             if (mode == 1) { if (Load(slot) != 0) { ChildArgument(Load(slot), Ctor(actual) - 8); } }
+            expected = InterfaceExpected(actual, declared, expected, bindings);
             actual = Coerce(actual, expected);
             if (expected != 0) { if (HasParam(expected) == 0) { Check(actual, expected); } }
             actual = Unbox(actual, declared);
@@ -4869,6 +4871,7 @@ int Invoke(int name, int print, int mode) {
     if (params != 0) { if (count != Load(params)) { Die("wrong argument count"); } }
     if (generic > 0) {
         Store(54, bindings);
+        InferBounds(GenericBounds(f), generic, bindings);
         // A parameter no argument fixed takes the expected result's type.
         let mut open = 0;
         let mut b = 0;
@@ -5088,7 +5091,116 @@ int Specialized(int i, int bindings) {
     if (open == 0) { return i; }
     return InterfaceInstance(g, 16506040);
 }
+// Return the actual interface instance that a type supplies. A class
+// registers a conformance once, in terms of its own parameters. Resolve
+// those parameters before comparing it with an external signature.
+int Witness(int t, int i) {
+    if (IsParam(t) == 1) {
+        if (Load(4731000 + (t - 92) * 32 + i) == 1) { return i; }
+        return 0;
+    }
+    if (Ctor(t) == 11) { if (Arg(t) == i) { return i; } return 0; }
+    let k = ClassOf(t);
+    if (k == 0) { return 0; }
+    if (Load(5500000 + (k - 60) * 32 + i) == 0) { return 0; }
+    if (Ctor(t) != 12) { return i; }
+    BindInstance(t, 2270032);
+    return Specialized(i, 2270032);
+}
+int Provides(int t, int want) {
+    let mut i = 1;
+    while (i <= Load(4900000)) {
+        if (Load(16505040 + i) == Load(16505040 + want)) {
+            if (Witness(t, i) == want) { return 1; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+// Infer S : Source<T> from the instances implemented by the actual S.
+// Try each candidate in a private binding vector. Commit only deductions
+// common to every matching instance, preserving constraints from callers.
+int InferInterface(int t, int pattern, int bindings) {
+    let g = Load(16505040 + pattern);
+    if (g == 0) { return 0; }
+    let n = Load(16505000 + g);
+    let old = Load(54);
+    let mut i = 1;
+    let mut matches = 0;
+    while (i <= Load(4900000)) {
+        if (Load(16505040 + i) == g) {
+            let actual = Witness(t, i);
+            if (actual != 0) {
+                let mut j = 0;
+                while (j < 8) { Store(2270000 + j, Load(bindings + j)); j = j + 1; }
+                Store(54, 2270000);
+                let mut valid = 1;
+                j = 0;
+                while (j < n) {
+                    let declared = Load(16505600 + pattern * 4 + j);
+                    let given = Load(16505600 + actual * 4 + j);
+                    Unify(declared, given);
+                    if (Subst(declared) != given) { valid = 0; }
+                    j = j + 1;
+                }
+                if (valid == 1) {
+                    j = 0;
+                    while (j < 8) {
+                        let b = Load(2270000 + j);
+                        if (matches == 0) { Store(2270008 + j, b); }
+                        else { if (Load(2270008 + j) != b) { Store(2270008 + j, 0); } }
+                        j = j + 1;
+                    }
+                    matches = matches + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    Store(54, old);
+    let mut changed = 0;
+    if (matches > 0) {
+        let mut j = 0;
+        while (j < 8) {
+            if (Load(bindings + j) == 0) { if (Load(2270008 + j) != 0) {
+                Store(bindings + j, Load(2270008 + j));
+                changed = 1;
+            } }
+            j = j + 1;
+        }
+    }
+    return changed;
+}
+int InferBounds(int bounds, int generic, int bindings) {
+    let mut changed = 1;
+    while (changed == 1) {
+        changed = 0;
+        let mut p = 0;
+        let mut open = 0;
+        while (p < generic) {
+            if (Load(bindings + p) == 0) { open = 1; }
+            p = p + 1;
+        }
+        if (open == 0) { return 0; }
+        p = 0;
+        while (p < generic) {
+            let t = Load(bindings + p);
+            if (t != 0) {
+                let mut i = 1;
+                while (i <= Load(4900000)) {
+                    if (Load(bounds + p * 32 + i) == 1) {
+                        if (InferInterface(t, i, bindings) == 1) { changed = 1; }
+                    }
+                    i = i + 1;
+                }
+            }
+            p = p + 1;
+        }
+    }
+    return 0;
+}
 int Hidden(int g, int bounds, int generic, int bindings, int object) {
+    InferBounds(bounds, generic, bindings);
     let mut pushed = 0;
     let mut p = 0;
     while (p < generic) {
@@ -5118,7 +5230,7 @@ int Hidden(int g, int bounds, int generic, int bindings, int object) {
                     if (ok == 1) { Out("mov rax,"); Slot(TableLocal(b - 92, want)); Put(10); }
                 } else {
                     let bk = ClassOf(b);
-                    if (bk != 0) { ok = Load(5500000 + (bk - 60) * 32 + want); }
+                    if (bk != 0) { ok = Provides(b, want); }
                     if (ok == 1) { Table(bk, want); }
                 }
                 if (ok == 0) { Die("type argument does not conform to the bound"); }
@@ -5880,6 +5992,17 @@ int HasParam(int t) {
     if (RawGeneric(t) == 1) { return 1; }
     let c = Ctor(t);
     if (c == 0) { return 0; }
+    if (c == 11) {
+        let i = Arg(t);
+        let g = Load(16505040 + i);
+        if (g == 0) { return 0; }
+        let mut p = 0;
+        while (p < Load(16505000 + g)) {
+            if (HasParam(Load(16505600 + i * 4 + p)) == 1) { return 1; }
+            p = p + 1;
+        }
+        return 0;
+    }
     if (c == 12) { return HasParam(Arg2(t)); }
     if (c == 14) { return HasParam(Arg2(t)); }
     if (c == 13) {
@@ -5913,6 +6036,7 @@ int Subst(int t) {
     let c = Ctor(t);
     if (c == 0) { return t; }
     if (HasParam(t) == 0) { return t; }
+    if (c == 11) { return Intern(11, Specialized(Arg(t), Load(54)), 0); }
     if (c == 12) { return Instance(Arg(t), Subst(Arg2(t))); }
     if (c == 14) { return Intern(14, Arg(t), Subst(Arg2(t))); }
     if (c == 13) {
@@ -5931,7 +6055,8 @@ int Subst(int t) {
         if (Arg2(t) != 0) { rest = Subst(Arg2(t)); }
         return Intern(2, Subst(Arg(t)), rest);
     }
-    if (c == 6) { return Intern(6, Arg(t), Subst(Arg2(t))); }
+    if (c == 6) { return Intern(6, Subst(Arg(t)), Subst(Arg2(t))); }
+    if (c == 9) { return Intern(9, Subst(Arg(t)), Arg2(t)); }
     return Intern(c, Subst(Arg(t)), 0);
 }
 // Whether every type parameter in t already has a binding.
@@ -5942,6 +6067,17 @@ int Resolved(int t) {
     }
     let c = Ctor(t);
     if (c == 0) { return 1; }
+    if (c == 11) {
+        let i = Arg(t);
+        let g = Load(16505040 + i);
+        if (g == 0) { return 1; }
+        let mut p = 0;
+        while (p < Load(16505000 + g)) {
+            if (Resolved(Load(16505600 + i * 4 + p)) == 0) { return 0; }
+            p = p + 1;
+        }
+        return 1;
+    }
     if (Resolved(Arg(t)) == 0) { return 0; }
     if (Arg2(t) != 0) { if (c != 6) { if (c != 1) { return Resolved(Arg2(t)); } } }
     if (c == 6) { return Resolved(Arg2(t)); }
@@ -5962,7 +6098,11 @@ int Unify(int declared, int actual) {
     if (c == 0) { return 0; }
     if (RawGeneric(actual) == 1) { return Unify(declared, Intern(12, actual, Identity(0, Generic(actual)))); }
     if (Ctor(actual) != c) { return 0; }
-    if (c == 12) { return Unify(Arg2(declared), Arg2(actual)); }
+    if (c == 11) { return 0; }
+    if (c == 12) {
+        if (Arg(declared) != Arg(actual)) { return 0; }
+        return Unify(Arg2(declared), Arg2(actual));
+    }
     if (c == 14) {
         if (Arg(declared) != Arg(actual)) { return 0; }
         return Unify(Arg2(declared), Arg2(actual));
@@ -6593,6 +6733,7 @@ int IfaceArgument(int declared, int own, int bindings, int slot) {
     }
     Store(slot, 0);
     let mut actual = Argument(declared, expected, 0, slot);
+    expected = InterfaceExpected(actual, declared, expected, bindings);
     actual = Coerce(actual, expected);
     if (expected != 0) { return Check(actual, expected); }
     Store(54, bindings);
@@ -6721,6 +6862,15 @@ int TableBodies() {
 }
 // A loan of an interface points at a stack cell holding the receiver and
 // its interface table. Coerce builds one from a loan of a conforming class.
+int InterfaceExpected(int actual, int declared, int expected, int bindings) {
+    if (expected != 0) { return expected; }
+    if (Loan(actual) * Loan(declared) == 0) { return 0; }
+    if (Ctor(Arg(declared)) != 11) { return 0; }
+    InferInterface(Arg(actual), Arg(Arg(declared)), bindings);
+    Store(54, bindings);
+    if (Resolved(declared) == 0) { Die("cannot infer type argument"); }
+    return Subst(declared);
+}
 int Coerce(int actual, int expected) {
     if (Loan(expected) == 0) { return actual; }
     // A loan of a box lends its contents.
@@ -6740,14 +6890,16 @@ int Coerce(int actual, int expected) {
     let i = Arg(Arg(expected));
     if (Arg(actual) == Arg(expected)) { return actual; }
     if (Ctor(actual) < Ctor(expected)) { return actual; }
-    let mut ok = 0;
-    if (k != 0) { ok = Load(5500000 + (k - 60) * 32 + i); }
-    if (ok == 0) { Die("type does not conform to the interface"); }
+    let parameter = IsParam(Arg(actual));
+    if (k + parameter == 0) { Die("type does not conform to the interface"); }
+    if (Provides(Arg(actual), i) == 0) { Die("type does not conform to the interface"); }
     let table = Declare(-2, 7, 0);
     let receiver = Declare(-2, 7, 0);
     Line("mov rax,[rax]");
     Out("mov "); Slot(receiver); Line(",rax");
-    Table(k, i);
+    if (parameter == 1) {
+        Out("mov rax,"); Slot(TableLocal(Arg(actual) - 92, i)); Put(10);
+    } else { Table(k, i); }
     Out("mov "); Slot(table); Line(",rax");
     Out("lea rax,"); Slot(receiver); Put(10);
     return expected;
@@ -6928,7 +7080,7 @@ int Fits(int actual, int expected) {
     if (Loan(actual) * Loan(expected) == 1) {
         if (Ctor(Arg(expected)) == 11) {
             let k = ClassOf(Arg(actual));
-            if (k != 0) { if (Load(5500000 + (k - 60) * 32 + Arg(Arg(expected))) == 1) { return 2; } }
+            if (k + IsParam(Arg(actual)) > 0) { if (Provides(Arg(actual), Arg(Arg(expected))) == 1) { return 2; } }
         }
     }
     return 0;
@@ -11639,11 +11791,16 @@ int MethodCall(int kind, int name, int writable, int receiver) {
             let declared = Load(params + 1 + count);
             let mut expected = declared;
             if (instance + own > 0) { Store(54, bindings); expected = Subst(declared); }
-            if (own > 0) { if (Resolved(declared) == 0) { expected = 0; } }
+            if (own > 0) {
+                InferBounds(MethodBoundsRecord(m), outer + own, bindings);
+                if (Resolved(declared) == 0) { expected = 0; }
+                else { expected = Subst(declared); }
+            }
             if (count >= 8) { Die("too many arguments"); }
             let slot = loans + count * 2;
             Store(slot, 0);
             let mut actual = Argument(declared, expected, 0, slot);
+            expected = InterfaceExpected(actual, declared, expected, bindings);
             actual = Coerce(actual, expected);
             if (expected == 0) {
                 // Infer the method's type arguments from this argument.

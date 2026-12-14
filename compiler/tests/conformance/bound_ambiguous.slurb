@@ -1,0 +1,7 @@
+//! cannot infer type argument
+module P;
+interface Tag<T> { int Code(); }
+class Both : Tag<int>, Tag<string> { public Both() {} public int Code() => 1; }
+string Name<S, T>(in S value) where S : Tag<T> => typeOf<T>();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let v = Both(); let text = Name(in v); return 0; }

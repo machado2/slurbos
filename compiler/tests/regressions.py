@@ -323,6 +323,30 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def bound_inference(work):
+    sample = (ROOT / "compiler/tests/conformance/bound_inference.slurb").read_text()
+    declarations, entry = sample.split("[OnUnhandled", 1)
+    source = "module Sources;\n" + declarations[declarations.index("public interface"):]
+    symbols = ("Source", "Number", "Value", "Fetch", "Direct", "Relay", "Twice", "Inner",
+               "Shelf", "Deep", "DirectRelay", "Reader")
+    client = "module App;\n" + "".join(f"import Sources.{name};\n" for name in symbols)
+    client += "[OnUnhandled" + entry
+    provider = package(work, "sources", ["lib.slurb"], "dll")
+    caller = package(work, "caller", ["app.slurb"], dependency="sources")
+    put(provider, "lib.slurb", source)
+    put(caller, "app.slurb", client)
+    run(caller, *DRIVER, "build")
+    result = run(caller, binary(caller, "caller"), SLURB_HEAP="count")
+    expect("Nested and forwarded interface inference across libraries",
+           result.stdout == b"8 x 13 8 x 15 x 8 x 8\n" and result.stderr == b"heap live 0\n",
+           (result.stdout, result.stderr))
+    put(caller, "app.slurb", client.replace("Fetch(in b)", "Fetch<Value<string>, int>(in b)"))
+    result = run(caller, *DRIVER, "build", must_pass=False)
+    expect("A generic receiver cannot supply a different interface instance",
+           result.returncode == 1 and b"type argument does not conform" in result.stderr,
+           result.stderr[:160])
+
+
 def imported_method_origins(work):
     sample = (ROOT / "compiler/tests/conformance/method_sources.slurb").read_text()
     declarations, entry = sample.split("[OnUnhandled", 1)
@@ -952,7 +976,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
         probes = (provider_swap, generic_metadata, generic_errors, task_results, imported_loans,
-                  inferred_origins, imported_method_origins, transitive_metadata, publication,
+                  inferred_origins, imported_method_origins, bound_inference, transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)
         for probe in probes:

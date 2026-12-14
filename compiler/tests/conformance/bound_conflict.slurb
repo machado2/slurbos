@@ -1,0 +1,22 @@
+//! type argument does not conform to the bound
+module P;
+public interface Source<T> { T Read(); }
+public class Number : Source<int> {
+    public Number() {}
+    public int Read() => 8;
+}
+public class Value<T> : Source<T> where T : Clone {
+    T item;
+    public Value(T value) { item = value; }
+    public T Read() => item.Clone();
+}
+public T Fetch<S, T>(in S value) where S : Source<T> => value.Read();
+public T Direct<T>(in Source<T> source) => source.Read();
+public T Relay<S, T>(in S value) where S : Source<T> => Fetch(in value);
+public T Twice<S, T>(in S value, fn(T) -> T transform) where S : Source<T> => transform(value.Read());
+public T Inner<S, T>(in S value) where S : Source<Vector<T>>, T : Clone {
+    let values = value.Read();
+    return values[0].Clone();
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let b = Value<string>("x"); let x = Fetch<Value<string>, int>(in b); return x; }
