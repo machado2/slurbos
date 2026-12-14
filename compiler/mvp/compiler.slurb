@@ -4341,11 +4341,11 @@ int Submission(int pos) {
     let pending = Load(38);
     Protect(f);
     Push();
-    return Submit(f, 2 + here, pos, 0, pending, 0);
+    return Submit(f, 2 + here, pos, 0, pending, 0, 1);
 }
 // A separate entry per arity forwards the argument slots and owns the
 // closure. The callee cleans each argument on success or unwinding.
-int Submit(int f, int mode, int pos, int reporter, int pending, int count) {
+int Submit(int f, int mode, int pos, int reporter, int pending, int count, int pooled) {
     Store(16509000 + count, 1);
     if (mode != 1) { Fallible(); }
     Out("lea rdx,[rel sl_"); EmitName(Load(3)); Out(".root@"); Num(count); Line("]");
@@ -4354,10 +4354,13 @@ int Submit(int f, int mode, int pos, int reporter, int pending, int count) {
     if (mode == 1) { Line("call sl_start"); }
     if (mode == 3) { Suspends(); Line("call sl_submit_local"); }
     if (mode == 2) {
-        Out("lea r9,[rel thread@"); EmitName(Load(3)); Out(".root@"); Num(count); Line("]");
-        if (reporter == 0) { Line("xor r11d,r11d"); }
-        else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
-        Line("call sl_spawn");
+        if (pooled == 1) { Line("call sl_submit"); }
+        else {
+            Out("lea r9,[rel thread@"); EmitName(Load(3)); Out(".root@"); Num(count); Line("]");
+            if (reporter == 0) { Line("xor r11d,r11d"); }
+            else { ReporterImport(reporter); Out("sl_address r11,sl_"); ReporterName(reporter); Put(10); }
+            Line("call sl_spawn");
+        }
     }
     Transfer(pending);
     Out("add rsp,"); Num((count + 1) * 16); Put(10);
@@ -4414,7 +4417,7 @@ int SpawnCallable(int i, int t, int reporter, int mode) {
         let slot = loans + n * 2;
         if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
     }
-    return Submit(t, mode, pos, reporter, pending, count);
+    return Submit(t, mode, pos, reporter, pending, count, 0);
 }
 int RootEntry() {
     let mut count = 0;

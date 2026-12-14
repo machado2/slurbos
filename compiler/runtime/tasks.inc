@@ -1,11 +1,12 @@
 ; Tasks and per-thread executors. r13 is the current task record:
 ;   0 entry, 8 argument bytes, 16 outcome (zero while running), 24 cancel
-;   request, 28 Linux TID of a thread, 32 executor, 40 waiting task,
+;   request, 28 thread ID or pool completion, 32 executor, 40 waiting task,
 ;   48 next ready task, 56 stack mapping, 64 drop context, 192 runtime call
 ;   site, 200 saved stack pointer, 208 protection depth, 212 thread
 ;   outcome bits (1 failed, 2 abandoned, 4 worker done, 8 owner done), 216 linked cancellation token,
 ;   224 thread entry, 232 the handler a thread reports an abandoned failure
 ;   to (zero for the executable's), 240 result drop routine, 248 detached flag.
+;   250 independent local root, 251 has entered, 252 pool root.
 ;   Prepared tasks store their variable argument block after the fixed record.
 ; Thread outcome state 4 marks a thread that finished. A record goes back
 ; to the heap when its handle is waited. A detached task's record is
@@ -17,9 +18,9 @@
 ; A local child runs on its own stack and the thread that started it. It
 ; switches only when a task waits, yields, sleeps or waits for a descriptor.
 ; An executor holds its thread's ready queue and readiness descriptor:
-;   0 head, 8 tail, 24 epoll descriptor plus one, 32 pending waits, 40 TID,
+;   0 head, 8 tail, 16 pool load, 24 epoll descriptor plus one, 32 pending waits, 40 TID,
 ;   48 task of the last native call, 56 next executor, 64 scheduler flag,
-;   72 a finished detached task, released by the next task to run.
+;   65 pool worker, 72 a finished detached task, released by the next task to run.
 ; A spawned thread embeds its executor at bytes 80..175 of the record.
 ; The registry holds only live threads. Its lock protects insertion,
 ; callback lookup and unlinking, never user code or allocation.
@@ -145,6 +146,14 @@ map_stack:
     ret
 
 ; start: enqueue the child on the current thread and return its handle.
+global sl_submit
+sl_submit:
+    mov r10,[rsp]
+    mov [r13+192],r10
+    prepare
+    mov byte [rax+252],1
+    mov dword [rax+28],1
+    jmp sl_start.mapped
 sl_start_root:
     prepare
     mov byte [rax+250],1
@@ -175,6 +184,8 @@ sl_start:
     mov [rdx+40],rcx
     lea rcx,[task_start]
     mov [rdx+48],rcx
+    cmp byte [rax+252],0
+    jne pool_queue
     push rax
     call make_ready
     pop rax
@@ -191,6 +202,11 @@ task_start:
     mov rax,r13
     xor ebp,ebp
     call run_task
+    cmp byte [r13+252],0
+    je .local
+    call report_thread_failure
+    jmp .reap
+.local:
     cmp byte [r13+250],0
     je .scoped
     ; An independent root that failed after it was abandoned reports now.
@@ -207,8 +223,17 @@ task_start:
 .scoped:
     cmp byte [r13+248],0
     je .joined
+.reap:
     mov rdx,[r13+32]
     mov [rdx+72],r13
+    ; Even the last root must leave its stack to complete a join.
+    ; Wake the pool dispatcher when no other task can reap it.
+    cmp byte [rdx+65],0
+    je .joined
+    cmp qword [rdx],0
+    jne .joined
+    mov edi,[rdx-80+24]
+    call pool_signal
 .joined:
     mov rax,[r13+40]
     test rax,rax
@@ -351,9 +376,16 @@ reap:
     mov eax,11
     system
     mov rax,[rsp]
+    cmp byte [rax+252],0
+    je .detached
+    call pool_complete
+    pop rax
+    jmp .restore
+.detached:
     call drop_outcome
     pop rax
     call sl_release
+.restore:
     pop rsi
     pop rdi
 .none:
@@ -364,17 +396,23 @@ reap:
 idle:
     cmp qword [rdx+32],0
     je .deadlock
+    mov r10,-1
+    jmp .collect
+.poll:
+    xor r10d,r10d
+.collect:
     push rdx
+    push r10
     sub rsp,96
 .wait:
     mov edi,[rdx+24]
     dec edi
     mov rsi,rsp
     mov edx,8
-    mov r10,-1
+    mov r10,[rsp+96]
     mov eax,232
     system
-    mov rdx,[rsp+96]
+    mov rdx,[rsp+104]
     cmp eax,-4
     je .wait
     test eax,eax
@@ -391,11 +429,11 @@ idle:
     call make_ready
     pop rcx
     pop rax
-    mov rdx,[rsp+96]
+    mov rdx,[rsp+104]
     inc ecx
     jmp .event
 .done:
-    add rsp,96
+    add rsp,104
     pop rdx
     ret
 .deadlock:
@@ -467,6 +505,12 @@ wait_fd:
 
 sl_yield:
     mov rdx,[r13+32]
+    ; A continuously ready task must not starve descriptor completions
+    ; or the pool inbox just because the executor never goes idle.
+    cmp qword [rdx+32],0
+    je .ready
+    call idle.poll
+.ready:
     cmp qword [rdx],0
     je .empty
     mov rax,r13
@@ -825,21 +869,13 @@ sl_thread_exec:
 sl_thread_plain:
     xor edx,edx
 thread_entry:
-    movzx r8d,dl
-    mov eax,186
-    system
-    lea rdi,[r13+80]
-    mov [rdi+40],eax
-    call lock_executors
-    mov rax,[executors]
-    mov [rdi+56],rax
-    mov [executors],rdi
-    mov dword [executor_lock],0
-    mov [rdi+64],r8b
-    mov [r13+32],rdi
-    native_bounds rdi
+    call register_executor
     mov rax,r13
     call run_task
+    call report_thread_failure
+    jmp finish_thread
+
+report_thread_failure:
     mov rax,[r13+16]
     cmp qword [rax+8],0
     je .ok
@@ -853,6 +889,25 @@ thread_entry:
     lea rcx,[entry_thread]
     call unhandled
 .ok:
+    ret
+
+register_executor:
+    movzx r8d,dl
+    mov eax,186
+    system
+    lea rdi,[r13+80]
+    mov [rdi+40],eax
+    call lock_executors
+    mov rax,[executors]
+    mov [rdi+56],rax
+    mov [executors],rdi
+    mov dword [executor_lock],0
+    mov [rdi+64],r8b
+    mov [r13+32],rdi
+    native_bounds rdi
+    ret
+
+finish_thread:
     ; Independent local roots still belong to this worker. Finish them
     ; before closing the readiness descriptor and retiring their owner.
     call drain_executor
@@ -961,6 +1016,8 @@ sl_abandon:
     call unhandled
     pop rax
 .reported:
+    cmp byte [rax+252],0
+    jne pool_abandon
     ; Both sides must finish using the occurrence before a third thread
     ; can reclaim it. The second side to finish publishes the record.
     mov edx,8
@@ -973,6 +1030,8 @@ sl_abandon:
     ret
 
 sl_join:
+    cmp byte [rax+252],0
+    jne pool_join
     push r13
     mov r13,rax
 .wait:
@@ -985,6 +1044,10 @@ sl_join:
     mov eax,202
     xchg r13,[rsp]                     ; the waiting task suspends, not its thread
     call blocking
+    test eax,eax
+    jns .resume
+    call sl_yield                      ; resource pressure cannot strand siblings
+.resume:
     xchg r13,[rsp]
     jmp .wait
 .done:
@@ -1303,10 +1366,21 @@ blocking:
     mov eax,290
     system
     test eax,eax
-    js .inline
+    js .unavailable
     mov [rsp+56],rax
     mov qword [rsp],0
     job_acquire
+    ; Never leave a stack job queued with no worker. Initialize the first
+    ; worker under the lock, before exposing the request to other threads.
+    xor r11d,r11d
+    cmp dword [workers],0
+    jne .queue
+    inc dword [workers]
+    call start_worker
+    test rax,rax
+    js .rollback
+    mov r11d,1
+.queue:
     mov rax,[job_tail]
     test rax,rax
     jz .first
@@ -1319,6 +1393,8 @@ blocking:
     inc dword [job_signal]
     inc dword [job_count]
     xor eax,eax
+    test r11d,r11d
+    jnz .enough
     mov ecx,[job_count]
     cmp ecx,[resting]
     jbe .enough
@@ -1350,14 +1426,14 @@ blocking:
     system
     cmp rax,8
     je .complete
-    mov eax,24                         ; sched_yield
-    system
+    call sl_yield                      ; let the matching producer run
     jmp .poll
 .complete:
     mov edi,[rsp+56]
     mov eax,3
     system
     mov rax,[rsp+48]
+.restore:
     add rsp,64
     pop rdx
     pop rsi
@@ -1367,23 +1443,23 @@ blocking:
     pop r8
     pop rbx
     ret
-.inline:
-    mov rax,[rsp+8]
-    add rsp,64
-    pop rdx
-    pop rsi
-    pop rdi
-    pop r10
-    pop r9
-    pop r8
+.rollback:
+    job_release
+    mov edi,[rsp+56]
+    mov eax,3
+    system
+.unavailable:
+    ; Do not fall back to a blocking syscall when another runnable task
+    ; might be its only producer. File calls report IoError, joins retry.
+    mov rax,-12
+    jmp .restore
 .direct:
     pop rbx
     system
     ret
 
-; Start one worker thread. Without memory or a thread the job waits for a
-; worker that is already running; with none at all, start_worker retries
-; on the next submission.
+; The caller reserved one worker. Release the reservation on failure,
+; including the stack mapping if thread creation failed.
 start_worker:
     xor edi,edi
     mov esi,WORKER_STACK
@@ -1404,8 +1480,15 @@ start_worker:
     system
     test rax,rax
     jz worker
-    js .failed
+    js .unmap
     ret
+.unmap:
+    push rax
+    lea rdi,[rsi-WORKER_STACK]
+    mov esi,WORKER_STACK
+    mov eax,11
+    system
+    pop rax
 .failed:
     lock dec dword [workers]
     ret
@@ -1543,6 +1626,8 @@ sl_abandon_local:
     pop rbx
 .done:
     ret
+
+%include "pool.inc"
 
 ; A mutex is [state][value]: state 0 is free, 1 held and 2 held with
 ; waiters. Lock blocks the calling thread and returns the mutex in rax.

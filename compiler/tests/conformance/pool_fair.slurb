@@ -1,0 +1,50 @@
+//= all joined\n
+module P;
+static let ready: Mutex<int> = Mutex(0);
+int Go() {
+    let here = Thread.CurrentId();
+    *ready.Lock() += 1;
+    while (*ready.Lock() < 16) { Task.Yield(); }
+    let child = Executor.Submit(() => Finish());
+    let r = wait child;
+    Assert(Thread.CurrentId() == here);
+    return r.OrPropagate();
+}
+int Finish() { Timer.Sleep(1); return 1; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let t0 = Executor.Submit(() => Go());
+    let t1 = Executor.Submit(() => Go());
+    let t2 = Executor.Submit(() => Go());
+    let t3 = Executor.Submit(() => Go());
+    let t4 = Executor.Submit(() => Go());
+    let t5 = Executor.Submit(() => Go());
+    let t6 = Executor.Submit(() => Go());
+    let t7 = Executor.Submit(() => Go());
+    let t8 = Executor.Submit(() => Go());
+    let t9 = Executor.Submit(() => Go());
+    let t10 = Executor.Submit(() => Go());
+    let t11 = Executor.Submit(() => Go());
+    let t12 = Executor.Submit(() => Go());
+    let t13 = Executor.Submit(() => Go());
+    let t14 = Executor.Submit(() => Go());
+    let t15 = Executor.Submit(() => Go());
+    let r0 = wait t0; Assert(r0.OrPropagate() == 1);
+    let r1 = wait t1; Assert(r1.OrPropagate() == 1);
+    let r2 = wait t2; Assert(r2.OrPropagate() == 1);
+    let r3 = wait t3; Assert(r3.OrPropagate() == 1);
+    let r4 = wait t4; Assert(r4.OrPropagate() == 1);
+    let r5 = wait t5; Assert(r5.OrPropagate() == 1);
+    let r6 = wait t6; Assert(r6.OrPropagate() == 1);
+    let r7 = wait t7; Assert(r7.OrPropagate() == 1);
+    let r8 = wait t8; Assert(r8.OrPropagate() == 1);
+    let r9 = wait t9; Assert(r9.OrPropagate() == 1);
+    let r10 = wait t10; Assert(r10.OrPropagate() == 1);
+    let r11 = wait t11; Assert(r11.OrPropagate() == 1);
+    let r12 = wait t12; Assert(r12.OrPropagate() == 1);
+    let r13 = wait t13; Assert(r13.OrPropagate() == 1);
+    let r14 = wait t14; Assert(r14.OrPropagate() == 1);
+    let r15 = wait t15; Assert(r15.OrPropagate() == 1);
+    Print("all joined\n");
+    return 0;
+}

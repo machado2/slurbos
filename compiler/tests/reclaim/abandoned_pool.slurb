@@ -1,0 +1,26 @@
+//~ steady 0 EE
+module P;
+enum E { Bad }
+class Value {
+    public Vector<int> Items;
+    public Value(int n) { Items = [n]; }
+}
+int Reject(int n) { Timer.Sleep(2); fail E.Bad; }
+void Report(in UnhandledError u) { Assert(u.Error.Is<E>()); Print("E"); }
+Value Build(int n) { Timer.Sleep(2); return Value(n); }
+int Round(int n) {
+    // Release both ownership orders, before and after worker completion.
+    Executor.Submit(() => Reject(n));
+    Executor.Submit(() => Build(n));
+    let failure = Executor.Submit(() => Reject(n));
+    let success = Executor.Submit(() => Build(n));
+    Timer.Sleep(30);
+    return 0;
+}
+[OnUnhandled(Report)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) { _ = Round(i); i += 1; }
+    return 0;
+}

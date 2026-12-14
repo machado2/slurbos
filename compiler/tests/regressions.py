@@ -232,6 +232,74 @@ def provider_trace_tables(work):
            result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
 
 
+def unavailable_workers(work):
+    # Assemble a private runtime with the first thread creation forced to
+    # fail in each pool. Leave the OS and the normal runtime untouched.
+    from compiler import driver
+    from unittest.mock import patch
+    original = driver.assemble
+
+    def assemble(source, output, *defines):
+        if source.name in ("linux.asm", "windows.asm"):
+            for file, label in (("pool.inc", "pool_create"), ("tasks.inc", "start_worker")):
+                body = (source.parent / file).read_text(encoding="ascii")
+                pos = body.index("    mov eax,56\n    system", body.index(label + ":\n"))
+                replacement = f"""; Synthetic EAGAIN once, then exercise normal recovery.
+section .data
+..@test_{label}: db 1
+section .text
+    xor eax,eax
+    xchg al,[rel ..@test_{label}]
+    test al,al
+    jz .real_clone
+    mov rax,-11
+    jmp .cloned
+.real_clone:
+    mov eax,56
+    system
+.cloned:"""
+                put(output.parent, file, body[:pos] + replacement + body[pos + len("    mov eax,56\n    system"):])
+            # Assemble in the private work directory, where NASM resolves
+            # quoted includes before its normal search directories.
+            put(output.parent, source.name, source.read_text(encoding="ascii"))
+            source = output.parent / source.name
+        return original(source, output, *defines)
+
+    source = work / "unavailable.slurb"
+    put(work, source.name, r"""module App;
+int Submit(int n) {
+    let data = [n];
+    let t = Executor.Submit(() => data[0] + 0);
+    let r = wait t;
+    return r.OrPropagate();
+}
+int ReadFile() {
+    let value = File.ReadText("input");
+    return value.Count;
+}
+int Tick() => 3;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let failed = try Submit(7);
+    let a = failed catch (e) => e.Is<IoError>() ? 1 : 0;
+    let tick = start Tick();
+    let attempt = try ReadFile();
+    let b = attempt catch (e) => e.Is<IoError>() ? 2 : 0;
+    let retryRead = try ReadFile();
+    let done = wait tick;
+    let good = retryRead.OrPropagate();
+    Print($"{a} {b} {done.OrPropagate()} {good} {Submit(5)}\n");
+    return 0;
+}""")
+    put(work, "input", "test")
+    with patch.object(driver, "assemble", assemble):
+        driver.compile_target("unavailable", [source], "App.Main", work, "build")
+    result = run(work, work / ("unavailable" + build.EXE), SLURB_HEAP="count", timeout=15)
+    expect("Recovery after root and I/O worker creation failures",
+           result.stdout == b"1 2 3 4 5\n" and result.stderr == b"heap live 0\n",
+           (result.stdout, result.stderr))
+
+
 def task_results(work):
     provider = package(work, "results", ["lib.slurb"], "dll")
     app = package(work, "taskclient", ["app.slurb"], dependency="results")
@@ -1086,7 +1154,8 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors, task_results, imported_loans,
+        probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
+                  unavailable_workers, task_results, imported_loans,
                   inferred_origins, imported_method_origins, bound_inference, transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)

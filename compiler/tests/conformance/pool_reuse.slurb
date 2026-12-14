@@ -1,0 +1,35 @@
+//= reused and pinned\n
+module P;
+long Id() {
+    let here = Thread.CurrentId();
+    Timer.Sleep(1);
+    Assert(here == Thread.CurrentId());
+    return here;
+}
+int Nested(int depth) {
+    let here = Thread.CurrentId();
+    if (depth == 0) { Timer.Sleep(1); return 0; }
+    let child = Executor.Submit(() => Nested(depth - 1));
+    let r = wait child;
+    Assert(here == Thread.CurrentId());
+    return r.OrPropagate() + 1;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Executor.Submit(() => Id());
+    let r = wait a;
+    let first = r.OrPropagate();
+    Assert(first != Thread.CurrentId());
+    let mut i = 0;
+    while (i < 32) {
+        let b = Executor.Submit(() => Id());
+        let s = wait b;
+        Assert(s.OrPropagate() == first);
+        i += 1;
+    }
+    let tree = Executor.Submit(() => Nested(64));
+    let answer = wait tree;
+    Assert(answer.OrPropagate() == 64);
+    Print("reused and pinned\n");
+    return 0;
+}

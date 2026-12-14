@@ -883,7 +883,7 @@ os_epoll_ctl:
     mov rax,-2
     jmp os_done
 
-; epoll_wait without a time limit: edi set, rsi room for edx events of an
+; epoll_wait, polling or without a time limit: edi set, rsi room for edx events of an
 ; event word and eight bytes of data. Descriptors are reported in the order
 ; they were registered, then expired timers by deadline.
 os_epoll_wait:
@@ -980,6 +980,8 @@ os_epoll_wait:
     mov eax,r9d
     test eax,eax
     jnz os_done
+    cmp qword [rbp-64],0                ; saved r10 timeout
+    je os_done
     mov r9d,-1                         ; no limit
     cmp r11,-1
     je .wait

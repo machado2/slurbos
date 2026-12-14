@@ -45,7 +45,7 @@ default rel
         extern sl_cancel_with, sl_cancel_protect, sl_pipe_open, sl_pipe_write, sl_pipe_read
         extern sl_pipe_close, sl_pipe_reset, sl_pipe_drop, sl_sleep, sl_thread_id
         extern sl_text_parse_long, sl_text_parse_ulong, sl_text_parse_float, sl_text_parse_double
-        extern sl_mutex_lock, sl_mutex_unlock, sl_submit_local, sl_abandon_local
+        extern sl_mutex_lock, sl_mutex_unlock, sl_submit, sl_submit_local, sl_abandon_local
         extern sl_text_scalars
         extern sl_bytes_pack
         extern sl_sync_drive, sl_retain, sl_release, sl_last_holder, sl_release_error
@@ -75,6 +75,7 @@ default rel
             %define sl_release sl_release wrt ..plt
             %define sl_last_holder sl_last_holder wrt ..plt
             %define sl_release_error sl_release_error wrt ..plt
+            %define sl_submit sl_submit wrt ..plt
             %define sl_submit_local sl_submit_local wrt ..plt
             %define sl_abandon_local sl_abandon_local wrt ..plt
             %define sl_mutex_unlock sl_mutex_unlock wrt ..plt
