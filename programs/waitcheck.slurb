@@ -1,5 +1,8 @@
 module WaitCheck;
 import User.Ticks;
+import User.ThreadId;
+import User.CpuId;
+import User.Yield;
 import User.Sleep;
 import User.SendFor;
 import User.ReceiveFor;
@@ -30,6 +33,28 @@ int Main() {
         Set(0, 240 + id);
         if (WriteAt(2, 3000 + id, 1) != 1) { return 12; }
         if (ReadAt(2, 3000 + id, 1) != 1 || Get(0) != 240 + id) { return 13; }
+        return 0;
+    }
+    if (mode == 4) {
+        // A scheduler can move this thread between processors. Check both
+        // our stack and our private buffer after each resume.
+        let id = ThreadId();
+        if (id <= 0 || id != Get(1) + Get(2) * 256 + Get(3) * 65536 + Get(4) * 16777216) { return 14; }
+        let mut seen = 0;
+        let mut i = 0;
+        while (i < 16) {
+            let cpu = CpuId();
+            if (cpu < 0 || cpu >= Get(5)) { return 15; }
+            seen |= 1 << cpu;
+            let mark = (id + 13 * i) % 251;
+            Set(6, mark);
+            if (i % 4 == 0) {
+                if (Sleep(1 + id % 3) != 0) { return 16; }
+            } else { if (Yield() != 0) { return 17; } }
+            if (ThreadId() != id || Get(6) != mark) { return 18; }
+            i += 1;
+        }
+        Set(7, seen);
         return 0;
     }
     let channel = Channel();

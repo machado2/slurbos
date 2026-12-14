@@ -30,7 +30,7 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
             ("shell", "Shell.Main", 4, 0), ("upper", "Upper.Main", 4, 0))
-CORE = ["console", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
+CORE = ["console", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
 HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper")
 
 

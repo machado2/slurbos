@@ -116,6 +116,17 @@ import Waits.Elapsed;
 import Waits.Earlier;
 import Processes.Run;
 import Processes.WaitPeer;
+import Queues.ResetHome;
+import Queues.ThreadNumber;
+import Queues.Lane;
+import Queues.Cpu;
+import Queues.BeginQueues;
+import Queues.EndQueues;
+import Queues.Ready;
+import Queues.TakeReady;
+import Queues.ReadyCount;
+import Queues.Running;
+import Queues.Complete;
 import Processes.TraceWait;
 import Waits.History;
 import Waits.Step;
@@ -577,6 +588,28 @@ int WaitChecks() {
     return Count(0) == pages ? 0 : 12;
 }
 
+// Exercise queue policy independently of the number of physical CPUs.
+// A wrong worker or slot cannot release an in-flight continuation.
+int QueueChecks() {
+    let mut i = 0;
+    BeginQueues(4, 1, 1);
+    while (i < 3) { ResetHome(i); Ready(i); i += 1; }
+    let id = ThreadNumber(1);
+    if (id == 0 || id == ThreadNumber(0) || id == ThreadNumber(2)) { return 1; }
+    if (TakeReady(0) != 0 || TakeReady(0) != -1 || TakeReady(1) != 1 || TakeReady(2) != 2) { return 2; }
+    if (Complete(2, 1, 2) != -1 || Complete(1, 0, 2) != -1 || Running(1) != 1 || Running(2) != 2) { return 3; }
+    if (Complete(1, 1, 1) != 0 || Complete(1, 1, 1) != -1) { return 4; }
+    Ready(1);
+    if (TakeReady(3) != 1 || Cpu(1) != 3 || ThreadNumber(1) != id) { return 5; }
+    if (Complete(0, 0, 3) != 0 || Complete(2, 2, 4) != 0 || Complete(3, 1, 5) != 0) { return 6; }
+    if (Get32(Lane(3) + 20) != 1 || Get32(Lane(3) + 28) != 5 || Get32(Lane(1) + 28) != 1) { return 7; }
+    if (ReadyCount() != 0 || TakeReady(1) != -1) { return 8; }
+    EndQueues();
+    ResetHome(1);
+    if (ThreadNumber(1) == id || Cpu(1) != -1) { return 9; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -584,6 +617,7 @@ int KernelMain() {
     if (WaitEvent(3, 2) != 0 || Clock() != 4 || WaitEvent(-1, 0) != 0) { return 3; }
     let deadlines = DeadlineChecks();
     if (deadlines != 0) { return 180 + deadlines; }
+    if (QueueChecks() != 0) { return 73; }
     let waits = WaitChecks();
     if (waits != 0) { return 60 + waits; }
     let broker = BrokerChecks();

@@ -11,7 +11,6 @@ lapic: resq 1
 online: resd 1
 wanted: resd 1
 last_ticks: resd 1
-next_worker: resd 1
 alignb 64
 work_state: resd 1                     ; 0 idle, 1 submitted, 2 complete, 3 stop
 work_result: resd 1
@@ -423,38 +422,30 @@ api Submit,1
     xor eax,eax
     ret
 
-; Dispatch to an idle worker, rotating the first candidate.
-api Dispatch,11
-    cmp dword [ARG1],1
+; The scheduler chooses the specific idle worker. Arguments are the
+; slot, quantum and one-based CPU number. Never overwrite a completion.
+api Dispatch,111
+    cmp dword [ARG2],1
     jl invalid
-    mov ecx,[ARG2]
+    mov ecx,[ARG3]
     call context
     mov rdx,[rax+120]
     shr rdx,47
     jnz invalid
-    mov ecx,[online]
-    test ecx,ecx
+    mov r8d,[ARG1]
+    test r8d,r8d
     jz invalid
-    mov r8d,[next_worker]
-    lea rdx,[run_state]
-.find:
     cmp r8d,[online]
-    jb .check
-    xor r8d,r8d
-.check:
-    mov eax,r8d
+    ja invalid
+    lea eax,[r8-1]
     shl eax,6
-    inc r8d
-    cmp dword [rdx+rax],0
-    je .found
-    loop .find
-    jmp invalid
-.found:
-    mov [next_worker],r8d
+    lea rdx,[run_state]
     add rdx,rax
-    mov ecx,[ARG2]
+    cmp dword [rdx],0
+    jne invalid
+    mov ecx,[ARG3]
     mov [rdx+4],ecx
-    mov ecx,[ARG1]
+    mov ecx,[ARG2]
     mov [rdx+8],ecx
     mov ecx,[ticks]
     mov [rdx+16],ecx
@@ -516,8 +507,14 @@ api Remote,0
 .take:
     mov eax,[rdx+12]
     and eax,7
+    ; Low three bits are the event, then three CPU bits and the slot.
+    mov r8d,[online]
+    sub r8d,ecx
+    inc r8d
+    lea eax,[rax+r8*8]
     mov ecx,[rdx+4]
-    lea eax,[rax+rcx*8]
+    shl ecx,6
+    add eax,ecx
     mov ecx,[rdx+20]
     mov [last_ticks],ecx
     mov dword [rdx],0

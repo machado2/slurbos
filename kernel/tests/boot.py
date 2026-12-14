@@ -207,6 +207,10 @@ def disk_session(folder, send, capture, second, smp, mib):
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
               ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
               ("stop", "service ended 0"), ("call 1", "no service"),
+              ("affinity", "16 threads, 256 resumes, identity and accounting ok"),
+              ("queues", re.compile(r"job \d+\n" + "".join(
+                  rf"cpu {cpu} dispatches [1-9]\d* migrations \d+ peak [1-9]\d* ticks \d+\n"
+                  for cpu in range(smp or 1)))),
               ("swarm", re.compile(rf"(\d+) processes on {smp or 1} online\n")),
               ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus|8 cpus), (\d+) given away\n")),
               ("pages", pages)]

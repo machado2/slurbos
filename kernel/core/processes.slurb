@@ -63,6 +63,16 @@ import Waits.Elapsed;
 import Waits.History;
 import Waits.Step;
 import Waits.Node;
+import Queues.ResetHome;
+import Queues.ThreadNumber;
+import Queues.Cpu;
+import Queues.Ready;
+import Queues.ReadyCount;
+import Queues.TakeReady;
+import Queues.Running;
+import Queues.Complete;
+import Queues.BeginQueues;
+import Queues.EndQueues;
 import Platform.Write;
 import Platform.Read;
 import Platform.Cores;
@@ -112,7 +122,7 @@ import Loader.Programs;
 //   transit (kind, rights and object). A channel with no holder is free.
 // Scheduler at 35072: last process run, decisions, preemptions, last job,
 //   then the last stalled process at 35088: count, process, program,
-//   state and channel; 35108 processes given to the second processor,
+//   state and channel; 35108 dispatches to workers,
 //   35112 stack pages added on a fault.
 // A process sees 2 GiB with its image in the first 64 KiB or final 4 MiB, its
 // message buffer page at 128 KiB, a stack that ends at 256 KiB and grows
@@ -224,6 +234,7 @@ int Launch(int kind, int base, int limit, int program, int job) {
     let wanted = Held(p) + Get32(a + 48) - 1 + Get32(a + 52);
     let fair = Extent() / 4;
     if (wanted > Get32(a + 40)) { Allow(p, wanted < fair ? wanted : fair); }
+    ResetHome(p);
     Set32(a, 1);
     Set32(a + 4, program);
     let high = VirtualPages() - 1024;
@@ -846,6 +857,8 @@ int Service(int p) {
         let writable = Lookup(p, handle, 3, 2) == id ? 1 : 0;
         return Reply(p, MapSharedFile(p, id, Reg(p, 3), Reg(p, 4), writable));
     }
+    if (number == 37) { return Reply(p, ThreadNumber(p)); }
+    if (number == 38) { return Reply(p, Cpu(p)); }
     if (number == 35) { return SubmitFile(p, 0, 0, Reg(p, 3), Reg(p, 1)); }
     if (number >= 15 && number <= 28) {
         return Reply(p, MemoryCall(p, number, Reg(p, 1), Reg(p, 3), Reg(p, 4)));
@@ -937,26 +950,6 @@ int Settle(int p, int event, int ticks, int background) {
     if (background == 1 && Get32(35076) % 16 == 0) { Scrub(); }
     return 0;
 }
-// Intrusive FIFO on the scheduler CPU. The head and tail are slot
-// numbers plus one. Each runnable transition appends exactly once.
-// Remote workers publish completions and never modify these links.
-int Ready(int p) {
-    let tail = Get32(35128);
-    Set32(Record(p) + 12, 0);
-    if (tail == 0) { Set32(35124, p + 1); }
-    else { Set32(Record(tail - 1) + 12, p + 1); }
-    return Set32(35128, p + 1);
-}
-int Front() => Get32(35124) - 1;
-int TakeReady() {
-    let p = Front();
-    if (p < 0) { return -1; }
-    let link = Get32(Record(p) + 12);
-    Set32(35124, link);
-    if (link == 0) { Set32(35128, 0); }
-    return p;
-}
-
 // Once the last runnable thread stops and all deadlines and I/O have
 // drained, a channel wait depends on its complementary right. Follow a
 // process only when it owns every copy of that right. A supervisor pin
@@ -1014,9 +1007,8 @@ int TraceWait(int first, int limit) {
     return Set32(History() + 8, p);
 }
 
-// Run every ready process in turn, two timer ticks at a time, until none
-// is ready. With a second processor, one more ready process runs there at
-// the same time; its system calls are still handled here. Processes of
+// Each ready queue has two-tick quanta. Idle CPUs steal runnable work.
+// All system calls and faults still settle on the scheduler. Processes of
 // the given job that are still blocked then can never continue, since
 // nothing is left to wake them: they stop with status -5 and the first is
 // recorded for the wait diagnostics. Processes of other jobs stay as they
@@ -1025,8 +1017,8 @@ int TraceWait(int first, int limit) {
 // the scheduler works.
 int Run(int job, int background) {
     let limit = Get32(35120);
-    Set32(35124, 0);
-    Set32(35128, 0);
+    let cpus = Cores();
+    BeginQueues(cpus, job, background == 2 ? 0 : 1);
     let mut p = 0;
     while (p < limit) {
         let a = Record(p);
@@ -1035,7 +1027,7 @@ int Run(int job, int background) {
         p += 1;
     }
     let mut away = 0;
-    let workers = Cores() - 1;
+    let workers = cpus - 1;
     Set32(35116, 0);
     let mut stalled = 0;
     while (true) {
@@ -1048,12 +1040,15 @@ int Run(int job, int background) {
                 }
                 break;
             }
-            let finished = outcome / 8;
-            if (finished >= limit || State(finished) != 5) {
+            let finished = outcome / 64;
+            let cpu = (outcome / 8) % 8;
+            let ticks = RemoteTicks();
+            if (finished >= limit || cpu < 1 || cpu > workers || State(finished) != 5 ||
+                Complete(cpu, finished, ticks) != 0) {
                 Print("fatal: unexpected completion\n");
                 while (true) { WaitTick(); }
             }
-            Settle(finished, outcome % 8, RemoteTicks(), background);
+            Settle(finished, outcome % 8, ticks, background);
             away -= 1;
         }
         if (Get32(35132) != 0) { ProgressFile(); }
@@ -1063,7 +1058,7 @@ int Run(int job, int background) {
             if (Info(2) != 3) { WaitTick(); }
             WakeTimers();
         }
-        let chosen = TakeReady();
+        let chosen = TakeReady(0);
         if (chosen < 0) {
             if (away > 0 || Get32(35132) != 0) { continue; }
             if (TimerHead() >= 0) {
@@ -1085,21 +1080,27 @@ int Run(int job, int background) {
                     Stop(p, -5);
                     stuck += 1;
                     // Closing a blocked endpoint can make another runnable.
-                    if (Front() >= 0) { break; }
+                    if (ReadyCount() > 0) { break; }
                 }
                 p += 1;
             }
             stalled += stuck;
             if (stalled > 0) { Set32(35088, stalled); }
-            if (Front() >= 0) { continue; }
+            if (ReadyCount() > 0) { continue; }
+            EndQueues();
             return stalled == 0 ? 0 : -5;
         }
         Set32(35072, chosen);
         if (Get32(35132) != 0) { Set32(35188, Get32(35188) % 1000000000 + 1); }
-        while (away < workers) {
-            let other = Front();
-            if (other < 0 || Dispatch(other, 2) != 0) { break; }
-            TakeReady();
+        let mut cpu = 0;
+        while (away < workers && cpu < workers && ReadyCount() > 0) {
+            cpu += 1;
+            if (Running(cpu) >= 0) { continue; }
+            let other = TakeReady(cpu);
+            if (other < 0 || Dispatch(other, 2, cpu) != 0) {
+                Print("fatal: invalid worker dispatch\n");
+                while (true) { WaitTick(); }
+            }
             Set32(Record(other), 5);
             Set32(Record(other) + 32, Get32(Record(other) + 32) + 1);
             Set32(35108, Get32(35108) % 1000000 + 1);
@@ -1110,7 +1111,12 @@ int Run(int job, int background) {
         Set32(a + 32, Get32(a + 32) + 1);
         let before = Clock();
         let event = Enter(chosen, 2);
-        Settle(chosen, event, Elapsed(Clock(), before), background);
+        let used = Elapsed(Clock(), before);
+        if (Complete(0, chosen, used) != 0) {
+            Print("fatal: invalid local completion\n");
+            while (true) { WaitTick(); }
+        }
+        Settle(chosen, event, used, background);
     }
     return 0;
 }

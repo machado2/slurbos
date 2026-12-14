@@ -1,0 +1,102 @@
+module Queues;
+import Storage.Get32;
+import Storage.Set32;
+import Processes.Record;
+
+// All links are changed by the scheduler, including after a remote trap.
+// A queue holds its FIFO head, tail, depth, in-flight process and a
+// snapshot of dispatches, migrations, peak depth and CPU ticks.
+// A process has one preferred CPU and one stable thread identity. Its
+// link at Record(p) + 12 is valid only while it is on the ready list.
+int Lane(int cpu) => 0x515b0000 + cpu * 32;
+int Home(int p) => 0x515b1000 + p * 8;
+int ThreadNumber(int p) => Get32(Home(p) + 4);
+int Cpu(int p) => Get32(Home(p)) - 1;
+int Control() => 0x515b0200;
+int Running(int cpu) => Get32(Lane(cpu) + 12) - 1;
+int ReadyCount() => Get32(35124);
+int Profile() => Get32(Control() + 4);
+int LastJob() => Get32(Control() + 8);
+
+int ResetHome(int p) {
+    // A generation plus the 10-bit slot separates live threads even
+    // at wrap. Reusing one slot advances its own generation.
+    let generation = ThreadNumber(p) / 1024 % 1000000 + 1;
+    Set32(Home(p), 0);
+    return Set32(Home(p) + 4, generation * 1024 + p);
+}
+
+// Shell input is a job too. Do not let reading the next command replace
+// the statistics of the workload the user is trying to inspect.
+int BeginQueues(int cpus, int job, int profile) {
+    Set32(35124, 0);
+    Set32(35128, 0);
+    Set32(Control(), cpus);
+    Set32(Control() + 4, profile);
+    if (profile == 1) { Set32(Control() + 8, job); }
+    let mut i = 0;
+    while (i < cpus) {
+        let a = Lane(i);
+        let mut j = 0;
+        while (j < 16 + profile * 16) { Set32(a + j, 0); j += 4; }
+        i += 1;
+    }
+    return 0;
+}
+int Ready(int p) {
+    let cpus = Get32(Control());
+    if (cpus == 0) { return 0; }
+    let mut home = Cpu(p);
+    if (home < 0 || home >= cpus) {
+        home = Get32(35128);
+        Set32(35128, (home + 1) % cpus);
+    }
+    let a = Lane(home);
+    let tail = Get32(a + 4);
+    Set32(Record(p) + 12, 0);
+    if (tail == 0) { Set32(a, p + 1); }
+    else { Set32(Record(tail - 1) + 12, p + 1); }
+    Set32(a + 4, p + 1);
+    let depth = Get32(a + 8) + 1;
+    Set32(a + 8, depth);
+    if (Profile() == 1 && depth > Get32(a + 24)) { Set32(a + 24, depth); }
+    return Set32(35124, ReadyCount() + 1);
+}
+// Prefer the local FIFO. When it is empty take the oldest runnable
+// process of the longest queue. Never move an in-flight continuation.
+int TakeReady(int cpu) {
+    if (cpu < 0 || cpu >= Get32(Control()) || ReadyCount() == 0 || Running(cpu) >= 0) { return -1; }
+    let lane = Lane(cpu);
+    let mut source = lane;
+    if (Get32(source) == 0) {
+        let mut i = 0;
+        while (i < Get32(Control())) {
+            if (Get32(Lane(i) + 8) > Get32(source + 8)) { source = Lane(i); }
+            i += 1;
+        }
+    }
+    let p = Get32(source) - 1;
+    let link = Get32(Record(p) + 12);
+    Set32(source, link);
+    if (link == 0) { Set32(source + 4, 0); }
+    Set32(source + 8, Get32(source + 8) - 1);
+    Set32(35124, ReadyCount() - 1);
+    if (Profile() == 1) {
+        Set32(lane + 16, Get32(lane + 16) % 1000000000 + 1);
+        if (Cpu(p) >= 0 && Cpu(p) != cpu) {
+            Set32(lane + 20, Get32(lane + 20) % 1000000000 + 1);
+        }
+    }
+    Set32(Home(p), cpu + 1);
+    Set32(lane + 12, p + 1);
+    return p;
+}
+int Complete(int cpu, int p, int ticks) {
+    if (cpu < 0 || cpu >= Get32(Control()) || p < 0) { return -1; }
+    let a = Lane(cpu);
+    if (Running(cpu) != p || Cpu(p) != cpu || ticks < 0) { return -1; }
+    Set32(a + 12, 0);
+    if (Profile() == 1) { Set32(a + 28, (Get32(a + 28) + ticks % 1000000000) % 1000000000); }
+    return 0;
+}
+int EndQueues() => Set32(Control(), 0);

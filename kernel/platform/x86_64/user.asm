@@ -25,6 +25,8 @@ entry_rel: dd 0
 %define USE_ReceiveFor
 %define USE_Yield
 %define USE_Ticks
+%define USE_ThreadId
+%define USE_CpuId
 %define USE_Get
 %define USE_Set
 %define USE_Peek
@@ -97,6 +99,18 @@ sl_User.Receive:                        ; Receive(handle)
 %ifdef USE_Yield
 sl_User.Yield:
     mov eax,4
+    int 0x80
+    ret
+%endif
+%ifdef USE_ThreadId
+sl_User.ThreadId:
+    mov eax,37
+    int 0x80
+    ret
+%endif
+%ifdef USE_CpuId
+sl_User.CpuId:
+    mov eax,38
     int 0x80
     ret
 %endif
@@ -247,6 +261,10 @@ imports:
     dd sl_User.ReceiveFor-$$
     db "User.Yield,0",0
     dd sl_User.Yield-$$
+    db "User.ThreadId,0",0
+    dd sl_User.ThreadId-$$
+    db "User.CpuId,0",0
+    dd sl_User.CpuId-$$
     db "User.Ticks,0",0
     dd sl_User.Ticks-$$
     db "User.Get,1",0

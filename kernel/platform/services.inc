@@ -332,7 +332,7 @@ api CpuId,0
 api WorkCpu,0
     jmp invalid
 ; One processor: nothing runs a process elsewhere.
-api Dispatch,11
+api Dispatch,111
     jmp invalid
 api Remote,0
     mov eax,-2

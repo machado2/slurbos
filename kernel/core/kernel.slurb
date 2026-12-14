@@ -22,6 +22,9 @@ import Processes.Row;
 import Tools.Compile;
 import Tools.SelfHost;
 import Jobs.Tasks;
+import Jobs.Affinity;
+import Queues.Lane;
+import Queues.LastJob;
 import Jobs.WaitChain;
 import Waits.History;
 import Waits.Step;
@@ -346,6 +349,26 @@ int Dispatch(int op, int length, int size) {
         Print("\nscrub checked "); Decimal(Get32(13536));
         Print(" damaged "); Decimal(Get32(13540));
         return Write(10);
+    }
+    if (op == 56) {  // affinity
+        if (Affinity() != 0) { return Print("affinity failed\n"); }
+        return Print("16 threads, 256 resumes, identity and accounting ok\n");
+    }
+    if (op == 57) {  // queues
+        if (LastJob() == 0) { return Print("no foreground job\n"); }
+        Print("job "); Decimal(LastJob()); Write(10);
+        let mut cpu = 0;
+        while (cpu < Cores()) {
+            let a = Lane(cpu);
+            Print("cpu "); Decimal(cpu);
+            Print(" dispatches "); Decimal(Get32(a + 16));
+            Print(" migrations "); Decimal(Get32(a + 20));
+            Print(" peak "); Decimal(Get32(a + 24));
+            Print(" ticks "); Decimal(Get32(a + 28));
+            Write(10);
+            cpu += 1;
+        }
+        return 0;
     }
     if (op == 55) {  // waitchain
         let outcome = WaitChain();

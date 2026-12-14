@@ -22,6 +22,7 @@ META
     db "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
+    db "+User.ThreadId 0",10,"+User.CpuId 0",10
     db "+User.Sleep 1",10,"+User.SendFor 111",10,"+User.ReceiveFor 11",10
     db "+User.Send 11", 10, "+User.Receive 1", 10, "+User.Yield 0", 10
     db "+User.ReadAt 111",10,"+User.WriteAt 111",10,"+User.Truncate 11",10
@@ -50,6 +51,7 @@ extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Ma
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
+global sl_User.ThreadId, sl_User.CpuId
 global sl_User.Sleep, sl_User.SendFor, sl_User.ReceiveFor
 global sl_User.Send, sl_User.Receive, sl_User.Yield, sl_User.Ticks, sl_User.ReadFile
 global sl_User.ReadAt, sl_User.WriteAt, sl_User.Truncate
@@ -432,6 +434,12 @@ sl_User.Receive:                        ; Receive(handle)
 %include "userconsole.inc"
 sl_User.Yield:
     mov eax,4
+    jmp host_call
+sl_User.ThreadId:
+    mov eax,37
+    jmp host_call
+sl_User.CpuId:
+    mov eax,38
     jmp host_call
 sl_User.Ticks:
     mov eax,5

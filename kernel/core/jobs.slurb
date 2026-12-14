@@ -7,6 +7,8 @@ import Platform.Image;
 import Platform.Clock;
 import Waits.Elapsed;
 import Platform.Cores;
+import Queues.ThreadNumber;
+import Queues.Lane;
 import Memory.Count;
 import Memory.Pending;
 import Memory.Resident;
@@ -31,6 +33,7 @@ import Processes.Budget;
 import Processes.Allow;
 import Processes.Poke;
 import Processes.Peek;
+import Processes.Record;
 import Processes.Used;
 import Processes.Held;
 import Processes.Depth;
@@ -339,6 +342,50 @@ int Worker(int job, int pages, int seed, int allowed) {
     Poke(p, 2, seed);
     Allow(p, allowed);
     return p;
+}
+
+// The isolated workers validate identity across both voluntary yields
+// and wakeups. Account for exactly one dispatch per completed quantum.
+int Affinity() {
+    let free = Count(0);
+    let active = Get32(35164);
+    let job = NextJob();
+    let cpus = Cores();
+    let list = 0x515b0300;
+    let mut count = 0;
+    while (count < 16) {
+        let p = Spawn(17, job);
+        if (p < 0) { break; }
+        Set32(list + count * 4, p);
+        let id = ThreadNumber(p);
+        Poke(p, 0, 4);
+        Poke(p, 1, id & 255);
+        Poke(p, 2, (id >> 8) & 255);
+        Poke(p, 3, (id >> 16) & 255);
+        Poke(p, 4, (id >> 24) & 255);
+        Poke(p, 5, cpus);
+        count += 1;
+    }
+    let mut ok = count == 16 && Run(job, 1) == 0;
+    let mut total = 0;
+    let mut ticks = 0;
+    while (count > 0) {
+        count -= 1;
+        let p = Get32(list + count * 4);
+        let visited = Peek(p, 7);
+        total += Get32(Record(p) + 32);
+        ticks += Used(p);
+        if (Finish(p) != 0 || visited < 1 || visited >= (1 << cpus)) { ok = false; }
+    }
+    let mut cpu = 0;
+    while (cpu < cpus) {
+        let lane = Lane(cpu);
+        if (Get32(lane + 16) == 0 || Get32(lane + 24) == 0) { ok = false; }
+        total -= Get32(lane + 16);
+        ticks -= Get32(lane + 28);
+        cpu += 1;
+    }
+    return ok && total == 0 && ticks == 0 && Count(0) == free && Get32(35164) == active ? 0 : -1;
 }
 
 // Exercise every process slot, every channel, the last handle, and

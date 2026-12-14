@@ -75,6 +75,11 @@ def corpus():
             b"demand fills 3200 decommitted 600 evicted 400 refused 200\n"
             b"compressed 0 saved bytes 0 swap 0/" + capacity + b" writes 0 restored 0 stall ticks 0\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n", timeout=30)
+    session(b"queues\naffinity\nqueues\nqueues\npages\nhalt\n",
+            BANNER + b"queues\nno foreground job\n> affinity\n16 threads, 256 resumes, identity and accounting ok\n"
+            b"> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n"
+            b"> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
