@@ -1,0 +1,6 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { fail Window(1); }

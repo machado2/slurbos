@@ -1,0 +1,15 @@
+//= 1 3\n
+module P;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+int Use<T>(T x) => 1;
+Thread<int> Send<A, B>(A ignored, B value) => spawn Use(value);
+T Same<T>(T value) => value;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let h = Send(Window(2), "ok");
+    let r = wait h;
+    let local = Same(Window(3));
+    Print($"{r.OrPropagate()} {local.N}\n");
+    return 0;
+}

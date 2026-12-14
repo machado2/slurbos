@@ -1,0 +1,14 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+int Use<T>(T x) => 1;
+Thread<int> Relay<A, B>(A first, B next) => Send(next);
+Thread<int> Send<T>(T item) => spawn Use(item);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let item = [Window(2)];
+    let h = Relay(3, item);
+    let r = wait h;
+    return r.OrPropagate();
+}

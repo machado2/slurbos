@@ -221,8 +221,8 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             provider["lazy"] = isinstance(libraries, dict) and libraries[filename] == "lazy"
             providers.append(provider)
         sources = module_units(sources)
-        prefix, effects, loans, imports_of = records(sources, providers)
-        outputs = translate_all(sources, prefix, effects, loans, imports_of, cache)
+        prefix, effects, loans, transfers, imports_of = records(sources, providers)
+        outputs = translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
         for index, source in enumerate(sources):
             asm = work / f"unit{index}.asm"
             asm.write_bytes(deferred_references(outputs[index], providers))
@@ -700,7 +700,7 @@ def loan_mask(origin, method=False):
                for position in origin.split(","))
 
 
-def translate_all(sources, prefix, effects, loans, imports_of, cache):
+def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache):
     """Compile every module. A module learns which of its imports may
     suspend from "#effect" records. Sibling effects start as synchronous
     and grow until no module reports a new suspending public function, so
@@ -719,6 +719,7 @@ def translate_all(sources, prefix, effects, loans, imports_of, cache):
         outputs = []
         found = dict(effects)
         learned = dict(loans)
+        required = dict(transfers)
         failures = []
         for source in sources:
             text = source.read_bytes()
@@ -727,6 +728,8 @@ def translate_all(sources, prefix, effects, loans, imports_of, cache):
             records += [f"#effect {name}\n".encode() for name, value in sorted(effects.items())
                         if value and (wanted is None or name.partition("$")[0] in wanted)]
             records += [f"#loans {name} {mask}\n".encode() for name, mask in sorted(loans.items())
+                        if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
+            records += [f"#send {name} {mask}\n".encode() for name, mask in sorted(transfers.items())
                         if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
             data = b"".join(records) + text
             key = hashlib.sha256(b"slurb-cache-1\0" + compiler + data).hexdigest()
@@ -744,25 +747,30 @@ def translate_all(sources, prefix, effects, loans, imports_of, cache):
                 os.replace(temporary, entry)
                 missed.add(source)
             outputs.append(output)
-            for line in output.decode("ascii").splitlines():
+            lines = output.decode("ascii").splitlines()
+            masks = {row[2]: int(row[3]) for line in lines if line.startswith("; md transfer ")
+                     for row in [line[2:].split()]}
+            for line in lines:
                 if line.startswith("sl_effect "):
                     name, value = line[10:].split(",")
                     found[name] = found.get(name, False) or value == "1"
                 if line.startswith("; md function "):
-                    name, _, _, origin, *_ = line[14:].split()
+                    name, node, _, origin, *_ = line[14:].split()
                     if "$p" not in name:
+                        if node in masks:
+                            required[name] = masks[node]
                         mask = loan_mask(origin, name.count(".") == 2)
                         if mask:
                             learned[name] = mask
                         else:
                             learned.pop(name, None)
-        if (found == effects and learned == loans) or len(sources) == 1:
+        if (found == effects and learned == loans and required == transfers) or len(sources) == 1:
             if failures:
                 raise ValueError(failures[0])
             log = "".join(f"{'miss' if source in missed else 'hit'} {source.name}\n" for source in sources)
             (cache / "cache.log").write_text(log, encoding="ascii")
             return outputs
-        effects, loans = found, learned
+        effects, loans, transfers = found, learned, required
 
 
 def records(sources, providers):
@@ -773,6 +781,7 @@ def records(sources, providers):
     results = {}
     effects = {}
     loans = {}
+    transfers = {}
     imports_of = {}
     classes = {}
     for provider in providers:
@@ -781,6 +790,8 @@ def records(sources, providers):
             for fn in unit["functions"]:
                 if fn["public"] and (mask := loan_mask(fn["origin"], bool(fn["receiver"]))):
                     loans[fn["name"]] = mask
+                if fn["public"] and fn["transfer"]:
+                    transfers[fn["name"]] = fn["transfer"]
         for line in provider["records"]:
             if line.startswith("+"):
                 name, signature = line[1:].split()
@@ -820,7 +831,7 @@ def records(sources, providers):
     prefix = [(name, f"#import {name} {kind}\n".encode())
               for name, kind in sorted(results.items()) if kind != "1" and name not in classes and "$" not in name]
     prefix += [(name, f"#class {name} {len(text)}\n".encode() + text) for name, group in sorted(classes.items()) for text in group]
-    return prefix, effects, loans, imports_of
+    return prefix, effects, loans, transfers, imports_of
 
 
 def load_provider(path, work):

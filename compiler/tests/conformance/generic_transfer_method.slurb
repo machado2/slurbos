@@ -1,0 +1,16 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+int Use<T>(T x) => 1;
+class Worker<T> {
+    public Worker() {}
+    public Thread<int> Send(T x) => spawn Use(x);
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let runner = Worker<Window>();
+    let h = runner.Send(Window(3));
+    let r = wait h;
+    return r.OrPropagate();
+}

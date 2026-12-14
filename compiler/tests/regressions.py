@@ -502,6 +502,66 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def transfer_contracts(work):
+    provider = package(work, "shipping", ["lib.slurb"], "dll")
+    caller = package(work, "sender", ["app.slurb"], dependency="shipping")
+    siblings = package(work, "siblings", ["app.slurb", "lib.slurb"])
+    source = r"""module Jobs;
+static let Ready: int = Initialize();
+int Initialize() { Print("init\n"); return 1; }
+int Use<T>(T item) => 7;
+public int Forward<A, B>(A ignored, B item) => Launch(item);
+public int Launch<T>(T value) {
+    let h = spawn Use(value);
+    let result = wait h;
+    return result.OrPropagate();
+}
+public class Worker<T> {
+    public Worker() {}
+    public int Run(T item) => Launch(item);
+}
+"""
+    client = r"""module App;
+import Jobs.Forward;
+import Jobs.Worker;
+[ThreadBound]
+class Window { public Window() {} }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Worker<int>();
+    Print($"{Forward(Window(), 5)} {w.Run(6)}\n");
+    return 0;
+}"""
+    put(provider, "lib.slurb", source)
+    put(siblings, "lib.slurb", source)
+    for project in (caller, siblings):
+        put(project, "app.slurb", client)
+        run(project, *DRIVER, "build")
+        result = run(project, binary(project, project.name), SLURB_HEAP="count")
+        expect("Only transferred arguments must cross threads in " + project.name,
+               result.stdout == b"init\n7 7\n" and result.stderr == b"heap live 0\n", (result.stdout, result.stderr))
+        for variant in (client.replace(", 5)", ", Window())"),
+                        client.replace("Worker<int>", "Worker<Window>").replace(".Run(6)", ".Run(Window())")):
+            put(project, "app.slurb", variant)
+            rejected = run(project, *DRIVER, "build", must_pass=False)
+            expect("Imported thread restriction in " + project.name,
+                   rejected.returncode == 1 and b"thread-bound value" in rejected.stderr, rejected.stderr[:160])
+    old = library(caller, "shipping")
+    section = work / "shipping.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", old, section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Jobs"]
+    masks = {f["name"]: f["transfer"] for f in unit["functions"]}
+    expect("Generic launch and forwarding in SLMD",
+           masks["Jobs.Forward"] == 2 and masks["Jobs.Worker.Run"] == masks["Jobs.Launch"] == 1, masks)
+    changed = source.replace("=> Launch(item);", "=> Launch(ignored);", 1)
+    put(provider, "lib.slurb", changed)
+    run(provider, *DRIVER, "build")
+    old.write_bytes(library(provider, "shipping").read_bytes())
+    result = run(caller, binary(caller, caller.name), must_pass=False)
+    expect("A replacement transferring a different argument must not initialize",
+           result.returncode == 1 and b"Forward/shape" in result.stderr and not result.stdout, result.stderr[:160])
+
+
 def bound_inference(work):
     sample = (ROOT / "compiler/tests/conformance/bound_inference.slurb").read_text()
     declarations, entry = sample.split("[OnUnhandled", 1)
@@ -1156,7 +1216,7 @@ if __name__ == "__main__":
         work = Path(folder).resolve()
         probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
                   unavailable_workers, task_results, imported_loans,
-                  inferred_origins, imported_method_origins, bound_inference, transitive_metadata, publication,
+                  inferred_origins, imported_method_origins, transfer_contracts, bound_inference, transitive_metadata, publication,
                   returned_places, reborrows, generic_moves, semantics, overloads, runtime,
                   expanding_heap, shell_tests, core_tests)
         for probe in probes:

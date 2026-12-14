@@ -1,0 +1,8 @@
+//! thread-bound value stays on its thread
+module P;
+[ThreadBound]
+class Window { public int N; public Window(int n) { N = n; } }
+enum Issue<T> { Bad(T) }
+int Reject<T>(T x) { fail Issue.Bad(x); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { return Reject(Window(1)); }

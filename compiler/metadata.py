@@ -1,4 +1,4 @@
-"""Hosted SLMD schema 1. The stack16-3 grammar is shared by layout,
+"""Hosted SLMD schema 1. The stack16-4 grammar is shared by layout,
 signature, descriptor and startup records. No compiler-local type numbers
 are used to decide compatibility.
 """
@@ -325,6 +325,10 @@ def fn_record(raw, types, definitions, graph, target):
     params, generic, receiver, extra = Reader(signature, graph).signature(owner)
     require(params == raw["parameters"], "signature of " + name)
     Reader(result, graph).reference()
+    transfer = raw["transfer"]
+    require(type(transfer) is int and 0 <= transfer < 65536 and
+            (transfer & 255) < (1 << len(generic)) and (transfer >> 8) < (1 << len(params)),
+            "thread transfer contract of " + name)
     origin = raw["origin"]
     if graph[result]["borrowed"]:
         exclusive = graph[result]["mutable"]
@@ -384,7 +388,7 @@ def fn_record(raw, types, definitions, graph, target):
         arg["offset"] = (len(args) - i) * 16
     check_params(graph, params + [result] + [local["type"] for local in locals_] +
                  [b for p in generic for b in p["bounds"] if b.startswith("n")], len(generic))
-    return dict(name=name, result=result, origin=origin, parameters=params, typeParameters=generic,
+    return dict(name=name, result=result, origin=origin, transfer=transfer, parameters=params, typeParameters=generic,
                 receiver=receiver, locals=locals_, public=public, signature=signature, contract=contract,
                 native=entries, reference=reference, convention="stack16", slotSize=16, arguments=args, hidden=extra,
                 success="rax", failure="runtime", suspends=effect, scheduler="executor" if effect else "plain")
@@ -561,7 +565,7 @@ def shapes(record, available=None):
                 if shape is None:
                     continue
                 version, signature, *members = shape.split("|")
-                require(version == "stack16-3" and signature == "layout", "layout projection of " + key)
+                require(version == "stack16-4" and signature == "layout", "layout projection of " + key)
                 for member in members:
                     identity, value = member.split("=", 1)
                     require(SYMBOL.fullmatch(identity) and layouts.setdefault(identity, value) == value,
@@ -575,7 +579,7 @@ def shapes(record, available=None):
                 pending.append(c["interface"])
                 layouts[key] += ":" + c["interface"] + ":" + ":".join(
                     m + "=" + str(int(e)) for m, e in zip(c["slots"], c["effects"]))
-        parts = ["stack16-3", signature] + [k + "=" + layouts[k] for k in sorted(layouts)]
+        parts = ["stack16-4", signature] + [k + "=" + layouts[k] for k in sorted(layouts)]
         out[name + "/shape"] = "|".join(parts)
 
     for item in types.values():
@@ -584,7 +588,7 @@ def shapes(record, available=None):
     for fn in record["functions"]:
         if fn["public"]:
             signature = ":".join((fn["signature"], fn["result"], fn["origin"],
-                                  str(int(fn["suspends"])), str(len(fn["native"]))))
+                                  str(int(fn["suspends"])), str(len(fn["native"])), str(fn["transfer"])))
             export(fn["name"], signature, fn["parameters"] + [fn["result"]] + bounds(fn),
                    [fn["receiver"]["identity"]] if fn["receiver"] else [])
     for value in record["data"]:
@@ -609,7 +613,7 @@ def unit(host, package, assembly, contracts):
     public = {line[9:] for line in code if line.startswith("; public ")}
     reference = {line.split()[1] for line in code if line.startswith("sl_reference_enter ")}
     types, functions, data, conformances, descriptors = {}, [], [], [], []
-    locals_by_node, effects, signatures, declarations = {}, {}, {}, []
+    locals_by_node, effects, signatures, transfers, declarations = {}, {}, {}, {}, []
     for line in code:
         if not line.startswith("; md "):
             continue
@@ -631,6 +635,8 @@ def unit(host, package, assembly, contracts):
         elif key == "local":
             locals_by_node.setdefault(name, []).append(
                 dict(name=args[0], type=args[1], mutable=args[2] == "1"))
+        elif key == "transfer":
+            transfers[name] = int(args[0])
         elif key == "effect":
             effects[name] = args[0] == "1"
         elif key == "signature":
@@ -651,8 +657,8 @@ def unit(host, package, assembly, contracts):
             entries.extend(("sl_ref." + name, "sl_async." + name))
         functions.append(dict(name=name, public=name in public, native=entries, result=result,
                               signature=signatures[node], parameters=params, locals=locals_by_node.get(node, []),
-                              origin=origin, suspends=effects[node]))
-    record = dict(target=host + "-x86_64", abi="slurb-stack16-" + host + "-3",
+                              origin=origin, transfer=transfers.get(node, 0), suspends=effects[node]))
+    record = dict(target=host + "-x86_64", abi="slurb-stack16-" + host + "-4",
                   package=package, module=module, types=list(types.values()), functions=functions,
                   data=data, conformances=conformances, descriptors=descriptors, contracts=list(contracts))
     record.update(resolve(record))
@@ -698,7 +704,7 @@ def bind(records, providers):
 def validate(record, host):
     try:
         require(isinstance(record, dict) and record.get("target") == host + "-x86_64" and
-                record.get("abi") == "slurb-stack16-" + host + "-3", "target or ABI")
+                record.get("abi") == "slurb-stack16-" + host + "-4", "target or ABI")
         require(re.fullmatch(IDENT, record["module"]) and isinstance(record["package"], str)
                 and record["package"], "unit identity")
         for table in ("types", "functions", "data", "conformances", "descriptors", "imports"):
@@ -711,7 +717,7 @@ def validate(record, host):
         definitions, imports = projection(record["contracts"], record["module"], host)
         required = required_shapes(record)
         require({key for key in imports if key.endswith("/shape")} == required
-                and all(imports[key].startswith("stack16-3|") for key in required),
+                and all(imports[key].startswith("stack16-4|") for key in required),
                 "missing or invalid typed import")
         require({k: v for k, v in definitions.items() if k.endswith("/shape")} == shapes(record),
                 "structural contracts for " + record["module"])

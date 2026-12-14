@@ -3022,31 +3022,8 @@ int Contract(int first) {
         Store(5491000, n + 1);
         return p + 1 + length;
     }
-    if (At(p) == 108) {
-        // #loans Owner.Name[$overload] mask
-        let n = Load(2210000);
-        if (n >= 4000) { Die("too many driver records"); }
-        let rec = 2210001 + n * 3;
-        while (At(p) != 32) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
-        p = p + 1;
-        Store(rec, p);
-        while (At(p) != 46) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
-        p = p + 1;
-        Store(rec + 1, p);
-        while (At(p) != 32) { if (At(p) * (At(p) - 10) == 0) { Die("invalid driver record"); } p = p + 1; }
-        p = p + 1;
-        let mut mask = 0;
-        while (Digit(At(p)) == 1) {
-            mask = mask * 10 + At(p) - 48;
-            if (mask > 255) { Die("invalid loan origins"); }
-            p = p + 1;
-        }
-        if (mask == 0) { Die("invalid loan origins"); }
-        if (At(p) != 10) { Die("invalid driver record"); }
-        Store(rec + 2, mask);
-        Store(2210000, n + 1);
-        return p + 1;
-    }
+    if (At(p) == 108) { return ReadContract(p, 2210000, 255); }
+    if (At(p) == 115) { return ReadContract(p, 2282000, 65535); }
     if (At(p) == 101) {
         if (At(p + 1) == 120) { Store(16300901, 1); }
         else {
@@ -3082,6 +3059,32 @@ int Contract(int first) {
         p = p + 1;
     }
     return p + 1;
+}
+// #loans and #send share the form Owner.Name[$overload] mask.
+int ReadContract(int p, int base, int limit) {
+    let mut index = p;
+    let n = Load(base);
+    if (n >= 4000) { Die("too many driver records"); }
+    let rec = base + 1 + n * 3;
+    while (At(index) != 32) { if (At(index) * (At(index) - 10) == 0) { Die("invalid driver record"); } index = index + 1; }
+    index = index + 1;
+    Store(rec, index);
+    while (At(index) != 46) { if (At(index) * (At(index) - 10) == 0) { Die("invalid driver record"); } index = index + 1; }
+    index = index + 1;
+    Store(rec + 1, index);
+    while (At(index) != 32) { if (At(index) * (At(index) - 10) == 0) { Die("invalid driver record"); } index = index + 1; }
+    index = index + 1;
+    let mut mask = 0;
+    while (Digit(At(index)) == 1) {
+        mask = mask * 10 + At(index) - 48;
+        if (mask > limit) { Die("invalid parameter mask"); }
+        index = index + 1;
+    }
+    if (mask == 0) { Die("invalid parameter mask"); }
+    if (At(index) != 10) { Die("invalid driver record"); }
+    Store(rec + 2, mask);
+    Store(base, n + 1);
+    return index + 1;
 }
 // Native pointers (ctor 17) exist in foreign declarations and unsafe code.
 int Pointer(int t) { if (Ctor(t) == 17) { return 1; } return 0; }
@@ -3167,6 +3170,147 @@ int StaysWithin(int t, int depth) {
     if (c == 0) { return 0; }
     if (c == 11) { return 0; }
     return StaysWithin(Arg(t), depth);
+}
+// Thread transfer contracts. Bits 0..7 require the corresponding
+// generic arguments to be transferable. Bits 8..15 refer to source
+// arguments with an erased environment. Bit 16 means definitely local
+// and is diagnosed at the first boundary, never exported as a requirement.
+int Combine(int left, int right) {
+    if (left == 0) { return right; }
+    if (right == 0) { return left; }
+    let mut bits = left;
+    let mut flag = 1;
+    let mut pending = right;
+    while (pending > 0) {
+        if (pending % 2 == 1) { if (left / flag % 2 == 0) { bits = bits + flag; } }
+        flag = flag * 2;
+        pending = pending / 2;
+    }
+    return bits;
+}
+int OpenTransfer(int t) {
+    if (t == 0) { return 0; }
+    if (IsParam(t) == 1) { return Bit(t - 92); }
+    if (RawGeneric(t) == 1) { return Bit(Generic(t)) - 1; }
+    let c = Ctor(t);
+    if (c == 0) { return 0; }
+    if (c == 11) { return 0; }
+    if (c == 12) { return OpenTransfer(Arg2(t)); }
+    if (c == 14) { return OpenTransfer(Arg2(t)); }
+    // Parameters in a callable signature are not captured values.
+    if (c == 13) { return 0; }
+    if (c == 21) { return 0; }
+    return Combine(OpenTransfer(Arg(t)), OpenTransfer(Arg2(t)));
+}
+int TransferType(int t) {
+    if (Stays(t) == 1) { return 65536; }
+    return OpenTransfer(t);
+}
+int RequireTransfer(int node, int mask, int pos) {
+    if (mask >= 65536) { Store(1, pos); Die("a thread-bound value stays on its thread"); }
+    if (mask == 0) { return 0; }
+    let base = 2271000 + node;
+    let merged = Combine(Load(base), mask);
+    if (Load(base) == merged) { return 0; }
+    Store(base, merged);
+    return 1;
+}
+int Crossing(int t, int pos) {
+    if (Load(62) == 0) { RequireTransfer(Node(), TransferType(t), pos); }
+    return 0;
+}
+// If the callee transfers one of its parameters, the corresponding
+// actual imposes its requirements on this caller. Keep the call site
+// for diagnostics even when the callee is recursive or declared later.
+int TransferEdge(int to, int parameter, int mask, int pos) {
+    if (mask == 0) { return 0; }
+    if (Load(62) != 0) { return 0; }
+    let n = Load(2300000);
+    if (n >= 149999) { Die("too many thread transfer requirements"); }
+    let at = 2300001 + n * 4;
+    Store(at, Node());
+    Store(at + 1, to * 16 + parameter);
+    Store(at + 2, mask);
+    Store(at + 3, pos);
+    return Store(2300000, n + 1);
+}
+int GenericTransfer(int to, int n, int bindings, int pos) {
+    let mut j = 0;
+    while (j < n) {
+        TransferEdge(to, j, TransferType(Load(bindings + j)), pos);
+        j = j + 1;
+    }
+    return 0;
+}
+int ImportTransfer(int moduleName, int owner, int name, int index) {
+    let mut j = 0;
+    while (j < Load(2282000)) {
+        let item = 2282001 + j * 3;
+        let mut p = Load(item + 1);
+        if (SameWord(Load(item), moduleName) == 1) {
+            if (owner != 0) {
+                if (SameWord(p, owner) == 0) { p = 0; }
+                else {
+                    while (Ident(At(p)) == 1) { p = p + 1; }
+                    if (At(p) == 46) { p = p + 1; } else { p = 0; }
+                }
+            }
+            if (p != 0) { if (SameWord(p, name) == 1) {
+                while (Ident(At(p)) == 1) { p = p + 1; }
+                let mut n = 0;
+                if (At(p) == 36) {
+                    p = p + 1;
+                    while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
+                }
+                if (At(p) == 32) { if (n == index) { return Load(item + 2); } }
+            } }
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+int Transfers() {
+    if (Load(2282000) > 0) {
+        let mut f = 64;
+        while (f < 64 + Load(4) * 3) {
+            if (Load(f + 1) != 0) {
+                Store(2271000 + f, ImportTransfer(Load(f + 1), 0, Load(f), Load(16001000 + f)));
+            }
+            f = f + 3;
+        }
+        let mut k = 60;
+        while (k < 60 + Load(27)) {
+            let base = Class(k);
+            if (ClassOwner(k) != 0) {
+                let mut m = base + 104;
+                while (m < base + 104 + Load(base + 2) * 6) {
+                    let requirements = ImportTransfer(ClassOwner(k), Load(base), Load(m), MethodIndex(k, m));
+                    Store(2271000 + MethodNode(m), requirements);
+                    m = m + 6;
+                }
+            }
+            k = k + 1;
+        }
+    }
+    let mut changed = 1;
+    while (changed == 1) {
+        changed = 0;
+        let mut j = 0;
+        while (j < Load(2300000)) {
+            let e = 2300001 + j * 4;
+            let to = Load(e + 1);
+            if (Load(2271000 + to / 16) / Bit(to % 16) % 2 == 1) {
+                if (RequireTransfer(Load(e), Load(e + 2), Load(e + 3)) == 1) { changed = 1; }
+            }
+            j = j + 1;
+        }
+    }
+    return 0;
+}
+int TransferInfo(int node) {
+    let mask = Load(2271000 + node);
+    if (mask != 0) { Out("; md transfer "); Num(node); Put(32); Num(mask); Put(10); }
+    return 0;
 }
 int Unsafe() {
     if (Load(2043) == 0) { Die("native operation requires unsafe"); }
@@ -4121,7 +4265,7 @@ int Scoped(int kind) {
 int TaskType(int mode, int t) {
     if (Borrows(t) == 1) { Die("a task result must be owned"); }
     if (Ctor(t) == 19) { Die("a guard must stay in its scope"); }
-    if (mode == 2) { if (Stays(t) == 1) { Die("a thread-bound value stays on its thread"); } }
+    if (mode == 2) { Crossing(t, Load(1)); }
     return Intern(19 + mode, t, 0);
 }
 // Keep the specialized cleanup operation in the task record. A detached
@@ -4206,6 +4350,7 @@ int Synchronous(int node, int pos, int kind) {
     return Store(5450000, n + 1);
 }
 int Effects() {
+    Transfers();
     let mut changed = 1;
     while (changed == 1) {
         changed = 0;
@@ -4337,7 +4482,7 @@ int Submission(int pos) {
     if (Ctor(f) != 13) { Die("expected a callable"); }
     if (Arg2(f) != 0) { Die("a submitted callable takes no arguments"); }
     let result = Arg(f);
-    if (here == 0) { if (Stays(result) == 1) { Die("a thread-bound value stays on its thread"); } }
+    if (here == 0) { Crossing(result, pos); }
     let pending = Load(38);
     Protect(f);
     Push();
@@ -4400,7 +4545,7 @@ int SpawnCallable(int i, int t, int reporter, int mode) {
             Store(slot, 0);
             let actual = Argument(expected, expected, mode, slot);
             if (mode == 1) { if (Load(slot) != 0) { ChildArgument(Load(slot), Ctor(actual) - 8); } }
-            if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
+            if (mode == 2) { Crossing(actual, Load(1)); }
             Check(Coerce(actual, expected), expected);
             Protect(expected);
             Push();
@@ -4843,7 +4988,7 @@ int Invoke(int name, int print, int mode) {
             }
             let mut actual = Argument(declared, expected, mode, slot);
             if (mode == 2) { if (Ctor(actual) == 22) { Die("a local root handle stays on its thread"); } }
-            if (mode == 2) { if (Stays(actual) == 1) { Die("a thread-bound value stays on its thread"); } }
+            if (mode == 2) { Crossing(actual, Load(1)); }
             if (mode == 1) { if (Load(slot) != 0) { ChildArgument(Load(slot), Ctor(actual) - 8); } }
             expected = InterfaceExpected(actual, declared, expected, bindings);
             actual = Coerce(actual, expected);
@@ -4883,6 +5028,7 @@ int Invoke(int name, int print, int mode) {
             Unify(Load(3150000 + f), wanted);
         } } } }
         count = count + TypeArguments(f, generic, bindings);
+        GenericTransfer(f, generic, bindings, name);
         Store(53, depth);
     }
     if (mode != 0) {
@@ -5527,6 +5673,7 @@ int Raisable(int t) {
 // name table, and carry their concrete descriptor with the occurrence.
 int RaisePayload(int error, int pos) {
     let t = Raisable(error);
+    Crossing(t, pos);
     if (t >= 100000) {
         Line("push r8"); Line("push r8"); Descriptor(t);
         Line("mov r10,rax"); Line("pop r8"); Line("pop r8");
@@ -11568,6 +11715,7 @@ int UnitInfo() {
     let mut f = 64;
     while (f < 64 + Load(4) * 3) {
         if (Load(f + 1) == 0) {
+            TransferInfo(f);
             Out("; md effect "); Num(f); Put(32); Num(Load(5000000 + f)); Put(10);
         }
         f = f + 3;
@@ -11579,6 +11727,7 @@ int UnitInfo() {
             Out("; md class "); EmitName(Load(base)); Put(32); Layout(k); Put(10);
             let mut m = base + 104;
             while (m < base + 104 + Load(base + 2) * 6) {
+                TransferInfo(MethodNode(m));
                 Out("; md effect "); Num(MethodNode(m)); Put(32); Num(Load(5000000 + MethodNode(m))); Put(10);
                 m = m + 6;
             }
@@ -11832,6 +11981,14 @@ int MethodCall(int kind, int name, int writable, int receiver) {
     }
     Fallible();
     Edge(MethodNode(m));
+    if (instance + passed > 0) { GenericTransfer(MethodNode(m), outer + own, bindings, name); }
+    else {
+        let mut g = 0;
+        while (g < outer) {
+            TransferEdge(MethodNode(m), g, Bit(g), name);
+            g = g + 1;
+        }
+    }
     if (receiver != 0) { Store(State(receiver), saved); }
     Transfer(pending);
     MemberCall(kind, m);
