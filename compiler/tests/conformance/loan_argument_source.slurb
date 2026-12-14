@@ -1,0 +1,17 @@
+//! conflicting live loan
+module P;
+in int Pick(in int a, in int b) => a;
+in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
+class Holder {
+    public int V;
+    public Holder() { V = 9; }
+    public in int Keep(in int a, in int b) => a;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = 1; let mut b = 2; let mut c = 3;
+    let mut holder = Holder();
+    let x = Pick(in Either(in b, in c, false), in a);
+    c = 7;
+    return *x;
+}

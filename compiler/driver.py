@@ -603,11 +603,12 @@ def library(name, objects, public, inits, directory, work, action, foreign=(), e
     return 0
 
 
-def loan_mask(origin):
+def loan_mask(origin, method=False):
     """Absent summaries retain the signature's full set of possible lenders."""
-    if origin in ("0", "receiver", "all"):
+    if origin in ("0", "all"):
         return 0
-    return sum(1 << (int(position) - 1) for position in origin.split(","))
+    return sum(1 if position == "receiver" else 1 << (int(position) - 1 + int(method))
+               for position in origin.split(","))
 
 
 def translate_all(sources, prefix, effects, loans, imports_of, cache):
@@ -637,7 +638,7 @@ def translate_all(sources, prefix, effects, loans, imports_of, cache):
             records += [f"#effect {name}\n".encode() for name, value in sorted(effects.items())
                         if value and (wanted is None or name.partition("$")[0] in wanted)]
             records += [f"#loans {name} {mask}\n".encode() for name, mask in sorted(loans.items())
-                        if mask and (wanted is None or name.partition("$")[0] in wanted)]
+                        if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
             data = b"".join(records) + text
             key = hashlib.sha256(b"slurb-cache-1\0" + compiler + data).hexdigest()
             entry = cache / key
@@ -660,8 +661,8 @@ def translate_all(sources, prefix, effects, loans, imports_of, cache):
                     found[name] = found.get(name, False) or value == "1"
                 if line.startswith("; md function "):
                     name, _, _, origin, *_ = line[14:].split()
-                    if name.count(".") == 1 and "$p" not in name:
-                        mask = loan_mask(origin)
+                    if "$p" not in name:
+                        mask = loan_mask(origin, name.count(".") == 2)
                         if mask:
                             learned[name] = mask
                         else:
@@ -689,7 +690,7 @@ def records(sources, providers):
         classes.update(provider["classes"])
         for unit in provider["units"].values():
             for fn in unit["functions"]:
-                if fn["public"] and (mask := loan_mask(fn["origin"])):
+                if fn["public"] and (mask := loan_mask(fn["origin"], bool(fn["receiver"]))):
                     loans[fn["name"]] = mask
         for line in provider["records"]:
             if line.startswith("+"):

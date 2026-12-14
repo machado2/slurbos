@@ -1,0 +1,39 @@
+//= 3 8 15 8 15 20\n
+module P;
+public interface Selector {
+    in int Choose(in int a, in int b, bool first);
+}
+public class Record : Selector {
+    public int Value;
+    public Record(int n) { Value = n; }
+    public in int Choose(in int a, in int b, bool first) {
+        if (first) { return Value; }
+        return b;
+    }
+    public in int Ignore(in int n) => Value;
+    public ref int Argument(ref int n) => n;
+    public in int Forward(in int n, in int x) => Ignore(in n);
+    public static in int Last(in int n, in int x) => x;
+}
+public in int Dispatch(in Selector s, in int n, in int x) => s.Choose(in n, in x, true);
+public in int Via<T>(in T s, in int n, in int x) where T : Selector => s.Choose(in n, in x, false);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut row = Record(4);
+    let mut a = 2;
+    let mut b = 3;
+    let c = row.Choose(in a, in b, false);
+    a = 12;
+    Print($"{*c} ");
+    let p = row.Argument(ref a);
+    row.Value = 8;
+    *p += 2;
+    let d = row.Forward(in a, in b);
+    a = 7;
+    b = 15;
+    Print($"{*d} ");
+    let e = Record.Last(in a, in b);
+    a = 20;
+    Print($"{*e} {Dispatch(in row, in a, in b)} {Via(in row, in a, in b)} {a}\n");
+    return 0;
+}

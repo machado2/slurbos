@@ -3728,6 +3728,8 @@ int Through(int kind, int owner) {
     // the end of the scope: the guard, not the lender, is the origin.
     if (Ctor(target) == 18) { SetOrigin(owner); }
     let path = Load(16570120);
+    let mut dispatch = IsParam(target);
+    if (ClassOf(target) != 0) { if (MoreFields(target) == 0) { dispatch = 1; } }
     let held = Load(16509340);
     if (owner > 0) { if (path != 0) { HoldPath(owner, path, 0); } }
     let member = Member(target, Ctor(kind) - 8, 0, Load(1));
@@ -3736,7 +3738,7 @@ int Through(int kind, int owner) {
     Store(2041, 0);
     if (member == -1) { Die("invalid member"); }
     if (Ctor(target) != 18) {
-        if (Borrows(member) == 1) { SetProjection(owner, path); }
+        if (dispatch == 0) { if (Borrows(member) == 1) { SetProjection(owner, path); } }
     }
     return member;
 }
@@ -3744,7 +3746,7 @@ int Through(int kind, int owner) {
 int Member(int kind, int writable, int i, int pos) {
     let lent = Load(2041);
     Store(2041, 0);
-    if (IsParam(kind) == 1) { return ParamMember(kind, writable); }
+    if (IsParam(kind) == 1) { if (i != 0) { SetOrigin(i); } return ParamMember(kind, writable); }
     if (Ctor(kind) == 18) {
         // Lock() blocks until the mutex is free and yields exclusive
         // access to its value. A hidden guard releases the lock: at the
@@ -3803,9 +3805,7 @@ int ClassMember(int kind, int writable, int owner) {
                 }
             }
         }
-        let value = MethodCall(kind, name, writable, owner);
-        if (Loan(value) == 1) { SetOrigin(owner); }
-        return value;
+        return MethodCall(kind, name, writable, owner);
     }
     return FieldMember(kind, field, writable, owner, 0, 0);
 }
@@ -4632,7 +4632,36 @@ int FieldPlace(int slot, int exclusive) {
     SetProjection(Root(i), path);
     return Intern(8 + exclusive, t, 0);
 }
+// An argument may itself be an expression with several lenders.
+// Keep those extra sources with its slot and relay them only if this
+// argument contributes to the result. Holds still span later arguments.
+int TakeExtras() {
+    let mut n = Load(16509100);
+    let mut list = 0;
+    while (n > 0) {
+        list = PathNode(list, Load(16509100 + n));
+        n = n - 1;
+    }
+    Store(16509100, 0);
+    return list;
+}
+int AddExtras(int list) {
+    let mut p = list;
+    while (p != 0) { Origin(Load(p + 1)); p = Load(p); }
+    return 0;
+}
 int Argument(int declared, int expected, int mode, int slot) {
+    let owner = Load(23);
+    let path = Load(16570120);
+    let enclosing = TakeExtras();
+    SetOrigin(0);
+    let actual = CallArgument(declared, expected, mode, slot);
+    Store(16567001 + slot - 1035000, TakeExtras());
+    SetProjection(owner, path);
+    AddExtras(enclosing);
+    return actual;
+}
+int CallArgument(int declared, int expected, int mode, int slot) {
     Store(16567000 + slot - 1035000, 0);
     let mut actual = 0;
     let mut place = 0;
@@ -4979,6 +5008,7 @@ int Invoke(int name, int print, int mode) {
     if (f != 0) {
         let borrowed = Load(2960000 + f);
         if (borrowed > 0) {
+            AddExtras(Load(16567001 + loans - 1035000 + (borrowed - 1) * 2));
             let source = Load(loans + (borrowed - 1) * 2);
             if (source == 0) { SetOrigin(0); } else {
                 RelayOrigins(source);
@@ -5008,6 +5038,7 @@ int Invoke(int name, int print, int mode) {
                 if (borrowed < -1) { permitted = (0 - borrowed - 2) / Bit(a) % 2; }
                 if (Loan(declared) * permitted == 1) { if (Ctor(declared) >= Ctor(result)) {
                     candidates = candidates + 1;
+                    AddExtras(Load(16567001 + loans - 1035000 + a * 2));
                     let source = Load(loans + a * 2);
                     if (source != 0) {
                         RelayOrigins(source);
@@ -6492,6 +6523,7 @@ int InterfaceBody(int base) {
             }
             Need(")");
         }
+        if (Loan(result) == 1) { MethodInputs(result, m + 2, 1 + Load(m + 11)); }
         Store(16510000 + i * 24 + Load(base + 1), 0);
         if (own > 0) {
             Bounds();
@@ -6523,18 +6555,80 @@ int IfaceOpen(int i, int slot, int bindings) {
     Store(53, Load(53) + 1);
     return Load(IfaceInfo(r));
 }
-// One argument of an interface method call, binding type parameters.
-int IfaceArgument(int declared, int own, int bindings) {
-    if (own == 0) { return Expect(declared); }
+// Map a receiver and the lending arguments back to caller places. The
+// chosen direct method supplies a subset. Interface dispatch uses the
+// entire signature, independent of the concrete implementation.
+int MethodSources(int mask, int loans, int receiver, int path) {
+    let mut first = 0;
+    let mut projection = 0;
+    if (mask % 2 == 1) { first = receiver; projection = path; }
+    let mut remaining = mask / 2;
+    let mut slot = loans;
+    while (remaining > 0) {
+        if (remaining % 2 == 1) {
+            AddExtras(Load(16567001 + slot - 1035000));
+            let source = Load(slot);
+            if (source != 0) {
+                RelayOrigins(source);
+                let root = Root(source);
+                if (first == 0) {
+                    first = root;
+                    projection = Load(16567000 + slot - 1035000);
+                    if (projection == 0) { projection = PathOf(Load(State(source) + 1)); }
+                } else {
+                    if (root == first) { projection = 0; } else { Origin(root); }
+                }
+            }
+        }
+        remaining = remaining / 2;
+        slot = slot + 2;
+    }
+    return SetProjection(first, projection);
+}
+int IfaceArgument(int declared, int own, int bindings, int slot) {
+    let mut expected = declared;
+    if (own > 0) {
+        Store(54, bindings);
+        if (Resolved(declared) == 1) { expected = Subst(declared); } else { expected = 0; }
+    }
+    Store(slot, 0);
+    let mut actual = Argument(declared, expected, 0, slot);
+    actual = Coerce(actual, expected);
+    if (expected != 0) { return Check(actual, expected); }
     Store(54, bindings);
-    if (Resolved(declared) == 1) { return Expect(Subst(declared)); }
-    let outer = Load(22);
-    Store(22, 0);
-    let actual = Expr(1);
-    Store(22, outer);
-    Store(54, bindings);
+    actual = Unbox(actual, declared);
     Unify(declared, actual);
     return Check(actual, Subst(declared));
+}
+int IfaceArguments(int m, int own, int bindings) {
+    let receiver = Load(23);
+    let path = Load(16570120);
+    let loans = 1035000 + Load(9) * 16;
+    Need("(");
+    let mut count = 0;
+    if (Take(")") == 0) {
+        let mut more = 1;
+        while (more == 1) {
+            if (count >= Load(m + 2)) { Die("wrong argument count"); }
+            let actual = IfaceArgument(Load(m + 3 + count), own, bindings, loans + count * 2);
+            if (Is(",") == 1) { Protect(actual); }
+            Push();
+            count = count + 1;
+            more = Take(",");
+        }
+        Need(")");
+    }
+    if (count != Load(m + 2)) { Die("wrong argument count"); }
+    let mut j = count;
+    while (j > 0) {
+        j = j - 1;
+        let slot = loans + j * 2;
+        if (Load(slot) != 0) { Store(State(Load(slot)), Load(slot + 1)); }
+    }
+    if (Loan(Load(m + 1)) == 1) {
+        MethodSources(MethodInputs(Load(m + 1), m + 2, 1 + Load(m + 11)), loans, receiver, path);
+    }
+    return count;
 }
 int InterfaceMethod(int i, int name) {
     let base = IfaceBase(i);
@@ -6683,21 +6777,7 @@ int InterfaceCall(int kind) {
     Push();
     Line("mov rax,[rax]");
     Push();
-    Need("(");
-    let mut count = 0;
-    if (Take(")") == 0) {
-        let mut more = 1;
-        while (more == 1) {
-            if (count >= Load(m + 2)) { Die("wrong argument count"); }
-            let actual = IfaceArgument(Load(m + 3 + count), own, bindings);
-            if (Is(",") == 1) { Protect(actual); }
-            Push();
-            count = count + 1;
-            more = Take(",");
-        }
-        Need(")");
-    }
-    if (count != Load(m + 2)) { Die("wrong argument count"); }
+    let mut count = IfaceArguments(m, own, bindings);
     Transfer(pending);
     let mut result = Load(m + 1);
     if (own > 0) {
@@ -6739,21 +6819,7 @@ int ParamMember(int t, int writable) {
     let bindings = 4740000 + depth * 8;
     let own = IfaceOpen(iface, slot, bindings);
     Push();
-    Need("(");
-    let mut count = 0;
-    if (Take(")") == 0) {
-        let mut more = 1;
-        while (more == 1) {
-            if (count >= Load(m + 2)) { Die("wrong argument count"); }
-            let actual = IfaceArgument(Load(m + 3 + count), own, bindings);
-            if (Is(",") == 1) { Protect(actual); }
-            Push();
-            count = count + 1;
-            more = Take(",");
-        }
-        Need(")");
-    }
-    if (count != Load(m + 2)) { Die("wrong argument count"); }
+    let mut count = IfaceArguments(m, own, bindings);
     Transfer(pending);
     let mut result = Load(m + 1);
     if (own > 0) {
@@ -6878,12 +6944,28 @@ int SkipArgument() {
 }
 // Type the arguments after an opening parenthesis without emitting code,
 // then return to it. The types are left at 15980210 + 256 * global 63.
+// Muted trials must not change the following real expression's
+// projected origin, held places, task captures or additional lenders.
+int LoanTrial(int depth, int save) {
+    let block = 2260000 + depth * 320;
+    let mut j = 0;
+    while (j < 304) {
+        let mut word = 16509100 + j;
+        if (j >= 290) { word = 16570000 + j - 290; }
+        if (j == 303) { word = 16570120; }
+        if (save == 1) { Store(block + j, Load(word)); }
+        else { Store(word, Load(block + j)); }
+        j = j + 1;
+    }
+    return 0;
+}
 int Survey() {
     let save = Load(1);
     let depth = Load(63);
     if (depth >= 8) { Die("overload resolution nested too deeply"); }
     Store(63, depth + 1);
     let snapshot = 15980000 + depth * 256;
+    LoanTrial(depth, 1);
     StateCopy(snapshot, 0);
     Store(snapshot + 200, Load(5)); Store(snapshot + 201, Load(38));
     Store(snapshot + 202, Load(60)); Store(snapshot + 203, Load(62));
@@ -6918,6 +7000,7 @@ int Survey() {
     Store(22, Load(snapshot + 204)); SetOrigin(Load(snapshot + 205));
     Store(7, Load(snapshot + 206));
     StateCopy(snapshot, 1);
+    LoanTrial(depth, 0);
     Store(63, depth);
     Store(0, save); Next();
     return count;
@@ -6956,6 +7039,12 @@ int MethodDefined(int kind, int name) {
 // Later methods of one name are emitted as Name$k.
 int MethodSymbol(int kind, int m) {
     MemberName(kind, Load(m));
+    let n = MethodIndex(kind, m);
+    if (n == 0) { return 0; }
+    Put(36);
+    return Num(n);
+}
+int MethodIndex(int kind, int m) {
     let base = Class(kind);
     let mut n = 0;
     let mut i = base + 104;
@@ -6963,9 +7052,7 @@ int MethodSymbol(int kind, int m) {
         if (Same(Load(i), Load(m)) == 1) { n = n + 1; }
         i = i + 6;
     }
-    if (n == 0) { return 0; }
-    Put(36);
-    return Num(n);
+    return n;
 }
 // A winner must be at least as good on every argument. First select
 // a possible winner, then check it against all viable alternatives.
@@ -7522,6 +7609,7 @@ int LambdaResult(int rec, int count) {
     if (depth >= 8) { Die("lambda inference nested too deeply"); }
     Store(63, depth + 1);
     let snapshot = 15980000 + depth * 256;
+    LoanTrial(depth, 1);
     StateCopy(snapshot, 0);
     Store(snapshot + 200, Load(5)); Store(snapshot + 201, Load(38));
     Store(snapshot + 202, Load(60)); Store(snapshot + 203, Load(62));
@@ -7560,6 +7648,7 @@ int LambdaResult(int rec, int count) {
     Store(16509096, Load(snapshot + 210)); Store(16509095, Load(snapshot + 211));
     Store(9, Load(snapshot + 212));
     StateCopy(snapshot, 1);
+    LoanTrial(depth, 0);
     Store(63, depth);
     Store(0, save); Next();
     return result;
@@ -9755,6 +9844,7 @@ int Transfers(int name, int e, int exclusive) {
     if (depth >= 8) { Die("loop inference nested too deeply"); }
     Store(63, depth + 1);
     let snapshot = 15980000 + depth * 256;
+    LoanTrial(depth, 1);
     StateCopy(snapshot, 0);
     Store(snapshot + 200, Load(5)); Store(snapshot + 201, Load(38));
     Store(snapshot + 202, Load(60)); Store(snapshot + 203, Load(62));
@@ -9777,6 +9867,7 @@ int Transfers(int name, int e, int exclusive) {
     Store(7, Load(snapshot + 206)); Store(10, Load(snapshot + 207));
     Store(24, Load(snapshot + 208)); Store(13, Load(snapshot + 209));
     StateCopy(snapshot, 1);
+    LoanTrial(depth, 0);
     Store(63, depth);
     Store(0, save); Next();
     return moved;
@@ -11273,7 +11364,8 @@ int ImportedDeclarations() {
 // same resolved entries used for lowering calls and constructing tables.
 int FunctionInfo(int f, int result, int borrowed) {
     Put(32); Num(Node()); Put(32); TypeCode(result); Put(32);
-    if (borrowed == -1) { Out("all"); }
+    if (borrowed == -2) { if (f >= 2048) { MethodOriginText(f); } }
+    else { if (borrowed == -1) { Out("all"); }
     else { if (borrowed >= 0) { Num(borrowed); }
     else {
         let mut mask = 0 - borrowed - 2;
@@ -11288,7 +11380,7 @@ int FunctionInfo(int f, int result, int borrowed) {
             j = j + 1;
             mask = mask / 2;
         }
-    } }
+    } } }
     let params = Params(f);
     let mut i = 0;
     while (i < Load(params)) {
@@ -11482,9 +11574,7 @@ int NamedCall(int name, int print) {
                 Whole(2048);
                 Access(2048, Load(own + 2) * Load(29));
                 Line("mov rax,[rbp-8]");
-                let value = MethodCall(Load(28), name, Load(29), 0);
-                if (Loan(value) == 1) { SetOrigin(2048); }
-                return value;
+                return MethodCall(Load(28), name, Load(29), 2048);
             }
         }
     } }
@@ -11492,6 +11582,9 @@ int NamedCall(int name, int print) {
     return Call(name, print);
 }
 int MethodCall(int kind, int name, int writable, int receiver) {
+    let mut source = receiver;
+    let mut path = 0;
+    if (source == 0) { source = Load(23); path = Load(16570120); }
     let mut m = Method(kind, name);
     if (m == 0) { Die("unknown method or constructor"); }
     if (MethodCount(kind, name) > 1) { m = ResolveMethod(kind, name); }
@@ -11583,6 +11676,9 @@ int MethodCall(int kind, int name, int writable, int receiver) {
     Transfer(pending);
     MemberCall(kind, m);
     Out("add rsp,"); Num(count * 16 + 16); Put(10);
+    if (Loan(Load(m + 4)) == 1) {
+        MethodSources(Load(2240000 + MethodNode(m)), loans, source, path);
+    }
     if (instance + passed > 0) { Store(53, depth); Store(54, bindings); return Subst(Load(m + 4)); }
     return Load(m + 4);
 }
@@ -11685,12 +11781,11 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
     Need(")");
     let bounded = MethodBounds(k, name);
     LocalLoans(result);
-    // A borrowed method result comes from the receiver.
+    // Method source bit zero denotes the receiver. The next bits name parameters.
     Store(46, Load(5)); Store(47, 0);
     if (Loan(result) == 1) {
         if (constructor == 1) { Die("constructor cannot return a borrow"); }
-        if (Ctor(result) - 8 > writable) { Die("exclusive return requires a mutable receiver"); }
-        Store(47, 2048);
+        Store(47, -1);
     }
     if (Load(11) == 1) {
         if (Load(base + 2) >= 24) { Die("method limit"); }
@@ -11710,9 +11805,14 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
         }
         if (bounded == 1) { LoadBounds(ClassInfo(k), ClassBounds(k)); }
         ParamSave(m, Load(5) - 1);
+        if (Loan(result) == 1) { RegisterMethodOrigins(k, m); }
         Store(base + 2, Load(base + 2) + 1);
         return SkipBody();
     }
+    if (Load(16570121) == -1) { if (Loan(result) == 0) {
+        if (bounded == 1) { LoadBounds(ClassInfo(k), ClassBounds(k)); }
+        return SkipBody();
+    } }
     if (Load(base + 4) == 1) {
         if (NamedDrop(name) == 1) {
             if (writable == 0) { Die("Drop must be mut void Drop()"); }
@@ -11732,7 +11832,7 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
     Store(5499990, MethodNode(chosen));
     if (Load(base + 4) == 1) { if (NamedDrop(name) == 1) { Synchronous(Node(), Load(1), 2); } }
     Out("; md function "); MethodSymbol(k, chosen);
-    FunctionInfo(chosen, result, 0);
+    FunctionInfo(chosen, result, 0 - Loan(result) * 2);
     Out("sl_export "); MethodSymbol(k, chosen); Put(44); MethodCode(chosen); Put(44); TypeCode(result); Put(10);
     let own = Load(52) - Generic(k) + Load(55) * Generic(k);
     // A generic method receives every descriptor and table as arguments.
@@ -12019,11 +12119,99 @@ int ImportedOrigins(int f) {
                 p = p + 1;
                 while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
             }
-            if (n == Load(16001000 + f)) { return OriginCode(f, Load(record + 2)); }
+            if (At(p) == 32) { if (n == Load(16001000 + f)) { return OriginCode(f, Load(record + 2)); } }
         }
         j = j + 1;
     }
     return -1;
+}
+// The receiver is present only on instance calls. A shared parameter
+// may supply a shared result. Exclusive access requires a ref or mut.
+int MethodInputs(int result, int params, int receiver) {
+    if (Loan(result) == 0) { return 0; }
+    let mut mask = 0;
+    if (receiver >= Ctor(result) - 7) { mask = 1; }
+    let mut i = 0;
+    while (i < Load(params)) {
+        let t = Load(params + 1 + i);
+        if (Loan(t) == 1) { if (Ctor(t) >= Ctor(result)) { mask = mask + Bit(i + 1); } }
+        i = i + 1;
+    }
+    if (mask == 0) {
+        if (Ctor(result) == 9) { Die("exclusive return requires a mutable receiver or a ref parameter"); }
+        Die("borrowed return requires a borrowed parameter");
+    }
+    return mask;
+}
+int LoanSubset(int bits, int allowed) {
+    let mut a = bits;
+    let mut b = allowed;
+    while (a > 0) {
+        if (a % 2 > b % 2) { return 0; }
+        a = a / 2;
+        b = b / 2;
+    }
+    return 1;
+}
+int Several(int bits) {
+    let mut a = bits;
+    while (a > 1) {
+        if (a % 2 == 1) { return 1; }
+        a = a / 2;
+    }
+    return 0;
+}
+int RegisterMethodOrigins(int k, int m) {
+    let allowed = MethodInputs(Load(m + 4), Params(m), (1 - Load(m + 5)) * (1 + Load(m + 2)));
+    let node = MethodNode(m);
+    Store(2230000 + node, allowed);
+    let owner = ClassOwner(k);
+    if (owner != 0) {
+        let mut j = 0;
+        while (j < Load(2210000)) {
+            let record = 2210001 + j * 3;
+            let mut p = Load(record + 1);
+            if (SameWord(Load(record), owner) * SameWord(p, Load(Class(k))) == 1) {
+                while (Ident(At(p)) == 1) { p = p + 1; }
+                if (At(p) == 46) { if (SameWord(p + 1, Load(m)) == 1) {
+                    p = p + 1;
+                    while (Ident(At(p)) == 1) { p = p + 1; }
+                    let mut n = 0;
+                    if (At(p) == 36) {
+                        p = p + 1;
+                        while (Digit(At(p)) == 1) { n = n * 10 + At(p) - 48; p = p + 1; }
+                    }
+                    if (n == MethodIndex(k, m)) {
+                        let actual = Load(record + 2);
+                        if (LoanSubset(actual, allowed) == 0) { Die("invalid method loan origins"); }
+                        return Store(2240000 + node, actual);
+                    }
+                } }
+            }
+            j = j + 1;
+        }
+        return Store(2240000 + node, allowed);
+    }
+    if (Several(allowed) == 0) { return Store(2240000 + node, allowed); }
+    Store(2251001, 1);
+    return Store(2251100 + k, 1);
+}
+int MethodOriginText(int m) {
+    let node = MethodNode(m);
+    let mut mask = Load(2240000 + node);
+    if (mask == Load(2230000 + node)) { if (Several(mask) == 1) { return Out("all"); } }
+    let mut i = 0;
+    let mut comma = 0;
+    while (mask > 0) {
+        if (mask % 2 == 1) {
+            if (comma == 1) { Put(44); }
+            if (i == 0) { Out("receiver"); } else { Num(i); }
+            comma = 1;
+        }
+        mask = mask / 2;
+        i = i + 1;
+    }
+    return 0;
 }
 // Resolve forward references and recursive calls with the same typed
 // checker that emits the body. Each visit can only add parameter bits.
@@ -12041,6 +12229,7 @@ int InferOrigins() {
         } }
         f = f + 3;
     }
+    if (Load(2251001) == 1) { changed = 1; }
     if (changed == 0) { return 0; }
     Store(11, 2);
     Store(62, 1);
@@ -12071,9 +12260,40 @@ int InferOrigins() {
             }
             f = f + 3;
         }
+        if (Load(2251001) == 1) {
+            Store(16570121, -1);
+            Store(2251000, 0);
+            let mut k = 60;
+            while (k < 60 + Load(27)) {
+                if (Load(2251100 + k) == 1) {
+                    Store(0, Load(Class(k))); Next();
+                    ClassDecl(0, 0);
+                    Store(60, closures);
+                    Store(5100000, effects);
+                    Store(5440000, exports);
+                    Store(5460000, threads);
+                }
+                k = k + 1;
+            }
+            if (Load(2251000) == 1) { changed = 1; }
+        }
         // A body without a reachable return provides no evidence. Keep
         // all permitted inputs alive and propagate that fallback as well.
         if (changed == 0) {
+            let mut k = 60;
+            while (k < 60 + Load(27)) {
+                let base = Class(k);
+                let mut m = base + 104;
+                while (m < base + 104 + Load(base + 2) * 6) {
+                    let node = MethodNode(m);
+                    if (Load(2230000 + node) != 0) { if (Load(2240000 + node) == 0) {
+                        Store(2240000 + node, Load(2230000 + node));
+                        changed = 1;
+                    } }
+                    m = m + 6;
+                }
+                k = k + 1;
+            }
             f = 64;
             while (f < 64 + Load(4) * 3) {
                 if (Load(2960000 + f) == -2) {
@@ -12121,6 +12341,17 @@ int Lends(int r, int result) {
     if (Load(16570121) != 0) { if (r == 0) { return 1; } }
     if (r < 2048) { return 0; }
     if (r >= 2048 + Load(46) * 3) { return 0; }
+    if (Node() >= 2048) {
+        let bit = Bit((r - 2048) / 3);
+        if (Load(2230000 + Node()) / bit % 2 == 0) { return 0; }
+        let mask = Load(2240000 + Node());
+        if (mask / bit % 2 == 0) {
+            if (Load(16570121) != -1) { Die("inconsistent method loan origins"); }
+            Store(2240000 + Node(), mask + bit);
+            Store(2251000, 1);
+        }
+        return 1;
+    }
     if (Loan(Load(r + 1)) == 0) { return 0; }
     if (Ctor(Load(r + 1)) < Ctor(result)) { return 0; }
     let bit = Bit((r - 2048) / 3);

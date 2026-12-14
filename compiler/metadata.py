@@ -328,22 +328,19 @@ def fn_record(raw, types, definitions, graph, target):
     origin = raw["origin"]
     if graph[result]["borrowed"]:
         exclusive = graph[result]["mutable"]
-        if receiver:
-            require(not receiver["static"] and (not exclusive or receiver["mutable"])
-                    and origin in ("0", "receiver"), "returned loan receiver of " + name)
-            origin = "receiver"
+        lenders = [str(i) for i, p in enumerate(params, 1)
+                   if graph[p]["borrowed"] and (not exclusive or graph[p]["mutable"])]
+        if receiver and not receiver["static"] and (not exclusive or receiver["mutable"]):
+            lenders.insert(0, "receiver")
+        # A body can use a proper subset. Require receiver first, ascending
+        # indices, no duplicates and a unique spelling for the entire set.
+        if origin == "all":
+            valid = len(lenders) > 1
         else:
-            lenders = [str(i) for i, p in enumerate(params, 1)
-                       if graph[p]["borrowed"] and (not exclusive or graph[p]["mutable"])]
-            # A body can use a proper subset. Require ascending indices,
-            # no duplicates and a unique spelling for the entire set.
-            if origin == "all":
-                valid = len(lenders) > 1
-            else:
-                chosen = origin.split(",")
-                valid = (chosen == [i for i in lenders if i in chosen]
-                         and (len(chosen) == 1 or chosen != lenders))
-            require(valid, "returned loan origin of " + name)
+            chosen = origin.split(",")
+            valid = (chosen == [i for i in lenders if i in chosen]
+                     and (len(chosen) == 1 or chosen != lenders))
+        require(valid, "returned loan origin of " + name)
     else:
         require(origin == "0", "unexpected loan origin of " + name)
     public, effect = raw["public"], raw["suspends"]

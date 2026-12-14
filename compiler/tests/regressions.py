@@ -323,6 +323,50 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def imported_method_origins(work):
+    sample = (ROOT / "compiler/tests/conformance/method_sources.slurb").read_text()
+    declarations, entry = sample.split("[OnUnhandled", 1)
+    source = declarations[declarations.index("public interface"):]
+    source = "module Records;\n" + source
+    client = """module App;
+import Records.Record;
+import Records.Selector;
+import Records.Via;
+import Records.Dispatch;
+[OnUnhandled""" + entry
+    provider = package(work, "methods", ["lib.slurb"], "dll")
+    caller = package(work, "methodcaller", ["app.slurb"], dependency="methods")
+    siblings = package(work, "siblings", ["app.slurb", "lib.slurb"])
+    put(provider, "lib.slurb", source)
+    put(siblings, "lib.slurb", source)
+    for project in (caller, siblings):
+        put(project, "app.slurb", client)
+        run(project, *DRIVER, "build")
+        program = binary(project, project.name)
+        result = run(project, program, SLURB_HEAP="count")
+        expect("Direct and interface method loans in " + project.name,
+               result.stdout == b"3 8 15 8 15 20\n" and result.stderr == b"heap live 0\n",
+               (result.stdout, result.stderr))
+    old = library(caller, "methods")
+    section = work / "method.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", old, section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Records"]
+    origins = {f["name"]: f["origin"] for f in unit["functions"]}
+    expect("Method SLMD distinguishes receiver, arguments and dispatch",
+           origins["Records.Record.Choose"] == "receiver,2"
+           and origins["Records.Record.Argument"] == "1"
+           and origins["Records.Record.Last"] == "2"
+           and origins["Records.Record.Forward"] == "receiver"
+           and origins["Records.Dispatch"] == origins["Records.Via"] == "all", origins)
+    put(provider, "lib.slurb", source.replace("return b;", "return a;"))
+    run(provider, *DRIVER, "build")
+    old.write_bytes(library(provider, "methods").read_bytes())
+    result = run(caller, binary(caller, caller.name), must_pass=False)
+    expect("Changed method source invalidates the old client",
+           result.returncode == 1 and b"Record.Choose/shape" in result.stderr
+           and not result.stdout, result.stderr[:160])
+
+
 def inferred_origins(work):
     source = """module Lib;
 static let Marker: int = Prepare();
@@ -907,7 +951,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, inferred_origins, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, generic_errors, task_results, imported_loans, inferred_origins, imported_method_origins, transitive_metadata, publication, returned_places, reborrows, generic_moves, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)
