@@ -188,6 +188,9 @@ def disk_session(folder, send, capture, second, smp, mib):
                   ("run demo", "okexit 42"), ("rm bad", ""),
                   ("write check module Check; import User.Yield; int Main() { Yield(); return 0; }", ""),
                   ("test check", "test passed"), ("rm check", ""),
+                  *[(("append wide " if i else "write wide ") + line, "")
+                    for i, line in enumerate((HERE / "wide.slurb").read_text().splitlines())],
+                  ("test wide", "test passed"), ("rm wide", ""),
                   ("selfhost", "self-host verified"), ("pages", pages)]
     if mib > 16:
         path = "persistent-name-longer-than-thirty-one"

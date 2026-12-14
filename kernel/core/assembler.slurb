@@ -1,4 +1,4 @@
-// Link the freestanding integer and literal-text subset emitted by the
+// Link the freestanding 32-bit and 64-bit integer and literal-text subset emitted by the
 // Slurb compiler. Input is fresh compiler output in Storage.Stage. Never
 // accept assembly from a file as trusted kernel instructions. Both passes
 // emit into a separate bounded buffer. Only the second resolves symbols.
@@ -87,6 +87,40 @@ int Imm(int pc, int value) {
     Set32(pc, value);
     return pc + 4;
 }
+// Build the little-endian immediate one decimal digit at a time. Each
+// multiply fits in an int, including for the largest unsigned literal.
+int Wide(int pc, int s, int end) {
+    let negative = Fetch(s) == 45;
+    let mut i = s + (negative ? 1 : 0);
+    if (i == end || end - i > 20) { return -1; }
+    Set32(pc, 0);
+    Set32(pc + 4, 0);
+    while (i < end) {
+        let mut carry = Fetch(i) - 48;
+        if (carry < 0 || carry > 9) { return -1; }
+        let mut j = 0;
+        while (j < 8) {
+            let digit = Fetch(pc + j) * 10 + carry;
+            Put(pc + j, digit & 255);
+            carry = digit >> 8;
+            j += 1;
+        }
+        if (carry != 0) { return -1; }
+        i += 1;
+    }
+    if (negative) {
+        let mut carry = 1;
+        let mut j = 0;
+        while (j < 8) {
+            let digit = 255 - Fetch(pc + j) + carry;
+            Put(pc + j, digit & 255);
+            carry = digit >> 8;
+            j += 1;
+        }
+        if (carry == 0 && Fetch(pc + 7) < 128) { return -1; }
+    }
+    return pc + 8;
+}
 int Rel(int pc, int destination) => Imm(pc, destination - (pc + 4));
 int Local(int s, int method) {
     if (Starts(s, ".setup") == 1) { return method + 8; }
@@ -101,6 +135,10 @@ int Stack(int s, int method) {
     return -8 * (Number(s) / 3 + 1);
 }
 int Fixed(int s, int n) {
+    if (n == 6) {
+        if (Starts(s, "mul r8") == 1) { return 0x49f7e0; }
+        if (Starts(s, "div r8") == 1) { return 0x49f7f0; }
+    }
     if (n == 3) {
         if (Starts(s, "cqo") == 1) { return 0x4899; }
         if (Starts(s, "ret") == 1) { return 0xc3; }
@@ -109,6 +147,11 @@ int Fixed(int s, int n) {
         if (Starts(s, "cdqe") == 1) { return 0x4898; }
     }
     if (n == 7) {
+        if (Starts(s, "neg rax") == 1) { return 0x48f7d8; }
+        if (Starts(s, "setb al") == 1) { return 0x0f92c0; }
+        if (Starts(s, "seta al") == 1) { return 0x0f97c0; }
+        if (Starts(s, "mul r8d") == 1) { return 0x41f7e0; }
+        if (Starts(s, "div r8d") == 1) { return 0x41f7f0; }
         if (Starts(s, "pop rax") == 1) { return 0x58; }
         if (Starts(s, "pop rdx") == 1) { return 0x5a; }
         if (Starts(s, "pop rcx") == 1) { return 0x59; }
@@ -119,6 +162,8 @@ int Fixed(int s, int n) {
         if (Starts(s, "neg eax") == 1) { return 0xf7d8; }
     }
     if (n == 8) {
+        if (Starts(s, "setae al") == 1) { return 0x0f93c0; }
+        if (Starts(s, "setbe al") == 1) { return 0x0f96c0; }
         if (Starts(s, "push rax") == 1) { return 0x50; }
         if (Starts(s, "push rdx") == 1) { return 0x52; }
         if (Starts(s, "setne al") == 1) { return 0x0f95c0; }
@@ -126,10 +171,24 @@ int Fixed(int s, int n) {
         if (Starts(s, "setge al") == 1) { return 0x0f9dc0; }
     }
     if (n == 9) {
+        if (Starts(s, "cmp r8,-1") == 1) { return 0x4983f8ff; }
+        if (Starts(s, "or rax,r8") == 1) { return 0x4c09c0; }
         if (Starts(s, "sl_return") == 1) { return 0xc9c3; }
         if (Starts(s, "xor eax,1") == 1) { return 0x83f001; }
     }
     if (n == 10) {
+        if (Starts(s, "mov rcx,r8") == 1) { return 0x4c89c1; }
+        if (Starts(s, "cmp ecx,32") == 1) { return 0x83f920; }
+        if (Starts(s, "cmp rcx,64") == 1) { return 0x4883f940; }
+        if (Starts(s, "test r8,r8") == 1) { return 0x4d85c0; }
+        if (Starts(s, "and rax,r8") == 1) { return 0x4c21c0; }
+        if (Starts(s, "xor rax,r8") == 1) { return 0x4c31c0; }
+        if (Starts(s, "sar rax,cl") == 1) { return 0x48d3f8; }
+        if (Starts(s, "shl rax,cl") == 1) { return 0x48d3e0; }
+        if (Starts(s, "shr rax,cl") == 1) { return 0x48d3e8; }
+        if (Starts(s, "cmp rax,r8") == 1) { return 0x4c39c0; }
+        if (Starts(s, "add rax,r8") == 1) { return 0x4c01c0; }
+        if (Starts(s, "sub rax,r8") == 1) { return 0x4c29c0; }
         if (Starts(s, "mov r8,rax") == 1) { return 0x4989c0; }
         if (Starts(s, "mov rax,r8") == 1) { return 0x4c89c0; }
         if (Starts(s, "or eax,r8d") == 1) { return 0x4409c0; }
@@ -138,6 +197,11 @@ int Fixed(int s, int n) {
         if (Starts(s, "shr eax,cl") == 1) { return 0xd3e8; }
     }
     if (n == 11) {
+        if (Starts(s, "mov rax,rdx") == 1) { return 0x4889d0; }
+        if (Starts(s, "xor edx,edx") == 1) { return 0x31d2; }
+        if (Starts(s, "cmp rcx,rax") == 1) { return 0x4839c1; }
+        if (Starts(s, "imul rax,r8") == 1) { return 0x490fafc0; }
+        if (Starts(s, "mov eax,eax") == 1) { return 0x89c0; }
         if (Starts(s, "mov eax,edx") == 1) { return 0x89d0; }
         if (Starts(s, "add eax,r8d") == 1) { return 0x4401c0; }
         if (Starts(s, "sub eax,r8d") == 1) { return 0x4429c0; }
@@ -159,6 +223,7 @@ int Fixed(int s, int n) {
         if (Starts(s, "movsxd r8,r8d") == 1) { return 0x4d63c0; }
     }
     if (n == 14) {
+        if (Starts(s, "movsxd rax,eax") == 1) { return 0x4898; }
         if (Starts(s, "movsxd rcx,eax") == 1) { return 0x4863c8; }
     }
     return -1;
@@ -180,6 +245,9 @@ int Library(int s, int kit) {
 int Instruction(int pc, int s, int n, int method, int pass, int kit) {
     let code = Fixed(s, n);
     if (code >= 0) { return Op(pc, code); }
+    if (Starts(s, "mov rax,") == 1 && (Fetch(s + 8) == 45 || (Fetch(s + 8) >= 48 && Fetch(s + 8) <= 57))) {
+        return Wide(Op(pc, 0x48b8), s + 8, s + n);
+    }
     if (Starts(s, "mov eax,") == 1 && (Fetch(s + 8) == 45 || (Fetch(s + 8) >= 48 && Fetch(s + 8) <= 57))) {
         return Imm(Op(pc, 0xb8), Number(s + 8));
     }
@@ -198,12 +266,15 @@ int Instruction(int pc, int s, int n, int method, int pass, int kit) {
     }
     if (Starts(s, "sl_guard ") == 1) {
         // Failure transfers to UD2, contained by the process fault path.
+        if (Starts(s + 9, "jae,") == 1) { return Op(pc, 0x72020f0b); }
+        if (Starts(s + 9, "jc,") == 1) { return Op(pc, 0x73020f0b); }
+        if (Starts(s + 9, "js,") == 1) { return Op(pc, 0x79020f0b); }
         if (Starts(s + 9, "jo,") == 1) { return Op(pc, 0x71020f0b); }
         if (Starts(s + 9, "jz,") == 1) { return Op(pc, 0x75020f0b); }
         if (Starts(s + 9, "jne,") == 1) { return Op(pc, 0x74020f0b); }
         return -1;
     }
-    if (Starts(s, "jmp ") == 1 || Starts(s, "jz ") == 1 || Starts(s, "jnz ") == 1) {
+    if (Starts(s, "jmp ") == 1 || Starts(s, "jz ") == 1 || Starts(s, "jnz ") == 1 || Starts(s, "jne ") == 1) {
         let zero = Fetch(s + 1) == 122;
         let label = Local(s + (zero ? 3 : 4), method);
         if (label < 0 || (pass == 1 && Get32(label) == 0)) { return -1; }

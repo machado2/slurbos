@@ -165,7 +165,10 @@ def native_tools():
              (b"write wrong module App; bool Main() => true;", b""), (b"build wrong demo", b"cannot link program\n"),
              (b"which demo", b"disk\n"),
              (b"write check module Check; import User.Yield; int Main() { Yield(); return 0; }", b""),
-             (b"test check", b"cannot run here\n"), (b"selfhost", b"compiler assembled\n"),
+             (b"test check", b"cannot run here\n"),
+             *[((b"append wide " if i else b"write wide ") + line, b"")
+               for i, line in enumerate((HERE / "wide.slurb").read_bytes().splitlines())],
+             (b"test wide", b"cannot run here\n"), (b"selfhost", b"compiler assembled\n"),
              (b"pages", b"65520 pages free\n")]
     session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
             BANNER + b"".join(cmd + b"\n" + result + b"> " for cmd, result in steps) + b"halt\nhalted\n",

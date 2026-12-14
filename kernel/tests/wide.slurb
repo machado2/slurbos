@@ -1,0 +1,7 @@
+module Wide; int Main() { let x: long = 5000000000; let y: long = -9223372036854775808;
+if ((x * 3 - 1) / 2 != 7499999999 || x % -1 != 0 || y >> 62 != -2) { return 1; }
+let u: ulong = 18446744073709551615; if (u / 3 != 6148914691236517205) { return 2; }
+if ((u >> 63) != 1 || (u % 7) != 1 || (u - 1) >= u) { return 3; }
+let n: uint = 4294967295; let m = n / 3;
+if (m * 3 != n || (n >> 31) != 1 || (long)m != 1431655765) { return 4; }
+let z: long = 4; return (int)((x << 1) / x + z) - 6; }
