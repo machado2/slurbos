@@ -51,7 +51,7 @@ def corpus():
             BANNER + b"disk\nram\n> pages\n65520 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
     session(b"swarm\nswarm\npages\nhalt\n",
-            BANNER + b"swarm\n32 processes on 1 online\n> swarm\n32 processes on 1 online\n"
+            BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
     # Directory traversal, copy independence and append across a block boundary.
     chunk = b"x" * 96
@@ -88,10 +88,10 @@ def corpus():
             b"> waits\n1 stalled, first process 0 program 5 receiving on channel 1\n"
             b"no stalled requests\n> fair\nrequires guest\n> isolate\nrequires guest\n"
             b"> tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n"
-            b"> account\nprogram 5 runs 4 ticks 0 pages 3 status 0\n"
-            b"program 6 runs 2 ticks 0 pages 3 status 0\n"
-            b"program 8 runs 4 ticks 0 pages 3 status 0\n"
-            b"program 9 runs 5 ticks 0 pages 3 status 1\n"
+            b"> account\nprogram 5 runs 4 ticks 0 pages 4 status 0\n"
+            b"program 6 runs 2 ticks 0 pages 4 status 0\n"
+            b"program 8 runs 4 ticks 0 pages 4 status 0\n"
+            b"program 9 runs 5 ticks 0 pages 4 status 1\n"
             b"disk reads 287 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
             b"> stats\nruns 15 last ticks 0 pages free 65520\n> ram\nrequires guest\n> halt\nhalted\n")
     # Programs come from the boot volume through the loader, which refuses
@@ -105,19 +105,19 @@ def corpus():
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
             b"counter caller slc\n> loader\nloader ok\n> heap\nheap ok\n"
-            b"> fill\nfill 1804 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
+            b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
             b"> which hello\nboot\n> install hello\n> which hello\ndisk\n> ls\nhello\n"
             b"> cat hello\nexecutable\n> run hello\nHello, world!\n> run ping\nexit -2\n"
             b"> run nope\nnot found\n> run spin\ncannot run here\n> install ping\n"
             b"> rm hello\n> which hello\nboot\n> pair\nrequires guest\n"
-            b"> account\nprogram 0 runs 3 ticks 0 pages 3 status 0\n"
-            b"program 5 runs 1 ticks 0 pages 3 status -2\n"
-            b"program 11 runs 6 ticks 0 pages 2051 status 0\n"
-            b"program 12 runs 1 ticks 0 pages 3 status 0\n"
-            b"program 13 runs 1 ticks 0 pages 3 status 0\n"
-            b"program 14 runs 2 ticks 0 pages 3 status 0\n"
+            b"> account\nprogram 0 runs 3 ticks 0 pages 4 status 0\n"
+            b"program 5 runs 1 ticks 0 pages 4 status -2\n"
+            b"program 11 runs 6 ticks 0 pages 2056 status 0\n"
+            b"program 12 runs 1 ticks 0 pages 4 status 0\n"
+            b"program 13 runs 1 ticks 0 pages 4 status 0\n"
+            b"program 14 runs 2 ticks 0 pages 4 status 0\n"
             b"disk reads 525 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.

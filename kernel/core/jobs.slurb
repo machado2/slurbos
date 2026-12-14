@@ -1,5 +1,6 @@
 module Jobs;
 import Platform.Info;
+import Platform.Slots;
 import Platform.Put;
 import Platform.Fetch;
 import Platform.Image;
@@ -263,7 +264,7 @@ int Worker(int job, int pages, int seed, int allowed) {
 // independent heaps on all online workers. Never disturb a resident job.
 int Swarm() {
     let mut i = 0;
-    while (i < 32) {
+    while (i < Slots()) {
         if (State(i) != 0) { return -1; }
         i += 1;
     }
@@ -271,8 +272,8 @@ int Swarm() {
     let job = NextJob();
     let mut count = 0;
     let mut ok = 1;
-    while (count < 32) {
-        let p = Worker(job, 6, count + 1, 10);
+    while (count < Slots()) {
+        let p = Worker(job, 6, count % 250 + 1, 10);
         if (p < 0) { break; }
         count += 1;
         let c = Create();
@@ -280,7 +281,7 @@ int Swarm() {
         if (Grant(p, 15, 2, 3, c) != 0 || Unpin(c) != 0) { ok = 0; }
         if (Grant(p, 16, 2, 3, c) != -1) { ok = 0; }
     }
-    if (count != 32 || Spawn(11, job) != -4 || Create() != -1) { ok = 0; }
+    if (count != Slots() || Spawn(11, job) != -4 || Create() != -1) { ok = 0; }
     Run(job, 0);
     i = 0;
     while (i < count) {
@@ -383,7 +384,7 @@ int ProbeLoader() {
     // An entry beyond the image.
     if (Defect(10, 1, size, -11) != 0) { return 5; }
     if (Defect(16, 17, size, -12) != 0 || Defect(16, 0, size, -12) != 0) { return 6; }
-    if (Defect(21, 128, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
+    if (Defect(22, 4, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
     if (Defect(40, Fetch(0x50100028) ^ 1, size, -13) != 0 || Defect(24, Fetch(0x50100018) ^ 1, size, -13) != 0) { return 8; }
     let free = Count(0);
     let job = NextJob();

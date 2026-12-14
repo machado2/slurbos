@@ -20,7 +20,6 @@ alignb 64
 contexts: resb SLOTS * CONTEXT
 alignb 4096
 slot_pt: resb SLOTS * 4096
-leaves: resb SLOTS * (SPACE/4096) * 8
 
 section .text
 ; Enable x87 and SSE state explicitly instead of inheriting the firmware's
@@ -335,63 +334,6 @@ api Prepare,1
     add rdi,rcx
     mov ecx,MAP_STRIDE/8
     rep stosq
-    ret
-
-; Map(slot, page of the process, page of the pool, mode): mode 0 removes
-; the mapping, 1 maps code the process may read and run, 2 maps data it
-; may read and write. The core owns the pages; no address crosses here.
-api Map,1111
-    mov ecx,[rsp+56]
-    call slot_table
-    mov edx,[ARG3]
-    cmp edx,SPACE/4096
-    jae invalid
-    mov r9d,[rsp+56]
-    imul r9d,SPACE/4096
-    add r9d,edx
-    shr edx,9
-    lea r8,[rax+rdx*8]
-    test byte [r8],1
-    jnz .ready
-    cmp dword [ARG1],0
-    je .ready
-    mov edi,r9d
-    and edi,-512
-    lea rax,[leaves]
-    lea rdi,[rax+rdi*8]
-    lea rdx,[rdi+7]
-    xor eax,eax
-    mov ecx,512
-    rep stosq
-    mov [r8],rdx
-.ready:
-    lea r8,[leaves]
-    lea r8,[r8+r9*8]
-    mov ecx,[ARG1]
-    test ecx,ecx
-    jz .store
-    cmp ecx,2
-    ja invalid
-    mov eax,[ARG2]
-    cmp eax,16
-    jb invalid
-    cmp eax,[extent]
-    jae invalid
-    call frame_address
-    mov rcx,rdx
-    or rcx,5                           ; present, user, read only, executable
-    cmp dword [ARG1],1
-    je .store
-    or rcx,2
-    bts rcx,63                         ; writable, no execute
-.store:
-    mov [r8],rcx
-    xor eax,eax
-    test rcx,rcx
-    cmovnz eax,[ARG2]
-    lea r8,[maps]
-    mov [r8+r9*4],eax
-    xor eax,eax
     ret
 
 ; Start(slot, program, entry): begin at an offset into the image with a

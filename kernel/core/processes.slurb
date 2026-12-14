@@ -2,6 +2,10 @@ module Processes;
 import Platform.Info;
 import Platform.Prepare;
 import Platform.Map;
+import Platform.Bind;
+import Platform.Span;
+import Platform.Slots;
+import Platform.VirtualPages;
 import Platform.Mapping;
 import Platform.Start;
 import Platform.Enter;
@@ -36,7 +40,7 @@ import Loader.Load;
 import Loader.Locate;
 import Loader.Length;
 
-// Process table: 32 records of 192 bytes at 0x50060000.
+// Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
 //     on the second processor
 //   4 program, 16 exit status, 20 ticks used, 24 channel waited on,
@@ -46,7 +50,7 @@ import Loader.Length;
 //   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file),
 //      rights (1 read or receive, 2 write or send) and a 32-bit object
 // The adapter records 32-bit page indices alongside native mappings.
-// Channels: 32 records of 336 bytes at 0x50062000: 0 first message, 4 count,
+// Channels: Slots() records of 336 bytes at 0x50d40000: 0 first message, 4 count,
 //   8 holders of the send right, 12 holders of the receive right, then
 //   four messages of 80 bytes: length, sender, 64 bytes and a handle in
 //   transit (kind, rights and object). A channel with no holder is free.
@@ -54,14 +58,14 @@ import Loader.Length;
 //   then the last stalled process at 35088: count, process, program,
 //   state and channel; 35108 processes given to the second processor,
 //   35112 stack pages added on a fault.
-// A process sees 128 MiB: its image, read-only, in the first 64 KiB, its
+// A process sees 1 GiB with its image in the first 64 KiB or final 4 MiB, its
 // message buffer page at 128 KiB, a stack that ends at 256 KiB and grows
 // down a page at a time when it faults there, and a heap above that which
 // grows when it asks. The platform keeps registers and mappings; every
 // decision is made here.
-int Record(int p) => 0x50060000 + p * 192;
+int Record(int p) => 0x50d00000 + p * 192;
 int State(int p) => Get32(Record(p));
-int Queue(int c) => 0x50062000 + c * 336;
+int Queue(int c) => 0x50d40000 + c * 336;
 int Mapped(int p, int v) => Mapping(p, v);
 int NextJob() {
     let job = Get32(35084) % 1000000 + 1;
@@ -69,17 +73,48 @@ int NextJob() {
     return job;
 }
 
+// A sparse span covers 512 virtual pages. Its shadow and (in the
+// guest) hardware leaf are ordinary owned frames. Prepare disconnects
+// all directories before Reap returns the frames at process exit.
+int NewFrame(int owner) {
+    let page = Reserve(owner);
+    if (page < 0) { return -1; }
+    if (Commit(owner, page) == 0) { return page; }
+    Release(owner, page);
+    return -1;
+}
+int EnsureSpan(int p, int v) {
+    if (Span(p, v) > 0) { return 0; }
+    let owner = 16 + p;
+    let shadow = NewFrame(owner);
+    if (shadow < 0) { return -1; }
+    let leaf = Info(2) == 3 ? NewFrame(owner) : 0;
+    if (leaf >= 0 && Bind(p, v, shadow, leaf) == 0) { return 0; }
+    if (leaf > 0) { Release(owner, leaf); }
+    Release(owner, shadow);
+    return -1;
+}
+int TrimSpan(int p, int v) {
+    let shadow = Span(p, v);
+    if (shadow <= 0 || FrameWord(shadow, 2056) != 0) { return 0; }
+    let leaf = FrameWord(shadow, 2052);
+    if (Bind(p, v, 0, 0) != 0) { return -1; }
+    if (leaf > 0) { Release(16 + p, leaf); }
+    return Release(16 + p, shadow);
+}
+
 // Give process p a zeroed page at page v of its address space: mode 1
 // read-only code, 2 data. Returns the pool page, or -1 when the page is
 // taken, the process holds all it may, or the pool is empty.
 int Attach(int p, int v, int mode) {
     let a = Record(p);
-    if (v < 0 || v >= 32768 || Mapped(p, v) != 0) { return -1; }
+    if (v < 0 || v >= VirtualPages() || Mapped(p, v) != 0) { return -1; }
     if (Get32(a + 56) >= Get32(a + 40)) { return -1; }
     let owner = 16 + p;
     let page = Reserve(owner);
     if (page < 0) { return -1; }
-    if (Commit(owner, page) != 0 || Map(p, v, page, mode) != 0) {
+    if (Commit(owner, page) != 0 || EnsureSpan(p, v) != 0 || Map(p, v, page, mode) != 0) {
+        TrimSpan(p, v);
         Release(owner, page);
         return -1;
     }
@@ -89,7 +124,8 @@ int Attach(int p, int v, int mode) {
 int Detach(int p, int v) {
     let page = Mapped(p, v);
     if (page == 0) { return -1; }
-    Map(p, v, 0, 0);
+    if (Map(p, v, 0, 0) != 0) { return -1; }
+    TrimSpan(p, v);
     Release(16 + p, page);
     return Set32(Record(p) + 56, Get32(Record(p) + 56) - 1);
 }
@@ -114,8 +150,8 @@ int Launch(int kind, int base, int limit, int program, int job) {
     let verdict = Check(kind, base, limit);
     if (verdict != 0) { return verdict; }
     let mut p = 0;
-    while (p < 32 && State(p) != 0) { p += 1; }
-    if (p == 32) { return -4; }
+    while (p < Slots() && State(p) != 0) { p += 1; }
+    if (p == Slots()) { return -4; }
     let a = Record(p);
     let mut i = 0;
     while (i < 192) { Put(a + i, 0); i += 1; }
@@ -134,7 +170,9 @@ int Launch(int kind, int base, int limit, int program, int job) {
     }
     Set32(a, 1);
     Set32(a + 4, program);
-    Set32(a + 8, entry >= 0x7c00000 ? 31744 : 32768);
+    let high = VirtualPages() - 1024;
+    Set32(a + 8, entry >= high * 4096 ? high : VirtualPages());
+    if (p >= Get32(35120)) { Set32(35120, p + 1); }
     Set32(a + 28, 100);
     Set32(a + 36, job);
     return p;
@@ -151,8 +189,8 @@ int Spawn(int program, int job) {
 // carries names.
 int Create() {
     let mut c = 0;
-    while (c < 32 && Get32(Queue(c) + 8) + Get32(Queue(c) + 12) != 0) { c += 1; }
-    if (c == 32) { return -1; }
+    while (c < Slots() && Get32(Queue(c) + 8) + Get32(Queue(c) + 12) != 0) { c += 1; }
+    if (c == Slots()) { return -1; }
     Set32(Queue(c), 0);
     Set32(Queue(c) + 4, 0);
     Set32(Queue(c) + 8, 1);
@@ -162,20 +200,14 @@ int Create() {
 // end loses its last holder, those blocked on the other end learn that it
 // closed. When both are gone the queue is dropped with what it carried.
 int Hold(int c, int rights, int delta) {
-    if (c < 0 || c > 31 || rights < 1 || rights > 3 || (delta != 1 && delta != -1)) { return -1; }
+    if (c < 0 || c >= Slots() || rights < 1 || rights > 3 || (delta != 1 && delta != -1)) { return -1; }
     let ch = Queue(c);
     if (delta < 0 && (((rights & 2) != 0 && Get32(ch + 8) == 0) || ((rights & 1) != 0 && Get32(ch + 12) == 0))) { return -1; }
     if ((rights & 2) != 0) { Set32(ch + 8, Get32(ch + 8) + delta); }
     if ((rights & 1) != 0) { Set32(ch + 12, Get32(ch + 12) + delta); }
     if (delta > 0) { return 0; }
     if (Get32(ch + 8) + Get32(ch + 12) == 0) {
-        while (Get32(ch + 4) > 0) {
-            let m = ch + 16 + Get32(ch) * 80;
-            Set32(ch, (Get32(ch) + 1) % 4);
-            Set32(ch + 4, Get32(ch + 4) - 1);
-            if (Fetch(m + 72) == 2) { Hold(Get32(m + 76), Fetch(m + 73), -1); }
-        }
-        return 0;
+        return Wake(c, 4);
     }
     Wake(c, 2);
     return Wake(c, 3);
@@ -199,9 +231,9 @@ int Drop(int p, int handle) {
     return 0;
 }
 int Grant(int p, int handle, int kind, int rights, int object) {
-    if (p < 0 || p > 31 || handle < 0 || handle > 15) { return -1; }
+    if (p < 0 || p >= Slots() || handle < 0 || handle > 15) { return -1; }
     if (State(p) == 0 || State(p) >= 4 || kind < 1 || kind > 3 || rights < 1 || rights > 3) { return -1; }
-    if (kind == 2 && (object < 0 || object >= 32 || Get32(Queue(object) + 8) + Get32(Queue(object) + 12) == 0)) { return -1; }
+    if (kind == 2 && (object < 0 || object >= Slots() || Get32(Queue(object) + 8) + Get32(Queue(object) + 12) == 0)) { return -1; }
     // Pin before replacing a handle, even when it holds the last reference.
     if (kind == 2) { Hold(object, rights, 1); }
     Drop(p, handle);
@@ -247,7 +279,7 @@ int Translate(int p, int offset, int length, int write) {
     if (offset < 0 || length < 0 || length > 4096) { return -1; }
     if (offset % 4096 + length > 4096) { return -1; }
     let v = offset / 4096;
-    if (v >= 32768 || (write != 0 && (v < 16 || v >= Get32(Record(p) + 8)))) { return -1; }
+    if (v >= VirtualPages() || (write != 0 && (v < 16 || v >= Get32(Record(p) + 8)))) { return -1; }
     if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
     return Mapped(p, v);
 }
@@ -264,34 +296,84 @@ int Stop(int p, int status) {
     return 0;
 }
 
-// Retry the pending call of every process blocked on a channel.
+// Work triggered by closing or delivering an endpoint can wake or
+// retire another channel. Drain it iteratively on the scheduler CPU.
+// Each (channel, event) has at most one pending entry, so a ring of
+// three entries per channel suffices even for a chain of all channels.
 int Wake(int c, int state) {
-    let mut q = 0;
-    while (q < 32) {
-        if (State(q) == state && Get32(Record(q) + 24) == c) { Service(q); }
-        q += 1;
+    let events = 0x50db0000;
+    let queued = events + 16;
+    let ring = events + 4096;
+    let capacity = Slots() * 3;
+    let key = c * 3 + state - 2;
+    if (Fetch(queued + key) == 1) { return 0; }
+    Put(queued + key, 1);
+    let tail = Get32(events + 4);
+    Set32(ring + tail * 4, key);
+    Set32(events + 4, (tail + 1) % capacity);
+    Set32(events + 8, Get32(events + 8) + 1);
+    if (Fetch(events + 12) != 0) { return 0; }
+    Put(events + 12, 1);
+    while (Get32(events + 8) != 0) {
+        let head = Get32(events);
+        let event = Get32(ring + head * 4);
+        Set32(events, (head + 1) % capacity);
+        Set32(events + 8, Get32(events + 8) - 1);
+        Put(queued + event, 0);
+        let channel = event / 3;
+        let action = event % 3 + 2;
+        if (action == 4) {
+            let ch = Queue(channel);
+            while (Get32(ch + 4) > 0) {
+                let m = ch + 16 + Get32(ch) * 80;
+                Set32(ch, (Get32(ch) + 1) % 4);
+                Set32(ch + 4, Get32(ch + 4) - 1);
+                if (Fetch(m + 72) == 2) { Hold(Get32(m + 76), Fetch(m + 73), -1); }
+            }
+        } else {
+            let mut q = 0;
+            let limit = Get32(35120);
+            while (q < limit) {
+                if (State(q) == action && Get32(Record(q) + 24) == channel) { Service(q); }
+                q += 1;
+            }
+        }
     }
-    return 0;
+    return Put(events + 12, 0);
 }
 
 // A queued channel handle owns an endpoint. Do not permit cycles
 // that would keep queues alive after every process has dropped them.
 int Reaches(int source, int target) {
-    let mut mask = 1 << source;
-    let mut visited = 0;
-    while (mask != 0) {
-        let mut c = 0;
-        while ((mask & (1 << c)) == 0) { c += 1; }
+    // A bounded breadth-first walk avoids recursion and bit masks
+    // tied to the integer width. Enqueue each channel at most once.
+    let seen = 0x50da0000;
+    let pending = seen + 1024;
+    let mut i = 0;
+    let limit = Slots();
+    while (i < limit) { Put(seen + i, 0); i += 1; }
+    Put(seen + source, 1);
+    Set32(pending, source);
+    let mut head = 0;
+    let mut tail = 1;
+    while (head < tail) {
+        let c = Get32(pending + head * 4);
+        head += 1;
         if (c == target) { return 1; }
-        visited = visited | (1 << c);
         let ch = Queue(c);
-        let mut i = 0;
+        i = 0;
         while (i < Get32(ch + 4)) {
             let m = ch + 16 + ((Get32(ch) + i) % 4) * 80;
-            if (Fetch(m + 72) == 2) { mask = mask | (1 << Get32(m + 76)); }
+            if (Fetch(m + 72) == 2) {
+                let next = Get32(m + 76);
+                if (Fetch(seen + next) == 0) {
+                    Put(seen + next, 1);
+                    Set32(pending + tail * 4, next);
+                    tail += 1;
+                }
+            }
             i += 1;
         }
-        mask = mask & (visited ^ -1);
     }
     return 0;
 }
@@ -420,7 +502,7 @@ int Service(int p) {
         // Grow the heap by whole pages. The reply is where they begin.
         let n = Reg(p, 3);
         let heap = Get32(a + 44);
-        if (n < 0 || n > 32704 || heap + n > Get32(a + 52)) { return Reply(p, -1); }
+        if (n < 0 || n > VirtualPages() - 64 || heap + n > Get32(a + 52)) { return Reply(p, -1); }
         let mut i = 0;
         while (i < n && Attach(p, 64 + heap + i, 2) >= 0) { i += 1; }
         if (i < n) {
@@ -485,8 +567,9 @@ int Settle(int p, int event, int ticks, int background) {
 // The next ready process after one, skipping another, or -1.
 int Pick(int after, int skip) {
     let mut k = 1;
-    while (k <= 32) {
-        let p = (after + k) % 32;
+    let limit = Get32(35120);
+    while (k <= limit) {
+        let p = (after + k) % limit;
         if (State(p) == 1 && p != skip) { return p; }
         k += 1;
     }
@@ -503,8 +586,9 @@ int Pick(int after, int skip) {
 // fresh tick budget. With background set, storage scrubbing advances as
 // the scheduler works.
 int Run(int job, int background) {
+    let limit = Get32(35120);
     let mut p = 0;
-    while (p < 32) {
+    while (p < limit) {
         let a = Record(p);
         if (State(p) != 0 && Get32(a + 36) != job) { Set32(a + 60, Get32(a + 20)); }
         p += 1;
@@ -524,7 +608,7 @@ int Run(int job, int background) {
                 break;
             }
             let finished = outcome / 8;
-            if (finished >= 32 || State(finished) != 5) {
+            if (finished >= limit || State(finished) != 5) {
                 Print("fatal: unexpected completion\n");
                 while (true) { WaitTick(); }
             }
@@ -536,7 +620,7 @@ int Run(int job, int background) {
             if (away > 0) { continue; }
             let mut stuck = 0;
             p = 0;
-            while (p < 32) {
+            while (p < limit) {
                 let state = State(p);
                 if ((state == 2 || state == 3) && Get32(Record(p) + 36) == job) {
                     if (stuck == 0) {
@@ -588,7 +672,7 @@ int Row(int program) {
 // Retire a process: close its handles, account it, release its pages and
 // free its slot. Returns its status.
 int Collect(int p) {
-    if (p < 0 || p > 31 || State(p) == 0 || State(p) == 5) { return -4; }
+    if (p < 0 || p >= Slots() || State(p) == 0 || State(p) == 5) { return -4; }
     let a = Record(p);
     let program = Get32(a + 4);
     let status = Get32(a + 16);
@@ -598,6 +682,9 @@ int Collect(int p) {
     Prepare(p);
     let left = Reap(16 + p);
     Set32(a, 0);
+    let mut limit = Get32(35120);
+    while (limit > 0 && State(limit - 1) == 0) { limit -= 1; }
+    Set32(35120, limit);
     if (program >= 0 && program <= 20) {
         let row = Row(program);
         Set32(row, Get32(row) + 1);

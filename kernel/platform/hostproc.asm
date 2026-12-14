@@ -13,7 +13,7 @@ default rel
 %define BUFFER 0x20000
 META
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync Platform", 10
-    db "+Platform.Prepare 1", 10, "+Platform.Map 1111", 10, "+Platform.Start 111", 10
+    db "+Platform.Prepare 1", 10, "+Platform.Start 111", 10
     db "+Platform.Enter 11", 10, "+Platform.Reg 11", 10, "+Platform.Reply 11", 10
     db "+Platform.Fault 1", 10
     db "-Hello.Main 0", 10, "-Digest.Compute 0", 10, "-Ping.Main 0", 10
@@ -28,7 +28,7 @@ META
 extern arena, extension, extent, current_slot, trap_entry
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main
-global sl_Platform.Prepare, sl_Platform.Map, sl_Platform.Start, sl_Platform.Enter
+global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
 global sl_User.Send, sl_User.Receive, sl_User.Yield, sl_User.Ticks, sl_User.ReadFile
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
@@ -82,31 +82,6 @@ sl_Platform.Prepare:
     mov ecx,[rsp+8]
     lea rdx,[saved]
     mov qword [rdx+rcx*8],0
-    ret
-
-; Map(slot, page of the process, page of the pool, mode): record the page.
-; A host cannot protect it, so the mode only says whether it is mapped.
-sl_Platform.Map:
-    mov ecx,[rsp+56]
-    call slot_map
-    mov edx,[rsp+40]
-    cmp edx,SPACE / 4096
-    jae invalid
-    lea r8,[rax+rdx*4]
-    xor eax,eax
-    mov ecx,[rsp+8]
-    test ecx,ecx
-    jz .store
-    cmp ecx,2
-    ja invalid
-    mov eax,[rsp+24]
-    cmp eax,16
-    jb invalid
-    cmp eax,[extent]
-    jae invalid
-.store:
-    mov [r8],eax
-    xor eax,eax
     ret
 
 ; Start(slot, program, entry): a fresh stack whose first switch returns
@@ -301,7 +276,13 @@ address:
     lea r8,[maps]
     add r8,rdx
     mov edx,eax
+    shr edx,21
+    mov r8,[r8+rdx*8]
+    test r8,r8
+    jz host_fault
+    mov edx,eax
     shr edx,12
+    and edx,511
     mov edx,[r8+rdx*4]
     test edx,edx
     jz host_fault

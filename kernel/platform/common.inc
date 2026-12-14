@@ -61,7 +61,7 @@ section .bss
 alignb 16
 ; Non-allocatable metadata and staging buffers at a separate offset.
 %define WORK_BASE 0x50000000
-%define WORK_SIZE 0xd00000
+%define WORK_SIZE 0xe00000
 work: resb WORK_SIZE
 %if TARGET_ID = 3
 ; Firmware-backed metadata, a 4 KiB slab per 256 frames. The directory
@@ -181,17 +181,165 @@ api FrameWrite,111
     xor eax,eax
     ret
 
+api Slots,0
+    ; One slot per 2 MiB of managed RAM, with a minimum for small guests.
+    mov eax,[extent]
+    shr eax,9
+    mov edx,32
+    cmp eax,edx
+    cmovb eax,edx
+    mov edx,SLOTS
+    cmp eax,edx
+    cmova eax,edx
+    ret
+api VirtualPages,0
+    mov eax,SPACE/4096
+    ret
+
+; Return a pointer to the slot's shadow pointer in r8, and the
+; intra-span page index in r9. eax = slot, ecx = virtual page.
+span_address:
+    cmp eax,SLOTS
+    jae .bad
+    cmp ecx,SPACE/4096
+    jae .bad
+    imul eax,MAP_STRIDE
+    mov r9d,ecx
+    and r9d,511
+    shr ecx,9
+    lea r8,[maps]
+    add r8,rax
+    lea r8,[r8+rcx*8]
+    ret
+.bad:
+    add rsp,8
+    jmp invalid
+
 api Mapping,11
     mov eax,[ARG2]
-    cmp eax,SLOTS
-    jae invalid
-    imul eax,MAP_STRIDE
     mov ecx,[ARG1]
-    cmp ecx,SPACE/4096
+    call span_address
+    mov rdx,[r8]
+    xor eax,eax
+    test rdx,rdx
+    jz .empty
+    mov eax,[rdx+r9*4]
+.empty:
+    ret
+
+api Span,11
+    mov eax,[ARG2]
+    mov ecx,[ARG1]
+    call span_address
+    mov rdx,[r8]
+    xor eax,eax
+    test rdx,rdx
+    jz .empty
+    mov eax,[rdx+2048]
+.empty:
+    ret
+
+; Bind(slot, virtual page, shadow frame, hardware leaf frame).
+; Frame numbers and occupancy follow the 512 entries in the shadow.
+api Bind,1111
+    mov eax,[rsp+56]
+    mov ecx,[ARG3]
+    call span_address
+    mov eax,[ARG2]
+    xor r10d,r10d
+    xor r11d,r11d
+    test eax,eax
+    jz .remove
+    cmp qword [r8],0
+    jne invalid
+    cmp eax,16
+    jb invalid
+    cmp eax,[extent]
     jae invalid
-    lea rdx,[maps]
-    add rdx,rax
-    mov eax,[rdx+rcx*4]
+    call frame_address
+    mov r10,rdx
+%if TARGET_ID = 3
+    mov eax,[ARG1]
+    cmp eax,16
+    jb invalid
+    cmp eax,[extent]
+    jae invalid
+    cmp eax,[ARG2]
+    je invalid
+    call frame_address
+    mov r11,rdx
+%endif
+    mov ecx,[ARG2]
+    mov [r10+2048],ecx
+    mov ecx,[ARG1]
+    mov [r10+2052],ecx
+    mov [r10+2064],r11
+%if TARGET_ID = 3
+    or r11,7
+%endif
+    jmp .publish
+.remove:
+    mov rdx,[r8]
+    test rdx,rdx
+    jz invalid
+    cmp dword [rdx+2056],0
+    jne invalid
+.publish:
+%if TARGET_ID = 3
+    ; The directory has the same slot and span stride as maps.
+    lea rax,[maps]
+    mov rdx,r8
+    sub rdx,rax
+    lea rax,[slot_pt]
+    mov [rax+rdx],r11
+%endif
+    mov [r8],r10
+    xor eax,eax
+    ret
+
+; Map(slot, virtual page, pool frame, mode). Mode zero unmaps.
+api Map,1111
+    mov eax,[rsp+56]
+    mov ecx,[ARG3]
+    call span_address
+    mov r8,[r8]
+    test r8,r8
+    jz invalid
+    mov ecx,[ARG1]
+    xor r10d,r10d
+    test ecx,ecx
+    jnz .add
+    cmp dword [r8+r9*4],0
+    je invalid
+    mov dword [r8+r9*4],0
+    dec dword [r8+2056]
+    jmp .store
+.add:
+    cmp ecx,2
+    ja invalid
+    cmp dword [r8+r9*4],0
+    jne invalid
+    mov eax,[ARG2]
+    cmp eax,16
+    jb invalid
+    cmp eax,[extent]
+    jae invalid
+    mov [r8+r9*4],eax
+    inc dword [r8+2056]
+%if TARGET_ID = 3
+    call frame_address
+    lea r10,[rdx+5]
+    cmp dword [ARG1],1
+    je .store
+    or r10,2
+    bts r10,63
+%endif
+.store:
+%if TARGET_ID = 3
+    mov rdx,[r8+2064]
+    mov [rdx+r9*8],r10
+%endif
+    xor eax,eax
     ret
 
 ; The address of byte eax of the arena or private workspace in rdx. An offset

@@ -9,8 +9,8 @@ import Platform.Cell;
 import Platform.SetCell;
 
 // Cells 0..2 hold the virgin frontier, free list and total charge.
-// 128 + owner and 256 + owner hold its count and list head. Each frame
-// has an owner (bit 7 means not yet resident), next and previous link.
+// 128 + owner and 2048 + owner hold its count and list head. Each frame
+// has an owner (bit 11 means not yet resident), next and previous link.
 // A released frame reuses its next link. Zero is never a valid frame.
 // The fourth word belongs to the adapter and holds the physical PFN.
 int Slot(int p) => 4096 + p * 4;
@@ -28,12 +28,12 @@ int StoreWord(int page, int offset, int value) {
     return 0;
 }
 int Count(int owner) {
-    if (owner < 0 || owner > 127) { return -1; }
+    if (owner < 0 || owner > 1535) { return -1; }
     return owner == 0 ? Extent() - 16 - Cell(2) : Cell(128 + owner);
 }
 
 int Reserve(int owner) {
-    if (owner <= 0 || owner > 127) { return -1; }
+    if (owner <= 0 || owner > 1535) { return -1; }
     let mut p = Cell(1);
     if (p == 0) {
         p = Cell(0);
@@ -42,20 +42,20 @@ int Reserve(int owner) {
         SetCell(0, p + 1);
     } else { SetCell(1, Cell(Slot(p) + 1)); }
     let record = Slot(p);
-    let first = Cell(256 + owner);
-    SetCell(record, 128 + owner);
+    let first = Cell(2048 + owner);
+    SetCell(record, 2048 + owner);
     SetCell(record + 1, first);
     SetCell(record + 2, 0);
     if (first != 0) { SetCell(Slot(first) + 2, p); }
-    SetCell(256 + owner, p);
+    SetCell(2048 + owner, p);
     SetCell(128 + owner, Count(owner) + 1);
     SetCell(2, Cell(2) + 1);
     return p;
 }
 
 int Owned(int owner, int p) {
-    if (owner < 1 || owner > 127 || p < 16 || p >= Extent()) { return 0; }
-    return (Cell(Slot(p)) & 127) == owner ? 1 : 0;
+    if (owner < 1 || owner > 1535 || p < 16 || p >= Extent()) { return 0; }
+    return (Cell(Slot(p)) & 2047) == owner ? 1 : 0;
 }
 int Commit(int owner, int p) {
     if (Owned(owner, p) == 0 || Cell(Slot(p)) == owner) { return -1; }
@@ -67,7 +67,7 @@ int Release(int owner, int p) {
     let record = Slot(p);
     let previous = Cell(record + 2);
     let next = Cell(record + 1);
-    if (previous == 0) { SetCell(256 + owner, next); }
+    if (previous == 0) { SetCell(2048 + owner, next); }
     else { SetCell(Slot(previous) + 1, next); }
     if (next != 0) { SetCell(Slot(next) + 2, previous); }
     SetCell(record, 0);
@@ -81,9 +81,9 @@ int Release(int owner, int p) {
 }
 
 int Reap(int owner) {
-    if (owner < 1 || owner > 127) { return -1; }
-    while (Cell(256 + owner) != 0) {
-        if (Release(owner, Cell(256 + owner)) != 0) { return -1; }
+    if (owner < 1 || owner > 1535) { return -1; }
+    while (Cell(2048 + owner) != 0) {
+        if (Release(owner, Cell(2048 + owner)) != 0) { return -1; }
     }
     return Count(owner);
 }

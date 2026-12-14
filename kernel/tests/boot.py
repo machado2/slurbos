@@ -120,8 +120,8 @@ def disk_session(folder, send, capture, second, smp):
     # channel and the digest process. Accounting covers the processes run.
     steps += [("waits", re.compile(r"shell waited on request (\d+) for \d+ ticks\nrequest \1 waited on the digest "
                                    r"process, generation \d+\nthe digest was terminated before replying\n")),
-              ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 3 status -2\n(program [123] runs 1 ticks \d+ "
-                                     r"pages 3 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 3 status \d+\n"
+              ("account", re.compile(r"program 0 runs 1 ticks \d+ pages 5 status -2\n(program [123] runs 1 ticks \d+ "
+                                     r"pages 5 status -[12]\n){3}program 4 runs 9 ticks \d+ pages 5 status \d+\n"
                                      r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
               ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}")]
     # Processes: a client and a service over channels and two preempted
@@ -142,11 +142,11 @@ def disk_session(folder, send, capture, second, smp):
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
                            "counter caller slc"),
               ("loader", "loader ok"), ("heap", "heap ok"),
-              ("fill", re.compile(r"fill 1804 pages resident of (\d+)\n")),
+              ("fill", re.compile(r"fill 1812 pages resident of (\d+)\n")),
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
               ("serve", "serving"), ("call 5", "total 5"), ("hello", "Hello, world!"), ("call 7", "total 12"),
               ("stop", "service ended 0"), ("call 1", "no service"),
-              ("swarm", f"32 processes on {smp or 1} online"),
+              ("swarm", re.compile(rf"(\d+) processes on {smp or 1} online\n")),
               ("pair", re.compile(r"pair (\d+) ticks on (1 cpu|2 cpus|4 cpus), (\d+) given away\n")),
               ("pages", pages)]
     if smp:
@@ -194,6 +194,8 @@ def disk_session(folder, send, capture, second, smp):
                 free = free or int(match.group(1))
                 if not max(1008, (MEMORY - 256) * 256) < free == int(match.group(1)) <= MEMORY * 256:
                     raise AssertionError(f"unexpected page pool: {text!r}")
+            if command == "swarm" and int(match.group(1)) != min(1024, max(32, (free + 16) // 512)):
+                raise AssertionError(f"unexpected slot count: {text!r}")
             if command == "fill" and int(match.group(1)) != free:
                 raise AssertionError(f"unexpected page pool: {text!r}")
             if command == "deep" and not 2 <= int(match.group(1)) <= 16:

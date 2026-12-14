@@ -34,6 +34,7 @@ import Jobs.Stop;
 import Loader.Programs;
 import Loader.Letter;
 import Platform.Extent;
+import Platform.Slots;
 import Platform.FrameRead;
 import Platform.FrameWrite;
 import Platform.Cores;
@@ -346,7 +347,7 @@ int Dispatch(int length) {
         let workers = Swarm();
         if (workers == -1) { return Print("busy\n"); }
         if (workers < 1) { return Print("swarm failed\n"); }
-        Print("32 processes on "); Decimal(workers);
+        Decimal(Slots()); Print(" processes on "); Decimal(workers);
         return Print(" online\n");
     }
     if (Matches(length, "pair") == 1) {

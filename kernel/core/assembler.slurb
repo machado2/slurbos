@@ -4,6 +4,7 @@
 // emit into a separate bounded buffer. Only the second resolves symbols.
 module Assembler;
 import Platform.Fetch;
+import Platform.VirtualPages;
 import Platform.Put;
 import Platform.Write;
 import Platform.Byte;
@@ -326,7 +327,7 @@ int Pack(int size, int compiler) {
     Set32(h + 8, 0);
     Set32(h + 12, end - Image());
     Set32(h + 16, 16);
-    Set32(h + 20, compiler == 1 ? 0 : 31680);
+    Set32(h + 20, compiler == 1 ? 0 : VirtualPages() - 1088);
     Set32(h + 28, 0);
     a = 1;
     let mut b = 0;
