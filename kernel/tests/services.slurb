@@ -47,6 +47,7 @@ import Processes.NextJob;
 import Processes.Spawn;
 import Loader.Programs;
 import Processes.Attach;
+import Processes.Allow;
 import Processes.Detach;
 import Processes.Mapped;
 import Platform.VirtualPages;
@@ -211,6 +212,33 @@ int PagerChecks(int p) {
     return Count(0) == free && Pending() == 0 ? 0 : 20;
 }
 
+// Fill every cold slot, including index 256, then prove that a
+// rejected eviction preserves its page and a freed slot is reusable.
+int FullPager(int p) {
+    let free = Count(0);
+    if (Allow(p, 512) != 0) { return 1; }
+    let a = ReserveRange(p, 257);
+    if (a < 0 || CommitRange(p, a, 257) != 0) { return 2; }
+    let mut i = 0;
+    while (i < 257) {
+        let page = Translate(p, a + i * 4096, 1, 1);
+        if (page < 0 || FrameWrite(page, 0, (i + 1) % 256) != 0) { return 3; }
+        i += 1;
+    }
+    if (Cold(p, a, 256) != 256 || Compressed() != 256 || Parked(p) != 256) { return 4; }
+    let extra = a + 256 * 4096;
+    if (Cold(p, extra, 1) != 0 || FrameRead(Translate(p, extra, 1, 0), 0) != 1) { return 5; }
+    if (FrameRead(Translate(p, a, 1, 0), 0) != 1 || Cold(p, extra, 1) != 1) { return 6; }
+    i = 1;
+    while (i < 257) {
+        let page = Translate(p, a + i * 4096, 1, 0);
+        if (page < 0 || FrameRead(page, 0) != (i + 1) % 256) { return 7; }
+        i += 1;
+    }
+    if (Remove(p, a, 257, 0) != 0 || Allow(p, 32) != 0) { return 8; }
+    return Count(0) == free && Pending() == 0 && Compressed() == 0 && Parked(p) == 0 ? 0 : 9;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -232,6 +260,8 @@ int KernelMain() {
     if (check != 0) { return 100 + check; }
     let paging = PagerChecks(sample);
     if (paging != 0) { return 140 + paging; }
+    let full = FullPager(sample);
+    if (full != 0) { return 160 + full; }
     let baseline = Count(0);
     let last = VirtualPages() - 1;
     let frame = Attach(sample, last, 2);
