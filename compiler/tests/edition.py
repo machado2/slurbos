@@ -232,7 +232,7 @@ def test():
             # Generic enums.
             "enum E<T> { A(T) } int G() { let e: E = E.A(1); return 0; }",
             "enum E<T> { A(T), B } int G() { let e = E.B; return 0; }",
-            "enum E<T> { A(T) } void G() { fail E.A(1); }",
+            "enum E<T> { A(T) } void G() { fail E<string>.A(1); }",
             "enum E<T> : Equatable { A(T) } class C { public C() {} } "
             "int G() { let a = E.A(C()); let b = E.A(C()); if (a == b) { return 1; } return 0; }",
             "enum E<T> { A(T) } int G() { let e: E<int, int> = E.A(1); return 0; }",

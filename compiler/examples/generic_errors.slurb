@@ -10,7 +10,7 @@ class Owned : Drop {
     mut void Drop() { Print($"drop {Name}\n"); }
 }
 int Reject<T>(T value) { fail Rejected<T>(value); }
-int Refuse<T>(T value) { fail Reason<T>.Invalid(value); }
+int Refuse<T>(T value) { fail Reason.Invalid(value); }
 bool Same<T>(in AnyError error) => error.Is<Rejected<T>>();
 string Show(AnyError error) {
     if (error.Is<Rejected<int>>()) { return "wrong class"; }
