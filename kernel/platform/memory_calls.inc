@@ -62,3 +62,12 @@ memory_call MapFile, 27, 3
 %ifdef USE_Cold
 memory_call Cold, 28, 2
 %endif
+%ifdef USE_MapSharedFile
+memory_call MapSharedFile, 34, 3
+%endif
+%ifdef USE_SyncFile
+memory_call SyncFile, 35, 2
+%endif
+%ifdef USE_FileSize
+memory_call FileSize, 36, 1
+%endif

@@ -1,0 +1,188 @@
+module Views;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Extent;
+import Platform.FrameRead;
+import Platform.FrameWrite;
+import Platform.Map;
+import Platform.Mapping;
+import Platform.PageTag;
+import Platform.TagPage;
+import Memory.Pin;
+import Memory.Unpin;
+import Memory.Count;
+import Memory.Aliased;
+import Memory.NewFrame;
+import Memory.Refuse;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.OpenId;
+import Storage.Size;
+import Storage.Window;
+import Storage.Stage;
+import Storage.StartRange;
+import Storage.AdvanceModify;
+import Storage.ChangePhase;
+import Processes.Record;
+import Processes.Held;
+import Virtual.Admit;
+import Virtual.Info;
+import Virtual.Shared;
+import Virtual.Valid;
+import Virtual.ReserveRange;
+import Virtual.Remove;
+import Virtual.FileRow;
+import Virtual.FileSlot;
+import Virtual.Index;
+import Virtual.SetIndex;
+
+// A shared file page has one pinned data frame across all processes.
+// A private file record has word zero equal to 1, a shared record holds
+// its frame number (>= 16). The index is never an application address.
+// File identity and generation both have to match before reusing a page.
+int Head(int id, int offset) => 0x514b0000 + ((id % 8192) * 127 + offset / 4096) % 8192 * 4;
+int Link(int index) => 0x514b8000 + (index - 1) * 4;
+int Acquire(int id, int seq, int offset) {
+    let head = Head(id, offset);
+    let mut index = Get32(head);
+    while (index > 0) {
+        let a = FileRow(index);
+        if (Get32(a + 4) == id && Get32(a + 8) == seq && Get32(a + 12) == offset) {
+            return Pin(Get32(a)) == 0 ? index : -1;
+        }
+        index = Get32(Link(index));
+    }
+    if (Count(1534) + Count(1535) >= (Extent() - 16) / 4) { return Refuse(); }
+    let bytes = 0x5140a000;
+    let n = Window(id, offset, 4096, bytes);
+    if (n <= 0) { return -1; }
+    index = FileSlot(id, seq, offset);
+    if (index < 0) { return -1; }
+    let page = NewFrame(1535);
+    if (page < 0) { Set32(FileRow(index), 0); return -1; }
+    // NewFrame has zeroed the tail beyond the last file byte.
+    let mut i = 0;
+    while (i < n) {
+        FrameWrite(page, i, Fetch(bytes + i));
+        i += 1;
+    }
+    Set32(FileRow(index), page);
+    Set32(Link(index), Get32(head));
+    Set32(head, index);
+    return index;
+}
+int ReleasePage(int index) {
+    let a = FileRow(index);
+    let page = Get32(a);
+    if (Aliased(1535, page) == 0) {
+        let mut link = Head(Get32(a + 4), Get32(a + 12));
+        while (Get32(link) != index) {
+            if (Get32(link) == 0) { return -1; }
+            link = Link(Get32(link));
+        }
+        Set32(link, Get32(Link(index)));
+        Set32(Link(index), 0);
+        Set32(a, 0);
+    }
+    return Unpin(page);
+}
+
+// Shared aliases use the same mapping budget as private ones. File
+// contents are checked before publishing the range. Leave all aliases
+// and reservations as they were on a partial fill or allocation failure.
+int MapSharedFile(int p, int id, int offset, int n, int writable) {
+    let a = OpenId(id);
+    if (a < 0 || Fetch(a + 15) != 0 || offset < 0 || offset % 4096 != 0) { return -1; }
+    if (n <= 0 || n > 1024 || offset >= Size(a) || n > (Size(a) - offset + 4095) / 4096) { return -1; }
+    if (writable < 0 || writable > 1) { return -1; }
+    if (Get32(35132) != 0 || ChangePhase() != 0) { return -2; }
+    if (Admit(p, n) != 0) { return -1; }
+    let base = ReserveRange(p, n);
+    if (base < 0) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        let index = Acquire(id, Get32(a + 4), offset + i * 4096);
+        if (index < 0) { Remove(p, base, n, 0); return -1; }
+        let v = base / 4096 + i;
+        if (Map(p, v, Get32(FileRow(index)), writable == 1 ? 2 : 3) != 0) {
+            ReleasePage(index);
+            Remove(p, base, n, 0);
+            return -1;
+        }
+        SetIndex(p, v, index);
+        TagPage(p, v, writable == 1 ? 14 : 16);
+        Set32(Record(p) + 56, Held(p) + 1);
+        Set32(Info(p) + 8, Shared(p) + 1);
+        i += 1;
+    }
+    return base;
+}
+
+// Only a successful flush advances the shared view. A normal write,
+// truncation or replacement leaves old views readable but stale.
+// Private file pages keep their original generation throughout.
+int Published(int id, int seq) {
+    let a = OpenId(id);
+    if (a < 0 || Get32(a + 4) != seq + 1) { return -1; }
+    let mut index = 1;
+    while (index <= 8192) {
+        let row = FileRow(index);
+        if (Get32(row) >= 16 && Get32(row + 4) == id && Get32(row + 8) == seq) {
+            Set32(row + 8, seq + 1);
+        }
+        index += 1;
+    }
+    return 0;
+}
+
+// File FIFO operation 35. The head alone owns the staging buffer.
+// Validate and capture one whole page per visit, then issue a single
+// replacement for the range. No user frame is referenced after the
+// first sector is submitted. Writers must synchronize changes to aliases
+// while a flush is in progress.
+int SyncStep(int p, int r, int cancelled) {
+    let step = Get32(r + 20);
+    if (step == 0) {
+        let result = AdvanceModify(cancelled);
+        if (result == 0 && Published(Get32(r), Get32(r + 4)) != 0) { return 5; }
+        return result;
+    }
+    if (cancelled != 0) { return 6; }
+    let base = Get32(r + 16);
+    let i = -1 - step;
+    let v = base / 4096 + i;
+    if (step == -1) {
+        let pages = Get32(r + 12);
+        if (pages <= 0 || pages > 1024 || Valid(p, base, pages) != 1) { return 3; }
+    }
+    let tag = PageTag(p, v);
+    if (tag != 14 && tag != 15) { return 3; }
+    let row = FileRow(Index(p, v));
+    let page = Mapping(p, v);
+    if (page <= 0 || Get32(row) != page) { return 3; }
+    if (step == -1) {
+        let id = Get32(row + 4);
+        let a = OpenId(id);
+        let offset = Get32(row + 12);
+        if (a < 0 || Get32(a + 4) != Get32(row + 8) || offset >= Size(a)) { return 3; }
+        let pages = Get32(r + 12);
+        let remaining = Size(a) - offset;
+        if (pages > (remaining + 4095) / 4096) { return 3; }
+        Set32(r, id);
+        Set32(r + 4, Get32(a + 4));
+        Set32(r + 8, offset);
+        Set32(r + 12, remaining < pages * 4096 ? remaining : pages * 4096);
+    }
+    if (Get32(row + 4) != Get32(r) || Get32(row + 8) != Get32(r + 4) ||
+        Get32(row + 12) != Get32(r + 8) + i * 4096) { return 3; }
+    let n = Get32(r + 12);
+    let pos = i * 4096;
+    let mut j = 0;
+    while (j < 4096 && pos + j < n) {
+        Put(Stage() + pos + j, FrameRead(page, j));
+        j += 1;
+    }
+    if (pos + j < n) { Set32(r + 20, step - 1); return -2; }
+    Set32(r + 20, 0);
+    return StartRange(Get32(r), Get32(r + 8), n, 0, Stage());
+}

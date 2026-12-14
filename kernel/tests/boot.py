@@ -189,7 +189,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -211,7 +211,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # disk and loaded from it on the second.
     if second:
         steps += [("cmp assembly output", "equal"), ("rm assembly", ""), ("rm output", "")]
-        steps += [("cat copied", "onetwo"), ("rm copied", ""), ("run demo", "okexit 42"), ("rm demo", ""), ("rm src", ""), ("pages", pages),
+        steps += [("cat copied", "ONETWO"), ("rm copied", ""), ("run demo", "okexit 42"), ("rm demo", ""), ("rm src", ""), ("pages", pages),
                   ("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
                   ("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
                   ("which hello", "disk"), ("run hello", "Hello, world!"), ("rm hello", ""),
@@ -225,7 +225,9 @@ def disk_session(folder, send, capture, second, smp, mib):
                   ("mkdir docs", ""), ("write docs/msg one", ""), ("append docs/msg two", "")]
         steps += [("write copied obsolete", ""), ("run memcheck docs/msg", "private mapping ok"),
                   ("run transfer docs/msg copied", ""),
-                  ("run transfer docs/msg", "exit -2"), ("cat copied", "onetwo")]
+                  ("run transfer docs/msg", "exit -2"), ("cat copied", "onetwo"),
+                  ("run upper copied", "exit 4"), ("cat copied", "onetwo"),
+                  ("runrw upper copied", ""), ("cat copied", "ONETWO"), ("pages", pages)]
         steps += [('write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }', ""),
                   ("compile src assembly", "compiled"), ("write output empty", ""),
                   ("run transfer assembly output", ""), ("cmp assembly output", "equal"),

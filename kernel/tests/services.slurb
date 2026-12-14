@@ -40,6 +40,9 @@ import Virtual.Reserved;
 import Virtual.Owed;
 import Virtual.SetIndex;
 import Virtual.Index;
+import Virtual.Shared;
+import Views.MapSharedFile;
+import Views.SyncStep;
 import Platform.Young;
 import Virtual.Offer;
 import Virtual.Recover;
@@ -478,6 +481,62 @@ int ConsoleChecks(int p) {
     return 0;
 }
 
+// Exercise the same FIFO steps used by User.SyncFile, with aliases in
+// distinct address spaces. Stop a request both before and during I/O.
+int FlushView(int p, int base, int n, int stop) {
+    let r = 0x51410000;
+    Set32(r + 12, n);
+    Set32(r + 16, base);
+    Set32(r + 20, -1);
+    let mut result = SyncStep(p, r, 0);
+    let mut steps = 0;
+    while (result == -2 && steps < 10000) {
+        let cancel = stop == 1 || (stop == 2 && ChangePhase() == 5);
+        result = SyncStep(p, r, cancel ? 1 : 0);
+        steps += 1;
+    }
+    return result;
+}
+int ViewChecks(int id, int size) {
+    let free = Count(0);
+    let used = Count(1535);
+    let writer = Spawn(0, NextJob());
+    let reader = Spawn(0, NextJob());
+    let offset = size - 4103;
+    let a = MapSharedFile(writer, id, offset, 2, 1);
+    let b = MapSharedFile(reader, id, offset, 2, 0);
+    if (a < 0 || b < 0 || Count(1535) != used + 2 || Shared(writer) != 2 || Shared(reader) != 2) { return 1; }
+    if (MapSharedFile(reader, id, offset, 3, 1) != -1 || MapSharedFile(reader, id, 1, 1, 1) != -1) { return 2; }
+    if (Protect(reader, b, 2, 1) != -1 || Translate(reader, b, 1, 1) != -1 ||
+        FlushView(reader, b, 1, 0) != 3 || FlushView(writer, a + 1, 1, 0) != 3) { return 3; }
+    let head = Translate(writer, a, 1, 1);
+    let tail = Translate(writer, a + 4096, 1, 1);
+    if (head < 0 || tail < 0 || Translate(reader, b, 1, 0) != head ||
+        Translate(reader, b + 4096, 1, 0) != tail || FrameRead(tail, 7) != 0) { return 4; }
+    FrameWrite(head, 7, 170);
+    FrameWrite(tail, 6, 171);
+    FrameWrite(tail, 7, 172);
+    if (Protect(writer, a, 2, 0) != 0 || Translate(writer, a, 1, 1) != -1 ||
+        Protect(writer, a, 2, 1) != 0 || Cold(writer, a, 1) != -1) { return 5; }
+    let seq = Get32(OpenId(id) + 4);
+    if (FlushView(writer, a, 2, 1) != 6 || FlushView(writer, a, 2, 2) != 6 ||
+        Get32(OpenId(id) + 4) != seq || ChangePhase() != 0) { return 6; }
+    if (FlushView(writer, a, 2, 0) != 0 || Get32(OpenId(id) + 4) != seq + 1 ||
+        Mount() != 0 || ReadAt(id, offset, 8192) != 4103) { return 7; }
+    if (Fetch(Stage() + 7) != 170 || Fetch(Stage() + 4102) != 171 || Size(OpenId(id)) != size) { return 8; }
+    let alias = MapSharedFile(reader, id, offset, 1, 0);
+    if (alias < 0 || Translate(reader, alias, 1, 0) != head || FlushView(writer, a, 1, 0) != 0) { return 9; }
+    // Positional writes create a generation outside this view. The
+    // stale mapping must neither overwrite nor alias the new bytes.
+    Put(Stage(), 173);
+    if (WriteAt(id, offset + 7, 1) != 0 || FlushView(writer, a, 1, 0) != 3) { return 10; }
+    let fresh = MapSharedFile(reader, id, offset, 1, 0);
+    if (fresh < 0 || FrameRead(Translate(reader, fresh, 1, 0), 7) != 173 || FrameRead(head, 7) != 170) { return 11; }
+    if (Remove(writer, a, 2, 0) != 0 || Collect(writer) != 0 || FrameRead(tail, 6) != 171) { return 12; }
+    if (Collect(reader) != 0 || Count(0) != free || Count(1535) != used || Pending() != 0) { return 13; }
+    return 0;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -610,6 +669,8 @@ int KernelMain() {
     if (AdvanceRead(request) != -1 || EndPart() != -1) { return 51; }
     if (Fetch(Stage()) != (boundary - 2) % 251 || Fetch(Stage() + 1) != 252 ||
         Fetch(Stage() + 2) != 253 || Fetch(Stage() + 3) != (boundary + 1) % 251) { return 41; }
+    let mappedChecks = ViewChecks(large, size);
+    if (mappedChecks != 0) { return 230 + mappedChecks; }
     if (Truncate(large, size + 1) == 0 || Truncate(large, 17) != 0 || ReadFile(large) != 17) { return 42; }
     let checking = WriteChecks(large);
     if (checking != 0) { return 150 + checking; }

@@ -43,6 +43,9 @@ entry_rel: dd 0
 %define USE_Recover
 %define USE_Cold
 %define USE_MapFile
+%define USE_MapSharedFile
+%define USE_SyncFile
+%define USE_FileSize
 %define USE_Snapshot
 %define USE_Channel
 %define USE_Share
@@ -280,6 +283,12 @@ imports:
     dd sl_User.Cold-$$
     db "User.MapFile,111",0
     dd sl_User.MapFile-$$
+    db "User.MapSharedFile,111",0
+    dd sl_User.MapSharedFile-$$
+    db "User.SyncFile,11",0
+    dd sl_User.SyncFile-$$
+    db "User.FileSize,1",0
+    dd sl_User.FileSize-$$
     db "User.Snapshot,11",0
     dd sl_User.Snapshot-$$
     db "User.Grow,1",0

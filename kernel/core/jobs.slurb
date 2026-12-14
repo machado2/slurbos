@@ -517,7 +517,7 @@ int FileGrant(int first, int end) {
     let a = OpenId(id);
     return a >= 0 && Fetch(a + 15) == 0 ? id : -1;
 }
-int RunNamed(int first, int length) {
+int RunNamed(int first, int length, int writable) {
     let end = first + length;
     let mut i = first;
     while (i < end && Fetch(i) != 32) { i += 1; }
@@ -535,6 +535,7 @@ int RunNamed(int first, int length) {
             if (output < 0 || output == input) { return -8; }
         }
     }
+    if (writable == 1 && (input < 0 || output >= 0)) { return -8; }
     let job = NextJob();
     let mut p = -7;
     let size = ProgramFile(first, n);
@@ -546,7 +547,7 @@ int RunNamed(int first, int length) {
     }
     if (p < 0) { return p; }
     Grant(p, 1, 1, 2, 0);
-    if (input >= 0) { Grant(p, 2, 3, 1, input); }
+    if (input >= 0) { Grant(p, 2, 3, writable == 1 ? 3 : 1, input); }
     if (output >= 0) { Grant(p, 3, 3, 2, output); }
     Run(job, 1);
     Collect(p);

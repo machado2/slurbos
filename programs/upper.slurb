@@ -1,0 +1,33 @@
+module Upper;
+import User.MapSharedFile;
+import User.FileSize;
+import User.SyncFile;
+import User.Unmap;
+import User.MemoryInfo;
+import User.Protect;
+import User.Peek;
+import User.Poke;
+import User.Close;
+
+// Uppercase ASCII letters in place. Only runrw gives this program
+// write access, and it cannot select a second path. Flush once so that
+// a multi-page edit has a single commit point.
+int Main() {
+    let size = FileSize(2);
+    if (size < 0) { return 1; }
+    if (size == 0) { return 0; }
+    let pages = (size + 4095) / 4096;
+    if (pages > MemoryInfo(4) || pages > 1024) { return 2; }
+    let base = MapSharedFile(2, 0, pages);
+    if (base < 0) { return 3; }
+    if (Protect(base, pages, 1) != 0) { return 4; }
+    if (Close(2) != 0) { return 5; }
+    let mut i = 0;
+    while (i < size) {
+        let c = Peek(base + i);
+        if (c >= 97 && c <= 122) { Poke(base + i, c - 32); }
+        i += 1;
+    }
+    if (SyncFile(base, pages) != size) { return 6; }
+    return Unmap(base, pages);
+}

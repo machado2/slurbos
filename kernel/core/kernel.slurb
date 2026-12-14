@@ -299,7 +299,7 @@ int Dispatch(int op, int length, int size) {
     }
     if (op == 23) {  // account
         let mut program = 0;
-        while (program <= 20) {
+        while (program < Programs()) {
             let row = Row(program);
             if (Get32(row) > 0) {
                 Print("program "); Decimal(program);
@@ -432,8 +432,8 @@ int Dispatch(int op, int length, int size) {
         }
         return Write(10);
     }
-    if (op == 36) {  // run
-        let outcome = RunNamed(0, length);
+    if (op == 36 || op == 54) {  // run, runrw
+        let outcome = RunNamed(0, length, op == 54 ? 1 : 0);
         if (outcome == -8) { return Print("invalid file grant\n"); }
         if (outcome == -7) { return Print("not found\n"); }
         if (outcome == -3) { return Print("cannot run here\n"); }

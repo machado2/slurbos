@@ -537,12 +537,19 @@ int Phase(int phase) {
     return -2;
 }
 int StartModify(int id, int begin, int added, int trim) {
+    return StartRange(id, begin, added, trim, WriteBuffer());
+}
+// The queue head owns its input until the header commits or the
+// request is unwound. Shared mappings may flush a full staged range.
+int StartRange(int id, int begin, int added, int trim, int data) {
     let old = OpenId(id);
     if (old < 0 || Fetch(old + 15) != 0 || begin < 0 || begin > Size(old)) { return 3; }
-    if (trim < 0 || trim > 1 || added < 0 || added > 4096 || (trim == 1 && added != 0)) { return 3; }
+    if (data != WriteBuffer() && data != Stage()) { return 3; }
+    let limit = data == WriteBuffer() ? 4096 : 4194304;
+    if (trim < 0 || trim > 1 || added < 0 || added > limit || (trim == 1 && added != 0)) { return 3; }
     if (ChangePhase() != 0) { return 4; }
     if (added == 0 && (trim == 0 || begin == Size(old))) { return 0; }
-    let block = PrepareHeader(old + 16, Fetch(old + 12), WriteBuffer(), added, trim == 1 ? 5 : 0, id, begin);
+    let block = PrepareHeader(old + 16, Fetch(old + 12), data, added, trim == 1 ? 5 : 0, id, begin);
     if (block < 0) { return 0 - block; }
     let size = Size(Area(block));
     let r = Change();
@@ -556,6 +563,7 @@ int StartModify(int id, int begin, int added, int trim) {
     Set32(r + 32, Get32(old + 504));
     Set32(r + 36, 0);
     Set32(r + 40, 0);
+    Set32(r + 44, data);
     return Phase(1);
 }
 // Once submission of the header could have changed the disk, an
@@ -640,7 +648,7 @@ int SubmitPart(int r, int block, int old) {
     while (i < 498) {
         let at = offset + i;
         if (at >= size) { Put(a + 12 + i, 0); }
-        else if (at >= begin && at - begin < added) { Put(a + 12 + i, Fetch(WriteBuffer() + at - begin)); }
+        else if (at >= begin && at - begin < added) { Put(a + 12 + i, Fetch(Get32(r + 44) + at - begin)); }
         else if (at >= previous) { Put(a + 12 + i, 0); }
         i += 1;
     }

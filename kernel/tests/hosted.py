@@ -78,6 +78,11 @@ def corpus():
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
+    session(b"write text MiXeD words!\nrun upper text\ncat text\nrunrw upper text\ncat text\n"
+            b"runrw upper\nrunrw upper text text\nrm text\npages\nhalt\n",
+            BANNER + b"write text MiXeD words!\n> run upper text\nexit 4\n> cat text\nMiXeD words!\n"
+            b"> runrw upper text\n> cat text\nMIXED WORDS!\n> runrw upper\ninvalid file grant\n"
+            b"> runrw upper text text\ninvalid file grant\n> rm text\n> pages\n65520 pages free\n> halt\nhalted\n")
     # Redirection writes exactly one LF, even when the file is missing.
     # Syntax errors and mismatched file kinds must leave the target intact.
     steps = [(b"mkdir d", b""), (b"mkdir d", b"already exists\n"),
@@ -179,7 +184,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -201,7 +206,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

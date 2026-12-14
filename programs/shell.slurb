@@ -80,7 +80,7 @@ int Command(int length) {
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace\n");
         Print("account waits timers iostat ledger balance deposit N bench ipcbench tasks handles fair ram\n");
-        Print("programs run NAME [INPUT [OUTPUT]] install NAME which NAME loader heap fill deep\n");
+        Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME which NAME loader heap fill deep\n");
         Print("pair swarm serve call N stop\n");
         Print("write PATH TEXT  append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
@@ -125,6 +125,7 @@ int Command(int length) {
     if (length > 6 && Matches(6, "build ") == 1) { return Request(33, 6, length - 6); }
     if (length > 8 && Matches(8, "compile ") == 1) { return Request(34, 8, length - 8); }
     if (Matches(length, "programs") == 1) { return 35; }
+    if (length > 6 && Matches(6, "runrw ") == 1) { return Request(54, 6, length - 6); }
     if (length > 4 && Matches(4, "run ") == 1) { return Request(36, 4, length - 4); }
     if (length > 6 && Matches(6, "which ") == 1) { return Request(37, 6, length - 6); }
     if (length > 8 && Matches(8, "install ") == 1) { return Request(38, 8, length - 8); }

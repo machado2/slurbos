@@ -41,6 +41,8 @@ import Virtual.Room;
 import Virtual.Shared;
 import Virtual.MapShared;
 import Virtual.MapFile;
+import Views.MapSharedFile;
+import Views.SyncStep;
 import Virtual.Snapshot;
 import Platform.Start;
 import Platform.Enter;
@@ -88,6 +90,7 @@ import Loader.Check;
 import Loader.Load;
 import Loader.Locate;
 import Loader.Length;
+import Loader.Programs;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
@@ -529,6 +532,7 @@ int SubmitFile(int p, int id, int position, int n, int page) {
     let r = RequestSlot(p);
     let op = Reg(p, 0);
     let mut snapshot = 0;
+    if (op == 35) { snapshot = page; }  // virtual range, captured at the FIFO head
     if (op == 13 && n > 0) {
         snapshot = NewFrame(1533);
         if (snapshot < 0) { return Reply(p, -2); }
@@ -558,6 +562,7 @@ int SubmitFile(int p, int id, int position, int n, int page) {
 }
 int WriteStep(int p, int r) {
     let cancelled = State(p) != 6;
+    if (Get32(r + 28) == 35) { return SyncStep(p, r, cancelled ? 1 : 0); }
     if (Get32(r + 20) != -1) { return AdvanceModify(cancelled ? 1 : 0); }
     let n = Get32(r + 12);
     let page = Get32(r + 16);
@@ -596,7 +601,7 @@ int ProgressFile() {
     if (p < 0) { return 0; }
     let r = RequestSlot(p);
     let op = Get32(r + 28);
-    let writing = op == 13 || op == 14;
+    let writing = op == 13 || op == 14 || op == 35;
     let result = writing ? WriteStep(p, r) : ReadStep(p, r);
     if (result == -2) { return 0; }
     let next = Get32(r + 24);
@@ -826,6 +831,19 @@ int Service(int p) {
         return 0;
     }
     if (number == 11) { return Deliver(p, Reg(p, 4)); }
+    if (number == 34 || number == 36) {
+        let handle = number == 34 ? Reg(p, 1) : Reg(p, 3);
+        let id = Lookup(p, handle, 3, 1);
+        if (id < 0) { return Reply(p, -1); }
+        if (number == 36) {
+            let file = OpenId(id);
+            if (file < 0 || Fetch(file + 15) != 0) { return Reply(p, -1); }
+            return Reply(p, Size(file));
+        }
+        let writable = Lookup(p, handle, 3, 2) == id ? 1 : 0;
+        return Reply(p, MapSharedFile(p, id, Reg(p, 3), Reg(p, 4), writable));
+    }
+    if (number == 35) { return SubmitFile(p, 0, 0, Reg(p, 3), Reg(p, 1)); }
     if (number >= 15 && number <= 28) {
         return Reply(p, MemoryCall(p, number, Reg(p, 1), Reg(p, 3), Reg(p, 4)));
     }
@@ -1040,6 +1058,7 @@ int Run(int job, int background) {
 // the last status. Programs 0..4 at 13440, later ones at 35200.
 int Row(int program) {
     if (program <= 4) { return 13440 + program * 16; }
+    if (program > 20) { return 0x514c0000 + (program - 21) * 16; }
     return 35200 + (program - 5) * 16;
 }
 
@@ -1063,7 +1082,7 @@ int Retire(int p, int account) {
     // A console control process is reaped between commands. Its
     // input and output must leave foreground job accounting intact.
     if (account == 0) { return left != 0 ? -4 : status; }
-    if (program >= 0 && program <= 20) {
+    if (program >= 0 && program < Programs()) {
         let row = Row(program);
         Set32(row, Get32(row) + 1);
         Set32(row + 4, Get32(row + 4) + ticks);
