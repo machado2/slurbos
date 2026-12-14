@@ -326,13 +326,17 @@ def fn_record(raw, types, definitions, graph, target):
     require(params == raw["parameters"], "signature of " + name)
     Reader(result, graph).reference()
     origin = raw["origin"]
-    if receiver and graph[result]["borrowed"]:
-        origin = "receiver"
     if graph[result]["borrowed"]:
-        require(origin == "receiver" and receiver and not receiver["static"] or
-                origin == "all" and sum(graph[p]["borrowed"] for p in params) > 1 or
-                origin.isdigit() and 0 < int(origin) <= len(params) and graph[params[int(origin)-1]]["borrowed"],
-                "returned loan origin of " + name)
+        exclusive = graph[result]["mutable"]
+        if receiver:
+            require(not receiver["static"] and (not exclusive or receiver["mutable"])
+                    and origin in ("0", "receiver"), "returned loan receiver of " + name)
+            origin = "receiver"
+        else:
+            lenders = [str(i) for i, p in enumerate(params, 1)
+                       if graph[p]["borrowed"] and (not exclusive or graph[p]["mutable"])]
+            require(lenders and origin == ("all" if len(lenders) > 1 else lenders[0]),
+                    "returned loan origin of " + name)
     else:
         require(origin == "0", "unexpected loan origin of " + name)
     public, effect = raw["public"], raw["suspends"]

@@ -2773,7 +2773,10 @@ int Access(int i, int exclusive) {
             let lender = Load(Lenders(j) + n);
             if (lender / 2 == i) { if (Load(State(j)) != 1) {
                 if (exclusive + lender % 2 > 0) {
-                    if (UsesAgain(j) == 1) { Die("conflicting use of a captured local"); }
+                    if (UsesAgain(j) == 1) {
+                        if (Borrows(Load(j + 1)) == 1) { Die("conflicting live loan"); }
+                        Die("conflicting use of a captured local");
+                    }
                 }
             } }
             n = n - 1;
@@ -3465,11 +3468,7 @@ int ReadPlace(int i, int pos) {
         return kind;
     }
     if (Loan(kind) == 1) {
-        let mut extra = Load(Lenders(i));
-        while (extra > 0) {
-            Origin(Load(Lenders(i) + extra) / 2);
-            extra = extra - 1;
-        }
+        FurtherOrigins(i);
         if (Load(Alias(i)) == 1) { if (Copyable(Arg(kind)) == 1) { if (Is(".") + Is("[") == 0) {
             if (Scalar64(Arg(kind)) == 1) { Line("mov rax,[rax]"); } else { Line("mov eax,[rax]"); }
             return Keep(Arg(kind));
@@ -4529,20 +4528,9 @@ int Invoke(int name, int print, int mode) {
                 Out("sl_import "); EmitName(owner); Put(46); EmitName(name); Suffix(f); Put(44);
                 GenericCode(f); Put(44); TypeCode(Load(1004200 + f));
             } else {
-            // A borrowed result comes from the only borrowed argument; the
-            // contract's parameter codes fix which one that is.
-            if (Loan(Load(1004200 + f)) == 1) {
-                let mut origin = 0;
-                let mut j = 0;
-                while (j < count) {
-                    let code = Load(16300000 + Load(9) * 8 + j);
-                    if (code == 55) { if (origin != 0) { Die("borrowed return requires exactly one borrowed parameter"); } origin = j + 1; }
-                    if (code == 56) { if (origin != 0) { Die("borrowed return requires exactly one borrowed parameter"); } origin = j + 1; }
-                    j = j + 1;
-                }
-                if (origin == 0) { Die("borrowed return requires exactly one borrowed parameter"); }
-                Store(2960000 + f, origin);
-            }
+            // Plain imports can lack a declaration. Recover all possible
+            // lenders from the parameter codes checked by the linker.
+            if (Loan(Load(1004200 + f)) == 1) { Store(2960000 + f, -1); }
             let imported = Load(1004200 + f);
             Line("%ifdef APPLICATION");
             let frame = ReferenceCall(count, imported);
@@ -4567,23 +4555,35 @@ int Invoke(int name, int print, int mode) {
         let borrowed = Load(2960000 + f);
         if (borrowed > 0) {
             let source = Load(loans + (borrowed - 1) * 2);
-            if (source == 0) { Store(23, 0); } else { Store(23, Root(source)); }
+            if (source == 0) { Store(23, 0); } else { FurtherOrigins(source); Store(23, Root(source)); }
         }
         if (borrowed == -1) {
             // Every borrowed argument with enough access may lend the result.
             let result = Load(1004200 + f);
             let mut first = 0;
             let mut a = 0;
-            while (a < Load(params)) {
-                let declared = Load(params + 1 + a);
+            let mut inputs = count;
+            if (params != 0) { inputs = Load(params); }
+            let mut candidates = 0;
+            while (a < inputs) {
+                let mut declared = 0;
+                if (params != 0) { declared = Load(params + 1 + a); }
+                else {
+                    let code = Load(16300000 + Load(9) * 8 + a);
+                    if (code == 55) { declared = 51; }
+                    if (code == 56) { declared = 52; }
+                }
                 if (Loan(declared) == 1) { if (Ctor(declared) >= Ctor(result)) {
+                    candidates = candidates + 1;
                     let source = Load(loans + a * 2);
                     if (source != 0) {
+                        FurtherOrigins(source);
                         if (first == 0) { first = Root(source); } else { Origin(Root(source)); }
                     }
                 } }
                 a = a + 1;
             }
+            if (candidates == 0) { Die("borrowed return requires a compatible borrowed parameter"); }
             Store(23, first);
         }
         if (generic > 0) { Store(54, bindings); return Subst(Load(1004200 + f)); }
@@ -10662,7 +10662,6 @@ int ImportHeader(int owner, int e) {
         return Next();
     }
     let borrowed = BorrowedParameter(result);
-    if (borrowed == -1) { Die("an imported borrowed return requires exactly one borrowed parameter"); }
     Bounds();
     Bind(name, owner, sig, result);
     let bound = 61 + Load(4) * 3;
@@ -11520,6 +11519,15 @@ int HoldOrigins(int exclusive) {
             }
         }
         j = j + 1;
+    }
+    return 0;
+}
+// A relayed loan keeps the secondary owners of the original loan.
+int FurtherOrigins(int i) {
+    let mut extra = Load(Lenders(i));
+    while (extra > 0) {
+        Origin(Load(Lenders(i) + extra) / 2);
+        extra = extra - 1;
     }
     return 0;
 }

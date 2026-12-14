@@ -222,6 +222,61 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
         old.write_bytes(original)
 
 
+def imported_loans(work):
+    lib = package(work, "origins", ["lib.slurb"], "dll")
+    app = package(work, "borrower", ["app.slurb"], dependency="origins")
+    put(lib, "lib.slurb", """module Lib;
+public in int Forward(in int a) => a;
+public in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
+public ref int Select(ref int a, ref int b, bool first) { if (first) { return a; } return b; }
+public ref int Target(in int a, ref int b) => b;
+public in T Pick<T>(in T a, in T b, bool first) { if (first) { return a; } return b; }
+""")
+    prefix = ("module App; import Lib.Forward; import Lib.Either; import Lib.Select; import Lib.Target; import Lib.Pick; " +
+              MAIN + " { let mut x = 3; let mut y = 5; ")
+    put(app, "app.slurb", prefix + """
+        let a = Either(in x, in y, true);
+        if (a.Copy() != 3) { return 1; }
+        let b = Pick(in x, in y, false);
+        if (b.Copy() != 5) { return 2; }
+        let c = Select(ref x, ref y, false);
+        *c = 7;
+        let d = Target(in x, ref y);
+        x = 6;
+        *d = *d + 1;
+        return x + y - 14;
+    }""")
+    run(app, *DRIVER, "build")
+    run(app, binary(app, "borrower"), SLURB_HEAP="poison")
+    expect("Imported shared, generic and exclusive loans", True, "both branches and access modes")
+    for call in ("Either(in x, in y, false)", "Pick(in x, in y, true)", "Select(ref x, ref y, true)"):
+        for owner in ("x", "y"):
+            put(app, "app.slurb", prefix + f"let r = {call}; {owner} = 1; return r.Copy(); }}")
+            result = run(app, *DRIVER, "build", must_pass=False)
+            expect("Imported loan protects " + owner + " for " + call,
+                   result.returncode == 1 and b"conflicting live loan" in result.stderr, result.stderr[:160])
+    put(app, "app.slurb", prefix + "let r = Either(in x, in y, false); "
+        "let forwarded = Forward(in r); y = 10; return forwarded.Copy(); }")
+    result = run(app, *DRIVER, "build", must_pass=False)
+    expect("Forwarding retains additional loan origins",
+           result.returncode == 1 and b"conflicting live loan" in result.stderr, result.stderr[:160])
+    section = work / "loans.slmeta"
+    run(work, "objcopy", "-O", "binary", "-j", ".slmeta", library(app, "origins"), section)
+    unit = metadata.decode(section.read_bytes(), build.HOST)["Lib"]
+    for name, expected, invalid in [("Either", "all", "1"), ("Pick", "all", "2"),
+                                    ("Target", "2", "all"), ("Target", "2", "1")]:
+        altered = copy.deepcopy(unit)
+        fn = next(f for f in altered["functions"] if f["name"] == "Lib." + name)
+        assert fn["origin"] == expected
+        fn["origin"] = invalid
+        try:
+            metadata.encode(altered, build.HOST)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid loan origin {name} {invalid}")
+    expect("SLMD verifies complete lender sets", True, "four invalid origins")
+
+
 def transitive_metadata(work):
     # Consumers explicitly import every name needed to parse a declaration.
     # Binding must still close over indirect types, independent of unit order.
@@ -584,7 +639,7 @@ if __name__ == "__main__":
     print("Host", build.HOST)
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        for probe in [provider_swap, generic_metadata, transitive_metadata, publication, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
+        for probe in [provider_swap, generic_metadata, imported_loans, transitive_metadata, publication, semantics, overloads, runtime, expanding_heap, shell_tests, core_tests]:
             probe(work)
     print(f"{len(failures)} of {total} focused regression checks failed.")
     sys.exit(1 if failures else 0)
