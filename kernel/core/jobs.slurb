@@ -264,13 +264,13 @@ int Worker(int job, int pages, int seed, int allowed) {
 int Heap() {
     let free = Count(0);
     let job = NextJob();
-    let p = Worker(job, 448, 9, 512);
+    let p = Worker(job, 2048, 9, 2052);
     if (p < 0) { return 1; }
     Poke(p, 3, 1);
     Run(job, 1);
     let held = Held(p);
     let reported = Peek(p, 4) + Peek(p, 5) * 256;
-    if (Collect(p) != 0 || held != 451 || reported != 448) { return 2; }
+    if (Collect(p) != 0 || held != 2051 || reported != 2048) { return 2; }
     let q = Worker(job, 6, 1, 8);
     if (q < 0) { return 1; }
     Run(job, 1);
@@ -278,7 +278,7 @@ int Heap() {
     return Count(0) == free ? 0 : 4;
 }
 
-// Four heap workers hold their full heaps at once: more pages than the
+// Four heap workers hold partial heaps at once: more pages than the
 // arena has. Returns the pages resident together, or a negative failure.
 int Fill() {
     let free = Count(0);
@@ -349,7 +349,7 @@ int ProbeLoader() {
     // An entry beyond the image.
     if (Defect(10, 1, size, -11) != 0) { return 5; }
     if (Defect(16, 17, size, -12) != 0 || Defect(16, 0, size, -12) != 0) { return 6; }
-    if (Defect(21, 2, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
+    if (Defect(21, 128, size, -12) != 0 || Defect(28, 1, size, -12) != 0) { return 7; }
     if (Defect(40, Fetch(36904) ^ 1, size, -13) != 0 || Defect(24, Fetch(36888) ^ 1, size, -13) != 0) { return 8; }
     let free = Count(0);
     let job = NextJob();

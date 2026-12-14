@@ -48,7 +48,7 @@ def corpus():
             BANNER + full + b"\n" + full[5:] + b"\n> " + full + b"\nline too long\n"
             b"> hello\n" + GREETING + b"> halt\nhalted\n")
     session(b"disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
-            BANNER + b"disk\nram\n> pages\n16368 pages free\n> write note sample text\n"
+            BANNER + b"disk\nram\n> pages\n65520 pages free\n> write note sample text\n"
             b"> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n")
     # K10-K12 on the host: accounting, the explanation of a stalled request,
     # ledger recovery at each commit step and the one-CPU bench. The hosted
@@ -78,7 +78,7 @@ def corpus():
             b"program 8 runs 4 ticks 0 pages 3 status 0\n"
             b"program 9 runs 5 ticks 0 pages 3 status 1\n"
             b"disk reads 63 writes 4 flushes 4\nscrub checked 31 damaged 0\n"
-            b"> stats\nruns 15 last ticks 0 pages free 16368\n> ram\nrequires guest\n> halt\nhalted\n")
+            b"> stats\nruns 15 last ticks 0 pages free 65520\n> ram\nrequires guest\n> halt\nhalted\n")
     # Programs come from the boot volume through the loader, which refuses
     # every malformed executable, or from a file an executable was installed
     # in. A process grows its heap as far as it may, four hold more pages
@@ -90,7 +90,7 @@ def corpus():
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
             b"counter caller\n> loader\nloader ok\n> heap\nheap ok\n"
-            b"> fill\nfill 1804 pages resident of 16368\n> deep\ndeep ok, stack 1 page\n"
+            b"> fill\nfill 1804 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
             b"> which hello\nboot\n> install hello\n> which hello\ndisk\n> ls\nhello\n"
@@ -99,12 +99,12 @@ def corpus():
             b"> rm hello\n> which hello\nboot\n> pair\nrequires guest\n"
             b"> account\nprogram 0 runs 3 ticks 0 pages 3 status 0\n"
             b"program 5 runs 1 ticks 0 pages 3 status -2\n"
-            b"program 11 runs 6 ticks 0 pages 451 status 0\n"
+            b"program 11 runs 6 ticks 0 pages 2051 status 0\n"
             b"program 12 runs 1 ticks 0 pages 3 status 0\n"
             b"program 13 runs 1 ticks 0 pages 3 status 0\n"
             b"program 14 runs 2 ticks 0 pages 3 status 0\n"
-            b"disk reads 201 writes 6 flushes 4\nscrub checked 169 damaged 0\n"
-            b"> stats\nruns 14 last ticks 0 pages free 16368\n> halt\nhalted\n")
+            b"disk reads 301 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
+            b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
     programs = b"hello digest ping adder wave reader spin grow deep counter caller".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]

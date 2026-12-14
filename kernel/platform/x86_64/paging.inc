@@ -5,11 +5,13 @@
 section .data
 bad_mapping: db "fatal: mappings",10,0
 section .bss
-tables: resb 129 * 4096
+; Space for the capped pool, fragmented range boundaries and devices.
+%define TABLE_COUNT 1536
+tables: resb (TABLE_COUNT + 1) * 4096
 root: resq 1
 next_table: resq 1
 ; Each processor enters processes through a tree of its own, whose one
-; directory entry names the page table of the process it runs.
+; PDPT entry names the directory of the process it runs.
 user_root: resq 1
 user_pd: resq 1
 user_root_ap: resq 1
@@ -25,7 +27,7 @@ mapping_error:
 
 new_table:
     mov rax,[next_table]
-    lea rcx,[tables + 128*4096]
+    lea rcx,[tables + TABLE_COUNT*4096]
     cmp rax,rcx
     ja mapping_error
     add qword [next_table],4096
@@ -135,56 +137,66 @@ api Ram,1
     mov eax,r9d
     ret
 
-; The extension: the start of the largest run of conventional memory in
-; the final firmware map, above the first megabyte and inside the range
-; the kernel maps. Nothing else owns it once boot services have ended.
-; Without such a run the pool is the arena alone.
+; Enumerate whole conventional pages above 1 MiB in the final EFI map.
+; Densely numbered physical frames allow a process to span any number
+; of discontiguous runs. Never reclaim loader, runtime or device ranges.
 claim_extension:
-    lea rsi,[memory_map]
-    mov rcx,[map_length]
-    add rcx,rsi
-    xor r8d,r8d                         ; pages of the best run
-    xor r9d,r9d                         ; its address
+    lea r12,[memory_map]
+    mov r13,[map_length]
+    add r13,r12
+    lea r14,[physical]
 .next:
-    lea rax,[rsi+40]
-    cmp rax,rcx
-    ja .chosen
-    cmp dword [rsi],7
+    lea rax,[r12+40]
+    cmp rax,r13
+    ja .done
+    cmp dword [r12],7
     jne .skip
-    mov rax,[rsi+8]
-    cmp rax,0x100000
-    jb .skip
-    mov rdx,[rsi+24]
-    mov rdi,rdx
-    shl rdi,12
-    add rdi,rax
-    jc .skip
-    mov r10,rdi
-    shr r10,38
+    mov r8,[r12+8]
+    test r8,4095
+    jnz mapping_error
+    mov r9,[r12+24]
+    mov rax,r9
+    shr rax,27
     jnz .skip
-    cmp rdx,r8
-    jbe .skip
-    mov r8,rdx
-    mov r9,rax
-.skip:
-    add rsi,[desc_size]
-    jmp .next
-.chosen:
-    cmp r8,EXTENSION_MAX / 4096
-    jbe .size
-    mov r8d,EXTENSION_MAX / 4096
-.size:
-    test r8,r8
+    shl r9,12
+    add r9,r8
+    jc mapping_error
+    mov rax,r9
+    shr rax,39
+    jnz .skip
+    mov eax,0x100000
+    cmp r8,rax
+    cmovb r8,rax
+    cmp r8,r9
+    jae .skip
+    mov eax,[extent]
+    mov ecx,MAX_PAGES
+    sub ecx,eax
     jz .done
-    mov [extension],r9
-    lea eax,[r8+ARENA_SIZE/4096]
+    shl rcx,12
+    add rcx,r8
+    cmp r9,rcx
+    cmova r9,rcx
+    mov rdx,r8
+.page:
+    mov [r14+rax*8],rdx
+    inc eax
+    add rdx,4096
+    cmp rdx,r9
+    jb .page
     mov [extent],eax
+    mov r10d,3
+    bts r10,NX
+    call map_range
+.skip:
+    add r12,[desc_size]
+    jmp .next
 .done:
     ret
 
 ; A process tree: supervisor mappings shared at PML4[0] and one directory
 ; at slot 1, absent from the kernel tree. Returns the root in rax and the
-; directory in rdx.
+; PDPT in rdx.
 user_tree:
     call new_table
     mov r12,rax
@@ -194,10 +206,6 @@ user_tree:
     call new_table
     lea rdx,[rax+7]
     mov [r12+8],rdx
-    mov r13,rax
-    call new_table
-    lea rdx,[rax+7]
-    mov [r13],rdx
     mov rdx,rax
     mov rax,r12
     ret
@@ -238,7 +246,6 @@ verify_arena:
 
 paging_init:
     call verify_arena
-    call claim_extension
     mov eax,0x80000001
     cpuid
     bt edx,20
@@ -285,14 +292,7 @@ paging_init:
     mov r10d,3
     bts r10,NX
     call map_range
-    mov r8,[extension]
-    test r8,r8
-    jz .video
-    mov r9d,[extent]
-    sub r9d,ARENA_SIZE / 4096
-    shl r9,12
-    add r9,r8
-    call map_range
+    call claim_extension
 .video:
     mov r8,[video_base]
     mov r9,[video_size]

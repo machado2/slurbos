@@ -2,6 +2,7 @@ module Processes;
 import Platform.Info;
 import Platform.Prepare;
 import Platform.Map;
+import Platform.Mapping;
 import Platform.Start;
 import Platform.Enter;
 import Platform.Reg;
@@ -41,8 +42,7 @@ import Loader.Length;
 //   60 ticks used when its budget last began
 //   64 eight handles of eight bytes: kind (1 console, 2 channel, 3 file),
 //      rights (1 read or receive, 2 write or send) and a 32-bit object
-// Page maps: 512 two-byte entries per process at 57344, the pool page
-//   behind each page of its address space, zero where it has none.
+// The adapter records 32-bit page indices alongside native mappings.
 // Channels: eight records of 336 bytes at 24576: 0 first message, 4 count,
 //   8 holders of the send right, 12 holders of the receive right, then
 //   four messages of 80 bytes: length, sender, 64 bytes and a handle in
@@ -51,7 +51,7 @@ import Loader.Length;
 //   then the last stalled process at 35088: count, process, program,
 //   state and channel; 35108 processes given to the second processor,
 //   35112 stack pages added on a fault.
-// A process sees 2 MiB: its image, read-only, in the first 64 KiB, its
+// A process sees 128 MiB: its image, read-only, in the first 64 KiB, its
 // message buffer page at 128 KiB, a stack that ends at 256 KiB and grows
 // down a page at a time when it faults there, and a heap above that which
 // grows when it asks. The platform keeps registers and mappings; every
@@ -59,8 +59,7 @@ import Loader.Length;
 int Record(int p) => 32768 + p * 128;
 int State(int p) => Get32(Record(p));
 int Queue(int c) => 24576 + c * 336;
-int Get16(int a) => Fetch(a) | (Fetch(a + 1) << 8);
-int Mapped(int p, int v) => Get16(57344 + p * 1024 + v * 2);
+int Mapped(int p, int v) => Mapping(p, v);
 int NextJob() {
     let job = Get32(35084) % 1000000 + 1;
     Set32(35084, job);
@@ -72,7 +71,7 @@ int NextJob() {
 // taken, the process holds all it may, or the pool is empty.
 int Attach(int p, int v, int mode) {
     let a = Record(p);
-    if (v < 0 || v > 511 || Mapped(p, v) != 0) { return -1; }
+    if (v < 0 || v >= 32768 || Mapped(p, v) != 0) { return -1; }
     if (Get32(a + 56) >= Get32(a + 40)) { return -1; }
     let owner = 16 + p;
     let page = Reserve(owner);
@@ -81,8 +80,6 @@ int Attach(int p, int v, int mode) {
         Release(owner, page);
         return -1;
     }
-    Put(57344 + p * 1024 + v * 2, page & 255);
-    Put(57345 + p * 1024 + v * 2, page >> 8);
     Set32(a + 56, Get32(a + 56) + 1);
     return page;
 }
@@ -91,8 +88,6 @@ int Detach(int p, int v) {
     if (page == 0) { return -1; }
     Map(p, v, 0, 0);
     Release(16 + p, page);
-    Put(57344 + p * 1024 + v * 2, 0);
-    Put(57345 + p * 1024 + v * 2, 0);
     return Set32(Record(p) + 56, Get32(Record(p) + 56) - 1);
 }
 int Limits(int p, int stack, int heap) {
@@ -121,16 +116,16 @@ int Launch(int kind, int base, int limit, int program, int job) {
     let a = Record(p);
     let mut i = 0;
     while (i < 128) { Put(a + i, 0); i += 1; }
-    i = 0;
-    while (i < 1024) { Put(57344 + p * 1024 + i, 0); i += 1; }
     Set32(a + 40, 32);
     if (Prepare(p) != 0) { return -4; }
     let entry = Load(p, kind, base);
     if (entry < 0) {
+        Prepare(p);
         Reap(16 + p);
         return entry;
     }
     if (Start(p, program, entry) != 0) {
+        Prepare(p);
         Reap(16 + p);
         return -3;
     }
@@ -244,7 +239,7 @@ int Translate(int p, int offset, int length, int write) {
     if (offset < 0 || length < 0 || length > 4096) { return -1; }
     if (offset % 4096 + length > 4096) { return -1; }
     let v = offset / 4096;
-    if (v > 511 || (write != 0 && v < 16)) { return -1; }
+    if (v >= 32768 || (write != 0 && v < 16)) { return -1; }
     if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
     return Mapped(p, v) * 4096 + offset % 4096;
 }
@@ -389,7 +384,7 @@ int Service(int p) {
         // Grow the heap by whole pages. The reply is where they begin.
         let n = Reg(p, 3);
         let heap = Get32(a + 44);
-        if (n < 0 || n > 448 || heap + n > Get32(a + 52)) { return Reply(p, -1); }
+        if (n < 0 || n > 32704 || heap + n > Get32(a + 52)) { return Reply(p, -1); }
         let mut i = 0;
         while (i < n && Attach(p, 64 + heap + i, 2) >= 0) { i += 1; }
         if (i < n) {
@@ -556,6 +551,7 @@ int Collect(int p) {
     let ticks = Get32(a + 20);
     if (State(p) != 4) { Stop(p, status); }
     let pages = Count(16 + p);
+    Prepare(p);
     let left = Reap(16 + p);
     Set32(a, 0);
     if (program >= 0 && program <= 20) {

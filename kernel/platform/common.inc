@@ -4,7 +4,8 @@
 %define ARENA_SIZE (4 * 1024 * 1024)
 ; Pages beyond the arena come from a separate extension the adapter finds.
 ; The core sees one run of pages: the arena first, the extension after it.
-%define EXTENSION_MAX (60 * 1024 * 1024)
+%include "limits.inc"
+%define EXTENSION_MAX (256 * 1024 * 1024 - ARENA_SIZE)
 %define ARG1 rsp+8
 %define ARG2 rsp+24
 %define ARG3 rsp+40
@@ -55,6 +56,46 @@ invalid:
     ret
 
 %ifndef COMPILER
+; Private kernel metadata, separate from the process-allocatable pool.
+section .bss
+alignb 16
+cells: resd 3 * MAX_PAGES + 512
+global maps
+maps: resb SLOTS * MAP_STRIDE
+%if TARGET_ID = 3
+physical: resq MAX_PAGES
+%endif
+
+api Cell,1
+    mov eax,[ARG1]
+    cmp eax,3 * MAX_PAGES + 512
+    jae invalid
+    lea rdx,[cells]
+    mov eax,[rdx+rax*4]
+    ret
+api SetCell,11
+    mov eax,[ARG2]
+    cmp eax,3 * MAX_PAGES + 512
+    jae invalid
+    lea rdx,[cells]
+    mov ecx,[ARG1]
+    mov [rdx+rax*4],ecx
+    xor eax,eax
+    ret
+
+api Mapping,11
+    mov eax,[ARG2]
+    cmp eax,SLOTS
+    jae invalid
+    imul eax,MAP_STRIDE
+    mov ecx,[ARG1]
+    cmp ecx,SPACE/4096
+    jae invalid
+    lea rdx,[maps]
+    add rdx,rax
+    mov eax,[rdx+rcx*4]
+    ret
+
 ; The address of byte eax of the arena or its extension in rdx. An offset
 ; outside both returns the invalid result from the caller. Keeps all else.
 locate:
@@ -68,8 +109,19 @@ locate:
     shl rdx,12
     cmp rax,rdx
     jae .outside
+%if TARGET_ID = 3
+    push rax
+    lea rdx,[physical]
+    shr eax,12
+    mov rdx,[rdx+rax*8]
+    mov eax,[rsp]
+    and eax,4095
+    add rdx,rax
+    pop rax
+%else
     mov rdx,[extension]
     lea rdx,[rdx+rax-ARENA_SIZE]
+%endif
     ret
 .outside:
     add rsp,8

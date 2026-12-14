@@ -181,7 +181,7 @@ def disk_session(folder, send, capture, second, smp):
                 # Every count of free pages is the same, and the pool
                 # reaches beyond the arena's 1,008 pages.
                 free = free or int(match.group(1))
-                if not 1008 < free == int(match.group(1)) <= 16368:
+                if not 1008 < free == int(match.group(1)) <= 262128:
                     raise AssertionError(f"unexpected page pool: {text!r}")
             if command == "fill" and int(match.group(1)) != free:
                 raise AssertionError(f"unexpected page pool: {text!r}")

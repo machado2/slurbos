@@ -3,69 +3,71 @@ import Platform.Extent;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.ClearPage;
-import Storage.Get32;
-import Storage.Set32;
+import Platform.Cell;
+import Platform.SetCell;
 
-// The adapter reserved the arena as a contiguous private pool and found an
-// extension beyond it. Pages are numbered through both: 0..1023 are the
-// arena, the rest the extension. Pages 0..15 are permanent kernel state.
-// One byte per page says whose it is: zero (free), an owner (resident), or
-// 128 + owner (charged). The arena's bytes are in page 3, the extension's
-// from 40960. 13328 holds the lowest page that may be free.
-int Slot(int p) => p < 1024 ? 12288 + p : 39936 + p;
-
+// Cells 0..2 hold the virgin frontier, free list and total charge.
+// 128 + owner and 256 + owner hold its count and list head. Each frame
+// has an owner (bit 7 means not yet resident), next and previous link.
+// A released frame reuses its next link. Zero is never a valid frame.
+int Slot(int p) => 512 + p * 3;
 int Count(int owner) {
-    let total = Extent();
-    let mut n = 0;
-    let mut p = 16;
-    while (p < total) {
-        if ((Fetch(Slot(p)) & 127) == owner) { n += 1; }
-        p += 1;
-    }
-    return n;
+    if (owner < 0 || owner > 127) { return -1; }
+    return owner == 0 ? Extent() - 16 - Cell(2) : Cell(128 + owner);
 }
 
-// The lowest free page, charged to the owner.
 int Reserve(int owner) {
     if (owner <= 0 || owner > 127) { return -1; }
-    let total = Extent();
-    let mut p = Get32(13328);
-    if (p < 16) { p = 16; }
-    while (p < total) {
-        if (Fetch(Slot(p)) == 0) {
-            Put(Slot(p), 128 + owner);
-            Set32(13328, p + 1);
-            return p;
-        }
-        p += 1;
-    }
-    Set32(13328, total);
-    return -1;
+    let mut p = Cell(1);
+    if (p == 0) {
+        p = Cell(0);
+        if (p < 16) { p = 16; }
+        if (p >= Extent()) { return -1; }
+        SetCell(0, p + 1);
+    } else { SetCell(1, Cell(Slot(p) + 1)); }
+    let record = Slot(p);
+    let first = Cell(256 + owner);
+    SetCell(record, 128 + owner);
+    SetCell(record + 1, first);
+    SetCell(record + 2, 0);
+    if (first != 0) { SetCell(Slot(first) + 2, p); }
+    SetCell(256 + owner, p);
+    SetCell(128 + owner, Count(owner) + 1);
+    SetCell(2, Cell(2) + 1);
+    return p;
 }
 
 int Owned(int owner, int p) {
     if (owner < 1 || owner > 127 || p < 16 || p >= Extent()) { return 0; }
-    return (Fetch(Slot(p)) & 127) == owner ? 1 : 0;
+    return (Cell(Slot(p)) & 127) == owner ? 1 : 0;
 }
-
 int Commit(int owner, int p) {
-    if (Owned(owner, p) == 0 || Fetch(Slot(p)) == owner) { return -1; }
+    if (Owned(owner, p) == 0 || Cell(Slot(p)) == owner) { return -1; }
     if (ClearPage(p) != 0) { return -1; }
-    return Put(Slot(p), owner);
+    return SetCell(Slot(p), owner);
 }
-
 int Release(int owner, int p) {
     if (Owned(owner, p) == 0) { return -1; }
-    if (p < Get32(13328)) { Set32(13328, p); }
-    return Put(Slot(p), 0);
+    let record = Slot(p);
+    let previous = Cell(record + 2);
+    let next = Cell(record + 1);
+    if (previous == 0) { SetCell(256 + owner, next); }
+    else { SetCell(Slot(previous) + 1, next); }
+    if (next != 0) { SetCell(Slot(next) + 2, previous); }
+    SetCell(record, 0);
+    SetCell(record + 1, Cell(1));
+    SetCell(1, p);
+    SetCell(128 + owner, Count(owner) - 1);
+    SetCell(2, Cell(2) - 1);
+    // Reset the frontier only after the last owner is gone.
+    if (Cell(2) == 0) { SetCell(0, 16); SetCell(1, 0); }
+    return 0;
 }
 
 int Reap(int owner) {
-    let total = Extent();
-    let mut p = 16;
-    while (p < total) {
-        if (Owned(owner, p) == 1) { Release(owner, p); }
-        p += 1;
+    if (owner < 1 || owner > 127) { return -1; }
+    while (Cell(256 + owner) != 0) {
+        if (Release(owner, Cell(256 + owner)) != 0) { return -1; }
     }
     return Count(owner);
 }
@@ -93,8 +95,14 @@ int Exercise(int total) {
     Put(65536, 123);
     if (Release(2, 16) != -1 || Release(1, 16) != 0 || Release(1, 16) != -1) { return 5; }
     if (Reserve(2) != 16 || Commit(2, 16) != 0 || Fetch(65536) != 0) { return 6; }
-    // The last page lies in the extension when there is one. It is memory
-    // of its own, cleared like any other before it is used again.
+    // Check every 16-bit frame boundary as well as the final page.
+    let mut edge = 65536;
+    while (edge < total - 1) {
+        if (Commit(1, edge - 1) != 0 || Commit(1, edge) != 0) { return 10; }
+        Put(edge * 4096 - 1, 42);
+        if (Fetch(edge * 4096) != 0 || Fetch(edge * 4096 - 1) != 42) { return 11; }
+        edge += 65536;
+    }
     let last = total - 1;
     if (Commit(1, last) != 0 || Fetch(last * 4096) != 0 || Put(last * 4096 + 4095, 99) != 0) { return 8; }
     if (Fetch(last * 4096 + 4095) != 99) { return 8; }

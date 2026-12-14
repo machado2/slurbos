@@ -9,7 +9,7 @@ bits 64
 default rel
 %define USER_BASE 0x0000008000000000
 %define BUFFER (USER_BASE + 0x20000)
-%define SPACE 0x200000
+%define SPACE 0x8000000
 section .text
     call ENTRY
     mov edi,eax

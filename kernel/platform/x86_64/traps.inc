@@ -2,11 +2,9 @@
 ; Each process slot keeps a saved context: 0 rax, rbx, rcx, rdx, rsi, rdi,
 ; rbp and r8-r15 in that order, 120 rip, 128 rflags, 136 rsp, 144 the
 ; address of its last page fault, 152 its runs on the second processor and
-; at 192 the 512-byte x87 and SSE state. Each slot also has a page table
-; for the 2 MiB a process may map.
-%define SLOTS 8
+; at 192 the 512-byte x87 and SSE state. Each slot has a directory.
+; Leaf tables are initialized and linked only for populated 2 MiB spans.
 %define CONTEXT 704
-%define SPACE 0x200000
 %define STACK_TOP 0x40000
 section .bss
 alignb 16
@@ -22,6 +20,7 @@ alignb 64
 contexts: resb SLOTS * CONTEXT
 alignb 4096
 slot_pt: resb SLOTS * 4096
+leaves: resb SLOTS * (SPACE/4096) * 8
 
 section .text
 ; Enable x87 and SSE state explicitly instead of inheriting the firmware's
@@ -317,6 +316,12 @@ api Prepare,1
     xor eax,eax
     mov ecx,512
     rep stosq
+    mov ecx,[ARG1]
+    imul ecx,MAP_STRIDE
+    lea rdi,[maps]
+    add rdi,rcx
+    mov ecx,MAP_STRIDE/8
+    rep stosq
     ret
 
 ; Map(slot, page of the process, page of the pool, mode): mode 0 removes
@@ -328,7 +333,27 @@ api Map,1111
     mov edx,[ARG3]
     cmp edx,SPACE/4096
     jae invalid
+    mov r9d,[rsp+56]
+    imul r9d,SPACE/4096
+    add r9d,edx
+    shr edx,9
     lea r8,[rax+rdx*8]
+    test byte [r8],1
+    jnz .ready
+    cmp dword [ARG1],0
+    je .ready
+    mov edi,r9d
+    and edi,-512
+    lea rax,[leaves]
+    lea rdi,[rax+rdi*8]
+    lea rdx,[rdi+7]
+    xor eax,eax
+    mov ecx,512
+    rep stosq
+    mov [r8],rdx
+.ready:
+    lea r8,[leaves]
+    lea r8,[r8+r9*8]
     mov ecx,[ARG1]
     test ecx,ecx
     jz .store
@@ -349,6 +374,11 @@ api Map,1111
     bts rcx,63                         ; writable, no execute
 .store:
     mov [r8],rcx
+    xor eax,eax
+    test rcx,rcx
+    cmovnz eax,[ARG2]
+    lea r8,[maps]
+    mov [r8+r9*4],eax
     xor eax,eax
     ret
 

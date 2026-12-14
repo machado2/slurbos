@@ -59,7 +59,7 @@ int Boot() {
     if (Put(size - 1, 123) != 0) { return 2; }
     // The pool may reach beyond the arena. Nothing lies beyond the pool.
     let pool = Extent();
-    if (pool < size / 4096 || pool > 16384) { return 2; }
+    if (pool < size / 4096 || pool > 262144) { return 2; }
     if (Put(pool * 4096, 99) != -1) { return 2; }
     if (Fetch(pool * 4096) != -1) { return 2; }
     if (Fetch(0) != 42) { return 2; }

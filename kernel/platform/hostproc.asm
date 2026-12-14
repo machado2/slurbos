@@ -8,9 +8,8 @@
 bits 64
 default rel
 %include "profile.inc"
-%define SLOTS 8
+%include "limits.inc"
 %define STACK (64 * 1024)
-%define SPACE 0x200000
 %define BUFFER 0x20000
 META
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync Platform", 10
@@ -49,7 +48,7 @@ stacks: resb SLOTS * STACK
 saved: resq SLOTS                       ; stack of each suspended process
 entries: resq SLOTS
 regs: resd SLOTS * 8                    ; eax, ebx, offset, esi, edx
-maps: resw SLOTS * (SPACE / 4096)       ; pool page behind each process page
+extern maps
 kernel_sp: resq 1
 kernel_bp: resq 1
 
@@ -62,7 +61,7 @@ invalid:
 slot_map:
     cmp ecx,SLOTS
     jae .invalid
-    shl ecx,10
+    imul ecx,MAP_STRIDE
     lea rax,[maps]
     add rax,rcx
     ret
@@ -76,7 +75,7 @@ sl_Platform.Prepare:
     call slot_map
     mov rdi,rax
     xor eax,eax
-    mov ecx,SPACE / 4096 / 4
+    mov ecx,MAP_STRIDE / 8
     rep stosq
     mov ecx,[rsp+8]
     lea rdx,[saved]
@@ -91,7 +90,7 @@ sl_Platform.Map:
     mov edx,[rsp+40]
     cmp edx,SPACE / 4096
     jae invalid
-    lea r8,[rax+rdx*2]
+    lea r8,[rax+rdx*4]
     xor eax,eax
     mov ecx,[rsp+8]
     test ecx,ecx
@@ -104,7 +103,7 @@ sl_Platform.Map:
     cmp eax,[extent]
     jae invalid
 .store:
-    mov [r8],ax
+    mov [r8],eax
     xor eax,eax
     ret
 
@@ -231,12 +230,12 @@ address:
     jae host_fault
     mov edx,[current_slot]
     dec edx
-    shl edx,10
+    imul edx,MAP_STRIDE
     lea r8,[maps]
     add r8,rdx
     mov edx,eax
     shr edx,12
-    movzx edx,word [r8+rdx*2]
+    mov edx,[r8+rdx*4]
     test edx,edx
     jz host_fault
     cmp edx,1024

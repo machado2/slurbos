@@ -24,7 +24,7 @@ SHELL = OUT / ("slurbos" + EXE)
 PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", None, 1, 0),
             ("guard", None, 16, 0), ("digest", "Digest.Compute", 4, 0), ("ping", "Ping.Main", 4, 0),
             ("adder", "Adder.Main", 4, 0), ("spin", "Spin.Main", 4, 0), ("wave", "Wave.Main", 4, 0),
-            ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 448),
+            ("reader", "Reader.Main", 4, 0), ("keep", None, 1, 0), ("grow", "Grower.Main", 4, 2048),
             ("deep", "Deep.Main", 16, 0), ("counter", "Counter.Main", 4, 0),
             ("caller", "Caller.Main", 4, 0))
 HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller")

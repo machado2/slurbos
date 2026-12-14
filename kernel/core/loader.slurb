@@ -43,7 +43,7 @@ int Check(int kind, int base, int limit) {
     if (entry < 0 || entry >= size) { return -11; }
     let stack = Word(kind, base, 16);
     let heap = Word(kind, base, 20);
-    if (stack < 1 || stack > 16 || heap < 0 || heap > 448 || Word(kind, base, 28) != 0) { return -12; }
+    if (stack < 1 || stack > 16 || heap < 0 || heap > 32704 || Word(kind, base, 28) != 0) { return -12; }
     let mut a = 1;
     let mut b = 0;
     let mut i = 4;
