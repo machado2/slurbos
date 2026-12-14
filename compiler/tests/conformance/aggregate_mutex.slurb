@@ -1,0 +1,11 @@
+//! a mutex owns its value
+module P;
+in int Read(in int n) => n;
+ref int Write(ref int n) => n;
+int Change(ref int n) { *n = 30; return 3; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = 2;
+    let mut b = 7;
+    let holder = Mutex(Some(Read(in a))); return 0;
+}

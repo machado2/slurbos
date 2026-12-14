@@ -1,0 +1,4 @@
+//! payload must own its value
+module P;
+enum Status { Present((int, in int)), Empty }
+int Main() => 0;

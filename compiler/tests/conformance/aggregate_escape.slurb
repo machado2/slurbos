@@ -1,0 +1,5 @@
+//! aggregate containing a loan must stay local
+module P;
+in int Read(in int n) => n;
+(in int, in int) Dangling() { let n = 1; return (Read(in n), Read(in n)); }
+int Main() => 0;

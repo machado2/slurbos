@@ -1,0 +1,4 @@
+//! field must own its value
+module P;
+class Container { Result<in int, int> Value; }
+int Main() => 0;

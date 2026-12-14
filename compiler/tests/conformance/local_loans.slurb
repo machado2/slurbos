@@ -1,0 +1,28 @@
+//= 2 7 5 9 5 9 14\n
+module P;
+in int Read(in int n) => n;
+ref int Write(ref int n) => n;
+int Change(ref int n) { *n = 30; return 3; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut a = 2;
+    let mut b = 7;
+    let loans = (Read(in a), Read(in b));
+    let (p, q) = loans;
+    Print($"{*p} {*q} ");
+    let views = (Write(ref a), Write(ref b));
+    let (u, v) = views;
+    *u += 3;
+    *v += 2;
+    Print($"{a} {b} ");
+    let first: Result<in int, int> = Ok(Read(in a));
+    let second: Result<int, in int> = Err(Read(in b));
+    let n = match first { Ok(val) => *val, Err(_) => 0 };
+    let m = match second { Err(val) => *val, Ok(_) => 0 };
+    let nested = Some((Read(in a), Read(in b)));
+    let z = match nested { Some((x, y)) => *x + *y, None => 0 };
+    Print($"{n} {m} {z}\n");
+    a = 20;
+    b = 30;
+    return 0;
+}

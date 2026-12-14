@@ -2473,6 +2473,13 @@ int Arg2(int t) {
     return Load(2000002 + (t - 100000) * 3);
 }
 int Intern(int ctor, int a, int b) {
+    if (ctor == 1) { if (Borrows(a) == 1) { Die("vector elements must be owned"); } }
+    if (ctor == 5) { if (Borrows(a) == 1) { Die("box must own its value"); } }
+    if (ctor == 6) { if (Borrows(a) + Borrows(b) > 0) { Die("dictionary entries must be owned"); } }
+    if (ctor == 12) { if (Borrows(b) == 1) { Die("type argument must be an owned type"); } }
+    if (ctor == 14) { if (Borrows(b) == 1) { Die("type argument must be an owned type"); } }
+    if (ctor == 16) { if (Borrows(a) == 1) { Die("iterator elements must be owned"); } }
+    if (ctor == 18) { if (Borrows(a) == 1) { Die("a mutex owns its value"); } }
     // A thread handle is an owned value; task and local root handles stay
     // in the scope or on the thread that made them.
     if (Scoped(a) == 1) { Die("handles cannot be nested"); }
@@ -3037,7 +3044,6 @@ int Pointer(int t) { if (Ctor(t) == 17) { return 1; } return 0; }
 // of a [ThreadBound] class, a raw pointer or a handle tied to the thread.
 int Stays(int t) { return StaysWithin(t, 0); }
 int StaysWithin(int t, int depth) {
-    if (depth > 10) { return 0; }
     if (t == 0) { return 0; }
     if (IsParam(t) == 1) { return 0; }
     let c = Ctor(t);
@@ -3073,14 +3079,26 @@ int StaysWithin(int t, int depth) {
             list = Arg2(list);
         }
     }
+    // Each nominal declaration needs to be followed once on a path.
+    // Type arguments were visited above, even when a cycle closes.
     let k = ClassOf(t);
+    let declaration = k + EnumOf(t);
+    if (declaration != 0) {
+        let mut ancestor = 0;
+        while (ancestor < depth) {
+            if (Load(16570050 + ancestor) == declaration) { return 0; }
+            ancestor = ancestor + 1;
+        }
+        if (depth >= 62) { Die("too many nested declarations"); }
+        Store(16570050 + depth, declaration);
+    }
     if (k != 0) {
         if (Load(16533000 + k - 60) == 1) { return 1; }
         let base = Class(k);
         let mut n = 0;
         while (n < Load(base + 1)) {
             let raw = Load(base + 9 + n * 4);
-            if (HasParam(raw) == 0) { if (StaysWithin(raw, depth + 1) == 1) { return 1; } }
+            if (StaysWithin(raw, depth + 1) == 1) { return 1; }
             n = n + 1;
         }
         return 0;
@@ -3094,7 +3112,7 @@ int StaysWithin(int t, int depth) {
             let mut j = 0;
             while (j < Load(fields)) {
                 let raw = Load(fields + 1 + j);
-                if (HasParam(raw) == 0) { if (StaysWithin(raw, depth + 1) == 1) { return 1; } }
+                if (StaysWithin(raw, depth + 1) == 1) { return 1; }
                 j = j + 1;
             }
             v = v + 1;
@@ -3626,6 +3644,7 @@ int ReadPlace(int i, int pos) {
         Store(23, i);
         return Intern(8 + Load(i + 2), kind, 0);
     }
+    if (Borrows(kind) == 1) { FurtherOrigins(i); Store(23, Root(i)); }
     if (Copyable(kind) == 0) { Move(i); } else { Keep(kind); }
     return kind;
 }
@@ -3665,8 +3684,7 @@ int Through(int kind, int owner) {
     Store(2041, 0);
     if (member == -1) { Die("invalid member"); }
     if (Ctor(target) != 18) {
-        if (Loan(member) == 1) { Store(23, owner); }
-        if (Ctor(member) == 2) { if (Loan(Arg(member)) == 1) { Store(23, owner); } }
+        if (Borrows(member) == 1) { Store(23, owner); }
     }
     return member;
 }
@@ -3804,15 +3822,63 @@ int MoveField(int path, int owner, int t) {
     Store(23, 0);
     return t;
 }
-// Loans and optional loans record the local they borrow.
-int Borrows(int t) {
-    if (Loan(t) == 1) { return 1; }
-    if (IsOption(t) == 1) { return Borrows(Arg(t)); }
+// Only a local tuple, option or result can contain a loan. The second
+// branch of a result is its typed error, or zero for an occurrence.
+// A function signature mentions types without storing their values.
+int HasLoan(int t, int exclusive) {
+    let c = Ctor(t);
+    if (c == 9) { return 1; }
+    if (c == 8) { return 1 - exclusive; }
+    if (c == 3) { return HasLoan(Arg(t), exclusive); }
+    if (c == 2) { return LoanPair(t, exclusive); }
+    if (c == 4) { return LoanPair(t, exclusive); }
     return 0;
 }
-int Exclusive(int t) {
-    if (Ctor(t) == 9) { return 1; }
-    if (IsOption(t) == 1) { return Exclusive(Arg(t)); }
+int LoanPair(int t, int exclusive) {
+    if (HasLoan(Arg(t), exclusive) == 1) { return 1; }
+    return HasLoan(Arg2(t), exclusive);
+}
+int Borrows(int t) { return HasLoan(t, 0); }
+int Exclusive(int t) { return HasLoan(t, 1); }
+int LocalLoans(int result) {
+    if (Loan(result) == 0) {
+        if (Borrows(result) == 1) { Die("an aggregate containing a loan must stay local"); }
+    }
+    return result;
+}
+// Save all sources of a value across a second expression or an arm.
+// These immutable lists share the compiler's pair table with field paths.
+int GatherOrigins(int previous, int t, int limit) {
+    let mut list = previous;
+    if (Borrows(t) == 1) {
+        let mut j = 0;
+        while (j <= Load(16509100)) {
+            let mut r = Load(23);
+            if (j > 0) { r = Load(16509100 + j); }
+            if (r >= 2048 + limit * 3) { Die("loan outlives owner"); }
+            if (r > 0) { list = PathNode(list, r); }
+            j = j + 1;
+        }
+    }
+    Store(23, 0);
+    Store(16509100, 0);
+    return list;
+}
+int RestoreOrigins(int list) {
+    let mut p = list;
+    while (p != 0) {
+        let owner = Load(p + 1);
+        if (Load(23) == 0) { Store(23, owner); }
+        else { if (Load(23) != owner) { Origin(owner); } }
+        p = Load(p);
+    }
+    return 0;
+}
+int HoldValue(int t) {
+    if (Borrows(t) == 1) {
+        Origin(Load(23));
+        HoldOrigins(Exclusive(t));
+    }
     return 0;
 }
 int RecordOrigin(int i, int kind) {
@@ -4579,6 +4645,10 @@ int Argument(int declared, int expected, int mode, int slot) {
             if (Loan(declared) == 0) { Die("explicit loan argument required"); }
         }
         if (actual == 5) { Die("void argument"); }
+        if (Loan(actual) == 0) { if (Borrows(actual) == 1) {
+            if (mode != 0) { Die("task arguments must borrow locals"); }
+            HoldValue(actual);
+        } }
     }
     }
     return actual;
@@ -4889,7 +4959,7 @@ int Hidden(int g, int bounds, int generic, int bindings, int object) {
     while (p < generic) {
         let b = Load(bindings + p);
         if (b == 0) { Die("cannot infer type argument"); }
-        if (Loan(b) + IsHandle(b) > 0) { Die("type argument must be an owned type"); }
+        if (Borrows(b) + IsHandle(b) > 0) { Die("type argument must be an owned type"); }
         if (Load(g + 1 + p * 2) == 1) { if (Clonable(b) == 0) { Die("type argument does not implement Clone"); } }
         if (Load(g + 2 + p * 2) == 1) { if (Equatable(b) == 0) { Die("type argument does not implement Equatable"); } }
         Descriptor(b);
@@ -5036,7 +5106,8 @@ int EnumDecl(int visible, int origin) {
                 if (n >= 8) { Die("too many payload fields"); }
                 let t = Type();
                 if (t == 5) { Die("void payload"); }
-                if (Ctor(t) >= 8) { Die("payload must own its value"); }
+                if (Borrows(t) == 1) { Die("payload must own its value"); }
+                if (Ctor(t) == 15) { Die("payload must own its value"); }
                 if (IsHandle(t) == 1) { Die("payload must own its value"); }
                 if (Is(",") + Is(")") == 0) { Name(); }
                 Store(fields + 1 + n, t);
@@ -5623,6 +5694,7 @@ int Bound(int s, int t) {
         Out("mov rax,"); Slot(s); Put(10);
         Out("mov "); Slot(b); Line(",rax");
         Store(23, Root(Load(49)));
+        FurtherOrigins(Load(49));
         RecordOrigin(b, kind);
         return -1;
     }
@@ -5650,6 +5722,11 @@ int Bound(int s, int t) {
         } }
     }
     Out("mov "); Slot(b); Line(",rax");
+    if (loan == 0) { if (Borrows(kind) == 1) {
+        Store(23, Root(Load(49)));
+        FurtherOrigins(Load(49));
+        RecordOrigin(b, kind);
+    } }
     return -1;
 }
 // Generics compile one shared body. Type parameters are types 92-99 named
@@ -6295,7 +6372,7 @@ int InterfaceBody(int base) {
         // A method of a plain interface may have type parameters of its own.
         let mut own = 0;
         if (Load(16505040 + i) + Load(16505000 + i) == 0) { own = GenericNamesFrom(0); }
-        let result = Type();
+        let result = LocalLoans(Type());
         let method = Name();
         SkipGenerics();
         Store(m, method); Store(m + 1, result); Store(m + 2, 0);
@@ -7274,7 +7351,7 @@ int Lambda() {
             let mut written = Load(rec + 45) / Bit(j) % 2;
             if (lends == 0) {
                 // An escaping closure owns what it captures.
-                if (Loan(ct) == 1) { Die("an escaping closure cannot capture a loan"); }
+                if (Borrows(ct) == 1) { Die("an escaping closure cannot capture a loan"); }
                 if (Load(16504200 + (i - 2048) / 3) == 1) { Die("an escaping closure cannot capture a borrowing closure"); }
                 Out("mov rax,"); Slot(i); Put(10);
                 if (Copyable(ct) == 1) {
@@ -7370,7 +7447,7 @@ int LambdaResult(int rec, int count) {
     } else { result = Expr(1); }
     if (result == 10) { Die("cannot infer lambda result"); }
     if (result == 11) { Die("cannot infer lambda result"); }
-    if (Loan(result) == 1) { Die("lambda cannot return a borrow"); }
+    if (Borrows(result) == 1) { Die("lambda cannot return a borrow"); }
     Store(5, Load(snapshot + 200)); Store(38, Load(snapshot + 201));
     Store(60, Load(snapshot + 202)); Store(62, Load(snapshot + 203));
     Store(22, Load(snapshot + 204)); Store(23, Load(snapshot + 205));
@@ -7746,7 +7823,7 @@ int FunctionValue(int f, int name) {
     if (Overloads(name) > 1) { Die("overloaded function cannot be a value"); }
     if (Load(GenericInfo(f)) > 0) { Die("generic function cannot be a value"); }
     let result = Load(3150000 + f);
-    if (Loan(result) == 1) { Die("function returning a borrow cannot be a value"); }
+    if (Borrows(result) == 1) { Die("function returning a borrow cannot be a value"); }
     let t = Intern(13, result, Signature(Params(f), 0));
     Line("mov ecx,16");
     Line("call sl_allocate");
@@ -8097,6 +8174,7 @@ int MatchValue() {
     if (Ctor(kind) == 8) {
         let held = Declare(-2, kind, 0);
         Out("mov "); Slot(held); Line(",rax");
+        RecordOrigin(held, kind);
         kind = Arg(kind);
         Line("mov rax,[rax]");
         borrowed = held;
@@ -8107,7 +8185,10 @@ int MatchValue() {
     let subject = Declare(alias, kind, 0);
     if (Borrows(kind) == 1) {
         Store(23, origin);
-        if (borrowed != 0) { Store(23, Root(borrowed)); }
+        if (borrowed != 0) {
+            Store(23, Root(borrowed)); FurtherOrigins(borrowed);
+            if (Exclusive(kind) == 1) { Origin(borrowed); }
+        }
         RecordOrigin(subject, kind);
     }
     let outer = Load(49);
@@ -8128,6 +8209,7 @@ int MatchValue() {
     let entry = 16534000 + nesting * 256;
     StateCopy(entry, 0);
     let mut joined = 0;
+    let mut sources = 0;
     while (Is("}") == 0) {
         StateCopy(entry, 1);
         if (all == 1) { Die("unreachable arm"); }
@@ -8171,6 +8253,7 @@ int MatchValue() {
             }
         }
         Need("=>");
+        Store(23, 0); Store(16509100, 0);
         let mut arm = 0;
         if (Is("{") == 1) { arm = ValueBlock(); }
         else {
@@ -8181,6 +8264,7 @@ int MatchValue() {
         }
         if (arm != 0) {
             if (output == 0) { output = arm; } else { Check(arm, output); }
+            sources = GatherOrigins(sources, arm, base);
         }
         DropScope(scope, 1);
         Store(5, scope);
@@ -8204,6 +8288,7 @@ int MatchValue() {
     Mark(end);
     DropScope(base, 1);
     Store(5, base);
+    RestoreOrigins(sources);
     return output;
 }
 // Alternatives of one arm bind the same names. The first alternative owns
@@ -8615,6 +8700,8 @@ int Atom() {
         if (value == 5) { Die("void element"); }
         let pending = Load(38);
         let parts = 16565000 + Load(9) * 16;
+        HoldValue(value);
+        let mut origins = GatherOrigins(0, value, Load(5));
         Protect(value);
         Push();
         Store(parts, value);
@@ -8626,7 +8713,8 @@ int Atom() {
             if (item == 5) { Die("void element"); }
             if (item == 10) { Die("None needs expected type"); }
             Store(parts + items, item);
-            if (Is(",") == 1) { Protect(item); }
+            if (Is(",") == 1) { Protect(item); HoldValue(item); }
+            origins = GatherOrigins(origins, item, Load(5));
             Push();
             items = items + 1;
             more = Take(",");
@@ -8642,6 +8730,7 @@ int Atom() {
             Out("mov [rax+"); Num(items * 8); Line("],rdx");
             rest = Intern(2, Load(parts + items), rest);
         }
+        RestoreOrigins(origins);
         return rest;
     }
     if (Take("true") == 1) { Line("mov eax,1"); return 2; }
@@ -9229,13 +9318,13 @@ int Expr(int min) {
             if (hint != 0) { kind = Check(Widen(Typed(hint), hint), hint); }
             else { kind = Value(Expr(1)); }
             Need(":");
-            let origin = Load(23);
+            let origins = GatherOrigins(0, kind, Load(5));
             Snapshot(state + 128, base, 0);
             Snapshot(state, base, 1);
             Jump("jmp", end);
             Mark(no);
             Check(Widen(Typed(kind), kind), kind);
-            if (Borrows(kind) == 1) { Origin(origin); }
+            RestoreOrigins(origins);
             Snapshot(state + 128, base, 2);
             Mark(end);
         }
@@ -10387,7 +10476,7 @@ int BaseType() {
         if (Take(")") == 0) { list = TypeList(); Need(")"); }
         Need("->");
         let result = Type();
-        if (Loan(result) == 1) { Die("function type cannot return a borrow"); }
+        if (Borrows(result) == 1) { Die("function type cannot return a borrow"); }
         return Intern(13, result, list);
     }
     if (Take("Vector") == 1) { Need("<"); let e = Type(); Close(); return Intern(1, e, 0); }
@@ -11476,6 +11565,7 @@ int MemberDefinition(int k, int name, int result, int visible, int writable, int
     }
     Need(")");
     let bounded = MethodBounds(k, name);
+    LocalLoans(result);
     // A borrowed method result comes from the receiver.
     Store(46, Load(5)); Store(47, 0);
     if (Loan(result) == 1) {
@@ -11663,7 +11753,7 @@ int ClassDecl(int visible, int origin) {
             if (Load(52) > outer) { SkipGenerics(); }
             if (Take(";") == 1) {
                 if (Load(55) == 1) { Die("static fields are not supported"); }
-                if (Loan(t) + IsHandle(t) > 0) { Die("field must own its value"); }
+                if (Borrows(t) + IsHandle(t) > 0) { Die("field must own its value"); }
                 if (Ctor(t) == 15) { Die("field must own its value"); }
                 if (t == 5) { Die("void field"); }
                 if (Load(11) == 2) {
@@ -11748,6 +11838,7 @@ int SkipBody() {
 // Return the position plus one of the only such parameter, -1 when several
 // may lend the result, or zero for an owned result.
 int BorrowedParameter(int result) {
+    LocalLoans(result);
     Store(46, Load(5));
     if (Loan(result) == 0) { return 0; }
     let mut found = 0;
@@ -11773,7 +11864,7 @@ int BorrowedParameter(int result) {
 // 16509100 counts them and the words after it list them. A simple
 // statement starts with none; global 16509099 counts the open ones.
 int Origin(int root) {
-    if (root == 0) { return 0; }
+    if (root <= 0) { return 0; }
     let n = Load(16509100);
     let mut j = 0;
     while (j < n) {
@@ -11804,11 +11895,10 @@ int HoldOrigins(int exclusive) {
         let r = Load(16509101 + j);
         if (Load(State(r)) == 0) {
             let n = Load(16509300);
-            if (n < 16) {
-                Store(16509301 + n, r);
-                Store(16509300, n + 1);
-                Store(State(r), 2 + exclusive);
-            }
+            if (n >= 38) { Die("too many live arguments"); }
+            Store(16509301 + n, r);
+            Store(16509300, n + 1);
+            Store(State(r), 2 + exclusive);
         }
         j = j + 1;
     }

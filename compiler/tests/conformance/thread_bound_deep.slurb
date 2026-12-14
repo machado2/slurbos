@@ -1,0 +1,21 @@
+//! thread-bound value stays
+module P;
+[ThreadBound]
+class W0 { public int Id; public W0() { Id = 4; } }
+class W1 { public W0 Next; public W1() { Next = W0(); } }
+class W2 { public W1 Next; public W2() { Next = W1(); } }
+class W3 { public W2 Next; public W3() { Next = W2(); } }
+class W4 { public W3 Next; public W4() { Next = W3(); } }
+class W5 { public W4 Next; public W5() { Next = W4(); } }
+class W6 { public W5 Next; public W6() { Next = W5(); } }
+class W7 { public W6 Next; public W7() { Next = W6(); } }
+class W8 { public W7 Next; public W8() { Next = W7(); } }
+class W9 { public W8 Next; public W9() { Next = W8(); } }
+class W10 { public W9 Next; public W10() { Next = W9(); } }
+class W11 { public W10 Next; public W11() { Next = W10(); } }
+class W12 { public W11 Next; public W12() { Next = W11(); } }
+class W13 { public W12 Next; public W13() { Next = W12(); } }
+class W14 { public W13 Next; public W14() { Next = W13(); } }
+int Consume(W14 root) => 1;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let task = spawn Consume(W14()); let r = wait task; return 0; }
