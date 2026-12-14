@@ -1,0 +1,134 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+8 online
+> disk
+ide
+> pages
+1280224 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> volume
+v4 entries 2048 data sectors 520191
+> waits
+shell waited on request 34 for 0 ticks
+request 34 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 5 status -2
+program 1 runs 1 ticks 0 pages 5 status -1
+program 2 runs 1 ticks 0 pages 5 status -2
+program 3 runs 1 ticks 0 pages 5 status -1
+program 4 runs 9 ticks 0 pages 5 status 2773416
+disk reads 4116 writes 0 flushes 0
+scrub checked 8 damaged 0
+> ledger
+ledger recovered at 4 commit steps, balance 1130
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+shell waited on request 34 for 0 ticks
+request 34 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 5050 MiB free in 24 map entries, largest 2816 MiB
+> pages
+1280224 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller transfer memcheck slc
+> loader
+loader ok
+> memcheck
+memory ok
+> pagecheck
+paging ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 1280160 system reserve 64 pressure normal
+demand fills 20 decommitted 3 evicted 2 refused 1
+compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 stall ticks 1
+> heap
+heap ok
+> fill
+fill 1812 pages resident of 1280224
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> swarm
+1024 processes on 8 online
+> pair
+pair 30 ticks on 8 cpus, 5 given away
+> pages
+1280224 pages free
+> bench
+one cpu 23 ticks, two cpus 15 ticks, remote 2000 local 2000
+> cmp assembly output
+equal
+> rm assembly
+> rm output
+> cat copied
+onetwo
+> rm copied
+> run demo
+okexit 42
+> rm demo
+> rm src
+> pages
+1280224 pages free
+> ls docs
+msg
+> cat docs/msg
+onetwo
+> rm docs/msg
+> rm docs
+> cat note
+after
+> rm note
+> cat note
+not found
+> which hello
+disk
+> run hello
+Hello, world!
+> rm hello
+> which ping
+disk
+> rm ping
+> which ping
+boot
+> which hello
+boot
+> run hello
+Hello, world!
+> cat persistent-name-longer-than-thirty-one
+saved
+> rm persistent-name-longer-than-thirty-one
+> hello
+Hello, world!
+> halt
+halted

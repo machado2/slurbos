@@ -2,6 +2,17 @@
 
 ## 14 December 2026
 
+The Windows-built ISO at `0316602` had SHA-256 `23e1073df02f82f2421a20dae4dd49d6e6e7d6ffa02be9207ed342a09b26d127`. It passed the following VMware sessions. In an earlier run, both boots passed the memory checks and the reboot then exceeded the scheduler limit by one tick (31 with a limit of 30). The two-boot test was repeated on fresh media with the threshold unchanged.
+
+| Guest | Result |
+| --- | --- |
+| [256 MiB, diskless](vmware-paging-ram.log) | A compressed page was restored, no swap was used, private file changes left the original intact and the compiler rebuilt itself. |
+| [256 MiB, paging disk](vmware-paging-swap.log) | The filesystem stayed in RAM. The test recorded four encrypted writes and three restores, released all backing and checked the ciphertext on disk. Reproduce with `python kernel/tests/boot.py vmware --swap-only`. |
+| [Invalid extent marker](vmware-paging-marker.log) | With the start-sector complement corrupted, swap stayed disabled. The whole virtual disk matched its pre-boot SHA-256. |
+| [5 GiB, eight CPUs](vmware-paging-1.log) and [reboot](vmware-paging-2.log) | Both boots recovered their starting free frame counts. The second boot loaded files and executables saved during the first. Reproduce with `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120 --disk-mib 256`. |
+
+Windows and Linux passed the kernel suite and all 82 focused compiler regressions. Hosted tests exercised corruption rejection, a page-table metadata boundary, all 256 cold slots and reuse after saturation, and restore with no spare commitment capacity.
+
 The Windows-built memory management ISO at `f980d51` had SHA-256 `23f1a27d7f225ec770bff1c127ebdb6dd10d4c3df875718cce7a1486292e0255`. In the [256 MiB VMware session](vmware-memory-small.log), two runs of `memcheck` returned all 42,002 free frames. A separate service stayed responsive during the second run. With 5 GiB, eight CPUs and a 256 MiB scratch disk, the [first boot](vmware-memory-1.log) ran the memory tests, compiled a program using the new calls and rebuilt the compiler. The [second boot](vmware-memory-2.log) repeated the memory checks and verified persistent files and executables. Reproduce the two boots with `python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120 --disk-mib 256`.
 
 The hosted kernel tests on Windows and Linux each ran `memcheck` 200 times alongside a resident service. Both returned to 65,520 free frames after the service stopped, with zero resident frames, pending commitments, shared blocks or retained cache pages. Both hosts passed all 82 focused regressions.
