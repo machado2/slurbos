@@ -39,11 +39,12 @@ int Check(int kind, int base, int limit) {
     let total = Word(kind, base, 4);
     let entry = Word(kind, base, 8);
     let size = Word(kind, base, 12);
-    if (size < 1 || size > 65536 || total != size + 32 || total > limit) { return -11; }
+    if (size < 1 || size > 4194272 || total != size + 32 || total > limit) { return -11; }
     if (entry < 0 || entry >= size) { return -11; }
     let stack = Word(kind, base, 16);
     let heap = Word(kind, base, 20);
     if (stack < 1 || stack > 16 || heap < 0 || heap > 32704 || Word(kind, base, 28) != 0) { return -12; }
+    if (size > 65536 && heap > 31680) { return -12; }
     let mut a = 1;
     let mut b = 0;
     let mut i = 4;
@@ -62,9 +63,12 @@ int Check(int kind, int base, int limit) {
 // page of its stack. Returns the entry offset, or -4 without pages.
 int Load(int p, int kind, int base) {
     let size = Word(kind, base, 12);
+    // Larger images are read-only at 124 MiB, clear of the buffer,
+    // stack and heap. The header entry remains relative to the image.
+    let origin = size > 65536 ? 31744 : 0;
     let mut v = 0;
     while (v * 4096 < size) {
-        let page = Attach(p, v, 1);
+        let page = Attach(p, origin + v, 1);
         if (page < 0) { return -4; }
         let mut i = 0;
         while (i < 4096 && v * 4096 + i < size) {
@@ -75,7 +79,7 @@ int Load(int p, int kind, int base) {
     }
     if (Attach(p, 32, 2) < 0 || Attach(p, 63, 2) < 0) { return -4; }
     Limits(p, Word(kind, base, 16), Word(kind, base, 20));
-    return Word(kind, base, 8);
+    return origin * 4096 + Word(kind, base, 8);
 }
 
 // The boot volume.

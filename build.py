@@ -145,8 +145,8 @@ def executable(image, stack, heap):
     """A flat image behind the header the kernel's loader checks: the
     magic, the total length, the entry, the image length, the page limits,
     two 16-bit sums over all of that and the image, and a reserved word."""
-    if not 0 < len(image) <= 65536:
-        raise ValueError("an image holds between one byte and 64 KiB")
+    if not 0 < len(image) <= 4194304 - 32:
+        raise ValueError("SLX image and header must fit a 4 MiB file")
     fields = struct.pack("<5I", 32 + len(image), 0, len(image), stack, heap)
     a, b = 1, 0
     for byte in fields + image:
@@ -155,11 +155,38 @@ def executable(image, stack, heap):
     return b"SLX1" + fields + struct.pack("<HHI", a, b, 0) + image
 
 
+def native_compiler():
+    """Build one position-independent compiler image shared by both kernels."""
+    adapter = PLATFORM / "x86_64/compiler.asm"
+    source = OUT / "stage3.asm"
+    # The flat adapter holds its private workspace base in r12 across
+    # generated calls. Reject an incompatible backend before boot.
+    if re.search(rb"\br12(?:b|w|d)?\b", source.read_bytes()):
+        raise ValueError("the compiler image requires r12 for its workspace")
+    cache = OUT / "compiler.bin"
+    stamp = cache.with_suffix(".sha256")
+    digest = sha256()
+    for path in (source, adapter, ROOT / "compiler/mvp/profile.inc", seed.ROOT / "src/decimal.inc"):
+        digest.update(path.read_bytes())
+    if not cache.exists() or not stamp.exists() or stamp.read_text() != digest.hexdigest():
+        temporary = cache.with_suffix(".tmp")
+        run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
+            "-I", str(seed.ROOT / "src") + "/", "-I", str(OUT) + "/",
+            "-DTARGET='user-x64'", "-o", temporary, adapter)
+        temporary.replace(cache)
+        stamp.write_text(digest.hexdigest(), encoding="ascii")
+    return cache.read_bytes()
+
+
 def volume(folder):
     """Assemble every program as a flat image for the process address space
     and pack the executables, with a directory of names, into the boot
     volume the kernel embeds."""
     native = PLATFORM / "x86_64"
+    run("nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", str(seed.ROOT / "src") + "/",
+        "-o", folder / "kit.bin", native / "compiler.asm")
+    run("nasm", "-Werror", "-f", "bin", "-DTOOLKIT",
+        "-o", folder / "userkit.bin", native / "user.asm")
     files = []
     for name, entry, stack, heap in PROGRAMS:
         binary = folder / (name + ".bin")
@@ -174,6 +201,9 @@ def volume(folder):
             run("nasm", "-Werror", "-f", "bin", "-DPROBE=" + name, "-o", binary, native / "probes.asm",
                 cwd=folder)
         files.append((name.encode("ascii"), executable(binary.read_bytes(), stack, heap)))
+    # The compiler is the same program on both targets. The hosted
+    # adapter has an immutable twin and never executes bytes from disk.
+    files.append((b"slc", executable(native_compiler(), 16, 0)))
     offset = 8 + 24 * len(files)
     directory = b"SLPK" + struct.pack("<I", len(files))
     for name, data in files:
@@ -198,7 +228,7 @@ def system(target):
     objects = [assemble(adapter, "platform", target)]
     if guest:
         objects.append(module(adapter.parent / "devices.slurb", "devices", target))
-    core = ["console", "memory", "storage", "loader", "processes", "jobs", "channel", "ledger", "kernel"]
+    core = ["console", "memory", "storage", "loader", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
     objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in core]
     objects.insert(-1, programs["digest"])
     if not guest:

@@ -11,7 +11,28 @@ default rel
 %define BUFFER (USER_BASE + 0x20000)
 %define SPACE 0x8000000
 section .text
+%ifdef TOOLKIT
+    ; Supply the same process ABI to the guest's linker.
+    db 0xe8
+entry_rel: dd 0
+%define USE_Print
+%define USE_Yield
+%define USE_Ticks
+%define USE_Get
+%define USE_Set
+%define USE_Peek
+%define USE_Poke
+%define USE_Grow
+%define USE_Channel
+%define USE_Share
+%define USE_Close
+%define USE_ReadFile
+%define USE_Pass
+%define USE_Send
+%define USE_Receive
+%else
     call ENTRY
+%endif
     mov edi,eax
     xor eax,eax
     int 0x80
@@ -148,4 +169,40 @@ sl_User.Poke:                           ; Poke(address, value)
     xor eax,eax
     ret
 %endif
+%ifdef TOOLKIT
+imports:
+    db "Console.Print,3",0
+    dd sl_Console.Print-$$
+    db "User.Yield,0",0
+    dd sl_User.Yield-$$
+    db "User.Ticks,0",0
+    dd sl_User.Ticks-$$
+    db "User.Get,1",0
+    dd sl_User.Get-$$
+    db "User.Set,11",0
+    dd sl_User.Set-$$
+    db "User.Peek,1",0
+    dd sl_User.Peek-$$
+    db "User.Poke,11",0
+    dd sl_User.Poke-$$
+    db "User.Grow,1",0
+    dd sl_User.Grow-$$
+    db "User.Channel,0",0
+    dd sl_User.Channel-$$
+    db "User.Share,11",0
+    dd sl_User.Share-$$
+    db "User.Close,1",0
+    dd sl_User.Close-$$
+    db "User.ReadFile,1",0
+    dd sl_User.ReadFile-$$
+    db "User.Pass,111",0
+    dd sl_User.Pass-$$
+    db "User.Send,11",0
+    dd sl_User.Send-$$
+    db "User.Receive,1",0
+    dd sl_User.Receive-$$
+    db 0
+    dd imports-$$, entry_rel-$$
+%else
 %include SOURCE
+%endif

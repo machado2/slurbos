@@ -402,7 +402,7 @@ api Start,111
     mov ecx,[ARG3]
     call context
     mov ecx,[ARG1]
-    cmp ecx,16*4096
+    cmp ecx,SPACE
     jae invalid
     mov rdx,USER_BASE
     add rcx,rdx

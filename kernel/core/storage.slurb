@@ -269,7 +269,7 @@ int Replace(int first, int n, int data, int size, int remove, int interrupt) {
 }
 // Store an executable staged in the staging buffer as a file.
 int Install(int first, int n, int size) {
-    if (size < 1 || size > 65568) { return 3; }
+    if (size < 1 || size > 4194304) { return 3; }
     return Record(first, n, Stage(), size, 0, 0, 2);
 }
 int Record(int first, int n, int data, int size, int remove, int interrupt, int kind) {

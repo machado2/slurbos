@@ -40,7 +40,7 @@ align 8
 ; probes and the spinner need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,0
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main
+          dq sl_Counter.Main,sl_Caller.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -51,6 +51,8 @@ regs: resd SLOTS * 8                    ; eax, ebx, offset, esi, edx
 extern maps
 kernel_sp: resq 1
 kernel_bp: resq 1
+alignb 16
+compiler_space: resb 70*1024*1024
 
 section .text
 invalid:
@@ -173,6 +175,71 @@ sl_Platform.Enter:
     mov rsp,[rdx+rcx*8]
     mov qword [rdx+rcx*8],0
     pop rbp
+    ret
+
+; The trusted compiler twin expects a contiguous workspace. Marshal its
+; I/O through this slot's simulated mappings, never through file pointers.
+; The hosted scheduler is cooperative, so only one twin can run at a time.
+align 16
+compiler_image:
+    incbin "compiler.bin"
+host_compiler:
+    lea r12,[compiler_space]
+    mov rdi,r12
+    xor eax,eax
+    mov ecx,70*1024*1024/8
+    rep stosq
+    mov eax,0x4040000
+    call address
+    mov ecx,[rdx]
+    cmp ecx,1000000
+    ja host_fault
+    mov [r12+0x4000000],ecx
+    lea rdi,[r12+0x4001000]
+    mov eax,0x4041000
+.read:
+    test ecx,ecx
+    jz .compile
+    call address
+    mov rsi,rdx
+    mov r9d,ecx
+    cmp ecx,4096
+    jbe .copy
+    mov ecx,4096
+.copy:
+    add eax,ecx
+    sub r9d,ecx
+    rep movsb
+    mov ecx,r9d
+    jmp .read
+.compile:
+    call compiler_image+5
+    push rax
+    mov eax,0x4040000
+    call address
+    mov ecx,[r12+0x4000008]
+    cmp ecx,0x400000
+    ja host_fault
+    mov [rdx+8],ecx
+    lea rsi,[r12+0x4101000]
+    mov eax,0x4141000
+.write:
+    test ecx,ecx
+    jz .done
+    call address
+    mov rdi,rdx
+    mov r9d,ecx
+    cmp ecx,4096
+    jbe .output
+    mov ecx,4096
+.output:
+    add eax,ecx
+    sub r9d,ecx
+    rep movsb
+    mov ecx,r9d
+    jmp .write
+.done:
+    pop rax
     ret
 
 ; A fault of the running process: it never resumes.

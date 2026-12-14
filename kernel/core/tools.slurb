@@ -1,0 +1,152 @@
+module Tools;
+import Assembler.Pack;
+import Assembler.Header;
+import Storage.Install;
+import Platform.ToolByte;
+import Platform.Info;
+import Processes.Launch;
+import Processes.Grant;
+import Loader.Check;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Storage.Stage;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.ReadFile;
+import Storage.Record;
+import Storage.ResultMessage;
+import Storage.Get32;
+import Storage.Set32;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Attach;
+import Processes.Allow;
+import Processes.Budget;
+import Processes.Mapped;
+import Processes.Run;
+import Processes.State;
+import Processes.Collect;
+
+// The compiler runs as a process without handles. Its input is copied
+// into private pages and its result is retrieved after exit. The adapter
+// uses 64 MiB of checked words, a control page, 1 MiB of input, 4 MiB of
+// output and a separate stack. No user pointer is a kernel address.
+int Transfer(int p, int offset, int size, int writing) {
+    let mut i = 0;
+    while (i < size) {
+        let page = Mapped(p, (offset + i) / 4096);
+        if (page <= 0) { return -1; }
+        let mut j = 0;
+        while (j < 4096 && i < size) {
+            let at = page * 4096 + j;
+            if (writing == 1) { Put(at, Fetch(Stage() + i)); }
+            else { Put(Stage() + i, Fetch(at)); }
+            i += 1;
+            j += 1;
+        }
+    }
+    return 0;
+}
+
+int Invoke(int size, int replacement) {
+    let job = NextJob();
+    let p = replacement == 0 ? Spawn(15, job) : Launch(1, Header(), replacement, -1, job);
+    if (p < 0) { return -2; }
+    Allow(p, 19000);
+    Budget(p, 3000);
+    let mut v = 64;
+    while (v < 64 + 17920) {
+        if (Attach(p, v, 2) < 0) { Collect(p); return -2; }
+        v += 1;
+    }
+    let control = Mapped(p, 0x4040) * 4096;
+    Set32(control, size);
+    if (Transfer(p, 0x4041000, size, 1) != 0) { Collect(p); return -2; }
+    Run(job, 0);
+    if (State(p) != 4) { Collect(p); return -2; }
+    let length = Get32(control + 8);
+    if (length < 0 || length > 4194304 || Transfer(p, 0x4141000, length, 0) != 0) {
+        Collect(p);
+        return -2;
+    }
+    let status = Collect(p);
+    if (status == 1 && length <= 300) {
+        let mut i = 0;
+        while (i < length) { Write(Fetch(Stage() + i)); i += 1; }
+        return -1;
+    }
+    if (status != 0 || length == 0) { return -2; }
+    return length;
+}
+
+// Modes 0 and 1 write assembly and executable files. Mode 2 runs a
+// transient guest image with console access and checks its exit status.
+int Compile(int first, int end, int link) {
+    let mut i = first;
+    while (i < end && Fetch(i) != 32) { i += 1; }
+    if (i == first || (link != 2 && i + 1 >= end) || (link == 2 && i != end)) { return Print("expected source and output paths\n"); }
+    let source = Resolve(first, i - first);
+    if (source < 0 || Fetch(OpenId(source) + 15) != 0) { return Print("source not found\n"); }
+    let dest = i + 1;
+    let n = end - dest;
+    if (link != 2 && source == Resolve(dest, n)) { return Print("output would replace source\n"); }
+    let size = ReadFile(source);
+    if (size < 0 || size > 1000000) { return Print("cannot read source\n"); }
+    let length = Invoke(size, 0);
+    if (length == -1) { return 0; }
+    if (length < 0) { return Print("compiler failed\n"); }
+    if (link != 0) {
+        let total = Pack(length, 0);
+        if (total < 0 || Check(1, Header(), total) != 0) { return Print("cannot link program\n"); }
+        if (link == 2) {
+            let job = NextJob();
+            let p = Launch(1, Header(), total, -1, job);
+            if (p < 0) { return Print("cannot run here\n"); }
+            Grant(p, 1, 1, 2, 0);
+            Run(job, 1);
+            if (Collect(p) != 0) { return Print("test failed\n"); }
+            return Print("test passed\n");
+        }
+        i = 0;
+        while (i < total) { Put(Stage() + i, Fetch(Header() + i)); i += 1; }
+        let installed = Install(dest, n, total);
+        if (installed != 0) { return ResultMessage(installed); }
+        return Print("built\n");
+    }
+    let result = Record(dest, n, Stage(), length, 0, 0, 0);
+    if (result != 0) { return ResultMessage(result); }
+    return Print("compiled\n");
+}
+
+int Source() {
+    let mut i = 0;
+    while (i < 1000000 && ToolByte(1, i) >= 0) {
+        Put(Stage() + i, ToolByte(1, i));
+        i += 1;
+    }
+    return ToolByte(1, i) < 0 ? i : -1;
+}
+
+// Hosted shells never jump to a generated image. Only the guest can
+// run the new compiler in a separate hardware-protected address space.
+int SelfHost() {
+    let size = Source();
+    if (size <= 0) { return Print("compiler source unavailable\n"); }
+    let first = Invoke(size, 0);
+    if (first <= 0) { return Print("compiler failed\n"); }
+    let total = Pack(first, 1);
+    if (total < 0 || Check(1, Header(), total) != 0) { return Print("cannot link compiler\n"); }
+    if (Info(2) != 3) { return Print("compiler assembled\n"); }
+    let mut i = 0;
+    while (i < first) { Put(0x50900000 + i, Fetch(Stage() + i)); i += 1; }
+    Source();
+    let second = Invoke(size, total);
+    if (second != first) { return Print("compiler output length differs\n"); }
+    i = 0;
+    while (i < first) {
+        if (Fetch(0x50900000 + i) != Fetch(Stage() + i)) { return Print("compiler output differs\n"); }
+        i += 1;
+    }
+    return Print("self-host verified\n");
+}

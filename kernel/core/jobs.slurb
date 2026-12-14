@@ -441,7 +441,7 @@ int InstallNamed(int first, int n) {
     if (program < 0) { return -1; }
     let at = Locate(program);
     let size = Length(program);
-    if (size > 65568) { return -2; }
+    if (size > 4194304) { return -2; }
     let mut i = 0;
     while (i < size) {
         Put(0x50100000 + i, Image(at + i));

@@ -25,6 +25,42 @@ CONST
 volume:
     incbin "programs.pak"
 volume_end:
+toolkit:
+    incbin "kit.bin"
+toolkit_end:
+userkit:
+    incbin "userkit.bin"
+userkit_end:
+compiler_source:
+    incbin "compiler.slurb"
+compiler_source_end:
+
+; The native linker's startup object and the source used for self-hosting.
+api ToolByte,11
+    mov ecx,[ARG1]
+    mov eax,[ARG2]
+    test eax,eax
+    jnz .source
+    cmp ecx,toolkit_end-toolkit
+    jae invalid
+    lea rdx,[toolkit]
+    jmp .byte
+.source:
+    cmp eax,2
+    jne .compiler
+    cmp ecx,userkit_end-userkit
+    jae invalid
+    lea rdx,[userkit]
+    jmp .byte
+.compiler:
+    cmp eax,1
+    jne invalid
+    cmp ecx,compiler_source_end-compiler_source
+    jae invalid
+    lea rdx,[compiler_source]
+.byte:
+    movzx eax,byte [rdx+rcx]
+    ret
 api Image,1
     mov eax,[ARG1]
     cmp eax,volume_end-volume

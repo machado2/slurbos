@@ -61,7 +61,7 @@ section .bss
 alignb 16
 ; Non-allocatable metadata and staging buffers at a separate offset.
 %define WORK_BASE 0x50000000
-%define WORK_SIZE 0x500000
+%define WORK_SIZE 0xd00000
 work: resb WORK_SIZE
 cells: resd 3 * MAX_PAGES + 512
 global maps

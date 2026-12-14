@@ -1,0 +1,124 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+4 online
+> disk
+ide
+> pages
+42872 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> waits
+shell waited on request 3 for 0 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 3 status -2
+program 1 runs 1 ticks 0 pages 3 status -1
+program 2 runs 1 ticks 0 pages 3 status -2
+program 3 runs 1 ticks 0 pages 3 status -1
+program 4 runs 9 ticks 0 pages 3 status 738487
+disk reads 263 writes 0 flushes 0
+scrub checked 7 damaged 0
+> ledger
+ledger recovered at 4 commit steps, balance 565
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+shell waited on request 3 for 0 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 197 MiB free in 22 map entries, largest 156 MiB
+> pages
+42872 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller slc
+> loader
+loader ok
+> heap
+heap ok
+> fill
+fill 1804 pages resident of 42872
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> swarm
+32 processes on 4 online
+> pair
+pair 26 ticks on 4 cpus, 7 given away
+> pages
+42872 pages free
+> bench
+one cpu 104 ticks, two cpus 17 ticks, remote 2000 local 2000
+> write note before
+> cat note
+before
+> write note after
+> which hello
+boot
+> install hello
+> which hello
+disk
+> cat hello
+executable
+> run hello
+Hello, world!
+> ls
+ledger
+note
+hello
+> install ping
+> which ping
+disk
+> mkdir docs
+> write docs/msg one
+> append docs/msg two
+> write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }
+> build src demo
+built
+> run demo
+okexit 42
+> write bad module Bad; int Missing(
+> build bad demo
+1:25: expected type
+> run demo
+okexit 42
+> rm bad
+> write check module Check; import User.Yield; int Main() { Yield(); return 0; }
+> test check
+test passed
+> rm check
+> selfhost
+self-host verified
+> pages
+42872 pages free
+> hello
+Hello, world!
+> halt
+halted

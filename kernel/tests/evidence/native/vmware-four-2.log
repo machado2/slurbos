@@ -1,0 +1,113 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+4 online
+> disk
+ide
+> pages
+42873 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> waits
+shell waited on request 24 for 0 ticks
+request 24 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 3 status -2
+program 1 runs 1 ticks 0 pages 3 status -1
+program 2 runs 1 ticks 0 pages 3 status -2
+program 3 runs 1 ticks 0 pages 3 status -1
+program 4 runs 9 ticks 0 pages 3 status 2159664
+disk reads 267 writes 0 flushes 0
+scrub checked 7 damaged 0
+> ledger
+ledger recovered at 4 commit steps, balance 1130
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+shell waited on request 24 for 0 ticks
+request 24 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 197 MiB free in 22 map entries, largest 156 MiB
+> pages
+42873 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller slc
+> loader
+loader ok
+> heap
+heap ok
+> fill
+fill 1804 pages resident of 42873
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> swarm
+32 processes on 4 online
+> pair
+pair 26 ticks on 4 cpus, 7 given away
+> pages
+42873 pages free
+> bench
+one cpu 24 ticks, two cpus 13 ticks, remote 2000 local 2000
+> run demo
+okexit 42
+> rm demo
+> rm src
+> pages
+42873 pages free
+> ls docs
+msg
+> cat docs/msg
+onetwo
+> rm docs/msg
+> rm docs
+> cat note
+after
+> rm note
+> cat note
+not found
+> which hello
+disk
+> run hello
+Hello, world!
+> rm hello
+> which ping
+disk
+> rm ping
+> which ping
+boot
+> which hello
+boot
+> run hello
+Hello, world!
+> hello
+Hello, world!
+> halt
+halted

@@ -116,7 +116,7 @@ int Launch(int kind, int base, int limit, int program, int job) {
     let a = Record(p);
     let mut i = 0;
     while (i < 192) { Put(a + i, 0); i += 1; }
-    Set32(a + 40, 32);
+    Set32(a + 40, limit > 65568 ? 1026 : 32);
     if (Prepare(p) != 0) { return -4; }
     let entry = Load(p, kind, base);
     if (entry < 0) {
@@ -131,6 +131,7 @@ int Launch(int kind, int base, int limit, int program, int job) {
     }
     Set32(a, 1);
     Set32(a + 4, program);
+    Set32(a + 8, entry >= 0x7c00000 ? 31744 : 32768);
     Set32(a + 28, 100);
     Set32(a + 36, job);
     return p;
@@ -243,7 +244,7 @@ int Translate(int p, int offset, int length, int write) {
     if (offset < 0 || length < 0 || length > 4096) { return -1; }
     if (offset % 4096 + length > 4096) { return -1; }
     let v = offset / 4096;
-    if (v >= 32768 || (write != 0 && v < 16)) { return -1; }
+    if (v >= 32768 || (write != 0 && (v < 16 || v >= Get32(Record(p) + 8)))) { return -1; }
     if (Mapped(p, v) == 0 && GrowStack(p, v) != 0) { return -1; }
     return Mapped(p, v) * 4096 + offset % 4096;
 }

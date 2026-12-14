@@ -24,8 +24,8 @@ def compare(actual, expected):
                              f"{expected[first:first+60]!r}")
 
 
-def session(data, expected, status=0, exe=build.SHELL, err=b""):
-    result = subprocess.run([exe], input=data, capture_output=True, timeout=5)
+def session(data, expected, status=0, exe=build.SHELL, err=b"", timeout=5):
+    result = subprocess.run([exe], input=data, capture_output=True, timeout=timeout)
     assert result.returncode == status, (result.returncode, result.stderr, result.stdout)
     compare(result.stderr, err)
     compare(result.stdout, expected)
@@ -104,7 +104,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1804 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -121,7 +121,7 @@ def corpus():
             b"disk reads 525 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -136,6 +136,29 @@ def corpus():
                                 stderr=subprocess.PIPE, timeout=5)
         assert result.returncode == 1
         compare(result.stderr, b"fatal: output\n")
+
+
+def native_tools():
+    # Compare all emitted bytes to the standalone compiler. Hosted shells
+    # may link a fresh image but cannot execute it in the host process.
+    source = b'module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }'
+    assembly = subprocess.run([build.SLURB], input=source, capture_output=True, check=True, timeout=5).stdout
+    steps = [(b"pages", b"65520 pages free\n"), (b"write src " + source, b""),
+             (b"compile src out", b"compiled\n"), (b"cat out", assembly + b"\n"),
+             (b"build src demo", b"built\n"), (b"run demo", b"cannot run here\n"),
+             (b"build src src", b"output would replace source\n"), (b"cat src", source + b"\n"),
+             (b"write bad module Bad; int Missing(", b""), (b"build bad demo", b"1:25: expected type\n"),
+             (b"write other module Other; int Add() => 4;", b""), (b"build other demo", b"cannot link program\n"),
+             (b"write mismatch module App; import User.Yield; int Main() => Yield(1);", b""),
+             (b"build mismatch demo", b"unsupported instruction: sl_import User.Yield,1\ncannot link program\n"),
+             (b"write wrong module App; bool Main() => true;", b""), (b"build wrong demo", b"cannot link program\n"),
+             (b"which demo", b"disk\n"),
+             (b"write check module Check; import User.Yield; int Main() { Yield(); return 0; }", b""),
+             (b"test check", b"cannot run here\n"), (b"selfhost", b"compiler assembled\n"),
+             (b"pages", b"65520 pages free\n")]
+    session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
+            BANNER + b"".join(cmd + b"\n" + result + b"> " for cmd, result in steps) + b"halt\nhalted\n",
+            timeout=60)
 
 
 def probe(objects):
@@ -261,6 +284,7 @@ def terminal():
 
 def test(objects):
     corpus()
+    native_tools()
     probe(objects)
     terminal()
     print("Passed compiler, static link, shell, device and interactive terminal checks.", flush=True)

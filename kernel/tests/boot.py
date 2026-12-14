@@ -140,7 +140,7 @@ def disk_session(folder, send, capture, second, smp):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller"),
+                           "counter caller slc"),
               ("loader", "loader ok"), ("heap", "heap ok"),
               ("fill", re.compile(r"fill 1804 pages resident of (\d+)\n")),
               ("deep", re.compile(r"deep ok, stack (\d+) pages\n")),
@@ -156,7 +156,8 @@ def disk_session(folder, send, capture, second, smp):
     # An executable installed in a file on the first boot is found on the
     # disk and loaded from it on the second.
     if second:
-        steps += [("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
+        steps += [("run demo", "okexit 42"), ("rm demo", ""), ("rm src", ""), ("pages", pages),
+                  ("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
                   ("cat note", "after"), ("rm note", ""), ("cat note", "not found"),
                   ("which hello", "disk"), ("run hello", "Hello, world!"), ("rm hello", ""),
                   ("which ping", "disk"), ("rm ping", ""), ("which ping", "boot"),
@@ -167,6 +168,13 @@ def disk_session(folder, send, capture, second, smp):
                   ("which hello", "disk"), ("cat hello", "executable"), ("run hello", "Hello, world!"),
                   ("ls", "ledger\nnote\nhello"), ("install ping", ""), ("which ping", "disk"),
                   ("mkdir docs", ""), ("write docs/msg one", ""), ("append docs/msg two", "")]
+        steps += [('write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }', ""),
+                  ("build src demo", "built"), ("run demo", "okexit 42"),
+                  ("write bad module Bad; int Missing(", ""), ("build bad demo", "1:25: expected type"),
+                  ("run demo", "okexit 42"), ("rm bad", ""),
+                  ("write check module Check; import User.Yield; int Main() { Yield(); return 0; }", ""),
+                  ("test check", "test passed"), ("rm check", ""),
+                  ("selfhost", "self-host verified"), ("pages", pages)]
     steps += [("hello", "Hello, world!"), ("halt", "halted")]
     expected = MARK + b"> "
     free = 0
@@ -200,7 +208,7 @@ def disk_session(folder, send, capture, second, smp):
         expected += (reply + "\n" if reply else "").encode()
         if command != "halt":
             expected += b"> "
-        wait_for(log, expected, 10)
+        wait_for(log, expected, 90 if command == "selfhost" else 10)
     capture(folder / f"screen-{int(second)}.png")
     (folder / f"boot-{int(second)}.log").write_bytes(transcript(log, expected))
 

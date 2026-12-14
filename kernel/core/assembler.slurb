@@ -1,0 +1,342 @@
+// Link the freestanding integer and literal-text subset emitted by the
+// Slurb compiler. Input is fresh compiler output in Storage.Stage. Never
+// accept assembly from a file as trusted kernel instructions. Both passes
+// emit into a separate bounded buffer. Only the second resolves symbols.
+module Assembler;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Platform.Byte;
+import Platform.Length;
+import Platform.ToolByte;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Stage;
+
+int Image() => 0x50500020;
+int Header() => 0x50500000;
+int State() => 0x50070000;
+int EndLine(int s) {
+    let mut a = s;
+    while (a < 0x50500000 && Fetch(a) != 10) { a += 1; }
+    return a;
+}
+int Starts(int s, string text) {
+    let mut i = 0;
+    let n = Length(text);
+    while (i < n) {
+        if (Fetch(s + i) != Byte(text, i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Number(int s) {
+    let mut i = s;
+    if (Fetch(i) == 45) { i += 1; }
+    let mut value = 0;
+    while (Fetch(i) >= 48 && Fetch(i) <= 57) {
+        value = WrappingSub(WrappingMul(value, 10), Fetch(i) - 48);
+        i += 1;
+    }
+    return Fetch(s) == 45 ? value : WrappingSub(0, value);
+}
+int NameSize(int s) {
+    let mut a = s;
+    while (Fetch(a) > 32 && Fetch(a) != 44) { a += 1; }
+    return a - s;
+}
+// The name and its length identify each function. Use a hash only to
+// choose a probe position. Each record also owns its setup/body labels,
+// deferred slot base and frame size.
+int Symbol(int s, int create) {
+    let n = NameSize(s);
+    let mut key = 0;
+    let mut i = 0;
+    while (i < n) { key = (key * 31 + Fetch(s + i)) % 2048; i += 1; }
+    let mut probes = 0;
+    while (probes < 2048) {
+        let a = 0x50071000 + key * 24;
+        let old = Get32(a);
+        if (old == 0) {
+            if (create == 0) { return -1; }
+            Set32(a, s);
+            return a;
+        }
+        if (NameSize(old) == n) {
+            i = 0;
+            while (i < n && Fetch(old + i) == Fetch(s + i)) { i += 1; }
+            if (i == n) { return a; }
+        }
+        probes += 1;
+        key = (key + 1) % 2048;
+    }
+    return -1;
+}
+// Multi-byte opcodes are written in instruction order. Displacements
+// and immediates are little endian.
+int Op(int address, int code) {
+    let mut pc = address;
+    if (code > 0xffffff) { Put(pc, (code >> 24) & 255); pc += 1; }
+    if (code > 65535) { Put(pc, (code >> 16) & 255); pc += 1; }
+    if (code > 255) { Put(pc, (code >> 8) & 255); pc += 1; }
+    Put(pc, code & 255);
+    return pc + 1;
+}
+int Imm(int pc, int value) {
+    Set32(pc, value);
+    return pc + 4;
+}
+int Rel(int pc, int destination) => Imm(pc, destination - (pc + 4));
+int Local(int s, int method) {
+    if (Starts(s, ".setup") == 1) { return method + 8; }
+    if (Starts(s, ".body") == 1) { return method + 12; }
+    if (Starts(s, ".L") == 0) { return -1; }
+    let n = Number(s + 2);
+    if (n < 0 || n >= 100000) { return -1; }
+    return 0x50080000 + n * 4;
+}
+int Stack(int s, int method) {
+    if (Fetch(s) == 46) { return -8 * (Get32(method + 16) + Number(s + 7) + 1); }
+    return -8 * (Number(s) / 3 + 1);
+}
+int Fixed(int s, int n) {
+    if (n == 3) {
+        if (Starts(s, "cqo") == 1) { return 0x4899; }
+        if (Starts(s, "ret") == 1) { return 0xc3; }
+    }
+    if (n == 4) {
+        if (Starts(s, "cdqe") == 1) { return 0x4898; }
+    }
+    if (n == 7) {
+        if (Starts(s, "pop rax") == 1) { return 0x58; }
+        if (Starts(s, "pop rdx") == 1) { return 0x5a; }
+        if (Starts(s, "pop rcx") == 1) { return 0x59; }
+        if (Starts(s, "idiv r8") == 1) { return 0x49f7f8; }
+        if (Starts(s, "sete al") == 1) { return 0x0f94c0; }
+        if (Starts(s, "setl al") == 1) { return 0x0f9cc0; }
+        if (Starts(s, "setg al") == 1) { return 0x0f9fc0; }
+        if (Starts(s, "neg eax") == 1) { return 0xf7d8; }
+    }
+    if (n == 8) {
+        if (Starts(s, "push rax") == 1) { return 0x50; }
+        if (Starts(s, "push rdx") == 1) { return 0x52; }
+        if (Starts(s, "setne al") == 1) { return 0x0f95c0; }
+        if (Starts(s, "setle al") == 1) { return 0x0f9ec0; }
+        if (Starts(s, "setge al") == 1) { return 0x0f9dc0; }
+    }
+    if (n == 9) {
+        if (Starts(s, "sl_return") == 1) { return 0xc9c3; }
+        if (Starts(s, "xor eax,1") == 1) { return 0x83f001; }
+    }
+    if (n == 10) {
+        if (Starts(s, "mov r8,rax") == 1) { return 0x4989c0; }
+        if (Starts(s, "mov rax,r8") == 1) { return 0x4c89c0; }
+        if (Starts(s, "or eax,r8d") == 1) { return 0x4409c0; }
+        if (Starts(s, "sar eax,cl") == 1) { return 0xd3f8; }
+        if (Starts(s, "shl eax,cl") == 1) { return 0xd3e0; }
+        if (Starts(s, "shr eax,cl") == 1) { return 0xd3e8; }
+    }
+    if (n == 11) {
+        if (Starts(s, "mov eax,edx") == 1) { return 0x89d0; }
+        if (Starts(s, "add eax,r8d") == 1) { return 0x4401c0; }
+        if (Starts(s, "sub eax,r8d") == 1) { return 0x4429c0; }
+        if (Starts(s, "cmp eax,r8d") == 1) { return 0x4439c0; }
+        if (Starts(s, "cmp rax,rcx") == 1) { return 0x4839c8; }
+        if (Starts(s, "xor eax,eax") == 1) { return 0x31c0; }
+        if (Starts(s, "and eax,r8d") == 1) { return 0x4421c0; }
+        if (Starts(s, "xor eax,r8d") == 1) { return 0x4431c0; }
+        if (Starts(s, "mov ecx,r8d") == 1) { return 0x4489c1; }
+    }
+    if (n == 12) {
+        if (Starts(s, "movzx eax,al") == 1) { return 0x0fb6c0; }
+        if (Starts(s, "imul eax,r8d") == 1) { return 0x410fafc0; }
+        if (Starts(s, "test eax,eax") == 1) { return 0x85c0; }
+        if (Starts(s, "test r8d,r8d") == 1) { return 0x4585c0; }
+        if (Starts(s, "test rax,rax") == 1) { return 0x4885c0; }
+    }
+    if (n == 13) {
+        if (Starts(s, "movsxd r8,r8d") == 1) { return 0x4d63c0; }
+    }
+    if (n == 14) {
+        if (Starts(s, "movsxd rcx,eax") == 1) { return 0x4863c8; }
+    }
+    return -1;
+}
+
+// Both trusted startup objects end with the offsets of a table of
+// (qualified name and signature, code offset) pairs and an entry fixup.
+int Library(int s, int kit) {
+    let mut a = Image() + Get32(kit - 8);
+    while (a < kit - 8 && Fetch(a) != 0) {
+        let mut i = 0;
+        while (Fetch(a + i) > 0 && Fetch(a + i) == Fetch(s + i)) { i += 1; }
+        if (Fetch(a + i) == 0 && Fetch(s + i) == 10) { return Image() + Get32(a + i + 1); }
+        while (Fetch(a) > 0) { a += 1; }
+        a += 5;
+    }
+    return -1;
+}
+int Instruction(int pc, int s, int n, int method, int pass, int kit) {
+    let code = Fixed(s, n);
+    if (code >= 0) { return Op(pc, code); }
+    if (Starts(s, "mov eax,") == 1 && (Fetch(s + 8) == 45 || (Fetch(s + 8) >= 48 && Fetch(s + 8) <= 57))) {
+        return Imm(Op(pc, 0xb8), Number(s + 8));
+    }
+    if (Starts(s, "mov rax,[rbp-8*(") == 1) { return Imm(Op(pc, 0x488b85), Stack(s + 16, method)); }
+    if (Starts(s, "mov [rbp-8*(") == 1) { return Imm(Op(pc, 0x488985), Stack(s + 12, method)); }
+    if (Starts(s, "mov qword [rbp-8*(") == 1 && Starts(s + n - 3, "],0") == 1) {
+        return Imm(Imm(Op(pc, 0x48c785), Stack(s + 18, method)), 0);
+    }
+    if (Starts(s, "mov rax,[rbp+") == 1) { return Imm(Op(pc, 0x488b85), Number(s + 13)); }
+    if (Starts(s, "add rsp,") == 1) { return Imm(Op(pc, 0x4881c4), Number(s + 8)); }
+    if (Starts(s, "call sl_") == 1) {
+        if (pass == 0) { return pc + 5; }
+        let target = Symbol(s + 8, 0);
+        if (target < 0) { return -1; }
+        return Rel(Op(pc, 0xe8), Get32(target + 4));
+    }
+    if (Starts(s, "sl_guard ") == 1) {
+        // Failure transfers to UD2, contained by the process fault path.
+        if (Starts(s + 9, "jo,") == 1) { return Op(pc, 0x71020f0b); }
+        if (Starts(s + 9, "jz,") == 1) { return Op(pc, 0x75020f0b); }
+        if (Starts(s + 9, "jne,") == 1) { return Op(pc, 0x74020f0b); }
+        return -1;
+    }
+    if (Starts(s, "jmp ") == 1 || Starts(s, "jz ") == 1 || Starts(s, "jnz ") == 1) {
+        let zero = Fetch(s + 1) == 122;
+        let label = Local(s + (zero ? 3 : 4), method);
+        if (label < 0 || (pass == 1 && Get32(label) == 0)) { return -1; }
+        let branch = Fetch(s + 1) == 109 ? 0xe9 : (zero ? 0x0f84 : 0x0f85);
+        return Rel(Op(pc, branch), Get32(label));
+    }
+    if (Starts(s, "sl_import ") == 1) {
+        let entry = Library(s + 10, kit);
+        if (entry < 0) { return -1; }
+        return Rel(Op(pc, 0xe8), entry);
+    }
+    return -1;
+}
+int Pass(int size, int pass, int kit) {
+    let mut s = Stage();
+    let end = s + size;
+    let mut pc = kit;
+    let mut method = 0;
+    let mut skip = 0;
+    let mut str = 0;
+    let mut patch = 0;
+    while (s < end) {
+        let limit = EndLine(s);
+        let n = limit - s;
+        let line = s;
+        s = limit + 1;
+        if (pc > 0x508fffc0 || limit >= end) { return -1; }
+        if (n == 0 || Fetch(line) == 59) { continue; }
+        if (Starts(line, "%ifdef APPLICATION") == 1) { skip = 1; continue; }
+        if (Starts(line, "%else") == 1 || Starts(line, "%endif") == 1) { skip = 0; continue; }
+        if (skip != 0) { continue; }
+        if (str != 0) {
+            if (Starts(line, "db ") == 1) {
+                Put(pc, Number(line + 3));
+                pc += 1;
+                continue;
+            }
+            if (Starts(line, "sl_endstring ") == 0) { return -1; }
+            Set32(str, pc - str - 4);
+            Rel(patch, pc);
+            pc = Rel(Op(pc, 0x488d05), str);
+            str = 0;
+            continue;
+        }
+        if (Starts(line, "sl_string ") == 1) {
+            // Keep the length and the entire text in one process page.
+            let mut scan = s;
+            let mut length = 0;
+            while (scan < end && Starts(scan, "db ") == 1) {
+                scan = EndLine(scan) + 1;
+                length += 1;
+            }
+            if (length > 4092) { return -1; }
+            let pos = (pc + 5 - Image()) % 4096;
+            let padding = pos + 4 + length > 4096 ? 4096 - pos : 0;
+            if (pc + padding + length + 20 > 0x50900000) { return -1; }
+            let jump = Op(pc, 0xe9);
+            patch = jump;
+            str = jump + 4 + padding;
+            if (padding > 0) {
+                let mut pad = jump + 4;
+                while (pad < str) { Put(pad, 0); pad += 1; }
+            }
+            pc = str + 4;
+            continue;
+        }
+        if (Starts(line, "sl_export ") == 1) {
+            let name = line + 10;
+            method = Symbol(name, 1);
+            if (method < 0) { return -1; }
+            let last = name + NameSize(name);
+            if (Starts(last - 5, ".Main,0,1\n") == 1) { Set32(State(), pc); }
+            Set32(method + 4, pc);
+            pc = Op(pc, 0x554889e5);
+            pc = Imm(Op(pc, 0x4881ec), ((Get32(method + 20) * 8 + 15) / 16) * 16);
+            continue;
+        }
+        if (Fetch(line) == 46) {
+            if (Starts(line, ".slots equ ") == 1) { Set32(method + 20, Number(line + 11)); continue; }
+            if (Starts(line, ".dslot equ ") == 1) { Set32(method + 16, Number(line + 11)); continue; }
+            let dst = Local(line, method);
+            if (dst < 0 || Fetch(limit - 1) != 58) { return -1; }
+            Set32(dst, pc);
+            continue;
+        }
+        if (Starts(line, "sl_nothing:") == 1) { break; }
+        if (Starts(line, "%include ") == 1 || Starts(line, "sl_header ") == 1 ||
+            Starts(line, "sl_uses ") == 1 || Starts(line, "sl_trace ") == 1 ||
+            Starts(line, "sl_keep") == 1 || Starts(line, "sl_unshare") == 1 || Starts(line, "sl_unerror") == 1) { continue; }
+        pc = Instruction(pc, line, n, method, pass, kit);
+        if (pc < 0) {
+            Print("unsupported instruction: ");
+            let mut i = 0;
+            while (i < n && i < 80) { Write(Fetch(line + i)); i += 1; }
+            Write(10);
+            return -1;
+        }
+    }
+    if (str != 0 || Get32(State()) == 0) { return -1; }
+    return pc;
+}
+
+int Pack(int size, int compiler) {
+    if (size <= 0 || size > 4194304) { return -1; }
+    let mut a = State();
+    while (a < 0x500f0000) { Set32(a, 0); a += 4; }
+    let object = compiler == 1 ? 0 : 2;
+    let mut count = 0;
+    while (ToolByte(object, count) >= 0) {
+        Put(Image() + count, ToolByte(object, count));
+        count += 1;
+    }
+    if (count < 8) { return -1; }
+    let kit = Image() + count;
+    let end = Pass(size, 0, kit);
+    if (end < 0 || Pass(size, 1, kit) != end) { return -1; }
+    Rel(Image() + Get32(kit - 4), Get32(State()));
+    let h = Header();
+    Set32(h, 0x31584c53);
+    Set32(h + 4, end - h);
+    Set32(h + 8, 0);
+    Set32(h + 12, end - Image());
+    Set32(h + 16, 16);
+    Set32(h + 20, compiler == 1 ? 0 : 31680);
+    Set32(h + 28, 0);
+    a = 1;
+    let mut b = 0;
+    let mut i = h + 4;
+    while (i < end) {
+        if (i == h + 24) { i = Image(); }
+        a = (a + Fetch(i)) % 65521;
+        b = (b + a) % 65521;
+        i += 1;
+    }
+    Set32(h + 24, a | (b << 16));
+    return end - h;
+}

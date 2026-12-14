@@ -1,4 +1,14 @@
-# Native development profile · 13 December 2026
+# Native development profile
+
+## 14 December 2026
+
+The Windows-built ISO has SHA-256 `de4210f87fd16c51fab2edb236fe2a8ca74246aadf6d9fc4aa812b58fabf3ad2`. Reproduce the disk run with `python kernel/tests/boot.py vmware --disk --smp 4` after building the ISO. This run uses a fresh 16 MiB v3 scratch disk.
+
+The [first boot](vmware-four-1.log) exercised 32 processes across four vCPUs, built a program from a source file, ran it, rejected a syntax error and ran the previous executable again. A temporary test called `User.Yield`. The guest compiled the embedded compiler source, assembled and ran the new compiler, and compared both assembly outputs byte for byte. The free page count returned to 42,872. The [second boot](vmware-four-2.log) ran the saved program from disk and removed the test files.
+
+The Windows and Linux hosted tests compared the guest compiler adapter's assembly with the standalone compiler output, checked malformed source and link failures, and verified that the hosts refused to run newly generated images. Both hosts passed the 59 focused compiler and kernel regression checks. The VirtualBox results below cover an earlier image.
+
+## 13 December 2026
 
 The VMware runs used the Windows-built ISO with SHA-256 `742c44d244a4535daab3b16aa3433f9ff4a24ec400d17b2ec693dd83cf3a0788`. This image adds the executable loader and its boot volume, programs run from files, stacks and heaps that grow, memory beyond the boot arena, channels that carry handles and outlive a command, and processes on the second CPU. The reference and extended sessions still match their golden transcripts. The VirtualBox runs used an earlier image, `1cfc58a25cb5f3717d0e6ff78a9853efb18edd90f24b39ce1d72c45f3d48c0f8`, and have not been repeated because VirtualBox is not installed on the Windows host. See [commands and implementation limits](../../../../IMPLEMENTATION.md). The [older K04 report](../README.md) covers a different image.
 
