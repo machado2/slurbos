@@ -1288,7 +1288,7 @@ int KernelMain() {
     Print("intact after scrub\\n");
     return 0;
 }"""}
-objects = ["platform", "hostproc", *build.HOSTED, *build.CORE[:-1], "digest", "hello"]
+objects = ["platform", "hostproc", *build.HOSTED, "twinend", *build.CORE[:-1], "digest", "hello"]
 
 
 def core_tests(work):
@@ -1310,19 +1310,30 @@ def core_tests(work):
         build.OUT = original
 
 
+PROBES = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
+          compiler_tables, unavailable_workers, task_results, imported_loans,
+          inferred_origins, imported_method_origins, transfer_contracts, bound_inference, generic_witnesses,
+          transitive_metadata, publication,
+          returned_places, reborrows, generic_moves, semantics, overloads, runtime,
+          expanding_heap, shell_tests, core_tests)
+# Probes that take longer than a quick check may. They run with --full-test.
+SLOW = ("provider_trace_tables",)
+
+
 if __name__ == "__main__":
     if not build.SHELL.is_file() or not build.SLURB.is_file():
         sys.exit("Run python build.py --host-only from the SlurbOS source root first.")
     print("Host", build.HOST)
+    # Name probes to run only those.
+    named = sys.argv[1:]
+    unknown = set(named) - {probe.__name__ for probe in PROBES}
+    if unknown:
+        sys.exit(f"unknown probes: {', '.join(sorted(unknown))}")
     with tempfile.TemporaryDirectory(prefix="audit-", dir=ROOT / "build") as folder:
         work = Path(folder).resolve()
-        probes = (provider_swap, deferred_libraries, provider_trace_tables, generic_metadata, generic_errors,
-                  compiler_tables, unavailable_workers, task_results, imported_loans,
-                  inferred_origins, imported_method_origins, transfer_contracts, bound_inference, generic_witnesses,
-                  transitive_metadata, publication,
-                  returned_places, reborrows, generic_moves, semantics, overloads, runtime,
-                  expanding_heap, shell_tests, core_tests)
-        for probe in probes:
+        for probe in PROBES:
+            if named and probe.__name__ not in named:
+                continue
             project = work / probe.__name__
             project.mkdir()
             probe(project)

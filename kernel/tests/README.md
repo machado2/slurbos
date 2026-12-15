@@ -5,11 +5,11 @@ Run the commands from the repository root. The [root build](../../build.py) requ
 ## Hosted and UEFI builds
 
 ```sh
-python3 build.py --test
+python3 build.py --full-test
 python3 compiler/tests/clean.py
 ```
 
-On Windows run `python build.py --test`. The first command builds from the assembly seed, compares the self-hosted stages, runs the application and kernel tests, creates the compiler archive and writes `build/uefi/SlurbOS.iso`. The second command repeats the full build in two Linux source trees and compares ten artifacts. See [build outputs and checks](../../IMPLEMENTATION.md#release-checks). The [hosted suite](hosted.py) includes the real UEFI handoff against fake firmware, keyboard queue overflow, an assembly caller, storage corruption and recovery, stop and cancellation races, Ctrl+C at successive scheduling steps, shell transcript comparison and an interactive terminal test. On a Linux development machine with GDB, run `python3 compiler/tests/debugger.py` to check a live breakpoint and the complete stack back to the native entry point.
+On Windows run `python build.py --full-test`. The first command builds from the assembly seed, compares the self-hosted stages, runs the application and kernel tests, creates the compiler archive and writes `build/uefi/SlurbOS.iso`. The second command repeats the full build in two Linux source trees and compares ten artifacts. See [build outputs and checks](../../IMPLEMENTATION.md#release-checks). The [hosted suite](hosted.py) includes the real UEFI handoff against fake firmware, keyboard queue overflow, an assembly caller, storage corruption and recovery, stop and cancellation races, Ctrl+C at successive scheduling steps, shell transcript comparison and an interactive terminal test. On Linux the terminal test uses a pseudo-terminal. On Windows it uses a hidden console. Both press Ctrl+C during a spinner that never calls the kernel and during compilation, and check what typed input is kept. For everyday work, `--test` runs the quick tier instead: the shell transcripts, the interactive session and terminal checks, the native tools and all regression probes but one, in parallel, each limited to 30 seconds. It leaves out the language corpus, the hosted probes and the provider trace probe, which take longer. On a Linux development machine with GDB, run `python3 compiler/tests/debugger.py` to check a live breakpoint and the complete stack back to the native entry point.
 
 ## Hypervisor sessions
 

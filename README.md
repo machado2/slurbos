@@ -8,10 +8,12 @@
 
 On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building the ISO requires an `ld` linker with `i386pep` support. Windows also requires `dlltool` and `as`. Run the commands below from the repository root. The full test command creates `build/<host>/slurb-0.1-<host>-x86_64.tar.gz`. To use the compiler outside the repository, unpack that archive and run `bin/slurb --version` on Linux or `.\bin\slurb.cmd --version` on Windows. See the [installation guide](compiler/tools/INSTALL.md) and [test recipes](kernel/tests/README.md) for a clean Linux build and boot checks.
 
-| Development host | Build, test and package | Start the shell |
+| Development host | Build and test | Start the shell |
 | --- | --- | --- |
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
+
+`--test` runs the quick checks in about a minute. Run `--full-test` before a milestone. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
 
 The experimental [Slurb shell](programs/shell/README.md) accepts short file commands and Slurb code at the same prompt. Type `help` for files, `help slurb` for the language or `help all` for system tools. Commands are case-sensitive.
 

@@ -22,7 +22,7 @@ def record(*args, cwd, output):
 def check(tree, attempt):
     """Stream milestones from a long offline build and keep partial results."""
     before = monotonic()
-    command = [sys.executable, "-u", "build.py", "--test"]
+    command = [sys.executable, "-u", "build.py", "--full-test"]
     try:
         with (REPORT / f"run-{attempt}.log").open("wb") as output, subprocess.Popen(
                 command, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
@@ -35,7 +35,7 @@ def check(tree, attempt):
                 raise subprocess.CalledProcessError(child.returncode, command)
     finally:
         elapsed = monotonic() - before
-        (REPORT / f"time-{attempt}.txt").write_text(f"python3 -u build.py --test  {elapsed:.3f} s\n")
+        (REPORT / f"time-{attempt}.txt").write_text(f"python3 -u build.py --full-test  {elapsed:.3f} s\n")
         for report in ("bootstrap", "incremental", "conformance", "conformance-debug"):
             path = tree / f"build/linux/{report}.txt"
             if path.is_file():

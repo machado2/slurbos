@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
 sys.dont_write_bytecode = True
@@ -35,7 +36,14 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
             ("iocheck", "IoCheck.Main", 4, 0))
 CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck")
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck")
+
+
+# A quick check must finish within this many seconds. Longer ones belong
+# to the full tier, which runs before a milestone.
+QUICK_LIMIT = 30
+# The hosted checks of the quick tier, by function of kernel/tests/hosted.py.
+QUICK_HOSTED = ("corpus", "interactive_slurb", "native_tools", "terminal")
 
 
 def run(*args, **options):
@@ -114,13 +122,24 @@ def translate(compiler, source, asm):
     return asm
 
 
-def bootstrap(test):
+def bootstrap(test, reuse=False):
     began = perf_counter()
     run(sys.executable, seed.ROOT / "build.py", *(["--test"] if test else []))
     bridge = assemble(seed.ROOT / "src/seed.asm", "bridge", HOST, "-DBRIDGE")
     stage0 = OUT / ("stage0" + EXE)
     seed.link(stage0, [bridge], shell=True)
     runtime = assemble(PLATFORM / HOST / "entry.asm", "driver", HOST, "-DCOMPILER")
+    # The stages depend only on the bridge, the driver and the compiler
+    # source. A quick build keeps the last stages while those are the same.
+    key = sha256()
+    for path in (bridge, runtime, *sorted((ROOT / "compiler/mvp").iterdir())):
+        if path.is_file():
+            key.update(path.name.encode() + b"\0" + path.read_bytes())
+    stamp = OUT / "stages.sha256"
+    if reuse and SLURB.is_file() and stamp.is_file() and stamp.read_text() == key.hexdigest():
+        print(f"Slurb stages unchanged ({HOST}).", flush=True)
+        return
+    stamp.unlink(missing_ok=True)
     timings = [("seed", stage0, perf_counter() - began)]
     previous = None
     for i in (1, 2, 3):
@@ -161,6 +180,7 @@ def bootstrap(test):
                           f"{sha256(obj.read_bytes()).hexdigest()}")
         (OUT / "bootstrap.txt").write_bytes(("\n".join(report) + "\n").encode("utf-8"))
     # conformance: stages
+    stamp.write_text(key.hexdigest())
     print(f"Slurb stages 2 and 3 agree ({HOST}).", flush=True)
 
 
@@ -252,8 +272,8 @@ def system(target):
     # User programs. Every kernel embeds them as executables in its boot
     # volume and loads them the same way. The guest runs what it loaded in
     # ring 3. A host has no such boundary: it links each program too and
-    # runs that twin as a coroutine, except the spinner and the probes,
-    # which only a timer or a fault can stop.
+    # runs that twin as a coroutine, except the machine-code probes, which
+    # only a fault can stop.
     programs = {name: module(ROOT / "programs" / (name + ".slurb"), name, target)
                 for name, entry, stack, heap in PROGRAMS if entry}
     volume(EFI if guest else OUT)
@@ -266,20 +286,72 @@ def system(target):
     objects.insert(-1, programs["digest"])
     if not guest:
         objects[2:2] = [assemble(PLATFORM / "hostproc.asm", "hostproc", target),
-                        *(programs[name] for name in HOSTED)]
+                        *(programs[name] for name in HOSTED),
+                        assemble(PLATFORM / "twinend.asm", "twinend", target)]
         objects.append(programs["hello"])
     output = EFI / "BOOTX64.EFI" if guest else SHELL
     link(output, objects, target)
     return objects
 
 
+def quick_tests():
+    """Run the quick tier: independent checks in parallel, each in its own
+    process and each stopped as a failure after QUICK_LIMIT seconds."""
+    from compiler.tests import regressions
+    checks = [(f"hosted {name}", [sys.executable, ROOT / "build.py", "--check", name]) for name in QUICK_HOSTED]
+    checks += [(f"regressions {probe.__name__}",
+                [sys.executable, ROOT / "compiler/tests/regressions.py", probe.__name__])
+               for probe in regressions.PROBES if probe.__name__ not in regressions.SLOW]
+
+    def check(item):
+        name, command = item
+        began = perf_counter()
+        try:
+            result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=QUICK_LIMIT)
+            problem = None if result.returncode == 0 else result.stdout.decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            problem = f"took longer than {QUICK_LIMIT} s; make it faster or move it to --full-test\n"
+        return name, perf_counter() - began, problem
+
+    began = perf_counter()
+    failed = []
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        for name, seconds, problem in pool.map(check, checks):
+            print(f"{'FAIL' if problem else 'ok  '} {seconds:5.1f} s  {name}", flush=True)
+            if problem:
+                failed.append(name)
+                print(problem.rstrip()[-4000:], flush=True)
+    print(f"{len(checks) - len(failed)} of {len(checks)} quick checks passed in "
+          f"{perf_counter() - began:.0f} s. Run --full-test before a milestone.", flush=True)
+    if failed:
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test", action="store_true")
+    parser.add_argument("--test", action="store_true",
+                        help="quick checks of the hosted build, each under 30 seconds")
+    parser.add_argument("--full-test", action="store_true",
+                        help="every check, the stages rebuilt from the seed and the ISO")
     parser.add_argument("--host-only", action="store_true")
     parser.add_argument("--compiler-only", action="store_true")
+    parser.add_argument("--check", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.check:
+        from kernel.tests import hosted
+        getattr(hosted, args.check)()
+        return
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.test and not args.full_test:
+        bootstrap(True, reuse=True)
+        if args.compiler_only:
+            return
+        system(HOST)
+        print(SHELL, sha256(SHELL.read_bytes()).hexdigest(), flush=True)
+        quick_tests()
+        return
+    args.test = args.full_test
     bootstrap(args.test)
     if args.test:
         from compiler.tests import edition

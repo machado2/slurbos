@@ -63,7 +63,26 @@ api Read,0
     cmp eax,[rx_len]
     jb .byte
     sub rsp,8
+%ifndef COMPILER
+    ; Ctrl+C is a character while the console waits for a key, and an
+    ; interrupt otherwise. One pressed as the wait began is the character.
+    call native_typing
+    xor eax,eax
+    xchg eax,[break_flag]
+    test eax,eax
+    jz .wait
+    mov byte [rx],3
+    mov eax,1
+    jmp .typed
+.wait:
     call native_read
+.typed:
+    mov [read_status],eax
+    call native_listen
+    mov eax,[read_status]
+%else
+    call native_read
+%endif
     add rsp,8
     test eax,eax
     js .error
@@ -87,6 +106,8 @@ api Read,0
 section .bss
 alignb 4
 break_polls: resd 1
+break_flag: resd 1                      ; Ctrl+C seen by the host's handler
+read_status: resd 1
 api Interrupt,1
     mov eax,[ARG1]
     test eax,eax
@@ -95,6 +116,10 @@ api Interrupt,1
     xor eax,eax
     ret
 api Interrupted,0
+    xor eax,eax
+    xchg eax,[break_flag]
+    test eax,eax
+    jnz .pressed
     mov eax,[break_polls]
     test eax,eax
     jz .done
@@ -103,6 +128,13 @@ api Interrupted,0
     setz al
     movzx eax,al
 .done:
+    ret
+.pressed:
+    ; What was typed before the key is not for the next prompt.
+    sub rsp,8
+    call native_flush
+    add rsp,8
+    mov eax,1
     ret
 %endif
 

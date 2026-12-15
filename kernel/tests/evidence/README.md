@@ -15,7 +15,7 @@ Both VMs received keyboard events. A further `hello` after `halt` produced no ou
 
 ## Environment and replay
 
-The tests ran with `python build.py --test` on Windows and `python3 build.py --test` on Linux, including a run from a clean copy of the source tree. Both hosts used NASM 3.01 and produced identical assembly for compiler stages 2 and 3. Only the Windows-built ISO was used for the six guest boots. GNU ld 2.46 on Linux and MinGW ld 2.47 on Windows recorded different linker versions and PE checksums. Those were the only differences in the two EFI executables.
+The tests ran with the full suite, now `python build.py --full-test` on Windows and `python3 build.py --full-test` on Linux, including a run from a clean copy of the source tree. Both hosts used NASM 3.01 and produced identical assembly for compiler stages 2 and 3. Only the Windows-built ISO was used for the six guest boots. GNU ld 2.46 on Linux and MinGW ld 2.47 on Windows recorded different linker versions and PE checksums. Those were the only differences in the two EFI executables.
 
 | Artifact | SHA-256 |
 | --- | --- |

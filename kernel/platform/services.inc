@@ -402,12 +402,16 @@ api Ram,1
     mov eax,-3
     ret
 ; Hosted processes are coroutines provided by hostproc.asm, which sets the
-; running slot and the entry a process's Print traps through.
+; running slot and the entry a process's Print traps through. It also names
+; the code only its processes run and where Ctrl+C sends one of them.
 section .bss
 alignb 8
 trap_entry: resq 1
+preempt_entry: resq 1
+twin_begin: resq 1
+twin_end: resq 1
 current_slot: resd 1
-global current_slot, trap_entry
+global current_slot, trap_entry, preempt_entry, twin_begin, twin_end
 api InProcess,0
     xor eax,eax
     cmp dword [current_slot],0

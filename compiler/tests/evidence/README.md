@@ -4,7 +4,7 @@ The release checks cover the x86-64 Linux and Windows profiles of [Slurb 0.1](..
 
 ## Reproduction
 
-Run `python3 build.py --test` on Linux or `python build.py --test` on Windows. Run `python3 compiler/tests/clean.py` for two source-only builds in different directories. The [offline machine recipe](../../../kernel/tests/README.md#offline-compiler-build) adds an independent Linux installation and captures the reports over the serial port. It requires KVM for the outer machine. These checks need no installed Slurb compiler.
+Run `python3 build.py --full-test` on Linux or `python build.py --full-test` on Windows. Run `python3 compiler/tests/clean.py` for two source-only builds in different directories. The [offline machine recipe](../../../kernel/tests/README.md#offline-compiler-build) adds an independent Linux installation and captures the reports over the serial port. It requires KVM for the outer machine. These checks need no installed Slurb compiler.
 
 The [assembly bootstrap](../../bootstrap/README.md) built the bridge, which compiled [compiler.slurb](../../mvp/compiler.slurb) to stage 1. Each succeeding stage compiled the same source. Stages 2 and 3 produced byte-for-byte identical assembly, objects and executables on each host. The two hosts also produced identical compiler assembly and boot program packs. The OS image hashes differ between host linkers.
 

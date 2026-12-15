@@ -53,6 +53,9 @@ def main():
             "GetCommandLineW", "WideCharToMultiByte", "CreateFileW", "ReadFile",
             "WriteFile", "CloseHandle", "MoveFileExW", "DeleteFileW", "GetCurrentProcessId",
             "GetStdHandle", "ExitProcess", "GetConsoleMode", "SetConsoleMode", "GetLastError",
+            "SetConsoleCtrlHandler", "FlushConsoleInputBuffer", "GetCurrentProcess", "GetCurrentThread",
+            "DuplicateHandle", "SuspendThread", "ResumeThread", "GetThreadContext", "SetThreadContext",
+            "Sleep",
         ])
         import_library("shell32", ["CommandLineToArgvW"])
     compiler_obj = OUT / ("seed" + OBJ)

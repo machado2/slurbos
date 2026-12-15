@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 import subprocess
 import sys
-from time import monotonic
+from time import monotonic, sleep
 
 import build
 
@@ -220,9 +220,10 @@ def corpus():
     # in. A process grows its heap as far as it may, four hold more pages
     # together than the arena has, and a resident service answers callers
     # of two jobs through handles they pass it. Stack growth by faults and
-    # the second processor need the guest.
+    # the second processor need the guest. The spinner, which only Ctrl+C
+    # stops on a host, runs in the terminal checks.
     session(b"programs\nloader\nheap\nfill\ndeep\nserve\ncall 5\nhello\ncall 7\nserve\nstop\ncall 1\nstop\n"
-            b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
+            b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
             b"counter caller transfer memcheck waitcheck bank shell upper iocheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
@@ -231,7 +232,7 @@ def corpus():
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
             b"> which hello\nboot\n> install hello\n> which hello\ndisk\n> ls\nhello\n"
             b"> cat hello\nexecutable\n> run hello\nHello, world!\n> run ping\nexit -2\n"
-            b"> run nope\nnot found\n> run spin\ncannot run here\n> install ping\n"
+            b"> run nope\nnot found\n> install ping\n"
             b"> rm hello\n> which hello\nboot\n> pair\nrequires guest\n"
             b"> account\nprogram 0 runs 3 ticks 0 pages 4 status 0\n"
             b"program 5 runs 1 ticks 0 pages 4 status -2\n"
@@ -239,7 +240,7 @@ def corpus():
             b"program 12 runs 1 ticks 0 pages 4 status 0\n"
             b"program 13 runs 1 ticks 0 pages 4 status 0\n"
             b"program 14 runs 2 ticks 0 pages 4 status 0\n"
-            b"disk reads 1293 writes 6 flushes 4\nscrub checked 269 damaged 0\n"
+            b"disk reads 1292 writes 6 flushes 4\nscrub checked 268 damaged 0\n"
             b"> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n")
     # The boot controller is the only console reader. The installed
     # twin must remain ordinary code even when it shadows the boot name.
@@ -559,31 +560,73 @@ def terminal():
         log = OUT / "console.log"
         subprocess.run([sys.executable, HERE / "windows_console.py", build.SHELL, log],
                        startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
-                       timeout=10, check=True)
+                       timeout=60, check=True)
         return
     import pty
     import select
     import termios
+    import fcntl
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
-    with subprocess.Popen([build.SHELL], stdin=slave, stdout=slave, stderr=slave) as child:
+
+    def controlling():
+        # Ctrl+C raises SIGINT only in a terminal's foreground process group.
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    with subprocess.Popen([build.SHELL], stdin=slave, stdout=slave, stderr=slave,
+                          preexec_fn=controlling) as child:
         try:
-            def read_until(suffix):
-                data = b""
-                deadline = monotonic() + 5
-                while not data.endswith(suffix):
-                    assert select.select([master], [], [], max(0, deadline-monotonic()))[0], data
-                    data += os.read(master, 4096)
-                return data.replace(b"\r\n", b"\n")
+            seen = b""
+
+            def read_until(suffix, timeout=10):
+                nonlocal seen
+                deadline = monotonic() + timeout
+                while not seen.replace(b"\r\n", b"\n").endswith(suffix):
+                    assert select.select([master], [], [], max(0, deadline-monotonic()))[0], seen
+                    seen += os.read(master, 4096)
+                return seen.replace(b"\r\n", b"\n")
 
             compare(read_until(b"> "), BANNER)
             assert not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO)
-            os.write(master, b"hellx\bo\r?\r" + b"echo text\r" * 30 + b"halt\r")
-            result = read_until(b"halted\r\n")
-            compare(result, b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
-                    b"> echo text\ntext\n" * 30 + b"> halt\nhalted\n")
+            os.write(master, b"hellx\bo\r?\r" + b"echo text\r" * 30)
+            read_until(b"> echo text\ntext\n> ")
+            # Ctrl+C stops a process that never calls the kernel and the
+            # compiler, which runs for seconds, with nothing more printed.
+            for command, delay in ((b"run spin", 0.3), (b"selfhost", 1.0), (b"run spin", 0.05)):
+                os.write(master, command + b"\r")
+                read_until(b"> " + command + b"\n")
+                sleep(delay)
+                os.write(master, b"\x03")
+                read_until(b"> " + command + b"\n^C\n> ")
+            # Keys typed before Ctrl+C are dropped, keys typed after it kept.
+            os.write(master, b"run spin\recho lost")
+            read_until(b"> run spin\n")
+            sleep(0.3)
+            os.write(master, b"\x03")
+            read_until(b"> run spin\n^C\n> ")
+            os.write(master, b"echo kept\r")
+            read_until(b"> echo kept\nkept\n> ")
+            # A command that ends by itself leaves what was typed meanwhile.
+            os.write(master, b"selfhost\r")
+            read_until(b"> selfhost\n")
+            os.write(master, b"echo after\r")
+            read_until(b"> selfhost\ncompiler assembled\n> echo after\nafter\n> ")
+            # At the prompt Ctrl+C is a key: it discards the line.
+            os.write(master, b"abc")
+            read_until(b"> abc")
+            os.write(master, b"\x03")
+            read_until(b"> abc^C\n> ")
+            os.write(master, b"hello\rhalt\r")
+            result = read_until(b"halted\n")
+            stops = b"".join(b"> " + command + b"\n^C\n" for command in
+                             (b"run spin", b"selfhost", b"run spin", b"run spin"))
+            compare(result, BANNER + b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
+                    b"> echo text\ntext\n" * 30 + stops + b"> echo kept\nkept\n" +
+                    b"> selfhost\ncompiler assembled\n> echo after\nafter\n> abc^C\n> hello\n" +
+                    GREETING + b"> halt\nhalted\n")
             assert child.wait(timeout=5) == 0 and termios.tcgetattr(slave) == original
-            (OUT / "terminal.log").write_bytes(BANNER + result)
+            (OUT / "terminal.log").write_bytes(result)
         finally:
             if child.poll() is None:
                 child.kill()
