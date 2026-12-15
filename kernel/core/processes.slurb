@@ -109,7 +109,7 @@ import Loader.Programs;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
-//     on a worker, 6 waiting for file I/O, 7 sleeping
+//     on a worker, 6 waiting for file I/O, 7 sleeping, 8 console request
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
@@ -837,11 +837,22 @@ int ConsoleText(int p, int offset) {
     }
     return 0;
 }
+// State 8 parks the boot console while the supervisor uses the compiler
+// or storage. No nested scheduler and no ambient file rights for apps.
+int ResumeConsole(int p, int result) {
+    if (State(p) != 8) { return -1; }
+    Reply(p, result);
+    return Set32(Record(p), 1);
+}
 int Service(int p) {
     let a = Record(p);
     let number = Reg(p, 0);
     Set32(a, 1);
     if (number == 0) { return Stop(p, Reg(p, 5)); }
+    if (number == 47) {
+        if (Get32(a + 4) != 19 || Lookup(p, 1, 1, 3) < 0) { return Stop(p, -2); }
+        return Set32(a, 8);
+    }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
         if (ConsoleText(p, Reg(p, 2)) != 0) { return Stop(p, -2); }

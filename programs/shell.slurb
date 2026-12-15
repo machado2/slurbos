@@ -5,10 +5,14 @@ import User.Get;
 import User.Set;
 import User.TextLength;
 import User.TextByte;
+import User.Exchange;
+import User.Grow;
+import User.Peek;
+import User.Poke;
 
-// One invocation reads and edits a command. The reply holds a version,
-// operation and two bounded slices of the ASCII line. Only the boot
-// instance gets a readable console and a supervisor to act on its reply.
+// One invocation edits a prompt. Only the boot instance has a readable
+// console and can exchange requests with the supervisor. Jobs that need
+// to run without the shell are dispatched after the controller exits.
 int Request(int op, int first, int size) {
     Set(132, first);
     Set(133, size);
@@ -26,14 +30,15 @@ int Matches(int count, string word) {
 }
 
 int FileHelp() {
-    Print("ls [PATH]  mkdir PATH  rmdir PATH  touch PATH  rm PATH\n");
+    Print("list [PATH]  cd PATH  pwd  mkdir PATH  rmdir PATH  touch PATH\n");
+    Print("read PATH  copy FROM TO  move FROM TO  remove PATH  compare A B\n");
     Print("echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)\n");
-    return Print("cat PATH  cp FROM TO  cmp LEFT RIGHT  disk  volume\n");
+    return Print("history  help slurb  disk  volume  (aliases: ls cat cp mv rm cmp)\n");
 }
 
-// Only echo interprets redirection. Keep write and append literal so
+// Echo accepts redirection. Keep write and append literal so
 // source lines can contain arbitrary operators.
-int Echo(int end) {
+int Echo(int end, int output) {
     let mut first = end > 4 && Get(4) == 32 ? 5 : 4;
     let mut i = first;
     let mut last = end;
@@ -42,11 +47,11 @@ int Echo(int end) {
         first += 1;
         i = first;
         while (i < end && Get(i) != quote) { i += 1; }
-        if (i == end) { return Print("missing closing quote\n"); }
+        if (i == end) { return Problem("missing closing quote\n"); }
         last = i;
         i += 1;
         while (i < end && Get(i) == 32) { i += 1; }
-        if (i < end && Get(i) != 62) { return Print("invalid arguments\n"); }
+        if (i < end && Get(i) != 62) { return Problem("invalid arguments\n"); }
     } else {
         while (i < end && Get(i) != 62) { i += 1; }
         last = i;
@@ -55,6 +60,11 @@ int Echo(int end) {
         }
     }
     if (i == end) {
+        if (output > 0) {
+            SliceArg(0, first, last);
+            let stop = QuotedArg(output + WriteText(output, "Print("), 0) - 1;
+            return stop + WriteText(stop, "\\n\");\n");
+        }
         while (first < last) { PutChar(Get(first)); first += 1; }
         return PutChar(10);
     }
@@ -62,18 +72,14 @@ int Echo(int end) {
     let append = i < end && Get(i) == 62;
     if (append) { i += 1; }
     while (i < end && Get(i) == 32) { i += 1; }
-    let path = i;
-    while (i < end && Get(i) != 32 && Get(i) != 62) { i += 1; }
-    let n = i - path;
-    while (i < end && Get(i) == 32) { i += 1; }
-    if (n == 0 || i != end) { return Print("expected one output path\n"); }
-    Set(134, path);
-    Set(135, n);
-    return Request(append ? 76 : 75, first, last - first);
+    if (PathArg(i, end, 0) != end || Get(137) == 0) { return Problem("expected one output path\n"); }
+    SliceArg(1, first, last);
+    if (output > 0) { return SaveCall(output, append ? 16 : 15); }
+    Send(append ? 16 : 15);
+    return 0;
 }
 
-// Operations 0..3 are local, 8..63 select supervisor services,
-// 64..74 are filesystem operations and 75..76 carry redirected text.
+// Operations 0..3 are local and 8..59 select supervisor services.
 int Command(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
@@ -93,7 +99,7 @@ int Command(int length) {
         return Print("Type help all for more commands.\n");
     }
     if (length >= 4 && Matches(4, "echo") == 1) {
-        if (length == 4 || Get(4) == 32 || Get(4) == 62) { return Echo(length); }
+        if (length == 4 || Get(4) == 32 || Get(4) == 62) { Echo(length, 0); return 0; }
     }
     if (Matches(length, "balance") == 1) { return 8; }
     if (length >= 8 && Matches(8, "deposit ") == 1) { return Request(9, 8, length - 8); }
@@ -114,7 +120,7 @@ int Command(int length) {
     if (Matches(length, "iostat") == 1) { return 22; }
     if (Matches(length, "ioaccount") == 1) { return 58; }
     if (Matches(length, "affinity") == 1) { return 56; }
-    if (length > 9 && Matches(9, "affinity ") == 1) { return Request(59, 9, length - 9); }
+    if (length > 9 && Matches(9, "affinity ") == 1) { return ToolRequest(59, 9, length); }
     if (Matches(length, "queues") == 1) { return 57; }
     if (Matches(length, "account") == 1) { return 23; }
     if (Matches(length, "waits") == 1) { return 24; }
@@ -126,15 +132,15 @@ int Command(int length) {
     if (Matches(length, "handles") == 1) { return 28; }
     if (Matches(length, "fair") == 1) { return 29; }
     if (Matches(length, "ram") == 1) { return 30; }
-    if (length > 5 && Matches(5, "test ") == 1) { return Request(31, 5, length - 5); }
+    if (length > 5 && Matches(5, "test ") == 1) { return ToolRequest(31, 5, length); }
     if (Matches(length, "selfhost") == 1) { return 32; }
-    if (length > 6 && Matches(6, "build ") == 1) { return Request(33, 6, length - 6); }
-    if (length > 8 && Matches(8, "compile ") == 1) { return Request(34, 8, length - 8); }
+    if (length > 6 && Matches(6, "build ") == 1) { return ToolRequest(33, 6, length); }
+    if (length > 8 && Matches(8, "compile ") == 1) { return ToolRequest(34, 8, length); }
     if (Matches(length, "programs") == 1) { return 35; }
-    if (length > 6 && Matches(6, "runrw ") == 1) { return Request(54, 6, length - 6); }
-    if (length > 4 && Matches(4, "run ") == 1) { return Request(36, 4, length - 4); }
-    if (length > 6 && Matches(6, "which ") == 1) { return Request(37, 6, length - 6); }
-    if (length > 8 && Matches(8, "install ") == 1) { return Request(38, 8, length - 8); }
+    if (length > 6 && Matches(6, "runrw ") == 1) { return ToolRequest(54, 6, length); }
+    if (length > 4 && Matches(4, "run ") == 1) { return ToolRequest(36, 4, length); }
+    if (length > 6 && Matches(6, "which ") == 1) { return ToolRequest(37, 6, length); }
+    if (length > 8 && Matches(8, "install ") == 1) { return ToolRequest(38, 8, length); }
     if (Matches(length, "loader") == 1) { return 39; }
     if (Matches(length, "heap") == 1) { return 40; }
     if (Matches(length, "fill") == 1) { return 41; }
@@ -147,18 +153,8 @@ int Command(int length) {
     if (Matches(length, "stats") == 1) { return 48; }
     if (Matches(length, "volume") == 1) { return 49; }
     if (Matches(length, "disk") == 1) { return 50; }
-    if (Matches(length, "ls") == 1) { return 64; }
-    if (length >= 6 && Matches(6, "touch ") == 1) { return Request(73, 6, length - 6); }
-    if (length >= 6 && Matches(6, "rmdir ") == 1) { return Request(74, 6, length - 6); }
-    if (length > 6 && Matches(6, "mkdir ") == 1) { return Request(68, 6, length - 6); }
-    if (length > 7 && Matches(7, "append ") == 1) { return Request(69, 7, length - 7); }
-    if (length > 4 && Matches(4, "cmp ") == 1) { return Request(72, 4, length - 4); }
-    if (length > 3 && Matches(3, "cp ") == 1) { return Request(70, 3, length - 3); }
-    if (length > 3 && Matches(3, "ls ") == 1) { return Request(71, 3, length - 3); }
-    if (length > 4 && Matches(4, "cat ") == 1) { return Request(65, 4, length - 4); }
-    if (length > 6 && Matches(6, "write ") == 1) { return Request(66, 6, length - 6); }
-    if (length > 3 && Matches(3, "rm ") == 1) { return Request(67, 3, length - 3); }
-    return Print("unknown command\n");
+    Interactive(length);
+    return 0;
 }
 
 int Erase(int count) {
@@ -173,9 +169,11 @@ int Main() {
     if (Get(128) == 1) { Print("> "); }
     let mut count = 0;
     let mut overflow = false;
+    let mut recall = 0;
+    let mut escape = 0;
     let mut cr = Get(131) != 0;
     while (true) {
-        let c = ReadKey();
+        let mut c = ReadKey();
         if (c < 0) {
             if (c == -1) { Print("\nfatal: EOF before halt\n"); }
             else { Print("\nfatal: input\n"); }
@@ -186,10 +184,30 @@ int Main() {
             cr = false;
             if (c == 10) { continue; }
         }
+        if (c == 27) { escape = 1; continue; }
+        if (escape == 1 && c == 91) { escape = 2; continue; }
+        if (escape == 2) {
+            escape = 0;
+            if (c == 65) { c = 16; } else if (c == 66) { c = 14; } else { continue; }
+        }
+        escape = 0;
+        if (c == 3) {
+            Print("^C\n");
+            Set(129, 2); Set(131, 0);
+            return 0;
+        }
+        if (overflow && c != 10 && c != 13) { continue; }
+        if (c == 21) { while (count > 0) { count = Erase(count); } continue; }
+        if (c == 9) { count = Complete(count); continue; }
+        if (c == 16 || c == 14) {
+            let chosen = Recall(count, recall, c == 16 ? 1 : -1);
+            recall = chosen / 256;
+            count = chosen % 256;
+            continue;
+        }
         if (c == 13) { cr = true; }
         if (c != 10) {
             if (!cr) {
-                if (overflow) { continue; }
                 if (c == 8) { count = Erase(count); continue; }
                 if (c == 127) { count = Erase(count); continue; }
                 if (c < 32) { continue; }
@@ -207,8 +225,16 @@ int Main() {
         if (overflow) {
             Print("line too long\n");
             Set(129, 2);
-        } else {
-            Set(129, Command(count));
+        } else if (PairAt(170) > 0 && Matches(count, ":cancel") == 1) { Set(129, 2); }
+        else {
+            let more = ContinueCell(count);
+            if (more > 0) { Print(".. "); count = 0; recall = 0; continue; }
+            if (more < 0) { Set(129, 2); }
+            else if (PairAt(170) > 0) { Evaluate(PairAt(170)); Set(129, 0); }
+            else {
+                Set(129, Command(count));
+                Remember(count);
+            }
         }
         return 0;
     }

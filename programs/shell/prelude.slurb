@@ -1,0 +1,42 @@
+// Ordinary declarations shared by interactive cells and saved scripts.
+// The VM binds just these imports. A shell command is still a regular
+// Slurb function with a checked signature, even when called from a loop.
+int Prelude(int at) {
+    let mut p = at;
+    p += WriteText(p, "module Session; import ShellOps.Apply; import ShellOps.Hold; import ShellOps.Inspect; import ShellOps.Transform;\n");
+    p += WriteText(p, "class Entry { public string Name; public int Size; public bool IsDirectory; public Entry(string s,int n,bool b){Name=s; Size=n; IsDirectory=b;} }\n");
+    p += WriteText(p, "class Files {\n");
+    p += WriteText(p, "public static void Copy(string a,string b){Apply(12,a,b);}\n");
+    p += WriteText(p, "public static void Move(string a,string b){Apply(11,a,b);}\n");
+    p += WriteText(p, "public static void Remove(string a){Apply(3,a,\"\");}\n");
+    p += WriteText(p, "public static void Read(string a){Apply(1,a,\"\");}\n");
+    p += WriteText(p, "public static void Write(string a,string b){Apply(2,a,b);}\n");
+    p += WriteText(p, "public static void WriteLine(string a,string b){Apply(15,a,b);}\n");
+    p += WriteText(p, "public static void AppendLine(string a,string b){Apply(16,a,b);}\n");
+    p += WriteText(p, "public static void List(string a){Apply(7,a,\"\");}\n}\n");
+    p += WriteText(p, "class Directory { public static void Create(string a){Apply(4,a,\"\");} }\n");
+    p += WriteText(p, "class TextFile { int id; public TextFile(string file){ id=Transform(0,0,file); }\n");
+    p += WriteText(p, "public void Lines(){ Transform(id,10,\"\"); }\n");
+    p += WriteText(p, "public void Find(string part){ Transform(id,1,part); }\n");
+    p += WriteText(p, "public void Sort(){ Transform(id,2,\"\"); }\n");
+    p += WriteText(p, "public void SortDescending(){ Transform(id,3,\"\"); }\n");
+    p += WriteText(p, "public void Unique(){ Transform(id,4,\"\"); }\n");
+    p += WriteText(p, "public int Count() => Transform(id,5,\"\");\n");
+    p += WriteText(p, "public void OnlyCount(){ Transform(id,6,\"\"); }\n");
+    p += WriteText(p, "public void Show(){ Transform(id,7,\"\"); }\n");
+    p += WriteText(p, "public void Save(string path){ Transform(id,8,path); }\n");
+    p += WriteText(p, "public void Replace(string path){ Transform(id,9,path); }\n}\n");
+    p += WriteText(p, "[Command(\"copy\")] void Copy(string a,string b){Files.Copy(a,b);}\n");
+    p += WriteText(p, "[Command(\"move\")] void Move(string a,string b){Files.Move(a,b);}\n");
+    p += WriteText(p, "[Command(\"read\")] void Read(string a){Files.Read(a);}\n");
+    p += WriteText(p, "[Command(\"remove\")] void Remove(string a){Files.Remove(a);}\n");
+    p += WriteText(p, "[Command(\"write\")] void Write(string a,string b){Files.Write(a,b);}\n");
+    p += WriteText(p, "[Command(\"append\")] void Append(string a,string b){Apply(5,a,b);}\n");
+    p += WriteText(p, "[Command(\"list\")] void List(string a){Files.List(a);}\n");
+    p += WriteText(p, "[Command(\"mkdir\")] void MakeDirectory(string a){Directory.Create(a);}\n");
+    p += WriteText(p, "[Command(\"cd\")] void ChangeDirectory(string a){Apply(13,a,\"\");}\n");
+    p += WriteText(p, "[Command(\"rmdir\")] void RemoveDirectory(string a){Apply(10,a,\"\");}\n");
+    p += WriteText(p, "[Command(\"touch\")] void Touch(string a){Apply(9,a,\"\");}\n");
+    p += WriteText(p, "[Command(\"compare\")] void Compare(string a,string b){Apply(8,a,b);}\n");
+    return p;
+}

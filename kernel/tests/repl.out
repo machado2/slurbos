@@ -1,0 +1,59 @@
+SlurbOS kernel
+> mkdir docs
+> cd docs
+> pwd
+/docs
+> echo two > "my note"
+> let sourcePath = "my note";
+> copy {sourcePath} A
+> read A
+two
+> move A B
+> list | sort name
+Bytes       Name
+4           B
+4           my note
+> let mut n = 6;
+> n *= 7;
+> n
+42
+> int Double(int x) => x * 2;
+> Double(n)
+84
+> previous + 1
+85
+> [Command("backup")] void Backup(string p) { copy {p} {$"{p}.bak"}; }
+> backup B
+> read B.bak
+two
+> save job.slurb 2
+saved
+> remove B.bak
+> source job.slurb
+two
+> read B.bak
+two
+> n = n / 0;
+division by zero
+> n
+42
+> cd ..
+> list docs/*.bak | count
+1
+> {
+..     let input = TextFile("docs/B");
+..     input.Find("two");
+..     input.Sort();
+..     input.Unique();
+..     input.Save("filtered");
+..     input.Show();
+.. }
+two
+> read filtered
+two
+> list {"docs"} | where size > 0 | count
+4
+> read {"docs/B"} | count
+1
+> halt
+halted

@@ -5,6 +5,14 @@
     %define USE_PutChar
     %define USE_TextByte
     %define USE_TextLength
+    %define USE_Exchange
+%endif
+; Pause the authenticated console controller at a request boundary.
+; The supervisor returns a status after servicing the message page.
+%ifdef USE_Exchange
+sl_User.Exchange:
+    mov ebx,1
+    wait_call 47
 %endif
 %ifdef USE_ReadKey
 sl_User.ReadKey:

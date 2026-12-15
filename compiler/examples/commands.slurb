@@ -1,0 +1,24 @@
+module Commands;
+
+// Commands are module-local entry points. This example has no special
+// shell runtime and also builds as an ordinary application.
+[Command("check")]
+void CheckPath(string source, string destination, int expected) {
+    Assert(source == "notes/a.txt");
+    Assert(destination == "my folder/file; two.txt");
+    Assert(expected == 42);
+}
+
+[Command("finish")]
+void Finish() { Print("commands ok\n"); }
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let dir = "my folder";
+    let value = 21;
+    check notes/a.txt "my folder/file; two.txt" {value * 2};
+    check notes/a.txt {$"{dir}/file; two.txt"} {42};
+    CheckPath("notes/a.txt", "my folder/file; two.txt", 42);
+    finish;
+    return 0;
+}

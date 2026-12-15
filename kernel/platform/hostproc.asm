@@ -23,6 +23,7 @@ META
     db "-IoCheck.Main 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
+    db "+User.Exchange 0",10
     db "+User.ThreadId 0",10,"+User.CpuId 0",10
     db "+User.Sleep 1",10,"+User.SendFor 111",10,"+User.ReceiveFor 11",10
     db "+User.Send 11", 10, "+User.Receive 1", 10, "+User.Yield 0", 10
@@ -64,6 +65,7 @@ global sl_User.CopyFile, sl_User.BeginCopy
 global sl_User.PollFile, sl_User.WaitFile, sl_User.CancelFile
 extern sl_IoCheck.Main
 global sl_User.ReadKey, sl_User.PutChar, sl_User.TextByte, sl_User.TextLength
+global sl_User.Exchange
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
 global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke
 

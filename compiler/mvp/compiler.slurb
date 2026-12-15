@@ -250,9 +250,8 @@ int Need(string word) {
     if (Take(word) == 0) { Die(word); }
     return 0;
 }
-int Name() {
-    let pos = Load(1);
-    if (Letter(At(pos)) == 0) { Die("expected identifier"); }
+int CheckName() {
+    if (Letter(At(Load(1))) == 0) { Die("expected identifier"); }
     if (Is("int") + Is("string") + Is("bool") + Is("let") + Is("mut") +
         Is("return") + Is("while") + Is("if") + Is("else") + Is("true") +
         Is("void") + Is("char") + Is("byte") + Is("public") + Is("private") +
@@ -263,6 +262,11 @@ int Name() {
         Is("_") + Is("false") + Is("break") + Is("continue") + Is("module") + Is("import") > 0) {
         Die("reserved name");
     }
+    return 0;
+}
+int Name() {
+    let pos = Load(1);
+    CheckName();
     Next();
     return pos;
 }
@@ -5347,7 +5351,75 @@ int CallArgument(int declared, int expected, int mode, int slot) {
     }
     return actual;
 }
+// A command is an alternate spelling of a statically selected call.
+// Aliases are module-local. Keep a compact list of (name, function)
+// pairs in the compiler workspace, independent of the executable ABI.
+int CommandAt(int name) {
+    let mut i = 0;
+    while (i < Load(16600000)) {
+        if (SameWord(Load(16600001 + i * 2), name) == 1) { return Load(16600002 + i * 2); }
+        i = i + 1;
+    }
+    return 0;
+}
+int BindCommand(int alias, int f) {
+    let i = Load(16600000);
+    if (i >= 1024) { Die("too many commands"); }
+    let old = CommandAt(alias);
+    if (old != 0) { Duplicate("duplicate command", alias, Load(old)); }
+    Store(16600001 + i * 2, alias);
+    Store(16600002 + i * 2, f);
+    return Store(16600000, i + 1);
+}
+int CommandName() {
+    Need("(");
+    if (At(Load(1)) != 34) { Die("expected quoted command name"); }
+    let end = Load(2);
+    let alias = Load(1) + 1;
+    Store(1, alias); Store(2, end - 1);
+    CheckName();
+    let mut i = alias;
+    while (i < end - 1) {
+        if (Ident(At(i)) == 0) { Die("invalid command name"); }
+        i = i + 1;
+    }
+    Next(); Need(")");
+    return alias;
+}
+int CommandArgument(int declared, int expected, int slot) {
+    if (Take("{") == 1) {
+        let actual = Argument(declared, expected, 0, slot);
+        Need("}");
+        return actual;
+    }
+    Store(16567000 + slot - 1035000, 0);
+    Store(16567001 + slot - 1035000, 0);
+    Store(2295201, 0);
+    if (At(Load(1)) == 34) { return Literal(); }
+    let first = Load(1);
+    let mut end = first;
+    let mut scanning = 1;
+    while (scanning == 1) {
+        let c = At(end);
+        if (c <= 32) { scanning = 0; }
+        else { if (c == 59) { scanning = 0; }
+        else {
+            if (Ident(c) == 0) {
+                if ((c - 45) * (c - 46) * (c - 47) != 0) { Die("quote this command argument or use {expression}"); }
+            }
+            end = end + 1;
+        }
+        }
+    }
+    if (end == first) { Die("expected command argument"); }
+    TextRange(first, end, 0);
+    Store(0, end); Next();
+    return 3;
+}
 int Invoke(int name, int print, int mode, int stated) {
+    return Invocation(name, print, mode, stated, 0);
+}
+int Invocation(int name, int print, int mode, int stated, int command) {
     // The handler of a spawn, taken before the arguments are compiled.
     let reporter = Load(5499993);
     Store(5499993, 0);
@@ -5355,7 +5427,8 @@ int Invoke(int name, int print, int mode, int stated) {
     let mut sig = 0;
     let mut count = 0;
     let mut complex = 0;
-    let f = Choose(name, stated);
+    let mut f = command;
+    if (f == 0) { f = Choose(name, stated); }
     let pending = Load(38);
     let mut params = 0;
     if (f != 0) {
@@ -5379,7 +5452,9 @@ int Invoke(int name, int print, int mode, int stated) {
         while (b < 8) { Store(bindings + b, 0); b = b + 1; }
         BindStated(stated, bindings, 0, generic);
     }
-    if (Take(")") == 0) {
+    let mut empty = 0;
+    if (command == 0) { empty = Take(")"); } else { empty = Is(";"); }
+    if (empty == 0) {
         let mut more = 1;
         while (more == 1) {
             if (count == 8) { Die("too many arguments"); }
@@ -5398,7 +5473,12 @@ int Invoke(int name, int print, int mode, int stated) {
                     else { if (Ctor(declared) == 13) { if (Load(52) == 0) { expected = Subst(declared); } } }
                 }
             }
-            let mut actual = Argument(declared, expected, mode, slot);
+            let mut actual = 0;
+            if (command == 0) { actual = Argument(declared, expected, mode, slot); }
+            else {
+                if (Blank(At(Load(1) - 1)) == 0) { Die("separate command arguments with spaces"); }
+                actual = CommandArgument(declared, expected, slot);
+            }
             ArgumentFlow(f, count, declared, mode, name);
             if (mode == 2) { if (Ctor(actual) == 22) { Die("a local root handle stays on its thread"); } }
             if (mode == 2) { Crossing(actual, Load(1)); }
@@ -5415,13 +5495,15 @@ int Invoke(int name, int print, int mode, int stated) {
             if (SignatureCode(actual) == 0) { complex = 1; }
             sig = sig * 10 + SignatureDigit(actual);
             Store(16300000 + Load(9) * 8 + count, SignatureCode(actual));
-            if (Is(",") + mode > 0) { Protect(actual); }
+            if (command == 0) {
+                if (Is(",") + mode > 0) { Protect(actual); }
+            } else { if (Is(";") == 0) { Protect(actual); } }
             Line("push rax");
             Line("push rax");
             count = count + 1;
-            more = Take(",");
+            if (command == 0) { more = Take(","); } else { more = 1 - Is(";"); }
         }
-        Need(")");
+        if (command == 0) { Need(")"); }
     }
     let mut j = count;
     while (j > 0) {
@@ -11670,6 +11752,19 @@ int Statement() {
     return exits;
 }
 int Simple() {
+    if (Load(16600000) > 0) { if (Letter(At(Load(1))) == 1) {
+        let command = CommandAt(Load(1));
+        if (command != 0) { if (Local(Load(1)) == 0) { if (Peek("(") == 0) {
+            Next();
+            Enter();
+            let result = Invocation(Load(command), 0, 0, 0, command);
+            Leave();
+            if (ResultType(result) == 1) { Die("discarded Result"); }
+            DropValue(result);
+            Need(";");
+            return 0;
+        } } }
+    } }
     if (Take("foreach") == 1) {
         Store(16559100 + Load(31), Load(1));
         let exits = Each();
@@ -11748,7 +11843,11 @@ int Simple() {
         }
         return 1;
     }
-    if (Is("Task") + Is("Cancellation") + Is("Timer") + Is("wait") + Is("try") + Is("File") + Is("match") + Is("spawn") + Is("Executor") > 0) {
+    let mut staticCall = 0;
+    if (Letter(At(Load(1))) == 1) {
+        if (ClassType(Load(1)) > 0) { staticCall = Peek("."); }
+    }
+    if (staticCall + Is("Task") + Is("Cancellation") + Is("Timer") + Is("wait") + Is("try") + Is("File") + Is("match") + Is("spawn") + Is("Executor") > 0) {
         // A match statement needs no semicolon after its closing brace.
         let statement = Is("match");
         let discarded = Expr(1);
@@ -13879,9 +13978,13 @@ int Definition() {
     let mut handler = 0;
     let mut custom = 0;
     let mut pinned = 0;
+    let mut alias = 0;
     let first = Load(1);
     while (Take("[") == 1) {
-        if (Take("ThreadBound") == 1) { pinned = 1; }
+        if (Take("Command") == 1) {
+            if (alias != 0) { Die("one Command per function"); }
+            alias = CommandName();
+        } else { if (Take("ThreadBound") == 1) { pinned = 1; }
         else {
             if (handler == 1) { Die("one OnUnhandled per entry"); }
             handler = 1;
@@ -13889,6 +13992,7 @@ int Definition() {
             if (Take("Std") == 1) { Need("."); Need("ReportUnhandled"); }
             else { custom = Name(); }
             Need(")");
+        }
         }
         Need("]");
     }
@@ -13900,6 +14004,11 @@ int Definition() {
     }
     Store(16509097, pinned);
     let declared = Load(1);
+    if (alias != 0) {
+        if (Is("class") + Is("interface") + Is("enum") + Is("static") + Is("extern") + handler > 0) {
+            Die("Command marks an ordinary function");
+        }
+    }
     // The published text of a [ThreadBound] class starts at the attribute.
     if (pinned == 1) { if (Take("class") == 1) { return ClassDecl(visible, first); } }
     if (Take("class") == 1) { return ClassDecl(visible, declared); }
@@ -13960,6 +14069,15 @@ int Definition() {
         }
         let bound = 63 + Load(4);
         ParamSave(bound, Load(5));
+        if (alias != 0) {
+            if (Load(52) != 0) { Die("commands cannot be generic"); }
+            let mut p = 0;
+            while (p < Load(5)) {
+                if (Loan(Load(2990001 + p)) == 1) { Die("command arguments must be owned values"); }
+                p = p + 1;
+            }
+            BindCommand(alias, bound);
+        }
         Store(16556000 + bound, visible);
         if (Defined(name) != bound) { Duplicate("duplicate function", name, Load(Defined(name))); }
         Store(2960000 + bound, borrowed);

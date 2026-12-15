@@ -1,0 +1,228 @@
+// The first half of the message page is scratch. The other half is
+// a length-prefixed history, carried between console invocations.
+int PairAt(int a) => Get(a) + Get(a + 1) * 256;
+int SetPair(int a, int n) {
+    Set(a, n & 255);
+    return Set(a + 1, n >> 8);
+}
+int Remember(int n) {
+    if (n == 0 || Matches(n, "history") == 1) { return 0; }
+    let size = PairAt(140);
+    let mut skip = 0;
+    while (size - skip + n + 1 > 2048) { skip += Get(2048 + skip) + 1; }
+    let mut i = skip;
+    if (skip > 0) {
+        while (i < size) { Set(2048 + i - skip, Get(2048 + i)); i += 1; }
+    }
+    let end = 2048 + size - skip;
+    Set(end, n);
+    i = 0;
+    while (i < n) { Set(end + 1 + i, Get(i)); i += 1; }
+    return SetPair(140, size - skip + n + 1);
+}
+int Digits(int n) {
+    if (n >= 10) { Digits(n / 10); }
+    return PutChar(48 + n % 10);
+}
+int History() {
+    let mut i = 2048;
+    let mut num = 1;
+    while (i < 2048 + PairAt(140)) {
+        Digits(num); Print("  ");
+        let end = i + 1 + Get(i);
+        i += 1;
+        while (i < end) { PutChar(Get(i)); i += 1; }
+        PutChar(10);
+        num += 1;
+    }
+    return 0;
+}
+int Recall(int n, int previous, int step) {
+    let mut i = 2048;
+    let mut lines = 0;
+    while (i < 2048 + PairAt(140)) { lines += 1; i += 1 + Get(i); }
+    let pos = previous + step;
+    if (pos < 0 || pos > lines) { return previous * 256 + n; }
+    if (previous == 0) { SliceArg(1, 0, n); }
+    let mut left = n;
+    while (left > 0) { left = Erase(left); }
+    i = 2048;
+    while (lines > pos) { lines -= 1; i += 1 + Get(i); }
+    let length = pos == 0 ? Get(138) : Get(i);
+    let first = pos == 0 ? 384 : i + 1;
+    while (left < length) {
+        Set(left, Get(first + left));
+        PutChar(Get(left)); left += 1;
+    }
+    return pos * 256 + length;
+}
+int Send(int op) {
+    Set(136, op);
+    return Exchange();
+}
+int Spaces(int offset, int end) {
+    let mut i = offset;
+    while (i < end && Get(i) == 32) { i += 1; }
+    return i;
+}
+int ValueEnd(int first, int end) {
+    let mut p = first + 1;
+    let mut depth = 1;
+    let mut quote = 0;
+    while (p < end) {
+        let c = Get(p);
+        if (quote != 0) {
+            if (c == 92) { p += 1; }
+            else if (c == quote) { quote = 0; }
+        } else if (c == 34 || c == 39) { quote = c; }
+        else if (c == 123) { depth += 1; }
+        else if (c == 125) {
+            depth -= 1;
+            if (depth == 0) { return p; }
+        }
+        p += 1;
+    }
+    return Problem("expected closing brace\n");
+}
+int SliceArg(int index, int first, int end) {
+    let mut i = first;
+    while (i < end) {
+        Set(256 + index * 128 + i - first, Get(i));
+        i += 1;
+    }
+    Set(137 + index, end - first);
+    return end;
+}
+// Return -2 for an argument that needs the compiler. Quoted arguments
+// are literal, including braces. Never feed their contents to the parser.
+int PathArg(int offset, int end, int index) {
+    let mut i = Spaces(offset, end);
+    if (i >= end) { return -1; }
+    let quote = Get(i);
+    if (quote == 123) { return -2; }
+    if (quote == 34 || quote == 39) {
+        i += 1;
+        let mut n = 0;
+        while (i < end && Get(i) != quote) {
+            if (Get(i) == 92 && i + 1 < end && Get(i + 1) == quote) { i += 1; }
+            Set(256 + index * 128 + n, Get(i));
+            n += 1; i += 1;
+        }
+        if (i == end || (i + 1 < end && Get(i + 1) != 32)) { return -1; }
+        Set(137 + index, n);
+        return Spaces(i + 1, end);
+    }
+    let first = i;
+    while (i < end && Get(i) != 32) {
+        let c = Get(i);
+        if (c == 34 || c == 39 || c == 123 || c == 125 || c == 62 || c == 60 ||
+            c == 124 || c == 59 || c == 42 || c == 63) { return -1; }
+        i += 1;
+    }
+    SliceArg(index, first, i);
+    return Spaces(i, end);
+}
+int ToolRequest(int op, int first, int end) {
+    Set(137, 0); Set(138, 0); Set(139, 0);
+    let mut offset = first;
+    let mut index = 0;
+    while (offset < end && index < 3) {
+        offset = PathArg(offset, end, index);
+        if (offset < 0 || Get(137 + index) == 0) { return Print("invalid arguments\n"); }
+        index += 1;
+    }
+    if (offset != end) { return Print("invalid arguments\n"); }
+    if (op == 36 || op == 54) {
+        if (op == 54 && index != 2) { return Print("invalid file grant\n"); }
+    } else if (op == 33 || op == 34 || op == 31) {
+        if (index != (op == 31 ? 1 : 2)) { return Print("expected source and output paths\n"); }
+    } else if (index != 1) { return Print("invalid arguments\n"); }
+    return op;
+}
+int Operation(int n) {
+    if (Matches(n, "read") + Matches(n, "cat") > 0) { return 1; }
+    if (Matches(n, "write") == 1) { return 2; }
+    if (Matches(n, "remove") + Matches(n, "rm") > 0) { return 3; }
+    if (Matches(n, "mkdir") == 1) { return 4; }
+    if (Matches(n, "append") == 1) { return 5; }
+    if (Matches(n, "cp") == 1) { return 12; }
+    if (Matches(n, "ls") == 1) { return 7; }
+    if (Matches(n, "compare") + Matches(n, "cmp") > 0) { return 8; }
+    if (Matches(n, "touch") == 1) { return 9; }
+    if (Matches(n, "rmdir") == 1) { return 10; }
+    if (Matches(n, "move") + Matches(n, "mv") > 0) { return 11; }
+    if (Matches(n, "copy") == 1) { return 12; }
+    if (Matches(n, "cd") == 1) { return 13; }
+    if (Matches(n, "pwd") == 1) { return 14; }
+    if (Matches(n, "list") == 1) { return 17; }
+    if (Matches(n, "source") == 1) { return 18; }
+    if (Matches(n, "save") == 1) { return 19; }
+    return 0;
+}
+int Interactive(int n) {
+    if (Matches(n, "history") == 1) { return History(); }
+    if (Matches(n, "help slurb") == 1) { return LanguageHelp(); }
+    return FilePrompt(n, 0);
+}
+int Submitted(int n, int output) {
+    if (output == 0) { return Evaluate(n); }
+    let mut i = 0;
+    while (i < n) { Poke(output + i, Get(i)); i += 1; }
+    let block = Get(0) == 123 || Matches(2, "if") == 1 || Matches(5, "while") == 1 || Matches(7, "foreach") == 1;
+    if (i > 0 && Get(i - 1) != 59 && !(block && Get(i - 1) == 125)) { Poke(output + i, 59); i += 1; }
+    Poke(output + i, 10);
+    return output + i + 1;
+}
+// A destination selects source generation instead of execution. This
+// keeps quoted paths and literal writes identical when saving history.
+int FilePrompt(int length, int output) {
+    let mut word = 0;
+    while (word < length && Get(word) != 32) { word += 1; }
+    let op = Operation(word);
+    if (op == 0) { return Submitted(length, output); }
+    let mut n = length;
+    if (op != 2 && op != 5 && n > word && Get(n - 1) == 59) { n -= 1; }
+    let first = Spaces(word, n);
+    if (output > 0 && (op == 14 || op == 18 || op == 19)) { return Problem("prompt-only command in history\n"); }
+    if (op == 14 && first == n) { return Send(14); }
+    if (op == 17 && output == 0) { return ListCommand(first, n); }
+    if ((op == 7 || op == 17) && first == n) {
+        Set(256, 46); Set(137, 1);
+        return output > 0 ? SaveCall(output, op) : Send(7);
+    }
+    let mut offset = PathArg(first, n, 0);
+    if (offset == -2 && op == 1) {
+        let stop = ValueEnd(first, n);
+        if (stop < 0) { return -1; }
+        offset = Spaces(stop + 1, n);
+        if (output > 0) {
+            if (offset == n) { return Submitted(length, output); }
+            Set(189, first + 1); Set(190, stop);
+            return Pipeline(offset, n, output);
+        }
+        if (EvaluateInput(first + 1, stop - first - 1) < 0) { return -1; }
+    }
+    if (offset == -2) { return Submitted(length, output); }
+    if (offset < 0 || Get(137) == 0 || op == 14) { return Problem("invalid arguments\n"); }
+    if (op == 1 && offset < n && (Get(offset) == 124 || Get(offset) == 62)) { return Pipeline(offset, n, output); }
+    if (op == 2 || op == 5) {
+        if (offset == n) { return Problem("invalid arguments\n"); }
+        SliceArg(1, offset, n);
+    } else if (op == 8 || op == 11 || op == 12) {
+        let tail = PathArg(offset, n, 1);
+        if (tail == -2) { return Submitted(length, output); }
+        if (tail != n || Get(138) == 0) { return Problem("expected two paths\n"); }
+    } else if (op == 19 && offset < n) {
+        let mut amount = 0;
+        let mut i = offset;
+        while (i < n) {
+            if (Get(i) < 48 || Get(i) > 57 || amount > 2048) { return Problem("expected number of commands\n"); }
+            amount = amount * 10 + Get(i) - 48; i += 1;
+        }
+        if (amount <= 0 || amount > 2048) { return Problem("invalid history range\n"); }
+        SetPair(150, amount);
+    } else if (offset != n) { return Problem("expected one path\n"); }
+    if (output > 0) { return SaveCall(output, op); }
+    if (op == 18 || op == 19) { return Script(op); }
+    return Send(op);
+}

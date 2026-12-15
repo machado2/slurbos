@@ -485,7 +485,8 @@ int Truncate(int id, int size) {
     if (size == Size(old)) { return 0; }
     return Publish(old + 16, Fetch(old + 12), 0, 0, -1, 5, id, size);
 }
-// Kind 4 publishes a tombstone and 5 shortens an ordinary file. Interrupt -1 selects an in-scheduler
+// Kind 4 publishes a tombstone, 5 shortens an ordinary file and 6
+// renames a file within its slot. Interrupt -1 selects an in-scheduler
 // call with a direct digest. Positive interrupts are crash test steps.
 // Build only the inactive header. Return its block number or a
 // negative status. No operation here submits disk I/O. The inline
@@ -493,12 +494,14 @@ int Truncate(int id, int size) {
 int PrepareHeader(int first, int n, int data, int added, int op, int source, int begin) {
     if (ChangePhase() != 0) { return -4; }
     if (data == WriteBuffer() && added > 4096) { return -3; }
-    let kind = op == 5 ? 0 : op;
-    let remove = kind == 4 ? 1 : 0;
     if (Fetch(13320) != 0) { return -4; }
     if (n < 1 || n > PathLimit() || first < 0) { return -3; }
     let original = source >= 0 ? OpenId(source) : -1;
     if (source >= 0 && original < 0) { return -1; }
+    if (op == 6 && (original < 0 || (Fetch(original + 15) != 0 && Fetch(original + 15) != 2) ||
+        added != 0 || begin != 0 || Find(first, n) >= 0)) { return -3; }
+    let kind = op == 6 ? Fetch(original + 15) : (op == 5 ? 0 : op);
+    let remove = kind == 4 ? 1 : 0;
     if (first > 127 - n && (original < 0 || first != original + 16)) { return -3; }
     if (Path(first, n) == 0) { return -3; }
     let previous = original < 0 ? 0 : Size(original);
@@ -509,7 +512,7 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     if ((kind == 1 && size != 4 && size != 104) || (kind == 3 && size != 0)) { return -3; }
     // A path copy uses the old file only as its input. Only an
     // identity-based in-place write names the old header itself.
-    let mut slot = source >= 0 && first == original + 16 ? source % Entries() : Find(first, n);
+    let mut slot = op == 6 || (source >= 0 && first == original + 16) ? source % Entries() : Find(first, n);
     let fresh = slot == -1;
     if (fresh) {
         if (remove != 0) { return -1; }
@@ -804,7 +807,7 @@ int Path(int first, int n) {
                 if (dir < 0 || Fetch(Area(Active(dir)) + 15) != 3) { return 0; }
             }
             begin = i + 1;
-        } else if (Fetch(first + i) <= 32 || Fetch(first + i) == 92) { return 0; }
+        } else if (Fetch(first + i) < 32 || Fetch(first + i) == 92) { return 0; }
         i += 1;
     }
     return 1;
@@ -841,28 +844,33 @@ int Children(int first, int n, int list) {
     }
     return 0;
 }
+int Failure(string message) {
+    Print(message);
+    return -1;
+}
 int ResultMessage(int result) {
-    if (result == 1) { return Print("not found\n"); }
-    if (result == 2) { return Print("disk full\n"); }
-    if (result == 3) { return Print("invalid path or file kind\n"); }
+    if (result == 1) { return Failure("not found\n"); }
+    if (result == 2) { return Failure("disk full\n"); }
+    if (result == 3) { return Failure("invalid path or file kind\n"); }
     if (result == 5) {
         Mount();
-        return Print("write outcome unknown\n");
+        return Failure("write outcome unknown\n");
     }
-    if (result != 0) { return Print("write failed\n"); }
+    if (result == 7) { return Failure("already exists\n"); }
+    if (result != 0) { return Failure("write failed\n"); }
     return 0;
 }
 int CompareFiles(int left, int right) {
     let a = OpenId(left);
     let b = OpenId(right);
-    if (a < 0 || b < 0) { return Print("not found\n"); }
-    if (Fetch(a + 15) == 3 || Fetch(b + 15) == 3) { return Print("directory\n"); }
+    if (a < 0 || b < 0) { return Failure("not found\n"); }
+    if (Fetch(a + 15) == 3 || Fetch(b + 15) == 3) { return Failure("directory\n"); }
     let size = Size(a);
     if (size != Size(b)) { return Print("different\n"); }
     let mut pos = 0;
     while (pos < size) {
         let n = Window(left, pos, 2097152, Stage());
-        if (n <= 0 || Window(right, pos, n, Stage() + 2097152) != n) { return Print("read failed\n"); }
+        if (n <= 0 || Window(right, pos, n, Stage() + 2097152) != n) { return Failure("read failed\n"); }
         let mut i = 0;
         while (i < n) {
             if (Fetch(Stage() + i) != Fetch(Stage() + 2097152 + i)) { return Print("different\n"); }
@@ -887,18 +895,15 @@ int EchoFile(int path, int n, int first, int count, int append) {
     return ResultMessage(Record(path, n, Stage(), count + 1, 0, 0, 0));
 }
 
-int FileCommand(int op, int first, int end) {
-    if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
-    if (op == 0) { return Children(0, 0, 1); }
-    let mut i = first;
-    while (i < end && Fetch(i) != 32) { i += 1; }
-    let n = i - first;
-    if (n < 1 || n > PathLimit() || ((op == 2 || op == 5 || op == 6 || op == 8) != (i < end))) { return Print("invalid arguments\n"); }
+// The command protocol carries independent slices. No splitting after
+// quoting, path resolution or the evaluation of a Slurb expression.
+int FileParts(int op, int first, int n, int second, int count2) {
+    if (Fetch(13320) != 0) { return Failure("disk unavailable\n"); }
     let id = Resolve(first, n);
     let a = OpenId(id);
-    if (op == 8) { return CompareFiles(id, Resolve(i + 1, end - i - 1)); }
+    if (op == 8) { return CompareFiles(id, Resolve(second, count2)); }
     if (op == 4) {
-        if (a >= 0) { return Print("already exists\n"); }
+        if (a >= 0) { return ResultMessage(7); }
         return ResultMessage(Record(first, n, 0, 0, 0, 0, 3));
     }
     if (op == 9) {
@@ -908,34 +913,38 @@ int FileCommand(int op, int first, int end) {
     }
     if (op == 10) {
         if (a < 0) { return ResultMessage(1); }
-        if (Fetch(a + 15) != 3) { return Print("not a directory\n"); }
-        if (Children(first, n, 0) != 0) { return Print("directory not empty\n"); }
+        if (Fetch(a + 15) != 3) { return Failure("not a directory\n"); }
+        if (Children(first, n, 0) != 0) { return Failure("directory not empty\n"); }
         return ResultMessage(Replace(first, n, 0, 0, 1, 0));
     }
     if (op == 7) {
-        if (a < 0 || Fetch(a + 15) != 3) { return Print("not a directory\n"); }
+        if (n == 0) { return Children(0, 0, 1); }
+        if (a < 0 || Fetch(a + 15) != 3) { return Failure("not a directory\n"); }
         return Children(first, n, 1);
     }
     if (op == 2 || op == 3) {
-        return ResultMessage(Replace(first, n, op == 2 ? i + 1 : 0, op == 2 ? end - i - 1 : 0, op == 3 ? 1 : 0, 0));
+        if (op == 2 && a >= 0 && Fetch(a + 15) != 0) { return ResultMessage(3); }
+        return ResultMessage(Record(first, n, op == 2 ? second : 0, op == 2 ? count2 : 0, op == 3 ? 1 : 0, 0, 0));
     }
-    if (a < 0) { return Print("not found\n"); }
+    if (a < 0) { return ResultMessage(1); }
     let kind = Fetch(a + 15);
-    if (kind == 3) { return Print("directory\n"); }
-    if (kind == 1) { return Print("reserved file\n"); }
+    if (kind == 3) { return Failure("directory\n"); }
+    if (kind == 1) { return Failure("reserved file\n"); }
     let size = Size(a);
-    if (op == 6) {
-        return ResultMessage(Publish(i + 1, end - i - 1, 0, 0, 0, kind, id, 0));
+    if (op == 11 || op == 12) {
+        let dest = Resolve(second, count2);
+        if (dest >= 0) { return ResultMessage(7); }
+        return ResultMessage(Publish(second, count2, 0, 0, 0, op == 11 ? 6 : kind, id, 0));
     }
     if (op == 5) {
         if (kind != 0) { return ResultMessage(3); }
-        return ResultMessage(Publish(first, n, i + 1, end - i - 1, 0, 0, id, size));
+        return ResultMessage(Publish(first, n, second, count2, 0, 0, id, size));
     }
-    if (kind == 2 || (size >= 32 && Get32(Payload(a)) == 0x31584c53)) { return Print("executable\n"); }
+    if (kind == 2 || (size >= 32 && Get32(Payload(a)) == 0x31584c53)) { return Failure("executable\n"); }
     let mut pos = 0;
     while (pos < size) {
         let count = ReadAt(id, pos, 65536);
-        if (count <= 0) { return Print("read failed\n"); }
+        if (count <= 0) { return Failure("read failed\n"); }
         let mut j = 0;
         while (j < count) { Write(Fetch(Stage() + j)); j += 1; }
         pos += count;

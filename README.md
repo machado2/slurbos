@@ -13,21 +13,23 @@ On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
 
-Type `help` for file commands or `help all` for the full list. Commands are case-sensitive. Try this at the shell prompt to create a directory, write two lines, read them back and remove the test files.
+The experimental [Slurb shell](programs/shell/README.md) accepts short file commands and Slurb code at the same prompt. Type `help` for files, `help slurb` for the language or `help all` for system tools. Commands are case-sensitive.
 
 ```text
-mkdir docs
-touch docs/note
-echo first > docs/note
-echo second >> docs/note
-ls docs
-cat docs/note
-rm docs/note
-rmdir docs
-ls
+echo first > A
+copy A B
+let folder = "my docs";
+mkdir {folder}
+move B {folder}
+list "my docs"
+let files = previous;
+files[0].Size
+[Command("backup")] void Backup(string p) { copy {p} {$"{p}.bak"}; }
+backup A
+read A.bak
 ```
 
-You should see `note` in the directory listing and `first` and `second` on separate lines. Paths start at the volume root. Use `disk` to check the storage type. On `ram`, all files disappear at reboot.
+The listing contains `B`. The size is 6 bytes including the newline. The last line prints `first`. A bare word in a file command is literal. Braces pass one evaluated value. Both `copy` and `move` refuse to overwrite files. Paths are relative to the current directory, which starts at `/`. Use `disk` to check storage. On `ram`, all files disappear at reboot.
 
 Type `halt` to end the session. The build also accepts `--host-only` to skip the ISO and `--compiler-only` to stop after rebuilding the compiler.
 
@@ -87,6 +89,7 @@ The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with statu
 | [SlurbOS kernel plan](kernel/roadmap.md) | Shared Slurb core, hosted devices, Hello World and boot tests in both hypervisors |
 | [Kernel checks](kernel/tests/evidence/native/qualified/README.md) | Guest transcripts, screenshots, disk recovery and scheduling on one to eight CPUs |
 | [Kernel architecture](kernel/architecture.md) | Isolation, service boundaries, replay, I/O, recovery and performance experiments |
+| [Shell guide](programs/shell/README.md) | Interactive Slurb, paths, typed results, pipelines, commands and saving scripts |
 | [Desktop design](desktop/design.md) | Copyable applications, private libraries, versioned data, memory policy and responsiveness |
 | [Application permissions](desktop/permissions.md) | Local installation identity, user grants, manual updates, removable media and revocation |
 | [Desktop roadmap](desktop/roadmap.md) | Testable milestones for running, installing and managing applications |

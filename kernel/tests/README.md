@@ -13,11 +13,12 @@ On Windows run `python build.py --test`. The first command builds from the assem
 
 ## Hypervisor sessions
 
-The runner copies the selected ISO into a fresh directory under `build` and records its SHA-256. Run each reference command twice for independent cold boots. Pass `--iso PATH` to use a saved image. The reference and extended sessions verify the loader markers, all shell bytes, ignored input after halt and a stable screen. The reference session uses [shell.in](shell.in) and [shell.out](shell.out).
+The runner copies the selected ISO into a fresh directory under `build` and records its SHA-256. Run each reference command twice for independent cold boots. Pass `--iso PATH` to use a saved image. The reference and extended sessions verify the loader markers, all shell bytes, ignored input after halt and a stable screen. The reference session uses [shell.in](shell.in) and [shell.out](shell.out). The separate `--repl` session uses the same [commands](repl.in) and [expected output](repl.out) as the hosted Slurb tests. It checks working directories, expressions, function and command definitions, saving, running a script and recovery from failed evaluation. The disk session also reopens a moved file and runs a saved text pipeline on changed input after reboot.
 
 ```sh
 python kernel/tests/boot.py vmware
 python kernel/tests/boot.py vmware --extra
+python kernel/tests/boot.py vmware --repl
 python kernel/tests/boot.py virtualbox
 python kernel/tests/boot.py virtualbox --extra
 python kernel/tests/boot.py vmware --swap-only

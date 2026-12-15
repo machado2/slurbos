@@ -39,9 +39,17 @@ native_init:
     mov rcx,[input]
     mov edx,[mode]
     and edx,~7                  ; no line editing, echo or processed Ctrl+C
+    or edx,0x200                ; VT input turns arrows into escape sequences
+    call SetConsoleMode
+    test eax,eax
+    jnz .raw
+    mov rcx,[input]             ; older hosts still support Ctrl+P/Ctrl+N
+    mov edx,[mode]
+    and edx,~7
     call SetConsoleMode
     test eax,eax
     jz .fail
+.raw:
     mov byte [changed],1
     xor eax,eax
 .done:

@@ -54,6 +54,8 @@ def transcript(log, expected=GOLDEN):
 
 
 def scenario(extra):
+    if extra == "repl":
+        return (HERE / "repl.in").read_text(encoding="ascii").splitlines(), (HERE / "repl.out").read_bytes()
     if extra:
         commands = ["helx\blo", "q" * 128, "?", *["echo scroll"] * 16, "hello", "halt"]
         expected = (MARK + b"> helx\b \blo\nHello, world!\n> " + b"q" * 127 +
@@ -75,6 +77,8 @@ def exercise(folder, name, send, capture, extra):
         before = log.stat().st_size
         send(command)
         ending = b"halted\n" if index + 1 == len(commands) else b"\n> "
+        if extra == "repl" and index + 1 < len(commands):
+            ending = (b"\n> ", b"\n.. ")
         wait_for(log, ending, 30, after=before)
     sleep(0.5)
     capture(folder / "screen.png")
@@ -297,6 +301,16 @@ def disk_session(folder, send, capture, second, smp, mib):
             steps += [("cat " + path, "saved"), ("rm " + path, "")]
         else:
             steps += [("write " + path + " saved", "")]
+    if second:
+        steps += [('read "saved tasks"', "TODO a\nTODO z"), ('remove "saved tasks"', ""),
+                  ('echo TODO b >> notes', ""), ('source sort.slurb', ""),
+                  ('read "saved tasks"', "TODO a\nTODO b\nTODO z"),
+                  ('remove "saved tasks"', ""), ('remove notes', ""), ('remove sort.slurb', ""),
+                  ('read old-name', "not found"), ('read "new name"', "renamed"), ('remove "new name"', "")]
+    else:
+        steps += [('echo TODO z > notes', ""), ('echo other >> notes', ""), ('echo TODO a >> notes', ""),
+                  ('cat notes | grep TODO | sort > "saved tasks"', ""), ('save sort.slurb 1', "saved"),
+                  ('echo renamed > old-name', ""), ('move old-name "new name"', "")]
     steps += [("hello", "Hello, world!"), ("halt", "halted")]
     expected = MARK + b"> "
     free = 0
@@ -332,7 +346,7 @@ def disk_session(folder, send, capture, second, smp, mib):
         expected += (reply + "\n" if reply else "").encode()
         if command != "halt":
             expected += b"> "
-        wait_for(log, expected, 90 if command == "selfhost" else 10)
+        wait_for(log, expected, 90 if command == "selfhost" else 30 if command.startswith(("save ", "source ")) else 10)
     capture(folder / f"screen-{int(second)}.png")
     (folder / f"boot-{int(second)}.log").write_bytes(transcript(log, expected))
 
@@ -476,6 +490,7 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("vmware", "virtualbox"))
     parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
+    parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -489,6 +504,10 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
+    if args.repl:
+        if args.extra or args.disk or args.swap_only:
+            parser.error("--repl runs a separate diskless session")
+        args.extra = "repl"
     if args.memory:
         if args.engine != "vmware":
             parser.error("--memory requires VMware")

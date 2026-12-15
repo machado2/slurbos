@@ -32,9 +32,9 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0),
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
-            ("shell", "Shell.Main", 4, 0), ("upper", "Upper.Main", 4, 0),
+            ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
             ("iocheck", "IoCheck.Main", 4, 0))
-CORE = ["console", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
+CORE = ["console", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
 HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck")
 
 
@@ -166,6 +166,11 @@ def bootstrap(test):
 
 def module(source, name, target):
     folder = EFI if target == "uefi" else OUT
+    if name == "shell":
+        # The freestanding linker accepts a single Slurb unit per program.
+        parts = [source, *sorted((source.parent / "shell").glob("*.slurb"))]
+        source = folder / "shell.slurb"
+        source.write_bytes(b"\n".join(part.read_bytes() for part in parts))
     return assemble(translate(SLURB, source, folder / (name + ".asm")), name, target)
 
 

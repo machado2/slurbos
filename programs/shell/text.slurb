@@ -1,0 +1,196 @@
+// Text stages operate on offsets into one immutable input snapshot.
+// Preserve complete byte strings until a line stage is explicitly used.
+int Utf8(int at, int n) {
+    let mut i = at;
+    let limit = at + n;
+    while (i < limit) {
+        let c = Peek(i); i += 1;
+        if (c < 128) { continue; }
+        if (c < 194 || c > 244) { return 0; }
+        let more = c < 224 ? 1 : (c < 240 ? 2 : 3);
+        if (i + more > limit) { return 0; }
+        let next = Peek(i);
+        if ((c == 224 && next < 160) || (c == 237 && next >= 160) ||
+            (c == 240 && next < 144) || (c == 244 && next >= 144)) { return 0; }
+        let end = i + more;
+        while (i < end) {
+            if ((Peek(i) & 192) != 128) { return 0; }
+            i += 1;
+        }
+    }
+    return 1;
+}
+int CompareLines(int a, int b) {
+    let left = 0x90000 + Half(a);
+    let right = 0x90000 + Half(b);
+    let n = Half(a + 2);
+    let m = Half(b + 2);
+    let mut i = 0;
+    while (i < n && i < m) {
+        let diff = Peek(left + i) - Peek(right + i);
+        if (diff != 0) { return diff; }
+        i += 1;
+    }
+    return n - m;
+}
+int Lines(int bytes) {
+    if (Utf8(0x90000, bytes) == 0) { return Problem("invalid UTF-8\n"); }
+    let mut size = 0;
+    let mut i = 0;
+    while (i < bytes) {
+        if (size >= 16384) { return Problem("too many lines\n"); }
+        let first = i;
+        while (i < bytes && Peek(0x90000 + i) != 10) { i += 1; }
+        let row = 0x70000 + size * 4;
+        HalfSet(row, first);
+        let cr = i < bytes && i > first && Peek(0x90000 + i - 1) == 13;
+        HalfSet(row + 2, i - first - (cr ? 1 : 0));
+        WordSet(0x50000 + size * 4, row);
+        size += 1; i += 1;
+    }
+    return size;
+}
+int Contains(int row) {
+    let offset = 0x90000 + Half(row);
+    let n = Half(row + 2);
+    let m = Get(138);
+    let mut i = 0;
+    while (i + m <= n) {
+        let mut j = 0;
+        while (j < m && Peek(offset + i + j) == Get(384 + j)) { j += 1; }
+        if (j == m) { return 1; }
+        i += 1;
+    }
+    return 0;
+}
+int OutputLines(int count) {
+    let mut i = 0;
+    let mut size = 0;
+    while (i < count) {
+        let r = Word(0x50000 + i * 4);
+        let n = Half(r + 2);
+        if (size + n + 1 > 65535) { return Problem("pipeline output too large\n"); }
+        size += MemoryCopy(0x80000 + size, 0x90000 + Half(r), n);
+        Poke(0x80000 + size, 10);
+        size += 1; i += 1;
+    }
+    return size;
+}
+// A TextFile is a cursor over an immutable input. After compilation
+// the previous session window is free for the data and compiler output
+// holds the row indexes. An older cursor must never read the next file.
+int TransformStep(int step, int prompt) {
+    if (step == 0) {
+        let size = Send(27);
+        if (size < 0) { return -1; }
+        let id = PairAt(180) + 1;
+        SetPair(180, id); SetPair(182, size); Set(184, 0); Set(185, 0);
+        return id;
+    }
+    let mut count = PairAt(182);
+    if (step == 7 || step == 8 || step == 9) {
+        let mut n = 0;
+        if (Get(185) == 1) {
+            if (step == 7 && prompt == 1) { return KeepListing(count, 1); }
+            n = Decimal(0x80000, count);
+            Poke(0x80000 + n, 10); n += 1;
+        } else if (Get(184) == 1) { n = OutputLines(count); }
+        else { n = MemoryCopy(0x80000, 0x90000, count); }
+        if (n < 0) { return -1; }
+        if (step == 7) { return Display(0x80000, n); }
+        SetPair(142, n);
+        return Send(step == 8 ? 26 : 24);
+    }
+    if (Get(185) == 1) { return Problem("count must be the final transformation\n"); }
+    if (Get(184) == 0) {
+        count = Lines(count);
+        if (count < 0) { return -1; }
+        Set(184, 1); SetPair(182, count);
+    }
+    if (step == 10) { return 0; }
+    if (step == 5) { return count; }
+    if (step == 6) { return Set(185, 1); }
+    if (step == 2 || step == 3) { return OrderRows(count, 3, step == 2 ? 1 : -1); }
+    if (step != 1 && step != 4) { return Problem("invalid text stage\n"); }
+    let mut i = 0;
+    let mut kept = 0;
+    while (i < count) {
+        let row = Word(0x50000 + i * 4);
+        let keep = step == 4 ? (kept == 0 || CompareLines(row, Word(0x50000 + (kept - 1) * 4)) != 0) : Contains(row) == 1;
+        if (keep) { WordSet(0x50000 + kept * 4, row); kept += 1; }
+        i += 1;
+    }
+    return SetPair(182, kept);
+}
+int TransformLines(int id, int step, int text) {
+    if (step != 0 && (id == 0 || id != PairAt(180))) { return Problem("inactive text file\n"); }
+    if (TextArg(step == 1 ? 1 : 0, text) < 0) { return Problem("invalid text argument\n"); }
+    return TransformStep(step, 0);
+}
+// Parse once. With a nonzero destination, emit checked Slurb method
+// calls from exactly the same argument slices, without reading any files.
+int StageCall(int out, int step) {
+    if (out == 0) { return TransformStep(step, 1) < 0 ? -1 : 0; }
+    let mut p = out;
+    if (step == 0) {
+        p += WriteText(p, "{\n        let inputFile = TextFile(");
+    } else {
+        p += WriteText(p, "        inputFile.");
+        if (step == 1) { p += WriteText(p, "Find("); }
+        if (step == 2) { p += WriteText(p, "Sort("); }
+        if (step == 3) { p += WriteText(p, "SortDescending("); }
+        if (step == 4) { p += WriteText(p, "Unique("); }
+        if (step == 6) { p += WriteText(p, "OnlyCount("); }
+        if (step == 7) { p += WriteText(p, "Show("); }
+        if (step == 8) { p += WriteText(p, "Save("); }
+        if (step == 9) { p += WriteText(p, "Replace("); }
+        if (step == 10) { p += WriteText(p, "Lines("); }
+    }
+    if (step == 0 && Get(189) > 0) {
+        let mut i = Get(189);
+        while (i < Get(190)) { Poke(p, Get(i)); p += 1; i += 1; }
+        Set(189, 0);
+    } else if (step == 0 || step == 1 || step == 8 || step == 9) { p = QuotedArg(p, step == 1 ? 1 : 0); }
+    p += WriteText(p, ");\n");
+    if (step >= 7 && step <= 9) { p += WriteText(p, "    }\n"); }
+    return p;
+}
+int Pipeline(int offset, int end, int destination) {
+    if (Heap() < 0) { return -1; }
+    let mut out = StageCall(destination, 0);
+    if (out < 0) { return -1; }
+    let mut p = offset;
+    let mut countOnly = false;
+    let mut output = 7;
+    while (p < end) {
+        if (Get(p) == 62) { output = 9; p = Spaces(p + 1, end); break; }
+        if (Get(p) != 124) { return Problem("expected a pipeline stage\n"); }
+        p = Spaces(p + 1, end);
+        let save = Token(p, end, "save");
+        if (save >= 0) { output = 8; p = save; break; }
+        if (countOnly) { return Problem("count must be the final transformation\n"); }
+        let lines = Token(p, end, "lines");
+        let sort = Token(p, end, "sort");
+        let find = Token(p, end, "find");
+        let grep = Token(p, end, "grep");
+        let unique = Token(p, end, "unique");
+        let total = Token(p, end, "count");
+        let mut step = 0;
+        if (lines >= 0) { p = lines; step = 10; }
+        else if (sort >= 0) {
+            let desc = Token(sort, end, "desc");
+            p = desc >= 0 ? desc : sort;
+            step = desc >= 0 ? 3 : 2;
+        } else if (total >= 0) { p = total; countOnly = true; step = 6; }
+        else if (unique >= 0) { p = unique; step = 4; }
+        else if (find >= 0 || grep >= 0) {
+            p = PathArg(find >= 0 ? find : grep, end, 1);
+            if (p < 0) { return Problem("expected literal search text\n"); }
+            step = 1;
+        } else { return Problem("read supports lines, find, sort, unique, count and save\n"); }
+        out = StageCall(out, step);
+        if (out < 0) { return -1; }
+    }
+    if (output != 7 && (PathArg(p, end, 0) != end || Get(137) == 0)) { return Problem("expected one output path\n"); }
+    return StageCall(out, output);
+}

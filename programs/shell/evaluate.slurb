@@ -1,0 +1,250 @@
+// No host executable memory. All addresses are offsets in this shell's
+// own private heap. A failed evaluation discards the pending bindings.
+int TextSize(int ptr) {
+    if (ptr < 0xb0000 || ptr > 0xbfffc) { return -1; }
+    let n = Word(ptr);
+    return n >= 0 && n <= 0xc0000 - ptr - 4 ? n : -1;
+}
+int TextArg(int arg, int ptr) {
+    let n = TextSize(ptr);
+    if (n < 0 || n > 127) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        Set(256 + arg * 128 + i, Peek(ptr + 4 + i));
+        i += 1;
+    }
+    return Set(137 + arg, n);
+}
+int ApplyOp(int op, int a, int b) {
+    if (op < 1 || op > 16 || TextArg(0, a) < 0 || TextArg(1, b) < 0) {
+        return Problem("invalid file arguments\n");
+    }
+    return Send(op);
+}
+int Execute(int entry, int limit, int free) {
+    let mut pc = entry;
+    let mut data = free;
+    let mut depth = 0;
+    let mut sp = 0xec000;
+    let mut base = sp;
+    let mut x = 0;
+    let mut y = 0;
+    let mut d = 0;
+    let mut c = 0;
+    let mut cmp = 0;
+    let mut vector = 0;
+    let mut steps = 0;
+    while (pc >= 0xc0000 && pc < limit) {
+        steps += 1;
+        if (steps > 250000) { return Problem("interactive instruction limit\n"); }
+        let op = Word(pc);
+        let v = Word(pc + 4);
+        pc += 8;
+        if (op == 1) { x = v; continue; }
+        if (op == 2 || op == 3 || (op >= 16 && op <= 18)) {
+            if (v < 0 || v >= 512) { return Problem("too many locals\n"); }
+            let addr = 0xf0000 + depth * 2048 + v * 4;
+            if (op == 2) { x = Word(addr); }
+            if (op == 3) { WordSet(addr, x); }
+            if (op == 16) { WordSet(addr, 0); }
+            if (op == 17) { d = Word(addr); }
+            if (op == 18) { WordSet(addr, WrappingAdd(Word(addr), 1)); }
+            continue;
+        }
+        if (op == 4 || op == 11) {
+            let top = op == 4 ? base : sp;
+            if (v < 4 || v > top - 0xec000) { return Problem("invalid argument frame\n"); }
+            x = Word(top - v);
+            continue;
+        }
+        if (op == 5 || op == 19) {
+            if (sp + 4 > 0xf0000) { return Problem("operand stack full\n"); }
+            WordSet(sp, op == 5 ? x : d); sp += 4;
+            continue;
+        }
+        if (op == 6 || op == 8 || op == 12 || op == 55) {
+            let count = op == 8 ? v : 4;
+            if (count < 0 || count > sp - base) { return Problem("invalid operand stack\n"); }
+            sp -= count;
+            if (op == 6) { x = Word(sp); }
+            if (op == 12) { d = Word(sp); }
+            if (op == 55) { vector = Word(sp); }
+            continue;
+        }
+        if (op == 7) { y = x; continue; }
+        if (op == 9) { d = x; continue; }
+        if (op == 10) { x = d; continue; }
+        if (op == 13) { c = v; continue; }
+        if (op == 14 || op == 15 || op == 54) {
+            let obj = op == 14 ? x : d;
+            if (obj < 0xb0004 || obj >= data || v < 0 || v > data - obj - 4 || v > Word(obj - 4) - 4) {
+                return Problem("invalid object field\n");
+            }
+            if (op == 15) { WordSet(obj + v, x); } else { x = Word(obj + v); }
+            continue;
+        }
+        if (op >= 20 && op <= 24) {
+            let mut value = (long)x;
+            if (op == 20) { value += (long)y; }
+            if (op == 21) { value -= (long)y; }
+            if (op == 22) { value *= (long)y; }
+            if (op == 23) {
+                if (y == 0) { return Problem("division by zero\n"); }
+                d = (int)(value % (long)y);
+                value = value / (long)y;
+            }
+            if (op == 24) { value = -value; }
+            if (value < -2147483648 || value > 2147483647) { return Problem("integer overflow\n"); }
+            x = (int)value;
+            continue;
+        }
+        if (op == 25) { x = x ^ 1; continue; }
+        if (op == 26) { x = x & y; continue; }
+        if (op == 27) { x = x | y; continue; }
+        if (op == 28) { x = x ^ y; continue; }
+        if (op == 29) { x = ~x; continue; }
+        if (op == 30) { cmp = x == y ? 0 : (x < y ? -1 : 1); continue; }
+        if (op == 31) {
+            let n = TextSize(x);
+            if (n < 0 || TextSize(y) < 0) { return Problem("invalid text\n"); }
+            cmp = n == TextSize(y) && Equal(x + 4, y + 4, n) == 1 ? 0 : 1;
+            continue;
+        }
+        if (op == 32) { x = cmp == 0 ? 1 : 0; continue; }
+        if (op == 33) { x = cmp != 0 ? 1 : 0; continue; }
+        if (op == 34) { x = cmp > 0 ? 1 : 0; continue; }
+        if (op == 35) { x = cmp >= 0 ? 1 : 0; continue; }
+        if (op == 36) { x = cmp < 0 ? 1 : 0; continue; }
+        if (op == 37) { x = cmp <= 0 ? 1 : 0; continue; }
+        if (op == 38 || op == 39) {
+            if (y < 0 || y >= 32) { return Problem("invalid shift\n"); }
+            x = op == 38 ? x << y : x >> y;
+            continue;
+        }
+        if (op >= 40 && op <= 42) {
+            if (op == 40 || (op == 41 && x == 0) || (op == 42 && x != 0)) { pc = v; }
+            continue;
+        }
+        if (op == 43) {
+            if (sp != base) { return Problem("unbalanced call\n"); }
+            if (depth == 0) { return x == 0 ? 0 : Problem("nonzero exit\n"); }
+            depth -= 1;
+            pc = Word(0xea000 + depth * 8);
+            base = Word(0xea004 + depth * 8);
+            continue;
+        }
+        if (op == 44) {
+            if (depth >= 31) { return Problem("interactive recursion limit\n"); }
+            WordSet(0xea000 + depth * 8, pc);
+            WordSet(0xea004 + depth * 8, base);
+            depth += 1; pc = v; base = sp;
+            continue;
+        }
+        if (op == 45) {
+            if (data > 0xbfff0) { return Problem("interactive text full\n"); }
+            let n = Decimal(data + 4, x);
+            WordSet(data, n); x = data; data += n + 4;
+            continue;
+        }
+        if (op == 46) {
+            let a = TextSize(x);
+            let b = TextSize(d);
+            if (a < 0 || b < 0 || a + b + 4 > 0xc0000 - data) { return Problem("interactive text full\n"); }
+            WordSet(data, a + b);
+            MemoryCopy(data + 4, x + 4, a);
+            MemoryCopy(data + 4 + a, d + 4, b);
+            x = data; data += 4 + a + b;
+            continue;
+        }
+        if (op == 47) {
+            if (c < 1 || c + 4 > 0xc0000 - data) { return Problem("interactive heap full\n"); }
+            WordSet(data, c); x = data + 4; data += c + 4;
+            continue;
+        }
+        if (op == 52) { return Problem("assertion failed\n"); }
+        if (op == 53) {
+            if (x < 0xb0000 || x > data - 4) { return Problem("invalid value address\n"); }
+            x = Word(x); continue;
+        }
+        // The freestanding compiler uses 8-byte element slots. Only
+        // private, bounded evaluator offsets can address a row or field.
+        if (op >= 56 && op <= 58) {
+            if (vector < 0xb0004 || vector > data - 24 || Word(vector - 4) < 24) { return Problem("invalid vector\n"); }
+            let count = Word(vector);
+            let capacity = Word(vector + 8);
+            let origin = Word(vector + 16);
+            if (count < 0 || count > capacity || capacity > 8192 || (capacity > 0 &&
+                (origin < 0xb0000 || origin > data - capacity * 8))) { return Problem("invalid vector length\n"); }
+            if (op == 56) {
+                if (capacity == count) {
+                    let next = count == 0 ? 4 : 2 * count;
+                    if (data + next * 8 > 0xc0000) { return Problem("interactive heap full\n"); }
+                    if (count > 0) { MemoryCopy(data, origin, count * 8); }
+                    WordSet(vector + 16, data); WordSet(vector + 8, next);
+                    data += next * 8;
+                }
+                WordSet(Word(vector + 16) + count * 8, x);
+                WordSet(vector, count + 1);
+                x = vector;
+            }
+            if (op == 57 && (x < 0 || x >= count)) { return Problem("index out of range\n"); }
+            if (op == 58) { x = Word(vector + 16); }
+            continue;
+        }
+        if (op == 59 || op == 63) {
+            let index = op == 59 ? d : x;
+            let origin = op == 59 ? x : d;
+            if (origin < 0xb0000 || origin > data - 4 || index < 0 || index > (data - origin - 4) / 8) {
+                return Problem("invalid index\n");
+            }
+            x = origin + index * 8; continue;
+        }
+        if (op == 60 || op == 62) {
+            if (d < 0xb0004 || d > data - 24) { return Problem("invalid iterator\n"); }
+            if (op == 60) { cmp = x < Word(d) ? -1 : 0; } else { d = Word(d + 16); }
+            continue;
+        }
+        if (op == 61) { if (cmp >= 0) { pc = v; } continue; }
+        if (op == 64 || op == 65) {
+            let args = op == 64 ? 8 : 16;
+            if (sp - base < args || TextArg(0, Word(sp - args)) < 0) { return Problem("invalid file name\n"); }
+            if (op == 64) {
+                if (c != 0) { return Problem("interactive file reads require ReadText\n"); }
+                let n = Send(25);
+                if (n < 0) { return -1; }
+                if (Utf8(0x80000, n) == 0) { return Problem("invalid UTF-8\n"); }
+                let skip = n >= 3 && Peek(0x80000) == 239 && Peek(0x80001) == 187 && Peek(0x80002) == 191 ? 3 : 0;
+                if (n - skip + 4 > 0xc0000 - data) { return Problem("interactive text full\n"); }
+                WordSet(data, n - skip);
+                MemoryCopy(data + 4, 0x80000 + skip, n - skip);
+                x = data; data += n - skip + 4;
+            } else {
+                let ptr = Word(sp - 8);
+                let n = TextSize(ptr);
+                if (n < 0) { return Problem("invalid text\n"); }
+                MemoryCopy(0x80000, ptr + 4, n);
+                SetPair(142, n);
+                if (Send(24) < 0) { return -1; }
+                x = 0;
+            }
+            continue;
+        }
+        if (op == 66) {
+            if (sp - base < 24) { return Problem("invalid line operation\n"); }
+            x = TransformLines(Word(sp - 24), Word(sp - 16), Word(sp - 8));
+            if (x < 0) { return -1; }
+            continue;
+        }
+        if (op < 48 || op > 51 || sp - base < (op == 49 ? 24 : 8)) { return Problem("invalid call\n"); }
+        let arg = Word(sp - 8);
+        if (op == 48) {
+            let n = TextSize(arg);
+            if (n < 0) { return Problem("invalid text\n"); }
+            Display(arg + 4, n);
+        }
+        if (op == 49 && ApplyOp(Word(sp - 24), Word(sp - 16), arg) < 0) { return -1; }
+        if (op >= 50 && Snapshot(op, v, arg) < 0) { return -1; }
+        x = 0;
+    }
+    return Problem("missing return\n");
+}

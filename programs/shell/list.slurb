@@ -1,0 +1,204 @@
+// Directory streams carry name, kind and byte size. Keep row references
+// while filtering and sorting. Only the final display renders them.
+int Token(int at, int end, string s) {
+    let after = at + TextLength(s);
+    if (after > end || (after < end && Get(after) != 32 && Get(after) != 124)) { return -1; }
+    let mut i = at;
+    while (i < after) {
+        if (Get(i) != TextByte(s, i - at)) { return -1; }
+        i += 1;
+    }
+    return Spaces(i, end);
+}
+int MatchName(int pattern, int end, int name, int length) {
+    let mut pat = pattern;
+    let mut i = 0;
+    let mut star = -1;
+    let mut retry = 0;
+    while (i < length) {
+        if (pat < end && Get(pat) == 42) {
+            star = pat; pat += 1; retry = i;
+        } else if (pat < end && (Get(pat) == 63 || Get(pat) == Peek(name + i))) {
+            pat += 1; i += 1;
+        } else if (star >= 0) {
+            retry += 1; i = retry; pat = star + 1;
+        } else { return 0; }
+    }
+    while (pat < end && Get(pat) == 42) { pat += 1; }
+    return pat == end ? 1 : 0;
+}
+int CompareRows(int a, int b, int field) {
+    if (field == 3) { return CompareLines(a, b); }
+    if (field == 2) { return Word(a + 2) - Word(b + 2); }
+    let mut i = 0;
+    while (i < Peek(a) && i < Peek(b)) {
+        let diff = Peek(a + 6 + i) - Peek(b + 6 + i);
+        if (diff != 0) { return diff; }
+        i += 1;
+    }
+    return Peek(a) - Peek(b);
+}
+int OrderRows(int n, int field, int direction) {
+    // Bottom-up stable merge sort with one bounded scratch index.
+    let mut width = 1;
+    while (width < n) {
+        let mut i = 0;
+        while (i < n) {
+            let mut left = i;
+            let split = i + width;
+            let mut right = split;
+            let stop = i + 2 * width;
+            while (i < n && i < stop) {
+                if (right >= stop || right >= n || (left < split &&
+                    CompareRows(Word(0x50000 + left * 4), Word(0x50000 + right * 4), field) * direction <= 0)) {
+                    WordSet(0x60000 + i * 4, Word(0x50000 + left * 4)); left += 1;
+                } else {
+                    WordSet(0x60000 + i * 4, Word(0x50000 + right * 4)); right += 1;
+                }
+                i += 1;
+            }
+        }
+        MemoryCopy(0x50000, 0x60000, n * 4); width *= 2;
+    }
+    return 0;
+}
+// Freeze the displayed rows, including their order. Regenerating an
+// immutable vector of literals does not open or traverse any directory.
+int KeepListing(int n, int countOnly) {
+    let old = Send(21);
+    if (old < 0) { return -1; }
+    let mut i = 0x90000;
+    while (i < 0x90000 + old) {
+        let size = Half(i + 1);
+        if (Peek(i) != 3 && Pending(Peek(i), i + 3, size) < 0) { return -1; }
+        i += 3 + size;
+    }
+    if (countOnly == 1) {
+        Set(177, 1);
+        if (Snapshot(51, 1, n) != 0) { return -1; }
+    } else if (n <= 32) {
+        let mut p = 0x70000;
+        p += WriteText(p, "let previous: Vector<Entry> = [");
+        i = 0;
+        while (i < n) {
+            let r = Word(0x50000 + i * 4);
+            if (i > 0) { Poke(p, 44); p += 1; }
+            p += WriteText(p, "Entry(");
+            WordSet(0xb0000, Peek(r));
+            MemoryCopy(0xb0004, r + 6, Peek(r));
+            p = QuoteValue(p, 0xb0000);
+            if (p < 0) { return Problem("cannot retain listing\n"); }
+            Poke(p, 44); p += 1;
+            p += Decimal(p, Word(r + 2));
+            p += WriteText(p, Peek(r + 1) == 3 ? ",true)" : ",false)");
+            i += 1;
+        }
+        p += WriteText(p, "];\n");
+        if (Pending(3, 0x70000, p - 0x70000) < 0) { return -1; }
+    } else { Print("more than 32 entries, previous cleared\n"); }
+    SetPair(142, PairAt(160));
+    return Send(22);
+}
+int ListCommand(int offset, int end) {
+    let mut p = offset;
+    let mut pattern = -1;
+    let mut limit = 0;
+    Set(137, 1); Set(256, 46);
+    if (p < end && Get(p) != 124) {
+        if (Get(p) == 123) {
+            let stop = ValueEnd(p, end);
+            if (stop < 0 || EvaluateInput(p + 1, stop - p - 1) < 0) { return -1; }
+            p = Spaces(stop + 1, end);
+        }
+        else if (Get(p) == 34 || Get(p) == 39) { p = PathArg(p, end, 0); }
+        else {
+            let mut tail = p;
+            while (p < end && Get(p) != 32 && Get(p) != 124) {
+                if (Get(p) == 47) { tail = p + 1; }
+                if (Get(p) == 42 || Get(p) == 63) { pattern = tail; }
+                p += 1;
+            }
+            if (pattern < 0) { SliceArg(0, offset, p); }
+            else {
+                if (tail != pattern) { return Problem("wildcards belong in the final component\n"); }
+                if (tail > offset) { SliceArg(0, offset, tail); }
+                limit = p;
+            }
+            p = Spaces(p, end);
+        }
+        if (p < 0) { return Problem("expected a path\n"); }
+    }
+    if (Heap() < 0) { return -1; }
+    let bytes = Send(17);
+    if (bytes < 0) { return -1; }
+    let mut n = 0;
+    let mut row = 0x40000;
+    while (row < 0x40000 + bytes) {
+        if (pattern < 0 || MatchName(pattern, limit, row + 6, Peek(row)) == 1) {
+            WordSet(0x50000 + n * 4, row); n += 1;
+        }
+        row += 6 + Peek(row);
+    }
+    let mut countOnly = false;
+    while (p < end) {
+        if (Get(p) != 124 || countOnly) { return Problem("expected a list pipeline\n"); }
+        p = Spaces(p + 1, end);
+        let sort = Token(p, end, "sort");
+        let filter = Token(p, end, "where");
+        if (sort >= 0) {
+            let byName = Token(sort, end, "name");
+            let bySize = Token(sort, end, "size");
+            if (byName < 0 && bySize < 0) { return Problem("sort expects name or size\n"); }
+            p = byName >= 0 ? byName : bySize;
+            let desc = Token(p, end, "desc");
+            if (desc >= 0) { p = desc; }
+            OrderRows(n, byName >= 0 ? 1 : 2, desc >= 0 ? -1 : 1);
+        } else if (filter >= 0) {
+            p = Token(filter, end, "size");
+            if (p < 0 || p >= end || (Get(p) != 60 && Get(p) != 62 && Get(p) != 61)) {
+                return Problem("expected where size > N\n");
+            }
+            let op = Get(p);
+            p = Spaces(p + 1, end);
+            let mut value = 0;
+            let first = p;
+            while (p < end && Get(p) >= 48 && Get(p) <= 57) {
+                if (value > 214748364 || (value == 214748364 && Get(p) > 55)) { return Problem("size out of range\n"); }
+                value = value * 10 + (Get(p) - 48); p += 1;
+            }
+            if (p == first) { return Problem("expected byte count\n"); }
+            let scale = Token(p, end, "KB") >= 0 ? 1000 : (Token(p, end, "MB") >= 0 ? 1000000 : 1);
+            if (value > 2147483647 / scale) { return Problem("size out of range\n"); }
+            if (scale > 1) { p += 2; value *= scale; }
+            p = Spaces(p, end);
+            let mut i = 0;
+            let mut keep = 0;
+            while (i < n) {
+                let r = Word(0x50000 + i * 4);
+                let size = Word(r + 2);
+                if ((op == 60 && size < value) || (op == 62 && size > value) || (op == 61 && size == value)) {
+                    WordSet(0x50000 + keep * 4, r); keep += 1;
+                }
+                i += 1;
+            }
+            n = keep;
+        } else if (Token(p, end, "count") >= 0) {
+            p = Token(p, end, "count"); countOnly = true;
+        } else { return Problem("list supports where, sort and count\n"); }
+    }
+    if (countOnly) { return KeepListing(n, 1); }
+    if (n > 0) { Print("Bytes       Name\n"); }
+    let mut i = 0;
+    while (i < n) {
+        let item = Word(0x50000 + i * 4);
+        let dir = Peek(item + 1) == 3;
+        let width = dir ? WriteText(0x60000, "-") : Decimal(0x60000, Word(item + 2));
+        Display(0x60000, width);
+        let mut j = width;
+        while (j < 12) { PutChar(32); j += 1; }
+        Display(item + 6, Peek(item));
+        if (dir) { PutChar(47); }
+        PutChar(10); i += 1;
+    }
+    return KeepListing(n, 0);
+}

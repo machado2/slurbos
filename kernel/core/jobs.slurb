@@ -626,24 +626,8 @@ int FileGrant(int first, int end) {
     let a = OpenId(id);
     return a >= 0 && Fetch(a + 15) == 0 ? id : -1;
 }
-int RunNamed(int first, int length, int writable) {
-    let end = first + length;
-    let mut i = first;
-    while (i < end && Fetch(i) != 32) { i += 1; }
-    let n = i - first;
-    let mut input = -1;
-    let mut output = -1;
-    if (i < end) {
-        let path = i + 1;
-        i = path;
-        while (i < end && Fetch(i) != 32) { i += 1; }
-        input = FileGrant(path, i);
-        if (input < 0) { return -8; }
-        if (i < end) {
-            output = FileGrant(i + 1, end);
-            if (output < 0 || output == input) { return -8; }
-        }
-    }
+int RunNamed(int first, int n, int raw, int length, int input, int output, int writable) {
+    if (output >= 0 && (input < 0 || output == input)) { return -8; }
     if (writable == 1 && (input < 0 || output >= 0)) { return -8; }
     let job = NextJob();
     let mut p = -7;
@@ -651,7 +635,7 @@ int RunNamed(int first, int length, int writable) {
     if (size >= 0) {
         p = Launch(1, 0x50100000, size, Twin(1, 0x50100000), job);
     } else {
-        let program = Named(first, n);
+        let program = Named(raw, length);
         if (program >= 0) { p = Spawn(program, job); }
     }
     if (p < 0) { return p; }
@@ -664,14 +648,14 @@ int RunNamed(int first, int length, int writable) {
 }
 // Where a name's program would come from: 1 a file, 0 the boot volume,
 // -1 nowhere.
-int Where(int first, int n) {
+int Where(int first, int n, int raw, int length) {
     if (ProgramFile(first, n) >= 0) { return 1; }
-    return Named(first, n) >= 0 ? 0 : -1;
+    return Named(raw, length) >= 0 ? 0 : -1;
 }
 // Copy a boot volume program into a file of its name. Returns the
 // filesystem's result, -1 for no such program or -2 for one too large for
 // a file.
-int InstallNamed(int first, int n) {
+int InstallNamed(int first, int n, int length) {
     let program = Named(first, n);
     if (program < 0) { return -1; }
     let at = Locate(program);
@@ -682,7 +666,7 @@ int InstallNamed(int first, int n) {
         Put(0x50100000 + i, Image(at + i));
         i += 1;
     }
-    return Install(first, n, size);
+    return Install(0, length, size);
 }
 
 // The resident service: started once, it stays blocked on its request

@@ -1,0 +1,150 @@
+// Escape literal values at the boundary between the prompt and Slurb.
+// A semicolon in file contents or a quoted name stays inside the string.
+int QuotedArg(int at, int index) {
+    let mut p = at;
+    Poke(p, 34); p += 1;
+    let mut i = 0;
+    while (i < Get(137 + index)) {
+        let c = Get(256 + index * 128 + i);
+        if (c == 34 || c == 92) { Poke(p, 92); p += 1; }
+        Poke(p, c); p += 1; i += 1;
+    }
+    Poke(p, 34);
+    return p + 1;
+}
+int SaveCall(int at, int op) {
+    let mut p = at;
+    if (op == 1) { p += WriteText(p, "Files.Read("); }
+    if (op == 2) { p += WriteText(p, "Files.Write("); }
+    if (op == 3) { p += WriteText(p, "Files.Remove("); }
+    if (op == 4) { p += WriteText(p, "Directory.Create("); }
+    if (op == 5) { p += WriteText(p, "Append("); }
+    if (op == 7 || op == 17) { p += WriteText(p, "Files.List("); }
+    if (op == 8) { p += WriteText(p, "Compare("); }
+    if (op == 9) { p += WriteText(p, "Touch("); }
+    if (op == 10) { p += WriteText(p, "RemoveDirectory("); }
+    if (op == 11) { p += WriteText(p, "Files.Move("); }
+    if (op == 12) { p += WriteText(p, "Files.Copy("); }
+    if (op == 13) { p += WriteText(p, "ChangeDirectory("); }
+    if (op == 15) { p += WriteText(p, "Files.WriteLine("); }
+    if (op == 16) { p += WriteText(p, "Files.AppendLine("); }
+    if (p == at) { return Problem("cannot save this command\n"); }
+    p = QuotedArg(p, 0);
+    if (op == 2 || op == 5 || op == 8 || op == 11 || op == 12 || op == 15 || op == 16) {
+        p += WriteText(p, ", ");
+        p = QuotedArg(p, 1);
+    }
+    return p + WriteText(p, ");\n");
+}
+// A successful standalone declaration or binding is already in the
+// saved state. Repeating the initializer could also repeat file I/O.
+int AlreadyCaptured(int first, int size, int end) {
+    let at = 0x70200;
+    let mut i = 0;
+    while (i < size) { Poke(at + i, Get(first + i)); i += 1; }
+    Poke(at + size, 0);
+    let line = BlankAt(at);
+    let binding = Starts(line, "let ") == 1;
+    if (binding) {
+        if (BlankAt(StatementEnd(line, at + size)) != at + size) { return 0; }
+    } else if (Declaration(line) == 0) { return 0; }
+    i = 0x90000;
+    while (i < end) {
+        if (binding && Peek(i) != 1 && NameMatch(BindingName(i + 3), BindingName(line)) == 1) { return 1; }
+        if (!binding && Peek(i) == 1 && NameMatch(DefinitionName(i + 3), DefinitionName(line)) == 1) { return 1; }
+        i += 3 + Half(i + 1);
+    }
+    return 0;
+}
+int HistorySource(int p, int first, int size, int end) {
+    if (p >= 0x4d000) { return Problem("source too large\n"); }
+    if (AlreadyCaptured(first, size, end) == 1) { return p; }
+    // Borrow the input and argument slots, preserving the save command
+    // itself for history and its output path for the final write.
+    let mut i = 0;
+    while (i < 140) { Poke(0x70000 + i, Get(i)); i += 1; }
+    i = 0;
+    while (i < Get(137)) { Poke(0x70100 + i, Get(256 + i)); i += 1; }
+    i = 0;
+    while (i < size) { Set(i, Get(first + i)); i += 1; }
+    let out = p + WriteText(p, "    ");
+    let echo = size >= 4 && Matches(4, "echo") == 1 && (size == 4 || Get(4) == 32 || Get(4) == 62);
+    let next = echo ? Echo(size, out) : FilePrompt(size, out);
+    i = 0;
+    while (i < 140) { Set(i, Peek(0x70000 + i)); i += 1; }
+    i = 0;
+    while (i < Get(137)) { Set(256 + i, Peek(0x70100 + i)); i += 1; }
+    return next;
+}
+// Build a regular, editable Slurb unit. Saving never executes the selected
+// lines. Compile the whole file first so an invalid selection cannot replace
+// an existing script. The source command supplies the console prelude.
+int Script(int op) {
+    if (Heap() < 0) { return -1; }
+    if (op == 18) {
+        let size = Send(18);
+        if (size < 0) { return -1; }
+        if (size == 0 || size > 60000) { return Problem("invalid script size\n"); }
+        MemoryCopy(0xa0000, 0x40000, size);
+        Poke(0xa0000 + size, 0);
+        let mut first = BlankAt(0xa0000);
+        if (Starts(first, "module ") == 1) {
+            first = BlankAt(EndName(BlankAt(first + 7)));
+            if (Peek(first) != 59) { return Problem("invalid module declaration\n"); }
+            first += 1;
+        }
+        let out = Prelude(0x40000);
+        SourceRange(out, out + 0xa0000 + size - first, 0);
+        return CompileCell(out + MemoryCopy(out, first, 0xa0000 + size - first));
+    }
+    let old = Send(21);
+    if (old < 0) { return -1; }
+    let end = 0x90000 + old;
+    let mut i = 0x90000;
+    let mut p = 0x40000;
+    while (i < end) {
+        let n = Half(i + 1);
+        if (p + n > 0x4d000) { return Problem("source too large\n"); }
+        if (Peek(i) == 1) { p += MemoryCopy(p, i + 3, n); }
+        i += n + 3;
+    }
+    p += WriteText(p, "int Main() {\n");
+    i = 0x90000;
+    while (i < end) {
+        let n = Half(i + 1);
+        if (p + n > 0x4d000) { return Problem("source too large\n"); }
+        if (Peek(i) != 1) {
+            p += WriteText(p, "    ");
+            p += MemoryCopy(p, i + 3, n);
+        }
+        i += n + 3;
+    }
+    let mut count = 0;
+    i = 2048;
+    let limit = 2048 + PairAt(140);
+    while (i < limit) { i += 1 + Get(i); count += 1; }
+    if (count < PairAt(150)) { return Problem("invalid history range\n"); }
+    i = 2048;
+    while (count > PairAt(150)) { i += 1 + Get(i); count -= 1; }
+    while (i < limit) {
+        let size = Get(i);
+        p = HistorySource(p, i + 1, size, end);
+        if (p < 0) { return -1; }
+        i += 1 + size;
+    }
+    p += WriteText(p, "    return 0;\n}\n");
+    let length = p - 0x40000;
+    MemoryCopy(0xa0000, 0x40000, length);
+    let prefix = Prelude(0x40000);
+    if (prefix + length >= 0x50000) { return Problem("source too large\n"); }
+    MemoryCopy(prefix, 0xa0000, length);
+    SetPair(142, prefix + length - 0x40000);
+    SourceRange(prefix, prefix + length, 0);
+    let result = Send(20);
+    if (result < -3) { return Diagnostic(-3 - result); }
+    if (result <= 0) { return -1; }
+    MemoryCopy(0x40000, 0xa0000, length);
+    SetPair(142, length);
+    if (Send(19) < 0) { return -1; }
+    return Print("saved\n");
+}

@@ -34,7 +34,7 @@ The following productions introduce declaration and statement forms. Braces in q
 declaration = { attribute } [ visibility ] ( function | classDecl | interfaceDecl
             | enumDecl | globalDecl | foreignDecl | intrinsicDecl ) ;
 visibility  = "public" | "private" ;
-attribute   = "[" path [ "(" path ")" ] "]" ;
+attribute   = "[" path [ "(" path ")" ] "]" | "[" "Command" "(" quotedName ")" "]" ;
 classDecl   = "class" name [ typeParams ] [ ":" types ] { bound } "{" { member } "}" ;
 member      = [ visibility ] ( type name ";" | name parameters block
             | [ "static" | "mut" ] function ) ;
@@ -62,8 +62,14 @@ statement   = local | block | expr ";" | place assignOp expr ";"
             | "return" [ expr ] ";" | "fail" expr ";" | "break" ";" | "continue" ";"
             | "if" "(" expr ")" block [ "else" ( block | ifStatement ) ]
             | "while" "(" expr ")" block | "foreach" "(" name "in" expr ")" block
-            | "unsafe" block ;
+            | "unsafe" block | command ;
+command     = name { commandArg } ";" ;
+commandArg  = bareWord | stringLiteral | "{" expr "}" ;
 ```
+
+The experimental command form gives an ordinary module function one additional spelling in statement position. In `[Command("copy")]` the quoted name must be an unescaped, non-reserved identifier. Command names are unique in a module. An imported function retains its ordinary call syntax. The marked function must be non-generic and take owned parameters. The attribute selects that exact function, even in an overload set. A local binding of the same name takes precedence. Parenthesized calls keep their ordinary meaning.
+
+In `copy notes/a.txt "my folder" {limit + 1};`, whitespace separates arguments. Each bare word is a string containing one or more ASCII letters, digits, underscores, hyphens, dots or forward slashes. A double-quoted string uses normal escape rules. A braced argument evaluates once as a Slurb expression of its own type. Call checking, moves, evaluation order and error propagation are the same as for the underlying function. Bare `42` is a string and `{42}` is an integer. The compiler never searches for programs or expands file patterns. The [command example](../../compiler/examples/commands.slurb) builds as a standalone application.
 
 Here `ifStatement` is the `if` alternative above. Declarations include functions, classes, interfaces, enums, module storage and foreign declarations. `public` exports a declaration. The default visibility of a member is private to the class and that of a module declaration is private to its module. `private` spells the default explicitly. `static` declares an associated function without a receiver. A class contains field declarations (`Type Name;`), constructors (`Name(parameters) { ... }`) and methods. An interface lists method signatures ending in semicolons. A tagged enum lists comma-separated variants, each optionally followed by typed payload fields in parentheses. Type parameters follow the declared name. A colon lists declared interfaces and trailing `where` clauses constrain named parameters. A module can span multiple files. Imports are file-local and explicit. The standard prelude supplies the built-ins used in this document. In `in T?`, optionality belongs to `T`. Write `Option<in T>` for an optional shared loan. Only the trusted runtime can declare an `intrinsic` or attach `[Suspending]` to one. A duplicate declaration in the same namespace is an error, except for a valid overload set.
 

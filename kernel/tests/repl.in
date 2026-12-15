@@ -1,0 +1,38 @@
+mkdir docs
+cd docs
+pwd
+echo two > "my note"
+let sourcePath = "my note";
+copy {sourcePath} A
+read A
+move A B
+list | sort name
+let mut n = 6;
+n *= 7;
+n
+int Double(int x) => x * 2;
+Double(n)
+previous + 1
+[Command("backup")] void Backup(string p) { copy {p} {$"{p}.bak"}; }
+backup B
+read B.bak
+save job.slurb 2
+remove B.bak
+source job.slurb
+read B.bak
+n = n / 0;
+n
+cd ..
+list docs/*.bak | count
+{
+    let input = TextFile("docs/B");
+    input.Find("two");
+    input.Sort();
+    input.Unique();
+    input.Save("filtered");
+    input.Show();
+}
+read filtered
+list {"docs"} | where size > 0 | count
+read {"docs/B"} | count
+halt

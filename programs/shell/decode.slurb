@@ -1,0 +1,212 @@
+// Translate freshly checked output into bounded operations. Accept only
+// the freestanding branch of each conditional. This is deliberately a
+// smaller target than the application runtime. No source file, machine
+// code or assembly supplied by a user is taken as instruction input.
+int LineEnd(int p) {
+    let mut i = p;
+    while (Peek(i) != 10 && Peek(i) != 0) { i += 1; }
+    return i;
+}
+int NameEnd(int p) {
+    let mut i = p;
+    while (Peek(i) > 32 && Peek(i) != 44) { i += 1; }
+    return i;
+}
+int LocalSlot(int s) {
+    // Plain locals grow up. Temporary ownership slots grow down. The
+    // compiler's total frame size below bounds the two regions together.
+    if (Starts(s, ".dslot+") == 1) { return 511 - Number(s + 7); }
+    return Number(s) / 3;
+}
+int Emit(int at, int op, int value) {
+    WordSet(at, op);
+    WordSet(at + 4, value);
+    return at + 8;
+}
+int Branch(int pc, int op, int line) {
+    let key = Number(line);
+    if (key < 0 || key >= 8192) { return -1; }
+    return Emit(pc, op, 0xe0000 + key * 4);
+}
+int Instruction(int pc, int s) {
+    if (Starts(s, "mov eax,") == 1) {
+        if (Starts(s + 8, "edx") == 1) { return Emit(pc, 10, 0); }
+        if (Starts(s + 8, "[rax]") == 1) { return Emit(pc, 53, 0); }
+        if (Starts(s + 8, "[rbp-8*(") == 1) { return Emit(pc, 2, LocalSlot(s + 16)); }
+        if (Peek(s + 8) == 45 || (Peek(s + 8) >= 48 && Peek(s + 8) <= 57)) { return Emit(pc, 1, Number(s + 8)); }
+        return -1;
+    }
+    if (Starts(s, "mov rax,[rbp-8*(") == 1) { return Emit(pc, 2, LocalSlot(s + 16)); }
+    if (Starts(s, "mov [rbp-8*(") == 1) { return Emit(pc, 3, LocalSlot(s + 12)); }
+    if (Starts(s, "mov rax,[rbp-8]") == 1) { return Emit(pc, 2, 0); }
+    if (Starts(s, "mov rax,[rbp+") == 1) { return Emit(pc, 4, Number(s + 13) / 2); }
+    if (Starts(s, "push rax") == 1) { return Emit(pc, 5, 0); }
+    if (Starts(s, "pop rax") == 1) { return Emit(pc, 6, 0); }
+    if (Starts(s, "mov r8,rax") == 1) { return Emit(pc, 7, 0); }
+    if (Starts(s, "add rsp,") == 1) { return Emit(pc, 8, Number(s + 8) / 2); }
+    if (Starts(s, "mov rdx,rax") == 1) { return Emit(pc, 9, 0); }
+    if (Starts(s, "mov rax,rdx") == 1) { return Emit(pc, 10, 0); }
+    if (Starts(s, "mov rax,[rsp+") == 1) { return Emit(pc, 11, Number(s + 13) / 2 + 4); }
+    if (Starts(s, "pop rdx") == 1) { return Emit(pc, 12, 0); }
+    if (Starts(s, "mov ecx,") == 1) { return Emit(pc, 13, Number(s + 8)); }
+    if (Starts(s, "mov rax,[rax+") == 1) { return Emit(pc, 14, Number(s + 13)); }
+    if (Starts(s, "mov [rdx+") == 1) { return Emit(pc, 15, Number(s + 9)); }
+    if (Starts(s, "mov qword [rbp-8*(") == 1) { return Emit(pc, 16, LocalSlot(s + 18)); }
+    if (Starts(s, "mov rdx,[rbp-8*(") == 1) { return Emit(pc, 17, LocalSlot(s + 16)); }
+    if (Starts(s, "inc dword [rbp-8*(") == 1) { return Emit(pc, 18, LocalSlot(s + 18)); }
+    if (Starts(s, "push rdx") == 1) { return Emit(pc, 19, 0); }
+    if (Starts(s, "add eax,r8d") == 1) { return Emit(pc, 20, 0); }
+    if (Starts(s, "sub eax,r8d") == 1) { return Emit(pc, 21, 0); }
+    if (Starts(s, "imul eax,r8d") == 1) { return Emit(pc, 22, 0); }
+    if (Starts(s, "idiv r8") == 1) { return Emit(pc, 23, 0); }
+    if (Starts(s, "neg eax") == 1) { return Emit(pc, 24, 0); }
+    if (Starts(s, "xor eax,eax") == 1) { return Emit(pc, 1, 0); }
+    if (Starts(s, "xor eax,1") == 1) { return Emit(pc, 25, 0); }
+    if (Starts(s, "and eax,r8d") == 1) { return Emit(pc, 26, 0); }
+    if (Starts(s, "or eax,r8d") == 1) { return Emit(pc, 27, 0); }
+    if (Starts(s, "xor eax,r8d") == 1) { return Emit(pc, 28, 0); }
+    if (Starts(s, "not eax") == 1) { return Emit(pc, 29, 0); }
+    if (Starts(s, "cmp eax,r8d") == 1) { return Emit(pc, 30, 0); }
+    if (Starts(s, "sl_equal_text") == 1) { return Emit(pc, 31, 0); }
+    if (Starts(s, "sete al") == 1) { return Emit(pc, 32, 0); }
+    if (Starts(s, "setne al") == 1) { return Emit(pc, 33, 0); }
+    if (Starts(s, "setg al") == 1) { return Emit(pc, 34, 0); }
+    if (Starts(s, "setge al") == 1) { return Emit(pc, 35, 0); }
+    if (Starts(s, "setl al") == 1) { return Emit(pc, 36, 0); }
+    if (Starts(s, "setle al") == 1) { return Emit(pc, 37, 0); }
+    if (Starts(s, "shl eax,cl") == 1) { return Emit(pc, 38, 0); }
+    if (Starts(s, "sar eax,cl") == 1) { return Emit(pc, 39, 0); }
+    if (Starts(s, "jmp .L") == 1) { return Branch(pc, 40, s + 6); }
+    if (Starts(s, "jz .L") == 1) { return Branch(pc, 41, s + 5); }
+    if (Starts(s, "jnz .L") == 1) { return Branch(pc, 42, s + 6); }
+    if (Starts(s, "sl_return") == 1) { return Emit(pc, 43, 0); }
+    if (Starts(s, "call sl_Session.") == 1) { return Emit(pc, 44, s + 8); }
+    if (Starts(s, "call sl_int_text") == 1) { return Emit(pc, 45, 0); }
+    if (Starts(s, "call sl_concat") == 1) { return Emit(pc, 46, 0); }
+    if (Starts(s, "call sl_allocate") == 1) { return Emit(pc, 47, 0); }
+    if (Starts(s, "sl_import Console.Print,3\n") == 1) { return Emit(pc, 48, 0); }
+    if (Starts(s, "sl_import ShellOps.Apply,133\n") == 1) { return Emit(pc, 49, 0); }
+    if (Starts(s, "sl_import ShellOps.Transform,113\n") == 1) { return Emit(pc, 66, 0); }
+    if (Starts(s, "sl_import ShellOps.Hold,") == 1 || Starts(s, "sl_import ShellOps.Inspect,") == 1) {
+        let op = Starts(s + 19, "Hold,") == 1 ? 50 : 51;
+        let pos = op == 50 ? s + 24 : s + 27;
+        if (Peek(pos) < 49 || Peek(pos) > 51 || Peek(pos + 1) != 10) { return -1; }
+        return Emit(pc, op, Peek(pos) - 48);
+    }
+    if (Starts(s, "sl_assert") == 1) { return Emit(pc, 52, 0); }
+    if (Starts(s, "mov rax,[rax]") == 1) { return Emit(pc, 53, 0); }
+    if (Starts(s, "mov rax,[rdx+") == 1) { return Emit(pc, 54, Number(s + 13)); }
+    if (Starts(s, "pop rdi") == 1) { return Emit(pc, 55, 0); }
+    if (Starts(s, "call sl_append") == 1) { return Emit(pc, 56, 0); }
+    if (Starts(s, "cmp eax,[rdi]") == 1) { return Emit(pc, 57, 0); }
+    if (Starts(s, "mov edx,eax") == 1) { return Emit(pc, 9, 0); }
+    if (Starts(s, "mov rax,[rdi+16]") == 1) { return Emit(pc, 58, 0); }
+    if (Starts(s, "lea rax,[rax+rdx*8]") == 1) { return Emit(pc, 59, 0); }
+    if (Starts(s, "cmp eax,[rdx]") == 1) { return Emit(pc, 60, 0); }
+    if (Starts(s, "jae .L") == 1) { return Branch(pc, 61, s + 6); }
+    if (Starts(s, "mov rdx,[rdx+16]") == 1) { return Emit(pc, 62, 0); }
+    if (Starts(s, "lea rax,[rdx+rax*8]") == 1) { return Emit(pc, 63, 0); }
+    if (Starts(s, "call sl_cancelled") == 1) { return Emit(pc, 1, 0); }
+    if (Starts(s, "mov r12d,") == 1 || Starts(s, "sl_guard jne,6,") == 1) { return pc; }
+    if (Starts(s, "call sl_read\n") == 1) { return Emit(pc, 64, 0); }
+    if (Starts(s, "call sl_write\n") == 1) { return Emit(pc, 65, 0); }
+    // The evaluator checks arithmetic itself, owns immutable text for
+    // the entire evaluation and uses separate local and operand stacks.
+    if (Starts(s, "sl_guard jo,1,") == 1 || Starts(s, "sl_guard jz,2,") == 1 ||
+        Starts(s, "sl_guard jne,1,") == 1 || Starts(s, "sl_guard jae,3,") == 1 ||
+        Starts(s, "movzx eax,al") == 1 || Starts(s, "movsxd r8,r8d") == 1 ||
+        Starts(s, "movsxd rcx,eax") == 1 || Starts(s, "cmp rax,rcx") == 1 ||
+        Starts(s, "cmp ecx,32") == 1 || Starts(s, "test eax,eax") == 1 ||
+        Starts(s, "test r8d,r8d") == 1 || Starts(s, "cdqe") == 1 ||
+        Starts(s, "cqo") == 1 || Starts(s, "sl_keep") == 1 ||
+        Starts(s, "sl_unshare") == 1 || Starts(s, "call sl_glue_") == 1 || Starts(s, "call sl_free") == 1 ||
+        Starts(s, "jmp .setup") == 1 || Starts(s, "jmp .body") == 1) { return pc; }
+    return -1;
+}
+int FindMethod(int name, int count) {
+    let n = NameEnd(name) - name;
+    let mut i = 0;
+    while (i < count) {
+        let a = 0xe8000 + i * 8;
+        let symbol = Word(a);
+        if (NameEnd(symbol) == symbol + n && Equal(symbol, name, n) == 1) { return Word(a + 4); }
+        i += 1;
+    }
+    return -1;
+}
+int Decode(int bytes) {
+    if (bytes <= 0 || bytes >= 262144) { return Problem("outside interactive compiler limits\n"); }
+    let end = 0x50000 + bytes;
+    Poke(end, 0);
+    let mut scan = 0x50000;
+    let mut pc = 0xc0000;
+    let mut entry = 0;
+    let mut methods = 0;
+    let mut skip = false;
+    let mut data = 0xb0000;
+    while (scan < end) {
+        let s = scan;
+        let last = LineEnd(s);
+        scan = last + 1;
+        if (s == last || Peek(s) == 59) { continue; }
+        if (Starts(s, "%ifdef APPLICATION") == 1) { skip = true; continue; }
+        if (Starts(s, "%else") == 1 || Starts(s, "%endif") == 1) { skip = false; continue; }
+        if (skip) { continue; }
+        if (Starts(s, "sl_nothing:") == 1) { break; }
+        if (pc >= 0xe0000) { return Problem("too many instructions\n"); }
+        if (Starts(s, "sl_export ") == 1) {
+            if (methods >= 1024) { return Problem("too many functions\n"); }
+            if (Starts(s + 10, "Session.Main,0,1\n") == 1) { entry = pc; }
+            WordSet(0xe8000 + methods * 8, s + 10);
+            WordSet(0xe8004 + methods * 8, pc);
+            methods += 1;
+            continue;
+        }
+        if (Starts(s, ".L") == 1) {
+            let label = Number(s + 2);
+            if (label < 0 || label >= 8192) { return Problem("too many labels\n"); }
+            WordSet(0xe0000 + label * 4, pc);
+            continue;
+        }
+        if (Starts(s, "sl_string ") == 1) {
+            let base = data;
+            data += 4;
+            while (scan < end && Starts(scan, "db ") == 1) {
+                if (data >= 0xc0000) { return Problem("too much text\n"); }
+                Poke(data, Number(scan + 3)); data += 1;
+                scan = LineEnd(scan) + 1;
+            }
+            if (Starts(scan, "sl_endstring ") == 0 || data >= 0xc0000) { return Problem("invalid text\n"); }
+            scan = LineEnd(scan) + 1;
+            WordSet(base, data - base - 4);
+            pc = Emit(pc, 1, base);
+            continue;
+        }
+        if (Starts(s, ".slots equ ") == 1 && Number(s + 11) > 512) { return Problem("too many locals\n"); }
+        if (Starts(s, "%include ") == 1 || Starts(s, "sl_header ") == 1 ||
+            Starts(s, "sl_uses ") == 1 || Starts(s, "sl_trace ") == 1 ||
+            Starts(s, ".setup:") == 1 || Starts(s, ".body:") == 1 ||
+            Starts(s, ".slots equ ") == 1 || Starts(s, ".dslot equ ") == 1) { continue; }
+        let next = Instruction(pc, s);
+        if (next < 0) {
+            Print("outside interactive Slurb: ");
+            Display(s, last - s); PutChar(10);
+            return -1;
+        }
+        pc = next;
+    }
+    if (entry == 0) { return Problem("expected int Main()\n"); }
+    // Resolve every jump before performing a single file operation.
+    let mut at = 0xc0000;
+    while (at < pc) {
+        let op = Word(at);
+        let value = Word(at + 4);
+        if ((op >= 40 && op <= 42) || op == 44 || op == 61) {
+            let target = op == 44 ? FindMethod(value, methods) : Word(value);
+            if (target < 0xc0000 || target >= pc) { return Problem("unresolved call or branch\n"); }
+            WordSet(at + 4, target);
+        }
+        at += 8;
+    }
+    return Execute(entry, pc, data);
+}

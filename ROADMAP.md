@@ -6,7 +6,7 @@ The distribution will include the kernel, drivers, system services, a command-li
 
 ## Where we are
 
-**14 December 2026.** The original K04 session still runs on both hosts and in VMware and VirtualBox. The current [development profile](IMPLEMENTATION.md) extends the compiler and kernel beyond that baseline. See [recent test results](kernel/tests/evidence/native/README.md) for the machines and image actually exercised.
+**15 December 2026.** The original K04 session was demonstrated on both hosts and in VMware and VirtualBox. The current [development profile](IMPLEMENTATION.md) extends the compiler and kernel beyond that baseline and includes an experimental [Slurb shell](programs/shell/README.md). See the [archived test results](kernel/tests/evidence/native/README.md) for the earlier machines and images exercised.
 
 | Area | Working in the development profile | Still ahead |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ The [language plan](language/docs/roadmap.md) covers the compiler and libraries 
 | K06–K08 · Time, storage and processes | Tested on virtual hardware | Timer, PS/2 and IDE interrupts, persistent volumes, guarded system calls, isolated faults, preemption with floating-point state, stack and heap growth, and cancellable reads, writes, truncations and file replacement. The [driver limits](IMPLEMENTATION.md#file-requests) describe the remaining synchronous paths. |
 | K09–K12 · Services and scaling | Implemented for the VM test profile | Isolated service failure and recovery, bounded traces and wait chains, per-program CPU, memory and I/O accounting, durable retry across reboot and per-CPU work queues. `affinity FILE` verifies 256 resumes and 64 file requests across 16 workers. The boot processor serializes system calls and kernel policy. |
 | M09–M16 · Slurb libraries | Planned | Release the standard libraries for Linux. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
-| [U01–U03 · Command-line system](#command-line-userland) | Planned | Log in, run programs from disk, compose commands and edit persistent files in a full-screen terminal. |
+| [U01–U03 · Command-line system](#command-line-userland) | U02 prototype | Run a program, use Slurb at the prompt, filter directory and text data, define commands and save scripts. Login sessions, general job control and the full-screen editor remain open. |
 | [U04–U05 · Services and development](#system-services-and-development-tools) | Partial | [Build and test single-module programs](IMPLEMENTATION.md#building-programs-in-slurbos) and verify compiler self-hosting in the guest. Device services, networking, debugging and image creation remain open. |
 | [D00–D05 · Graphical desktop](desktop/roadmap.md) | Planned | Build the display and input services, application lifecycle, windows, file manager and accessible desktop session. |
 | [Everyday applications](#everyday-applications) | Planned | Complete the workflows below with the software supplied by the distribution. |
@@ -46,12 +46,14 @@ Define the SlurbOS executable format, process entry and system call interface. S
 
 ### U02 · Shell and base utilities
 
-Build a user-space shell on U01. Support quoting, variables, wildcards, history, completion, redirection, pipelines, scripts, foreground and background jobs, interruption and exit status. Keep operations that change the shell's own state, such as `cd`, in the shell. Ship ordinary utilities as separate programs.
+The [prototype](programs/shell/README.md) runs in user space on the boot console. It uses the Slurb compiler for expressions, statements and typed command declarations. File commands accept literal names and explicit braced values. The current session supports a working directory, history, completion, directory patterns, structured results, buffered text pipelines and saving checked scripts. The [shared transcript](kernel/tests/repl.out) exercises both command and language input.
 
-| Purpose | Planned commands |
+Integrate the shell with U01. Extend the interactive runtime, provide general streams between programs, propagate exit status and cancellation, and add foreground and background job control. Keep the session's working directory and grants consistent across launches. Decide which remaining utilities need separate programs as their Slurb library interfaces become available.
+
+| Purpose | Current and proposed commands |
 | --- | --- |
-| Navigate and manage files | `pwd`, `cd`, `ls`, `tree`, `mkdir`, `rmdir`, `touch`, `cp`, `mv`, `rm`, `ln`, `stat`, `find` |
-| Inspect and transform text | `echo`, `printf`, `cat`, `less`, `head`, `tail`, `grep`, `sort`, `uniq`, `cut`, `wc`, `diff`, `patch`, `sed`, `awk` |
+| Navigate and manage files | `pwd`, `cd`, `list`, `tree`, `mkdir`, `rmdir`, `touch`, `copy`, `move`, `remove`, `compare`, `ln`, `stat`, `find` |
+| Inspect and transform text | `echo`, `read`, `lines`, `find`, `sort`, `unique`, `count`, `save`, `less`, `head`, `tail`, `cut`, `diff`, `patch` |
 | Control jobs and inspect resources | `ps`, `top`, `jobs`, `fg`, `bg`, `kill`, `mem`, `df`, `du`, `mount`, `umount` |
 | Manage sessions and get help | `whoami`, `id`, `passwd`, `env`, `date`, `clear`, `help`, `man`, `logout`, `reboot`, `halt` |
 | Package and verify files | `tar`, `gzip`, `zip`, `unzip`, `sha256sum` |

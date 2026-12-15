@@ -264,6 +264,118 @@ def corpus():
         compare(result.stderr, b"fatal: output\n")
 
 
+def interactive_slurb():
+    session((HERE / "repl.in").read_bytes(), (HERE / "repl.out").read_bytes(), timeout=40)
+
+    def check(*steps):
+        commands = "".join(line + "\n" for line, _ in steps)
+        output = "".join(line + "\n" + (reply + "\n" if reply else "") + "> " for line, reply in steps)
+        session(commands.encode() + b"pages\nhalt\n", BANNER + output.encode() +
+                b"pages\n65520 pages free\n> halt\nhalted\n", timeout=40)
+
+    check(('mkdir "my folder"', ''), ('cd "my folder"', ''), ('pwd', '/my folder'),
+          ('echo keep > original', ''), ('echo abc > "a; remove original"', ''),
+          ('let path = "a; remove original";', ''), ('copy {path} new', ''),
+          ('Files.Copy(path,"newer");', ''), ('read original', 'keep'), ('read newer', 'abc'),
+          ('move new original', 'already exists'), ('cp new original', 'already exists'),
+          ('move new /', ''), ('read new', 'not found'), ('read /new', 'abc'),
+          ('rmdir "/my folder"', 'current directory'), ('remove .', 'current directory'),
+          ('cd ../..', 'invalid path or file kind'),
+          ('pwd', '/my folder'), ('read original', 'keep'),
+          ('if (true) { copy missing b; remove original; }', 'not found'), ('read original', 'keep'),
+          ('write "hello code" module App; int Main() => 0;', ''),
+          ('build "hello code" "hello program"', 'built'), ('which "hello program"', 'disk'),
+          ('runrw upper "a; remove original"', ''), ('read {path}', 'ABC'),
+          ('install hello', ''), ('which hello', 'disk'), ('cd /', ''), ('which hello', 'boot'),
+          ('run "my folder/hello"', 'Hello, world!'))
+
+    check(('echo abc > a.txt', ''), ('echo hello > "b b.txt"', ''), ('mkdir d', ''),
+          ('list *.txt | where size > 0 | sort size desc', 'Bytes       Name\n6           b b.txt\n4           a.txt'),
+          ('let files = previous;', ''), ('remove a.txt', ''), ('files.Count', '2'),
+          ('files[1].Name', '"a.txt"'), ('files[0].Size', '6'), ('files[2].Size', 'index out of range'),
+          ('let mut sum = 0;', ''), ('foreach (f in files) { sum += f.Size; }', ''), ('sum', '10'),
+          ('list d | count', '0'), ('previous', '0'), ('sum += 1;', ''), ('sum', '11'),
+          ('reset', ''), ('bindings', ''), ('sum', 'unknown command'),
+          ('list *.missing', ''), ('previous', '[]'), ('previous.Count', '0'))
+
+    check(('mkdir "some dir"', ''), ('echo z > "some dir/a}"', ''), ('echo a >> "some dir/a}"', ''),
+          ('let dir = "some dir";', ''), ('list {dir} | sort name', 'Bytes       Name\n4           a}'),
+          ('previous[0].Name', '"a}"'), ('let sourcePath = $"{dir}/a}}"', ''),
+          ('read {sourcePath} | sort > sorted', ''), ('save job 1', 'saved'),
+          ('remove sorted', ''), ('source job', ''), ('read sorted', 'a\nz'),
+          ('list {dir} | count', '1'), ('list {2}', 'expected a path string'), ('previous', '1'),
+          ('read {"some dir/a}"} | sort', 'a\nz'), ('read {3} | sort', 'expected a path string'),
+          ('list {}', 'expected a path expression'))
+
+    # Take an immutable selection from the prompt into a typed loop, then
+    # replay that same selection after the directory has changed.
+    check(('echo apple > "apple pie.txt"', ''), ('echo banana > banana.txt', ''), ('mkdir backup', ''),
+          ('list *.txt | sort name', 'Bytes       Name\n6           apple pie.txt\n7           banana.txt'),
+          ('let files = previous;', ''), ('foreach (f in files) { copy {f.Name} backup; }', ''),
+          ('save copy.slurb 1', 'saved'), ('compare "apple pie.txt" "backup/apple pie.txt"', 'equal'),
+          ('compare banana.txt backup/banana.txt', 'equal'), ('remove "backup/apple pie.txt"', ''),
+          ('remove backup/banana.txt', ''), ('echo new > later.txt', ''), ('source copy.slurb', ''),
+          ('list backup | count', '2'), ('read backup/later.txt', 'not found'))
+
+    check(('echo TODO z > notes', ''), ('echo other >> notes', ''), ('echo TODO a >> notes', ''),
+          ('echo TODO a >> notes', ''), ('cat notes | grep TODO | sort > tasks', ''),
+          ('read tasks', 'TODO a\nTODO a\nTODO z'), ('read tasks | unique | count', '2'),
+          ('read notes | lines | find "TODO " | sort desc | unique | save "result file"', ''),
+          ('read "result file"', 'TODO z\nTODO a'), ('read notes | sort | save tasks', 'already exists'),
+          ('read missing | sort > tasks', 'source not found'),
+          ('read notes | bad > tasks', 'read supports lines, find, sort, unique, count and save'),
+          ('read tasks', 'TODO a\nTODO a\nTODO z'), ('read notes | find absent > tasks', ''),
+          ('read tasks', ''), ('let text = File.ReadText("notes");', ''), ('remove notes', ''),
+          ('File.WriteText("notes",text);', ''), ('read notes | count', '4'))
+
+    check(('echo TODO z > notes', ''), ('echo other >> notes', ''), ('echo TODO a >> notes', ''),
+          ('cat notes | grep TODO | sort > "saved tasks"', ''), ('save "sort it.slurb" 1', 'saved'),
+          ('remove "saved tasks"', ''), ('echo TODO b >> notes', ''), ('source "sort it.slurb"', ''),
+          ('read "saved tasks"', 'TODO a\nTODO b\nTODO z'), ('TextFile("notes").Count()', '4'),
+          ('{ let f = TextFile("notes"); f.Find("TODO"); f.SortDescending(); f.Show(); }',
+           'TODO z\nTODO b\nTODO a'),
+          ('{ let a = TextFile("notes"); let b = TextFile("saved tasks"); a.Show(); }', 'inactive text file'),
+          ('read notes | sort | unique | count | save number', ''), ('read number', '4'),
+          ('read notes | lines | find "TODO " | sort | unique | save fresh', ''),
+          ('save repeat 1', 'saved'), ('source repeat', 'already exists'),
+          ('save repeat', 'already exists'), ('save absent 1000', 'invalid history range'))
+
+    check(('echo safe > keep', ''), ('write memo text; remove keep;', ''),
+          ('echo "one; two >" >> "more space"', ''), ('cp "more space" "sp ace"', ''),
+          ('save job 3', 'saved'), ('read "sp ace"', 'one; two >'), ('remove "sp ace"', ''),
+          ('source job', ''), ('read "sp ace"', 'one; two >\none; two >'),
+          ('read memo', 'text; remove keep;'), ('read keep', 'safe'),
+          ('let dest = "my copy"', ''), ('copy keep {dest}', ''), ('save again 2', 'saved'),
+          ('remove "my copy"', ''), ('source again', ''), ('read "my copy"', 'safe'),
+          ('let mut x = 1; let msg = "a; b";', ''), ('x += 3', ''), ('x == 4', 'true'),
+          ('let previous = 1', 'previous is reserved for the last result'),
+          ('Inspect(2);', 'unexpected inspection'), ('previous', 'true'), ('msg', '"a; b"'),
+          ('[Command("show")] void Show(string p) { read {p}; }', ''),
+          ('help show', '[Command("show")] void Show(string p)'), ('show keep', 'safe'))
+
+    check(('let mut n = 4;', ''), ('n = n / 0;', 'division by zero'), ('n', '4'),
+          ('2147483647 + 1', 'integer overflow'), ('previous', '4'),
+          ('int F(int x) => x * 2;', ''), ('F(n)', '8'), ('int F(int x) => x * 3;', ''), ('F(n)', '12'),
+          ('int F(int x) => ;', '1:17: type mismatch\nint F(int x) => ;\n                ^'),
+          ('F(n)', '12'), ('while (true) { }', 'interactive instruction limit'), ('n', '4'),
+          ('class Item { public int N; public Item(int n){ N=n; } public int Twice() => N*2; }', ''),
+          ('Item(6).Twice()', '12'), ('let name = "ok";', ''), ('$"{name} {n}"', '"ok 4"'))
+
+    check(('let mut x = "a"', ''),
+          ('{ let mut i=0; while (i<14) { x=$"{x}{x}"; i+=1; } }', 'session exceeds 16 KiB'),
+          ('x == "a"', 'true'), ('1 + 1', '2'))
+    table = 'Bytes       Name\n' + '\n'.join(f'0           file{i}' for i in range(32))
+    check(*[(f'touch file{i}', '') for i in range(32)], ('list', table),
+          ('let a = previous', ''), ('let b = a', ''), ('let c = b', ''), ('c.Count', '32'),
+          ('let d = a', 'session exceeds 96 saved entries'), ('b[31].Name', '"file31"'))
+
+    session(b'int Add(int a, int b) {\r\n  return a + b;\r\n}\r\nAdd(20,22)\n'
+            b'if (true) {\n:cancel\necho hi > sample\ncop\t sam\t a\nread a\n\x10\nhalt\n',
+            BANNER + b'int Add(int a, int b) {\n..   return a + b;\n.. }\n> Add(20,22)\n42\n'
+            b'> if (true) {\n.. :cancel\n> echo hi > sample\n> copy sample a\n> read a\nhi\n> read a\nhi\n> halt\nhalted\n',
+            timeout=30)
+
+
 def native_tools():
     # Compare all emitted bytes to the standalone compiler. Hosted shells
     # may link a fresh image but cannot execute it in the host process.
@@ -440,6 +552,7 @@ def terminal():
 
 def test(objects):
     corpus()
+    interactive_slurb()
     native_tools()
     probe(objects)
     terminal()

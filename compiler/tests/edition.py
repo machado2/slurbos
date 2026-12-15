@@ -132,6 +132,7 @@ def test():
              (EXAMPLES / "recovery.slurb").read_bytes(), (EXAMPLES / "loans.slurb").read_bytes(),
              (EXAMPLES / "tasks.slurb").read_bytes(), (EXAMPLES / "inventory.slurb").read_bytes()]
     cases += [(EXAMPLES / (name + ".slurb")).read_bytes() for name in FEATURES]
+    commands = (EXAMPLES / "commands.slurb").read_bytes()
     # conformance: corpus
     failures = [
         "let v = [1]; let b = v; return v.Count;",
@@ -149,6 +150,19 @@ def test():
         "return 1 ?? 2;", "return 0; // \udc80\n",
     ]
     rejected = [(ENTRY + " {\n" + x + "\n}").encode(errors="surrogateescape") for x in failures]
+    for before, after in [
+            (b'Command("finish")', b'Command("check")'),
+            (b'Command("finish")', b'Command("if")'),
+            (b'Command("finish")', b'Command("bad-name")'),
+            (b'finish;', b'finish extra;'),
+            (b'{value * 2}', b'value'),
+            (b'{value * 2}', b'{true}'),
+            (b'notes/a.txt "', b'notes/a.txt"'),
+            (b'notes/a.txt "', b'notes/*.txt "'),
+            (b'notes/a.txt "', b'{missing} "'),
+            (b'void Finish()', b'void Finish<T>()')]:
+        assert before in commands
+        rejected.append(commands.replace(before, after))
     for body in ("let h = start F(); return 0;", "let h = start F(); let r = wait h; _ = wait h; return 0;",
                  "let h = start F(); if (true) { _ = wait h; } return 0;",
                  "let h = start F(); let x = 1 / 0; _ = wait h; return x;",
@@ -344,7 +358,7 @@ def test():
         # SLURB_ALL_FAILURES=1 lists every failing case instead of the first.
         survey = os.environ.get("SLURB_ALL_FAILURES")
         failures = []
-        for code in cases + rejected:
+        for code in cases + [commands] + rejected:
             bad = code in rejected
             outputs = []
             try:
@@ -952,6 +966,9 @@ def applications(root, cases):
     result = run([binary], root, 134)
     assert result.stdout.startswith(b"quiet thread fault\nreport thread\ndisk 5\n"), result.stdout
     assert result.stderr == b"panic: failure in the unhandled-error handler\n", result.stderr
+    source.write_bytes((EXAMPLES / "commands.slurb").read_bytes())
+    run([*driver, "build", source], root)
+    assert run([binary], root).stdout == b"commands ok\n"
     # conformance: entry
     # Main may take the program arguments, without the program name.
     source.write_text("module Args;\n[OnUnhandled(Std.ReportUnhandled)]\n"

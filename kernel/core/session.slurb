@@ -1,0 +1,256 @@
+module Session;
+import Processes.Peek;
+import Processes.Poke;
+import Processes.Mapped;
+import Platform.FrameRead;
+import Platform.FrameWrite;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Storage.Set32;
+import Storage.Get32;
+import Storage.Stage;
+import Storage.OpenId;
+import Storage.Resolve;
+import Storage.FileParts;
+import Storage.EchoFile;
+import Storage.PathLimit;
+import Storage.ResultMessage;
+import Storage.Record;
+import Storage.ReadFile;
+import Storage.Size;
+import Storage.Failure;
+import Storage.Entries;
+import Storage.Area;
+import Storage.Active;
+import Storage.Below;
+import Tools.InvokeCompiler;
+
+// Private to the boot console. This portion of the kernel workspace
+// is disjoint from file requests, wait graphs, compiler and disk staging.
+// +0..127 cwd, +128 history size, +132 saved Slurb session size,
+// +256..511 normalized names, +512..1023 job arguments,
+// +2048..4095 history, +65536 session.
+int Base() => 0x514d0000;
+
+int Restore(int p) {
+    let n = Get32(Base() + 128);
+    let mut i = 0;
+    while (i < n) {
+        Poke(p, 2048 + i, Fetch(Base() + 2048 + i));
+        i += 1;
+    }
+    Poke(p, 140, n & 255);
+    Poke(p, 141, n >> 8);
+    return 0;
+}
+int Remember(int p) {
+    let n = Peek(p, 140) + Peek(p, 141) * 256;
+    if (n > 2048) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        Put(Base() + 2048 + i, Peek(p, 2048 + i));
+        i += 1;
+    }
+    return Set32(Base() + 128, n);
+}
+int Copy(int dest, int source, int n) {
+    let mut i = 0;
+    while (i < n) { Put(dest + i, Fetch(source + i)); i += 1; }
+    return n;
+}
+int Directory(int path, int n) {
+    if (n == 0) { return 1; }
+    let a = OpenId(Resolve(path, n));
+    return a >= 0 && Fetch(a + 15) == 3 ? 1 : 0;
+}
+// Resolve relative paths before passing them to storage. A missing
+// parent cannot be hidden by a later /.. and .. cannot escape the root.
+int Normalize(int p, int arg, int n, int dest) {
+    if (n < 1 || n > 127) { return -1; }
+    let mut size = 0;
+    if (Peek(p, arg) != 47) { size = Copy(dest, Base() + 1, Fetch(Base())); }
+    let mut i = 0;
+    while (i < n) {
+        if (Peek(p, arg + i) == 47) { i += 1; continue; }
+        let first = i;
+        while (i < n && Peek(p, arg + i) != 47) {
+            let c = Peek(p, arg + i);
+            if (c < 32 || c > 126 || c == 92) { return -1; }
+            i += 1;
+        }
+        if (Peek(p, arg + first) == 46) {
+            if (i == first + 1) { continue; }
+            if (i == first + 2 && Peek(p, arg + first + 1) == 46) {
+                if (size == 0 || Directory(dest, size) == 0) { return -1; }
+                while (size > 0 && Fetch(dest + size - 1) != 47) { size -= 1; }
+                if (size > 0) { size -= 1; }
+                continue;
+            }
+        }
+        if (size > 0) { Put(dest + size, 47); size += 1; }
+        if (size + i - first > PathLimit()) { return -1; }
+        let mut j = first;
+        while (j < i) { Put(dest + size, Peek(p, arg + j)); j += 1; size += 1; }
+    }
+    if (Peek(p, arg + n - 1) == 47 && Directory(dest, size) == 0) { return -1; }
+    return size;
+}
+// Transfer between fixed user heap windows and supervisor-owned storage.
+// No address supplied by the caller is ever dereferenced in the kernel.
+int Transfer(int p, int page, int buffer, int n, int sending) {
+    // Check the complete range before replacing any saved session bytes.
+    let mut check = 0;
+    while (check < n) {
+        if (Mapped(p, page + check / 4096) <= 0) { return -1; }
+        check += 4096;
+    }
+    let mut i = 0;
+    while (i < n) {
+        let frame = Mapped(p, page + i / 4096);
+        if (frame <= 0) { return -1; }
+        let mut j = 0;
+        while (j < 4096 && i < n) {
+            if (sending == 1) { FrameWrite(frame, j, Fetch(buffer + i)); }
+            else { Put(buffer + i, FrameRead(frame, j)); }
+            i += 1;
+            j += 1;
+        }
+    }
+    return n;
+}
+// Each row is [name length, kind, little-endian size, name].
+// Filtering and formatting happen entirely in the user process.
+int Listing(int p, int dir, int n) {
+    if (Directory(dir, n) == 0) { return Failure("not a directory\n"); }
+    let prefix = n == 0 ? 0 : n + 1;
+    let mut slot = 0;
+    let mut count = 0;
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        let size = Fetch(a + 12);
+        if (size > 0 && Below(a, dir, n) == 1) {
+            let mut i = prefix;
+            while (i < size && Fetch(a + 16 + i) != 47) { i += 1; }
+            if (i == size) {
+                let length = size - prefix;
+                if (count + 6 + length > 65536) { return Failure("listing too large\n"); }
+                let row = Stage() + count;
+                Put(row, length);
+                Put(row + 1, Fetch(a + 15));
+                Set32(row + 2, Size(a));
+                Copy(row + 6, a + 16 + prefix, length);
+                count += length + 6;
+            }
+        }
+        slot += 1;
+    }
+    return Transfer(p, 64, Stage(), count, 1);
+}
+
+// The process is retired before dispatch. Retain separate, bounded
+// arguments, including the original spelling for boot volume lookup.
+int Arg(int index) => Base() + 513 + index * 128;
+int ArgSize(int index) => Fetch(Arg(index) - 1);
+int Arguments(int p, int op) {
+    let mut i = 0;
+    while (i < 3) {
+        let n = Peek(p, 137 + i);
+        if (n > 127 || n < 0 || (i == 0 && n == 0)) { return -1; }
+        let length = n == 0 ? 0 : Normalize(p, 256 + i * 128, n, Arg(i));
+        if (length < 0 || (length == 0 && n != 0)) { return -1; }
+        Put(Arg(i) - 1, length);
+        i += 1;
+    }
+    let raw = Peek(p, 137);
+    Put(Arg(3) - 1, raw);
+    i = 0;
+    while (i < raw) { Put(Arg(3) + i, Peek(p, 256 + i)); i += 1; }
+    // The storage writer accepts new paths only in its small input area.
+    if (op == 38) { Copy(0, Arg(0), ArgSize(0)); }
+    if (op == 33 || op == 34) { Copy(0, Arg(1), ArgSize(1)); }
+    return 0;
+}
+int Exchange(int p) {
+    let op = Peek(p, 136);
+    let first = Peek(p, 137);
+    let second = Peek(p, 138);
+    let bytes = Peek(p, 142) + Peek(p, 143) * 256;
+    if (op == 20) {
+        if (bytes == 0 || Transfer(p, 64, Stage(), bytes, 0) < 0) { return -1; }
+        let length = InvokeCompiler(bytes, 0, 1);
+        if (length < -3) {
+            if (Transfer(p, 80, Stage(), -3 - length, 1) < 0) { return -1; }
+            return length;
+        }
+        if (length < 1 || length > 262144) { return Failure("outside interactive compiler limits\n"); }
+        return Transfer(p, 80, Stage(), length, 1);
+    }
+    if (op == 21) { return Transfer(p, 144, Base() + 65536, Get32(Base() + 132), 1); }
+    if (op == 22) {
+        if (Transfer(p, 160, Base() + 65536, bytes, 0) < 0) { return -1; }
+        Set32(Base() + 132, bytes);
+        return 0;
+    }
+    if (op == 14) {
+        Write(47);
+        let mut i = 0;
+        while (i < Fetch(Base())) { Write(Fetch(Base() + 1 + i)); i += 1; }
+        return Write(10);
+    }
+    if (Fetch(13320) != 0) { return Failure("disk unavailable\n"); }
+    let a = Base() + 256;
+    let b = a + 128;
+    let n = Normalize(p, 256, first, a);
+    if (n < 0 || second > 127) { return ResultMessage(3); }
+    if (op == 13) {
+        if (Directory(a, n) == 0) { return Failure("not a directory\n"); }
+        Copy(Base() + 1, a, n);
+        return Put(Base(), n);
+    }
+    if (op == 17) { return Listing(p, a, n); }
+    if (op == 18 || op == 25 || op == 27) {
+        let id = Resolve(a, n);
+        let file = OpenId(id);
+        if (file < 0 || Fetch(file + 15) != 0) { return Failure("source not found\n"); }
+        if (Size(file) > 65535) { return Failure("input too large\n"); }
+        let size = ReadFile(id);
+        if (size < 0) { return Failure("read failed\n"); }
+        return Transfer(p, op == 18 ? 64 : (op == 25 ? 128 : 144), Stage(), size, 1);
+    }
+    if (op == 19 || op == 24 || op == 26) {
+        let old = OpenId(Resolve(a, n));
+        if (old >= 0 && op != 24) { return ResultMessage(7); }
+        if (old >= 0 && Fetch(old + 15) != 0) { return ResultMessage(3); }
+        if (Transfer(p, op == 19 ? 64 : 128, Stage(), bytes, 0) < 0) { return -1; }
+        Copy(0, a, n);
+        return ResultMessage(Record(0, n, Stage(), bytes, 0, 0, 0));
+    }
+    if (op == 8 || op == 11 || op == 12) {
+        let mut m = Normalize(p, 384, second, b);
+        if (m < 0) { return ResultMessage(3); }
+        if (op != 8 && Directory(b, m) == 1) {
+            let mut tail = n;
+            while (tail > 0 && Fetch(a + tail - 1) != 47) { tail -= 1; }
+            if (m > 0) { Put(b + m, 47); m += 1; }
+            if (m + n - tail > PathLimit()) { return ResultMessage(3); }
+            m += Copy(b + m, a + tail, n - tail);
+        }
+        Copy(0, b, m);
+        return FileParts(op, a, n, 0, m);
+    }
+    Copy(0, a, n);
+    if (op == 2 || op == 5 || op == 15 || op == 16) {
+        let mut i = 0;
+        while (i < second) { Put(Stage() + i, Peek(p, 384 + i)); i += 1; }
+        if (op >= 15) { return EchoFile(0, n, Stage(), second, op - 15); }
+        return FileParts(op, 0, n, Stage(), second);
+    }
+    if ((op == 3 || op == 10) && n == Fetch(Base()) && n > 0 && Resolve(a, n) == Resolve(Base() + 1, n)) {
+        return Failure("current directory\n");
+    }
+    if (op == 1 || op == 3 || op == 4 || op == 7 || op == 9 || op == 10) {
+        return FileParts(op, 0, n, 0, 0);
+    }
+    return -1;
+}

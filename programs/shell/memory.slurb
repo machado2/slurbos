@@ -1,0 +1,85 @@
+// Freestanding Slurb uses the process's private byte-addressed heap.
+// 0x40000 source and directory rows, 0x50000 checked compiler output,
+// 0x90000 previous session, 0xa0000 pending session, 0xb0000 text,
+// 0xc0000 instructions, 0xe0000 labels, 0xe8000 functions, 0xea000
+// return stack, 0xec000 operands and 0xf0000 local frames.
+int Heap() {
+    if (Get(167) == 1) { return 0; }
+    if (Grow(192) == 0x40000) { Set(167, 1); return 0; }
+    Print("not enough memory for the session\n");
+    return -1;
+}
+int Half(int at) => Peek(at) + (Peek(at + 1) << 8);
+int Word(int at) => Half(at) | (Half(at + 2) << 16);
+int HalfSet(int at, int value) {
+    Poke(at, value & 255);
+    return Poke(at + 1, (value >> 8) & 255);
+}
+int WordSet(int at, int value) {
+    HalfSet(at, value);
+    return HalfSet(at + 2, value >> 16);
+}
+int MemoryCopy(int dest, int source, int count) {
+    let mut i = 0;
+    while (i < count) { Poke(dest + i, Peek(source + i)); i += 1; }
+    return count;
+}
+int WriteText(int at, string s) {
+    let mut i = 0;
+    while (i < TextLength(s)) { Poke(at + i, TextByte(s, i)); i += 1; }
+    return i;
+}
+int Starts(int at, string s) {
+    let mut i = 0;
+    while (i < TextLength(s)) {
+        if (Peek(at + i) != TextByte(s, i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Equal(int a, int b, int n) {
+    let mut i = 0;
+    while (i < n) {
+        if (Peek(a + i) != Peek(b + i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Display(int first, int n) {
+    let mut i = 0;
+    while (i < n) {
+        let c = Peek(first + i);
+        if (c == 10 || (c >= 32 && c < 127)) { PutChar(c); } else { PutChar(63); }
+        i += 1;
+    }
+    return 0;
+}
+int Identifier(int c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 ? 1 : 0;
+int EndName(int at) {
+    let mut i = at;
+    while (Identifier(Peek(i)) == 1) { i += 1; }
+    return i;
+}
+int Number(int at) {
+    let mut i = at;
+    let negative = Peek(i) == 45;
+    if (negative) { i += 1; }
+    let mut result = 0;
+    while (Peek(i) >= 48 && Peek(i) <= 57) {
+        result = WrappingAdd(WrappingMul(result, 10), Peek(i) - 48);
+        i += 1;
+    }
+    return negative ? WrappingSub(0, result) : result;
+}
+int Decimal(int at, int n) {
+    if (n == -2147483648) { return WriteText(at, "-2147483648"); }
+    if (n < 0) { Poke(at, 45); return 1 + Decimal(at + 1, -n); }
+    let mut size = 0;
+    if (n >= 10) { size = Decimal(at, n / 10); }
+    Poke(at + size, 48 + n % 10);
+    return size + 1;
+}
+int Problem(string message) {
+    Print(message);
+    return -1;
+}
