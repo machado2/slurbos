@@ -14,6 +14,10 @@ EXPECTED = (HERE / "shell.out").read_bytes()
 BANNER = b"SlurbOS kernel\n> "
 GREETING = b"Hello, world!\n"
 OUT = build.OUT
+# No check opens a window; kernel/tests/window.py tests the real ones.
+os.environ["SLURB_SCREEN"] = "none"
+sys.path.insert(0, str(HERE))
+import screen  # noqa: E402
 
 
 def compare(actual, expected):
@@ -34,6 +38,12 @@ def session(data, expected, status=0, exe=build.SHELL, err=b"", timeout=5):
 
 
 def corpus():
+    # The screen keeps the test picture without a window, and the console
+    # reports the hash of its last frame once the program has ended.
+    frame = b"last frame %08x\n" % screen.expected()
+    session(b"screen\nrun picture\nscreen\nrun picture\nscreen\nhalt\n",
+            BANNER + b"screen\nno frame shown\n> run picture\n> screen\n" + frame +
+            b"> run picture\n> screen\n" + frame + b"> halt\nhalted\n")
     session(b"ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
             BANNER + b"ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n"
             b"> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n"
@@ -226,7 +236,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell upper iocheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -248,7 +258,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -556,6 +566,13 @@ int KernelMain() {
 STOPS = [(b"run spin", 0.3), (b"selfhost", 1.0), (b"while (true) { }", 0.3), (b"run spin", 0.05)]
 
 
+def stop_list():
+    # Without a window the picture's clock does not wait, so only a shown
+    # picture lasts until Ctrl+C.
+    shown = [(b"run picture", 0.5)] if os.environ.get("SLURB_SCREEN") != "none" else []
+    return STOPS + shown
+
+
 def terminal():
     if sys.platform == "win32":
         startup = subprocess.STARTUPINFO()
@@ -600,7 +617,7 @@ def terminal():
             # Ctrl+C stops a process that never calls the kernel, the
             # compiler, which runs for seconds, and a Slurb cell that never
             # ends, with nothing more printed. The session keeps k.
-            for command, delay in STOPS:
+            for command, delay in stop_list():
                 os.write(master, command + b"\r")
                 read_until(b"> " + command + b"\n")
                 sleep(delay)
@@ -628,7 +645,7 @@ def terminal():
             read_until(b"> abc^C\n> ")
             os.write(master, b"hello\rhalt\r")
             result = read_until(b"halted\n")
-            stops = b"".join(b"> " + command + b"\n^C\n" for command, _ in STOPS + [(b"run spin", 0)])
+            stops = b"".join(b"> " + command + b"\n^C\n" for command, _ in stop_list() + [(b"run spin", 0)])
             compare(result, BANNER + b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
                     b"> echo text\ntext\n" * 30 + b"> let mut k = 7\n" + stops +
                     b"> k\n7\n> echo kept\nkept\n" +
@@ -643,10 +660,27 @@ def terminal():
             os.close(slave)
 
 
+def window():
+    """The picture in a real window, read back from the window system,
+    where there is one: always on Windows, with an X11 DISPLAY on Linux."""
+    if sys.platform != "win32" and not os.environ.get("DISPLAY", "").startswith(":"):
+        print("No X11 display: skipped the screen window check.", flush=True)
+        return
+    del os.environ["SLURB_SCREEN"]
+    try:
+        subprocess.run([sys.executable, HERE / "window.py", Path(build.SHELL).resolve()],
+                       timeout=60, check=True)
+        # Ctrl+C gives the screen back while the picture is shown.
+        terminal()
+    finally:
+        os.environ["SLURB_SCREEN"] = "none"
+
+
 def test(objects):
     corpus()
     interactive_slurb()
     native_tools()
     probe(objects)
     terminal()
-    print("Passed compiler, static link, shell, device and interactive terminal checks.", flush=True)
+    window()
+    print("Passed compiler, static link, shell, device, interactive terminal and screen checks.", flush=True)

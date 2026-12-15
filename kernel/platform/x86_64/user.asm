@@ -49,6 +49,8 @@ entry_rel: dd 0
 %define USE_SyncFile
 %define USE_FileSize
 %define USE_Snapshot
+%define USE_Screen
+%define USE_Present
 %define USE_Channel
 %define USE_Share
 %define USE_Close
@@ -166,6 +168,7 @@ sl_User.ReadFile:                       ; ReadFile(handle)
     ret
 %endif
 %include "memory_calls.inc"
+%include "screencalls.inc"
 %ifdef USE_Grow
 sl_User.Grow:                           ; Grow(pages)
     mov esi,[rsp+8]
@@ -253,6 +256,10 @@ sl_User.Poke:                           ; Poke(address, value)
 %endif
 %ifdef TOOLKIT
 imports:
+    db "User.Screen,0",0
+    dd sl_User.Screen-$$
+    db "User.Present,11111",0
+    dd sl_User.Present-$$
     db "Console.Print,3",0
     dd sl_Console.Print-$$
     db "User.ReadKey,0",0

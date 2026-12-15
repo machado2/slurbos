@@ -1,6 +1,6 @@
 # SlurbOS desktop roadmap
 
-**Current status.** The [kernel MVP](../kernel/MVP.md) has a framebuffer text console and keyboard input. All graphical desktop milestones below are planned. The [distribution roadmap](../ROADMAP.md#everyday-applications) lists the applications that will use these services and the tasks they must support.
+**Current status.** The [kernel MVP](../kernel/MVP.md) has a framebuffer text console and keyboard input. One process at a time can claim a 1024 by 768 [screen](../IMPLEMENTATION.md#screen) and present rectangles of software-rendered pixels, in the guest's framebuffer or in a window on the Windows and Linux hosts. The kernel brings the console back when that process stops. All graphical desktop milestones below are planned. The [distribution roadmap](../ROADMAP.md#everyday-applications) lists the applications that will use these services and the tasks they must support.
 
 Work on graphics (D00) can proceed in parallel with the application milestones (D01 through D03). D04 brings them together in a desktop session. For each milestone, distinguish checks run on the development host from those run inside a SlurbOS guest.
 

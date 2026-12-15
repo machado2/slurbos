@@ -217,7 +217,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -492,6 +492,69 @@ def interrupt_session(folder, send, press, capture, smp):
     print(f"VMware Ctrl+C checks passed on {smp or 1} CPU, slowest prompt {slowest:.1f} s, attempts {tries}. Evidence in {folder}")
 
 
+def screen_session(folder, send, press, capture):
+    """Show the test picture on the real framebuffer, compare a screenshot
+    with it pixel for pixel, stop it with Ctrl+C, and check that the console
+    returns; then let a second run end by itself."""
+    import screen
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def ask(command, expected):
+        before = log.stat().st_size
+        send(command)
+        wait_for(log, b"\n> ", 30, after=before + len(command))
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        if reply != command + "\n" + expected + "> ":
+            raise AssertionError(f"{command}: {reply!r}")
+
+    def shown(name, timeout=30):
+        """Seconds until the screenshot is the picture, framed in black."""
+        started = monotonic()
+        while True:
+            capture(folder / name)
+            width, height, pixels = screen.read_png(folder / name)
+            inner, border = screen.centred(width, height, pixels)
+            wrong = screen.mismatches(inner)
+            if not wrong and border:
+                return monotonic() - started, width, height
+            if monotonic() - started > timeout:
+                raise AssertionError(f"{name}: {len(wrong)} pixels differ, frame black {border}")
+            sleep(0.2)
+
+    def console(name):
+        capture(folder / name)
+        width, height, pixels = screen.read_png(folder / name)
+        inner, _ = screen.centred(width, height, pixels)
+        if len(screen.mismatches(inner)) < len(inner) // 2 or 0x131613 not in pixels:
+            raise AssertionError(f"{name}: the console did not come back")
+
+    frame = f"last frame {screen.expected():08x}\n"
+    ask("screen", "no frame shown\n")
+    before = log.stat().st_size
+    send("run picture")
+    took, width, height = shown("picture.png")
+    press()
+    wait_for(log, b"^C\n> ", 10, after=before)
+    reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+    if reply != "run picture\n^C\n> ":
+        raise AssertionError(f"run picture: {reply!r}")
+    ask("screen", frame)
+    console("stopped.png")
+    before = log.stat().st_size
+    send("run picture")
+    shown("again.png")
+    started = monotonic()
+    wait_for(log, b"\n> ", 60, after=before)
+    lasted = monotonic() - started
+    ask("screen", frame)
+    console("ended.png")
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware screen passed: {width}x{height} display, picture after {took:.1f} s, "
+          f"second run ended {lasted:.1f} s after its picture. Evidence in {folder}")
+
+
 def check_swap_disk(folder):
     medium = (folder / "paging-flat.vmdk").read_bytes()
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
@@ -562,6 +625,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 (invalid_swap_session if i else paging_session)(folder, send)
             elif interrupt:
                 interrupt_session(folder, send, press, capture, smp)
+            elif extra == "screen":
+                screen_session(folder, send, press, capture)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
@@ -620,6 +685,7 @@ if __name__ == "__main__":
     parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
+    parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -634,6 +700,10 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
+    if args.screen:
+        if args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
+            parser.error("--screen runs alone, on vmware")
+        args.extra = "screen"
     if args.repl:
         if args.extra or args.disk or args.swap_only:
             parser.error("--repl runs a separate diskless session")

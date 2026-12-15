@@ -26,6 +26,16 @@ int Scroll() {
     }
     return 24;
 }
+// Draw every cell and the cursor again, after a process gave the
+// screen back.
+int Redraw() {
+    let mut i = 0;
+    while (i < 2000) {
+        Glyph(i % 80, i / 80, Fetch(8192 + i));
+        i += 1;
+    }
+    return Glyph(Fetch(4096), Fetch(4097), 95);
+}
 int HideCursor() {
     let x = Fetch(4096);
     let y = Fetch(4097);

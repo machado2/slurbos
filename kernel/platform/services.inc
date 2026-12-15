@@ -129,6 +129,12 @@ api WaitTick,0
     je .wait
 %else
     inc dword [ticks]
+    cmp dword [screen_window],0
+    je .now
+    sub rsp,8
+    call native_nap
+    add rsp,8
+.now:
 %endif
     jmp sl_Platform.Clock
 

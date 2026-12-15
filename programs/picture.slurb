@@ -1,0 +1,53 @@
+module Picture;
+import User.Screen;
+import User.Present;
+import User.Grow;
+import User.Poke;
+import User.Sleep;
+
+// The test picture: shows the same pixels on every platform, then keeps
+// the screen for ten seconds or until Ctrl+C. Red follows x, green follows
+// y, blue alternates in 32-pixel squares, and a white frame four pixels
+// wide marks the edges. A second, smaller presentation then replaces a
+// 200 by 100 box in the middle with gold and grey 10-pixel squares.
+// kernel/tests/screen.py computes the same picture.
+int Pixel(int at, int r, int g, int b) {
+    Poke(at, b);
+    Poke(at + 1, g);
+    return Poke(at + 2, r);
+}
+
+int Main() {
+    if (Screen() != 1024 * 65536 + 768) { return 1; }
+    let frame = Grow(768);
+    if (frame < 0) { return 2; }
+    let mut y = 0;
+    while (y < 768) {
+        let mut x = 0;
+        let mut at = frame + y * 4096;
+        while (x < 1024) {
+            if (x < 4 || y < 4 || x >= 1020 || y >= 764) { Pixel(at, 255, 255, 255); }
+            else { Pixel(at, x / 4, y / 3, ((x / 32 + y / 32) % 2) * 96 + 64); }
+            at += 4;
+            x += 1;
+        }
+        y += 1;
+    }
+    if (Present(0, 0, 1024, 768, frame) != 0) { return 3; }
+    let box = Grow(20);
+    if (box < 0) { return 4; }
+    y = 0;
+    while (y < 100) {
+        let mut x = 0;
+        while (x < 200) {
+            let at = box + (y * 200 + x) * 4;
+            if ((x / 10 + y / 10) % 2 == 0) { Pixel(at, 255, 215, 0); }
+            else { Pixel(at, 32, 32, 32); }
+            x += 1;
+        }
+        y += 1;
+    }
+    if (Present(412, 334, 200, 100, box) != 0) { return 5; }
+    if (Present(1000, 0, 25, 1, box) != -1) { return 6; }
+    return Sleep(1000);
+}

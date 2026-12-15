@@ -34,13 +34,13 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
-            ("iocheck", "IoCheck.Main", 4, 0))
+            ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800))
 CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck")
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture")
 
 
 # A quick check must finish within this many seconds. Longer ones belong
-# to the full tier, which runs before a milestone.
+# to the full tier, which runs only on request.
 QUICK_LIMIT = 30
 # The hosted checks of the quick tier, by function of kernel/tests/hosted.py.
 QUICK_HOSTED = ("corpus", "interactive_slurb", "native_tools", "terminal")
@@ -110,7 +110,7 @@ def link(output, objects, target=HOST, validate=True):
         args += ["-e", "_start"]
         if target == "windows":
             args += ["--subsystem", "console", "--no-insert-timestamp"]
-            objects = [*objects, seed.OUT / "kernel32.a"]
+            objects = [*objects, *(seed.OUT / (name + ".a") for name in ("kernel32", "user32", "gdi32"))]
     run(*args, *objects)
 
 
@@ -323,7 +323,7 @@ def quick_tests():
                 failed.append(name)
                 print(problem.rstrip()[-4000:], flush=True)
     print(f"{len(checks) - len(failed)} of {len(checks)} quick checks passed in "
-          f"{perf_counter() - began:.0f} s. Run --full-test before a milestone.", flush=True)
+          f"{perf_counter() - began:.0f} s. --full-test runs every check.", flush=True)
     if failed:
         sys.exit(1)
 

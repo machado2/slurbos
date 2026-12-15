@@ -77,6 +77,10 @@ import Platform.Write;
 import Platform.Read;
 import Platform.Cores;
 import Platform.Quiet;
+import Platform.ScreenOpen;
+import Platform.ScreenCopy;
+import Platform.ScreenShow;
+import Platform.ScreenClose;
 import Breaks.Cancelled;
 import Platform.Dispatch;
 import Platform.Remote;
@@ -361,6 +365,7 @@ int Translate(int p, int offset, int length, int write) {
     return Mapped(p, v);
 }
 int Stop(int p, int status) {
+    ReleaseScreen(p);
     EndWait(p);
     Set32(Record(p), 4);
     Set32(Record(p) + 16, status);
@@ -846,6 +851,55 @@ int ResumeConsole(int p, int result) {
     Reply(p, result);
     return Set32(Record(p), 1);
 }
+// The screen belongs to one process at a time: that process plus one is
+// at 35628. When it stops, however it stops, the console comes back and
+// the hash of the last frame it showed is kept at 35632, with 1 at 35636.
+int ScreenCall(int p) {
+    if (Get32(35628) != 0) { return Reply(p, -1); }
+    let size = ScreenOpen();
+    if (size < 0) { return Reply(p, -1); }
+    Set32(35628, p + 1);
+    return Reply(p, size);
+}
+int ReleaseScreen(int p) {
+    if (Get32(35628) != p + 1) { return 0; }
+    Set32(35632, ScreenClose());
+    Set32(35636, 1);
+    return Set32(35628, 0);
+}
+// Present(x, y, width, height, buffer): copy a rectangle of 0x00RRGGBB
+// pixels, rows width * 4 bytes apart, from the owner's memory to the screen.
+int Present(int p) {
+    if (Get32(35628) != p + 1) { return Reply(p, -1); }
+    let place = Reg(p, 1);
+    let extent = Reg(p, 3);
+    let x = place & 65535;
+    let y = (place >> 16) & 65535;
+    let w = extent & 65535;
+    let h = (extent >> 16) & 65535;
+    let buffer = Reg(p, 2);
+    if (w == 0 || h == 0 || x + w > 1024 || y + h > 768 || buffer < 0 || buffer % 4 != 0 ||
+        buffer > 2147483647 - w * h * 4) { return Reply(p, -1); }
+    let mut row = 0;
+    while (row < h) {
+        let mut source = buffer + row * w * 4;
+        let mut target = ((y + row) * 1024 + x) * 4;
+        let mut left = w * 4;
+        while (left > 0) {
+            let room = 4096 - source % 4096;
+            let n = left < room ? left : room;
+            let frame = Translate(p, source, n, 0);
+            if (frame < 0 || ScreenCopy(frame, source % 4096, target, n) != 0) { return Reply(p, -1); }
+            source += n;
+            target += n;
+            left -= n;
+        }
+        row += 1;
+    }
+    ScreenShow(x, y, w, h);
+    return Reply(p, 0);
+}
+
 int Service(int p) {
     let a = Record(p);
     let number = Reg(p, 0);
@@ -855,6 +909,8 @@ int Service(int p) {
         if (Get32(a + 4) != 19 || Lookup(p, 1, 1, 3) < 0) { return Stop(p, -2); }
         return Set32(a, 8);
     }
+    if (number == 48) { return ScreenCall(p); }
+    if (number == 49) { return Present(p); }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
         if (ConsoleText(p, Reg(p, 2)) != 0) { return Stop(p, -2); }

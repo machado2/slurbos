@@ -2,9 +2,10 @@
 %define TARGET_ID 3
 %include "common.inc"
 extern sl_Devices.Key, sl_Devices.Display, sl_Devices.HideCursor, sl_Devices.Interrupted
+extern sl_Devices.Redraw
 META
     db "-Devices.Key 0",10,"-Devices.Display 1",10,"-Devices.HideCursor 0",10
-    db "-Devices.Interrupted 0",10
+    db "-Devices.Interrupted 0",10,"-Devices.Redraw 0",10
 
 %define PAGE_COUNT (ARENA_SIZE / 4096)
 %define MAP_BYTES (256 * 1024)
@@ -42,6 +43,12 @@ pixel_width: resd 1
 pixel_height: resd 1
 cell_bits: resd 1
 accent: resd 1
+fb_width: resd 1
+fb_height: resd 1
+fb_rgb: resb 1                          ; red in the first byte
+screen_on: resb 1                       ; a process owns the screen
+alignb 8
+screen_base: resq 1
 map_length: resq 1
 map_key: resq 1
 desc_size: resq 1
@@ -114,6 +121,11 @@ efi_main:
     mov [frame],rdi
     mov [video_base],rdi
     mov [video_size],rax
+    mov r9d,[r8+4]
+    mov [fb_width],r9d
+    mov [fb_height],ecx
+    cmp dword [r8+12],0
+    sete byte [fb_rgb]
     mov dword [accent],0x0066edd0
     cmp dword [r8+12],1
     je .bgr
@@ -379,6 +391,8 @@ api Poll,0
 
 ; Glyph(x,y,ascii). Centered 80x25 terminal, 8x16, 12x24 or 16x32 cells.
 api Glyph,111
+    cmp byte [screen_on],0              ; the console waits behind the screen
+    jne .hidden
     mov eax,[ARG3]
     cmp eax,80
     jae invalid
@@ -436,7 +450,91 @@ api Glyph,111
     jnz .repeat
     dec r9d
     jnz .row
+.hidden:
     xor eax,eax
+    ret
+
+%include "screen.inc"
+section .text
+; The screen is the centre SCREEN_WIDTH by SCREEN_HEIGHT pixels of the
+; framebuffer. While a process owns it the console keeps its cells but
+; draws nothing, and redraws them all when the screen closes.
+screen_device_open:
+    cmp dword [fb_width],SCREEN_WIDTH
+    jb .none
+    cmp dword [fb_height],SCREEN_HEIGHT
+    jb .none
+    mov eax,[fb_height]
+    sub eax,SCREEN_HEIGHT
+    shr eax,1
+    mov ecx,[stride]
+    imul rax,rcx
+    mov ecx,[fb_width]
+    sub ecx,SCREEN_WIDTH
+    shr ecx,1
+    shl ecx,2
+    add rax,rcx
+    add rax,[video_base]
+    mov [screen_base],rax
+    mov byte [screen_on],1
+    xor eax,eax
+    call fill_video
+    xor eax,eax
+    ret
+.none:
+    mov eax,-1
+    ret
+fill_video:
+    mov rdi,[video_base]
+    mov rcx,[video_size]
+    shr rcx,2
+    rep stosd
+    ret
+; The framebuffer address of surface offset edi.
+screen_address:
+    mov eax,edi
+    shr eax,12                          ; a surface row is 4096 bytes
+    and edi,4095
+    mov edx,[stride]
+    imul rax,rdx
+    add rax,[screen_base]
+    add rdi,rax
+    ret
+screen_device_copy:
+    call screen_address
+    shr ecx,2
+    cmp byte [fb_rgb],0
+    jne .swap
+    rep movsd
+    ret
+.swap:
+    lodsd
+    bswap eax
+    shr eax,8
+    stosd
+    dec ecx
+    jnz .swap
+    ret
+screen_device_show:
+    ret
+screen_device_pixel:
+    mov edi,eax
+    shl edi,2
+    call screen_address
+    mov eax,[rdi]
+    cmp byte [fb_rgb],0
+    je .done
+    bswap eax
+    shr eax,8
+.done:
+    ret
+screen_device_close:
+    sub rsp,8
+    mov eax,0x00131613
+    call fill_video
+    mov byte [screen_on],0
+    call sl_Devices.Redraw
+    add rsp,8
     ret
 
 section .rdata

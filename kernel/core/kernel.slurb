@@ -135,6 +135,16 @@ int Decimal(int value) {
     return Write(48 + value % 10);
 }
 
+int Hex(int value) {
+    let mut shift = 28;
+    while (shift >= 0) {
+        let digit = (value >> shift) & 15;
+        Write(digit < 10 ? 48 + digit : 87 + digit);
+        shift -= 4;
+    }
+    return 0;
+}
+
 int Signed(int value) {
     if (value == -2147483648) { return Print("-2147483648"); }
     if (value < 0) { Write(45); return Decimal(0 - value); }
@@ -196,7 +206,7 @@ int Request(int p) {
     let cr = Peek(p, 131);
     let first = Peek(p, 132);
     let n = Peek(p, 133);
-    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 59) { return -1; }
+    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 60) { return -1; }
     if (first < 0 || n < 0 || first + n > end) { return -1; }
     if (op == 31 || op == 33 || op == 34 || op == 36 || op == 37 || op == 38 || op == 54 || op == 59) {
         if (Arguments(p, op) < 0) { Print("invalid path or file kind\n"); return cr * 256; }
@@ -552,6 +562,12 @@ int Dispatch(int op, int length) {
     }
     if (op == 31) {  // test
         return Compile(Arg(0), ArgSize(0), 0, 2);
+    }
+    if (op == 60) {  // screen
+        if (Get32(35636) == 0) { return Print("no frame shown\n"); }
+        Print("last frame ");
+        Hex(Get32(35632));
+        return Write(10);
     }
     if (op == 32) {  // selfhost
         return SelfHost();

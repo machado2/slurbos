@@ -7,6 +7,11 @@ extern GetLastError, ExitProcess
 extern SetConsoleCtrlHandler, FlushConsoleInputBuffer, GetCurrentProcess, GetCurrentThread
 extern DuplicateHandle, SuspendThread, ResumeThread, GetThreadContext, SetThreadContext, Sleep
 extern current_slot, preempt_entry, twin_begin, twin_end
+extern GetEnvironmentVariableW, GetModuleHandleW, CreateEventW, SetEvent, CreateThread
+extern WaitForSingleObject, CloseHandle, QueryPerformanceCounter, QueryPerformanceFrequency
+extern SetProcessDPIAware, RegisterClassExW, LoadCursorW, AdjustWindowRect, CreateWindowExW
+extern GetMessageW, TranslateMessage, DispatchMessageW, DefWindowProcW, BeginPaint, EndPaint
+extern InvalidateRect, PostMessageW, DestroyWindow, PostQuitMessage, SetDIBitsToDevice
 %endif
 
 section .bss
@@ -274,3 +279,301 @@ write_bytes:
 native_exit:
     sub rsp,32
     call ExitProcess
+
+%ifndef COMPILER
+; The screen in a window of its own thread, which paints the surface on
+; request. SLURB_SCREEN=none keeps the surface without a window, and so
+; does a failure to make one.
+%define WM_DESTROY 0x0002
+%define WM_CLOSE 0x0010
+%define WM_PAINT 0x000f
+%define WM_ERASEBKGND 0x0014
+%define WM_SCREEN_CLOSE 0x8001          ; WM_APP + 1
+%define WINDOW_STYLE 0x00ca0000         ; caption, system menu, minimize box
+section .data
+screen_variable: dw __utf16__("SLURB_SCREEN"),0
+screen_none: dw __utf16__("none"),0
+window_class_name: dw __utf16__("SlurbOSScreen"),0
+window_title: dw __utf16__("SlurbOS screen"),0
+align 4
+bitmap_info:                            ; BITMAPINFOHEADER, top-down 32-bit
+    dd 40, SCREEN_WIDTH, -SCREEN_HEIGHT
+    dw 1, 32
+    dd 0, 0, 0, 0, 0, 0
+section .bss
+alignb 8
+window: resq 1
+window_thread: resq 1
+window_ready: resq 1
+window_class: resb 80                   ; WNDCLASSEXW
+paint: resb 72                          ; PAINTSTRUCT
+window_rect: resd 4
+screen_setting: resw 8
+class_ready: resd 1
+alignb 8
+next_tick: resq 1
+counter: resq 1
+section .text
+native_screen_open:
+    push rbx
+    sub rsp,48
+    lea rcx,[screen_variable]
+    lea rdx,[screen_setting]
+    mov r8d,8
+    call GetEnvironmentVariableW
+    cmp eax,4
+    jne .window
+    lea rsi,[screen_setting]
+    lea rdi,[screen_none]
+    mov ecx,4
+    repe cmpsw
+    je .done
+.window:
+    call SetProcessDPIAware
+    xor ecx,ecx
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call CreateEventW
+    test rax,rax
+    jz .done
+    mov [window_ready],rax
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[window_main]
+    xor r9d,r9d
+    mov qword [rsp+32],0
+    mov qword [rsp+40],0
+    call CreateThread
+    mov [window_thread],rax
+    test rax,rax
+    jz .ready
+    mov rcx,[window_ready]
+    mov edx,-1
+    call WaitForSingleObject
+.ready:
+    mov rcx,[window_ready]
+    call CloseHandle
+    cmp qword [window],0
+    jne .shown
+    mov rcx,[window_thread]             ; no window: the thread has ended
+    test rcx,rcx
+    jz .done
+    mov edx,-1
+    call WaitForSingleObject
+    mov rcx,[window_thread]
+    call CloseHandle
+    jmp .done
+.shown:
+    mov qword [next_tick],0
+    mov dword [screen_window],1
+.done:
+    xor eax,eax
+    add rsp,48
+    pop rbx
+    ret
+
+native_screen_show:
+    sub rsp,40
+    mov rcx,[window]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    add rsp,40
+    ret
+
+native_screen_close:
+    sub rsp,40
+    mov rcx,[window]
+    mov edx,WM_SCREEN_CLOSE
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageW
+    mov rcx,[window_thread]
+    mov edx,-1
+    call WaitForSingleObject
+    mov rcx,[window_thread]
+    call CloseHandle
+    mov qword [window],0
+    add rsp,40
+    ret
+
+; A clock tick while the window is open: wait for the next 10 ms mark of
+; the performance counter. Sleep rounds up to the system's timer, so a
+; late tick is followed by early ones until the clock has caught up.
+native_nap:
+    push rbx
+    sub rsp,32
+    lea rcx,[counter]
+    call QueryPerformanceFrequency
+    mov rax,[counter]
+    xor edx,edx
+    mov ecx,100
+    div rcx
+    mov rbx,rax                         ; counts in 10 ms
+    lea rcx,[counter]
+    call QueryPerformanceCounter
+    mov rax,[counter]
+    mov rcx,[next_tick]
+    test rcx,rcx
+    jz .restart
+    mov rdx,rax
+    sub rdx,rcx
+    imul r8,rbx,100                     ; more than a second behind
+    cmp rdx,r8
+    jg .restart
+.wait:
+    cmp rax,[next_tick]
+    jge .due
+    mov rax,[next_tick]
+    sub rax,[counter]
+    imul rax,rax,10
+    xor edx,edx
+    div rbx
+    lea ecx,[rax+1]
+    call Sleep
+    lea rcx,[counter]
+    call QueryPerformanceCounter
+    mov rax,[counter]
+    jmp .wait
+.restart:
+    mov [next_tick],rax
+.due:
+    add [next_tick],rbx
+    add rsp,32
+    pop rbx
+    ret
+
+; The window's thread: make the window, report it and run its messages.
+window_main:
+    push rbx
+    sub rsp,144                         ; 12 arguments and a MSG at rsp+96
+    cmp dword [class_ready],0
+    jne .made
+    xor ecx,ecx
+    call GetModuleHandleW
+    mov rbx,rax
+    lea rdx,[window_class]
+    mov dword [rdx],80
+    lea rax,[window_procedure]
+    mov [rdx+8],rax
+    mov [rdx+24],rbx
+    xor ecx,ecx
+    mov edx,32512                       ; IDC_ARROW
+    call LoadCursorW
+    mov [window_class+40],rax
+    lea rax,[window_class_name]
+    mov [window_class+64],rax
+    lea rcx,[window_class]
+    call RegisterClassExW
+    test eax,eax
+    jz .failed
+    mov dword [class_ready],1
+.made:
+    xor ecx,ecx
+    call GetModuleHandleW
+    mov rbx,rax
+    lea rcx,[window_rect]
+    mov dword [rcx],0
+    mov dword [rcx+4],0
+    mov dword [rcx+8],SCREEN_WIDTH
+    mov dword [rcx+12],SCREEN_HEIGHT
+    mov edx,WINDOW_STYLE
+    xor r8d,r8d
+    call AdjustWindowRect
+    xor ecx,ecx
+    lea rdx,[window_class_name]
+    lea r8,[window_title]
+    mov r9d,WINDOW_STYLE | 0x10000000   ; visible
+    mov dword [rsp+32],0x80000000       ; CW_USEDEFAULT
+    mov dword [rsp+40],0x80000000
+    mov eax,[window_rect+8]
+    sub eax,[window_rect]
+    mov [rsp+48],rax
+    mov eax,[window_rect+12]
+    sub eax,[window_rect+4]
+    mov [rsp+56],rax
+    mov qword [rsp+64],0
+    mov qword [rsp+72],0
+    mov [rsp+80],rbx
+    mov qword [rsp+88],0
+    call CreateWindowExW
+    mov [window],rax
+.failed:
+    mov rcx,[window_ready]
+    call SetEvent
+    cmp qword [window],0
+    je .end
+.message:
+    lea rcx,[rsp+96]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call GetMessageW
+    test eax,eax
+    jle .end
+    lea rcx,[rsp+96]
+    call TranslateMessage
+    lea rcx,[rsp+96]
+    call DispatchMessageW
+    jmp .message
+.end:
+    xor eax,eax
+    add rsp,144
+    pop rbx
+    ret
+
+window_procedure:
+    push rbx
+    sub rsp,96
+    mov rbx,rcx
+    cmp edx,WM_PAINT
+    je .paint
+    cmp edx,WM_ERASEBKGND
+    je .erased
+    cmp edx,WM_CLOSE                    ; only the kernel closes it
+    je .handled
+    cmp edx,WM_SCREEN_CLOSE
+    je .destroy
+    cmp edx,WM_DESTROY
+    je .destroyed
+    call DefWindowProcW
+    jmp .out
+.paint:
+    lea rdx,[paint]
+    call BeginPaint
+    mov rcx,rax
+    xor edx,edx
+    xor r8d,r8d
+    mov r9d,SCREEN_WIDTH
+    mov qword [rsp+32],SCREEN_HEIGHT
+    mov qword [rsp+40],0
+    mov qword [rsp+48],0
+    mov qword [rsp+56],0
+    mov qword [rsp+64],SCREEN_HEIGHT
+    lea rax,[surface]
+    mov [rsp+72],rax
+    lea rax,[bitmap_info]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call SetDIBitsToDevice
+    mov rcx,rbx
+    lea rdx,[paint]
+    call EndPaint
+    jmp .handled
+.erased:
+    mov eax,1
+    jmp .out
+.destroy:
+    call DestroyWindow
+    jmp .handled
+.destroyed:
+    xor ecx,ecx
+    call PostQuitMessage
+.handled:
+    xor eax,eax
+.out:
+    add rsp,96
+    pop rbx
+    ret
+%endif

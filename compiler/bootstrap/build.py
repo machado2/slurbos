@@ -55,9 +55,17 @@ def main():
             "GetStdHandle", "ExitProcess", "GetConsoleMode", "SetConsoleMode", "GetLastError",
             "SetConsoleCtrlHandler", "FlushConsoleInputBuffer", "GetCurrentProcess", "GetCurrentThread",
             "DuplicateHandle", "SuspendThread", "ResumeThread", "GetThreadContext", "SetThreadContext",
-            "Sleep",
+            "Sleep", "GetEnvironmentVariableW", "GetModuleHandleW", "CreateEventW", "SetEvent",
+            "CreateThread", "WaitForSingleObject", "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ])
         import_library("shell32", ["CommandLineToArgvW"])
+        # The kernel's screen window.
+        import_library("user32", [
+            "SetProcessDPIAware", "RegisterClassExW", "LoadCursorW", "AdjustWindowRect",
+            "CreateWindowExW", "GetMessageW", "TranslateMessage", "DispatchMessageW", "DefWindowProcW",
+            "BeginPaint", "EndPaint", "InvalidateRect", "PostMessageW", "DestroyWindow", "PostQuitMessage",
+        ])
+        import_library("gdi32", ["SetDIBitsToDevice"])
     compiler_obj = OUT / ("seed" + OBJ)
     assemble("seed", compiler_obj)
     assemble("runtime", RUNTIME)

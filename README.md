@@ -13,7 +13,7 @@ On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
 
-`--test` runs the quick checks in about a minute. Run `--full-test` before a milestone. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
+`--test` runs the quick checks in about a minute. `--full-test` takes about half an hour per host. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
 
 The experimental [Slurb shell](programs/shell/README.md) accepts short file commands and Slurb code at the same prompt. Type `help` for files, `help slurb` for the language or `help all` for system tools. Commands are case-sensitive.
 
@@ -44,6 +44,8 @@ Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect p
 Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
 
 To exercise asynchronous I/O, use a new disposable file. The program deliberately replaces the file contents. `cat scratch` should print `OK`. The final two commands show the global queue and per-program counters.
+
+To try the screen, type `run picture`. The guest, or a window on Windows and on Linux with an X11 display, shows a test picture for ten seconds. Press Ctrl+C to end it sooner. The console comes back afterwards, and `screen` prints a hash of the last frame. See [the screen](IMPLEMENTATION.md#screen).
 
 ```text
 touch scratch

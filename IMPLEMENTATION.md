@@ -132,6 +132,7 @@ Use `help` for file commands, `help slurb` for interactive programming and `help
 | `timers` | Exercise zero-time polls, finite sends and receives, sleep, deadline cancellation, peer exit and slot reuse. |
 | `iostat` | Report queue totals, peak depth, dispatches during I/O, IDE interrupts, fallback checks, sleeps and timeouts. |
 | `ioaccount` | Show per-program completions, logical bytes read and written, cancellations, errors and longest request in ticks. Disk-loaded programs share the `external` row. |
+| `run picture`, `screen` | Show the [test picture](programs/picture.slurb) for ten seconds or until Ctrl+C. `screen` then prints a hash of the last frame. |
 | `runrw iocheck FILE` | Replace an existing scratch file with `OK`. Exercise full queues, read and write snapshots, cancellation and cleanup on exit. |
 | `waits` | Show the most recent stalled job's process chain and any failed digest request. Each step lists the wait and job IDs, process and program, channel direction and depth, wait age, CPU ticks, held pages and dispatch count. |
 | `affinity [FILE]` | Check identity, stack values, dispatches, ticks and reclamation over 256 resumes of 16 threads. Pass an existing file to mix in 64 queued reads and cancellation. |
@@ -282,6 +283,12 @@ python3 kernel/tests/boot.py virtualbox --interpreter
 ```
 
 Pass `--iso PATH` to either engine to test a particular build. Each run saves the booted ISO and its SHA-256 digest alongside the transcript under `build/`.
+
+### Screen
+
+The kernel offers one 1024 by 768 screen of 32-bit `0x00RRGGBB` pixels. The process that draws on it does its own rendering and sends rectangles of its memory. `Screen()` claims the screen and returns its size as width × 65,536 + height, or -1 while another process holds it. `Present(x, y, width, height, buffer)` copies a rectangle whose rows lie `width × 4` bytes apart. It returns -1 for a rectangle outside the screen, a misaligned buffer or memory the process cannot read, and copies nothing for a call it refuses. [Processes](kernel/core/processes.slurb) translates the buffer a page at a time and hands each piece to the [platform](kernel/platform/screen.inc). However the owner stops, whether it returns, faults or Ctrl+C ends its command, the kernel takes the screen back, keeps a 32-bit FNV-1a hash of the last frame for `screen` and brings back the text console.
+
+The guest draws straight into the firmware's framebuffer, centred if it is larger, and converts each pixel to the framebuffer's byte order. While a process holds the screen the console keeps its text without drawing it, and redraws all of it afterwards. A hosted kernel keeps the screen in memory and shows it in a window of its own when it can. On [Windows](kernel/platform/windows/entry.asm) the window belongs to a thread that paints it from that memory. On [Linux](kernel/platform/linux/entry.asm) the kernel speaks the X11 protocol itself over the server's local socket for `DISPLAY=:N` and sends the changed rows as images. Without a display, with a server that refuses, or with `SLURB_SCREEN=none`, the screen has no window and the checks still compare every pixel through the hash. The hosted clock counts a tick at every scheduling step, so a hosted program normally sleeps no time at all. While a window is open, each tick instead waits for the next 10 ms mark, as in the guest. The window cannot be closed by hand: it closes when its process stops. Input, more than one screen and other sizes are later steps of the [roadmap](ROADMAP.md).
 
 ### Service and CPU limits
 

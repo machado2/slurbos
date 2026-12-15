@@ -136,6 +136,54 @@ api Interrupted,0
     add rsp,8
     mov eax,1
     ret
+
+; A hosted screen is a surface in memory. The adapter shows it in a window
+; when it can (native_screen_open sets screen_window), and otherwise keeps
+; it without one, as for SLURB_SCREEN=none, so that tests can still check
+; every pixel through the frame hash. While a window is open the clock
+; follows real time.
+%include "screen.inc"
+section .bss
+alignb 16
+surface: resb SCREEN_BYTES
+screen_window: resd 1
+section .text
+screen_device_open:
+    sub rsp,8
+    lea rdi,[surface]
+    mov ecx,SCREEN_BYTES / 8
+    xor eax,eax
+    rep stosq
+    call native_screen_open
+    add rsp,8
+    xor eax,eax
+    ret
+screen_device_copy:
+    lea rax,[surface]
+    add rdi,rax
+    rep movsb
+    ret
+screen_device_show:
+    cmp dword [screen_window],0
+    je .done
+    sub rsp,8
+    call native_screen_show
+    add rsp,8
+.done:
+    ret
+screen_device_pixel:
+    lea rdx,[surface]
+    mov eax,[rdx+rax*4]
+    ret
+screen_device_close:
+    cmp dword [screen_window],0
+    je .done
+    sub rsp,8
+    call native_screen_close
+    add rsp,8
+    mov dword [screen_window],0
+.done:
+    ret
 %endif
 
 api Write,1

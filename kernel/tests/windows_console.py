@@ -1,6 +1,7 @@
 """Test real console input records in a private, hidden Windows console."""
 import ctypes as c
 from ctypes import wintypes as w
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,10 @@ console_out = open("CONOUT$", "wb", buffering=0)
 stdin = w.HANDLE(api.CreateFileW("CONIN$", 0xC0000000, 3, None, 3, 0, None))
 stdout = w.HANDLE(api.CreateFileW("CONOUT$", 0xC0000000, 3, None, 3, 0, None))
 log = Path(sys.argv[2])
+# Without a window the picture's clock does not wait, so it ends at once.
+STOPS = [("run spin", 0.3), ("selfhost", 1.0), ("while (true) { }", 0.3), ("run spin", 0.05)]
+if os.environ.get("SLURB_SCREEN") != "none":
+    STOPS.append(("run picture", 0.5))
 
 
 def check(ok):
@@ -99,8 +104,9 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
         await_screen("> let mut k = 7\n>")
         # Ctrl+C stops a process that never calls the kernel, the compiler,
         # which runs for seconds, and a Slurb cell that never ends, with
-        # nothing more printed. The session keeps k.
-        for command, delay in (("run spin", 0.3), ("selfhost", 1.0), ("while (true) { }", 0.3), ("run spin", 0.05)):
+        # nothing more printed, and a shown picture, which gives back the
+        # screen. The session keeps k.
+        for command, delay in STOPS:
             type_text(command + "\r")
             await_screen("> " + command)
             sleep(delay)
@@ -133,7 +139,7 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
         log.write_text(output, encoding="utf-8")
         assert "> hello\nHello, world!\n> ?\nunknown command" in output
         assert output.count("> echo text\ntext") == 30 and output.endswith("> hello\nHello, world!\n> halt\nhalted")
-        assert "lost" not in output and output.count("^C") == 6
+        assert "lost" not in output and output.count("^C") == len(STOPS) + 2
     except Exception:
         import traceback
         log.write_text(traceback.format_exc() + "\n" + screen(), encoding="utf-8")

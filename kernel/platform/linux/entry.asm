@@ -210,3 +210,506 @@ native_exit:
     mov edi,ecx
     mov eax,60
     syscall
+
+%ifndef COMPILER
+; The screen in an X11 window, spoken directly over the server's local
+; socket for DISPLAY=:N. SLURB_SCREEN=none, another kind of DISPLAY, or a
+; server that refuses keeps the surface without a window. Requests use the
+; server's id base: the window is base + 1 and its graphics context base + 2.
+; The window asks only for Expose events, read between clock ticks, and
+; then paints the whole surface again.
+section .data
+x_directory: db "/tmp/.X11-unix/X"
+X_DIRECTORY equ $-x_directory
+display_variable: db "DISPLAY="
+screen_variable: db "SLURB_SCREEN=none"
+x_setup: db 0x6c,0
+    dw 11,0,0,0,0
+align 4
+x_create:                               ; CreateWindow
+    db 1,0
+    dw 10
+    dd 0,0                              ; window, root
+    dw 0,0,SCREEN_WIDTH,SCREEN_HEIGHT,0,1
+    dd 0,0x802,0,0x8000                 ; parent's visual, black, Exposure
+x_name:                                 ; ChangeProperty WM_NAME STRING
+    db 18,0
+    dw 10
+    dd 0,39,31
+    db 8,0,0,0
+    dd 14
+    db "SlurbOS screen",0,0
+x_hints:                                ; ChangeProperty WM_NORMAL_HINTS
+    db 18,0
+    dw 24
+    dd 0,40,41
+    db 32,0,0,0
+    dd 18
+    dd 0x30,0,0,0,0,SCREEN_WIDTH,SCREEN_HEIGHT,SCREEN_WIDTH,SCREEN_HEIGHT
+    dd 0,0,0,0,0,0,0,0,0
+x_map:                                  ; MapWindow
+    db 8,0
+    dw 2
+    dd 0
+x_context:                              ; CreateGC
+    db 55,0
+    dw 4
+    dd 0,0,0
+X_REQUESTS equ $-x_create
+section .bss
+alignb 8
+x_socket: resd 1
+x_window: resd 1
+x_gc: resd 1
+x_root: resd 1
+x_rows: resd 1                          ; image rows in one request
+x_pending: resd 1
+x_expose: resd 1
+x_error: resd 1
+x_image: resb 24
+x_event: resb 32
+x_address: resb 112
+alignb 16
+x_reply: resb 65536
+next_tick: resq 2                       ; CLOCK_MONOTONIC timespec
+now: resq 2
+section .text
+
+; The value after rsi's ecx bytes "NAME=..." in the environment, or 0.
+find_variable:
+    mov r8,[saved_sp]
+    mov rax,[r8]
+    lea r8,[r8+rax*8+16]
+.next:
+    mov rdi,[r8]
+    test rdi,rdi
+    jz .none
+    add r8,8
+    mov r9,rsi
+    mov r10d,ecx
+.compare:
+    mov al,[r9]
+    cmp al,[rdi]
+    jne .next
+    inc r9
+    inc rdi
+    dec r10d
+    jnz .compare
+    mov rax,rdi
+    ret
+.none:
+    xor eax,eax
+    ret
+
+; Write or read edx bytes at rsi on the server's socket: 0, or -1.
+x_write:
+    mov edi,[x_socket]
+    mov eax,1
+    syscall
+    cmp eax,-4
+    je x_write
+    test eax,eax
+    jle .failed
+    add rsi,rax
+    sub edx,eax
+    jnz x_write
+    xor eax,eax
+    ret
+.failed:
+    mov eax,-1
+    ret
+x_read:
+    mov edi,[x_socket]
+    xor eax,eax
+    syscall
+    cmp eax,-4
+    je x_read
+    test eax,eax
+    jle .failed
+    add rsi,rax
+    sub edx,eax
+    jnz x_read
+    xor eax,eax
+    ret
+.failed:
+    mov eax,-1
+    ret
+
+; Wait until the server has handled every request: 0, or -1 when one of
+; them failed or the connection broke.
+x_sync:
+    lea rsi,[x_event]
+    mov dword [rsi],0x0001002b          ; GetInputFocus
+    mov edx,4
+    call x_write
+    test eax,eax
+    jnz .failed
+    mov dword [x_error],0
+.packet:
+    lea rsi,[x_event]
+    mov edx,32
+    call x_read
+    test eax,eax
+    jnz .failed
+    mov al,[x_event]
+    cmp al,1
+    je .reply
+    test al,al
+    jnz .event
+    mov dword [x_error],1
+    jmp .packet
+.event:
+    and al,0x7f
+    cmp al,12                           ; Expose
+    jne .packet
+    mov dword [x_expose],1
+    jmp .packet
+.reply:
+    mov eax,[x_error]
+    neg eax
+    ret
+.failed:
+    mov eax,-1
+    ret
+
+x_close:
+    mov edi,[x_socket]
+    mov eax,3
+    syscall
+    ret
+
+native_screen_open:
+    push rbx
+    push r12
+    push r13
+    lea rsi,[screen_variable]
+    mov ecx,17
+    call find_variable
+    test rax,rax
+    jz .display
+    cmp byte [rax],0
+    je .done
+.display:
+    lea rsi,[display_variable]
+    mov ecx,8
+    call find_variable
+    test rax,rax
+    jz .done
+    cmp byte [rax],':'
+    jne .done
+    inc rax
+    lea rdi,[x_address]
+    mov word [rdi],1                    ; AF_UNIX
+    add rdi,2
+    lea rsi,[x_directory]
+    mov ecx,X_DIRECTORY
+    rep movsb
+    xor ecx,ecx
+.digit:
+    mov dl,[rax]
+    cmp dl,'0'
+    jb .number
+    cmp dl,'9'
+    ja .number
+    mov [rdi],dl
+    inc rdi
+    inc rax
+    inc ecx
+    cmp ecx,6
+    ja .done
+    jmp .digit
+.number:
+    test ecx,ecx
+    jz .done
+    test dl,dl
+    jz .named
+    cmp dl,'.'
+    jne .done
+.named:
+    mov byte [rdi],0
+    lea rax,[x_address]
+    sub rdi,rax
+    lea r12d,[rdi+1]
+    mov eax,41                          ; socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC)
+    mov edi,1
+    mov esi,0x80001
+    xor edx,edx
+    syscall
+    test eax,eax
+    js .done
+    mov [x_socket],eax
+    mov edi,eax
+    mov eax,42                          ; connect
+    lea rsi,[x_address]
+    mov edx,r12d
+    syscall
+    test eax,eax
+    jnz .close
+    lea rsi,[x_setup]
+    mov edx,12
+    call x_write
+    test eax,eax
+    jnz .close
+    lea rsi,[x_reply]
+    mov edx,8
+    call x_read
+    test eax,eax
+    jnz .close
+    cmp byte [x_reply],1
+    jne .close
+    movzx edx,word [x_reply+6]
+    shl edx,2
+    cmp edx,65536 - 8
+    ja .close
+    lea r12,[x_reply+8+rdx]             ; end of the setup reply
+    lea rsi,[x_reply+8]
+    call x_read
+    test eax,eax
+    jnz .close
+    lea rbx,[x_reply]
+    cmp byte [rbx+30],0                 ; least significant byte first
+    jne .close
+    movzx eax,word [rbx+26]             ; most 4-byte units in a request
+    sub eax,6
+    shr eax,10                          ; a row is 1024 units
+    test eax,eax
+    jz .close
+    cmp eax,SCREEN_HEIGHT
+    jbe .rows
+    mov eax,SCREEN_HEIGHT
+.rows:
+    mov [x_rows],eax
+    mov eax,[rbx+12]
+    lea ecx,[rax+1]
+    mov [x_window],ecx
+    lea ecx,[rax+2]
+    mov [x_gc],ecx
+    movzx ecx,word [rbx+24]             ; vendor, padded
+    add ecx,3
+    and ecx,~3
+    lea r13,[rbx+40+rcx]
+    movzx ecx,byte [rbx+29]
+    xor edx,edx
+.format:                                ; depth 24 must use 32 bits per pixel
+    test ecx,ecx
+    jz .formats
+    cmp r13,r12
+    jae .close
+    cmp word [r13],0x2018
+    jne .another
+    mov edx,1
+.another:
+    add r13,8
+    dec ecx
+    jmp .format
+.formats:
+    test edx,edx
+    jz .close
+    lea rax,[r13+40]
+    cmp rax,r12
+    ja .close
+    cmp byte [r13+38],24                ; first screen's root depth
+    jne .close
+    mov eax,[r13]
+    mov [x_root],eax
+    mov r8d,[r13+32]                    ; root visual
+    movzx ecx,byte [r13+39]
+    lea r9,[r13+40]
+.depth:
+    test ecx,ecx
+    jz .close
+    lea rax,[r9+8]
+    cmp rax,r12
+    ja .close
+    movzx r10d,word [r9+2]
+    lea r11,[r9+8]
+.visual:
+    test r10d,r10d
+    jz .next
+    lea rax,[r11+24]
+    cmp rax,r12
+    ja .close
+    cmp [r11],r8d
+    jne .other
+    cmp dword [r11+8],0xff0000
+    jne .close
+    cmp dword [r11+12],0xff00
+    jne .close
+    cmp dword [r11+16],0xff
+    jne .close
+    jmp .create
+.other:
+    add r11,24
+    dec r10d
+    jmp .visual
+.next:
+    mov r9,r11
+    dec ecx
+    jmp .depth
+.create:
+    mov eax,[x_window]
+    mov [x_create+4],eax
+    mov [x_name+4],eax
+    mov [x_hints+4],eax
+    mov [x_map+4],eax
+    mov [x_context+8],eax
+    mov eax,[x_root]
+    mov [x_create+8],eax
+    mov eax,[x_gc]
+    mov [x_context+4],eax
+    lea rsi,[x_create]
+    mov edx,X_REQUESTS
+    call x_write
+    test eax,eax
+    jnz .close
+    call x_sync
+    test eax,eax
+    jnz .close
+    mov qword [next_tick],0
+    mov dword [screen_window],1
+    jmp .done
+.close:
+    call x_close
+.done:
+    xor eax,eax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Send rows esi up to esi + ecx in full-width bands, then wait for the
+; server. A broken connection leaves the surface without a window.
+native_screen_show:
+    push rbx
+    push r12
+    push r13
+    mov ebx,esi
+    lea r12d,[rsi+rcx]
+.band:
+    cmp ebx,r12d
+    jae .sync
+    mov r13d,r12d
+    sub r13d,ebx
+    cmp r13d,[x_rows]
+    jbe .image
+    mov r13d,[x_rows]
+.image:
+    lea rsi,[x_image]                   ; PutImage, ZPixmap, depth 24
+    mov word [rsi],0x0248
+    mov eax,r13d
+    shl eax,10
+    add eax,6
+    mov [rsi+2],ax
+    mov eax,[x_window]
+    mov [rsi+4],eax
+    mov eax,[x_gc]
+    mov [rsi+8],eax
+    mov word [rsi+12],SCREEN_WIDTH
+    mov [rsi+14],r13w
+    mov word [rsi+16],0
+    mov [rsi+18],bx
+    mov dword [rsi+20],0x1800
+    mov edx,24
+    call x_write
+    test eax,eax
+    jnz .lost
+    lea rsi,[surface]
+    mov eax,ebx
+    shl eax,12
+    add rsi,rax
+    mov edx,r13d
+    shl edx,12
+    call x_write
+    test eax,eax
+    jnz .lost
+    add ebx,r13d
+    jmp .band
+.sync:
+    call x_sync
+    test eax,eax
+    jz .done
+.lost:
+    call x_close
+    mov dword [screen_window],0
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+native_screen_close:
+    jmp x_close
+
+; A clock tick while the window is open: wait for the next 10 ms mark,
+; then read the server's events and paint everything again after an Expose.
+native_nap:
+    mov eax,228                         ; clock_gettime(CLOCK_MONOTONIC)
+    mov edi,1
+    lea rsi,[now]
+    syscall
+    mov rax,[now]
+    mov rcx,[next_tick]
+    test rcx,rcx
+    jz .restart
+    sub rax,rcx
+    cmp rax,1                           ; more than a second behind
+    jle .advance
+.restart:
+    mov rax,[now]
+    mov rcx,[now+8]
+    mov [next_tick],rax
+    mov [next_tick+8],rcx
+.advance:
+    mov rax,[next_tick+8]
+    add rax,10000000
+    cmp rax,1000000000
+    jb .nanoseconds
+    sub rax,1000000000
+    inc qword [next_tick]
+.nanoseconds:
+    mov [next_tick+8],rax
+.sleep:
+    mov eax,230                         ; clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)
+    mov edi,1
+    mov esi,1
+    lea rdx,[next_tick]
+    xor r10d,r10d
+    syscall
+    cmp eax,-4
+    je .sleep
+.more:
+    mov eax,16                          ; ioctl FIONREAD
+    mov edi,[x_socket]
+    mov esi,0x541b
+    lea rdx,[x_pending]
+    syscall
+    test eax,eax
+    jnz .lost
+    cmp dword [x_pending],32
+    jb .expose
+    lea rsi,[x_event]
+    mov edx,32
+    call x_read
+    test eax,eax
+    jnz .lost
+    mov al,[x_event]
+    and al,0x7f
+    cmp al,12
+    jne .more
+    mov dword [x_expose],1
+    jmp .more
+.expose:
+    cmp dword [x_expose],0
+    je .done
+    mov dword [x_expose],0
+    xor edi,edi
+    xor esi,esi
+    mov edx,SCREEN_WIDTH
+    mov ecx,SCREEN_HEIGHT
+    jmp native_screen_show
+.lost:
+    call x_close
+    mov dword [screen_window],0
+.done:
+    ret
+%endif
