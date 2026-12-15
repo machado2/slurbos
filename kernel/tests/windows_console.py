@@ -52,8 +52,12 @@ def send(records):
 def type_text(text):
     records = (Record * (len(text) * 2))()
     for i, ch in enumerate(text):
+        # Letters, digits, space, Enter and Backspace have virtual-key codes
+        # equal to their characters. Others would read as arrows or function
+        # keys in VT input mode, so they carry only the character.
+        key = ord(ch.upper()) if ch.isalnum() or ch in " \r\b" else 0
         for j in (0, 1):
-            records[2*i+j] = Record(1, 1-j, 1, ord(ch.upper()), 0, ch, 0)
+            records[2*i+j] = Record(1, 1-j, 1, key, 0, ch, 0)
     send(records)
 
 
@@ -91,9 +95,12 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
             sleep(0.03)
         type_text("hellx\bo\r?\r" + "echo text\r" * 30)
         await_screen("> echo text\ntext\n>")
-        # Ctrl+C stops a process that never calls the kernel and the
-        # compiler, which runs for seconds, with nothing more printed.
-        for command, delay in (("run spin", 0.3), ("selfhost", 1.0), ("run spin", 0.05)):
+        type_text("let mut k = 7\r")
+        await_screen("> let mut k = 7\n>")
+        # Ctrl+C stops a process that never calls the kernel, the compiler,
+        # which runs for seconds, and a Slurb cell that never ends, with
+        # nothing more printed. The session keeps k.
+        for command, delay in (("run spin", 0.3), ("selfhost", 1.0), ("while (true) { }", 0.3), ("run spin", 0.05)):
             type_text(command + "\r")
             await_screen("> " + command)
             sleep(delay)
@@ -104,6 +111,8 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
         sleep(0.3)
         ctrl_c()
         await_screen("> run spin\n^C\n>")
+        type_text("k\r")
+        await_screen("> k\n7\n>")
         type_text("echo kept\r")
         await_screen("> echo kept\nkept\n>")
         # A command that ends by itself leaves what was typed meanwhile.
@@ -124,7 +133,7 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
         log.write_text(output, encoding="utf-8")
         assert "> hello\nHello, world!\n> ?\nunknown command" in output
         assert output.count("> echo text\ntext") == 30 and output.endswith("> hello\nHello, world!\n> halt\nhalted")
-        assert "lost" not in output and output.count("^C") == 5
+        assert "lost" not in output and output.count("^C") == 6
     except Exception:
         import traceback
         log.write_text(traceback.format_exc() + "\n" + screen(), encoding="utf-8")

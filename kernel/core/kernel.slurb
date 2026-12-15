@@ -88,7 +88,6 @@ import Processes.State;
 import Processes.Poke;
 import Processes.Peek;
 import Processes.ResumeConsole;
-import Processes.Budget;
 import Breaks.Broken;
 import Breaks.Cancelled;
 import Breaks.Restart;
@@ -225,7 +224,6 @@ int ReadCommand(int cr) {
         Poke(p, 128, 1);
         Poke(p, 131, cr);
         Restore(p);
-        Budget(p, 3000);
         Run(job, 2);
         while (State(p) == 8) {
             let result = Exchange(p);

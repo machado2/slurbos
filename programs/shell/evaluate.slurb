@@ -33,10 +33,8 @@ int Execute(int entry, int limit, int free) {
     let mut c = 0;
     let mut cmp = 0;
     let mut vector = 0;
-    let mut steps = 0;
+    // No step limit: Ctrl+C stops a cell that does not end.
     while (pc >= 0xc0000 && pc < limit) {
-        steps += 1;
-        if (steps > 250000) { return Problem("interactive instruction limit\n"); }
         let op = Word(pc);
         let v = Word(pc + 4);
         pc += 8;

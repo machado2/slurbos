@@ -132,7 +132,7 @@ The REPL supports checked 32-bit integer operations, booleans, strings, ordinary
 | Paths | 127 bytes after normalization on v4, 31 on legacy v3 |
 | Retained state | 16 KiB encoded, up to 96 scalar bindings and 96 saved directory entries plus one current listing |
 | Buffered data | 65,535 input or output bytes and 16,384 lines per text pipeline, 64 KiB of directory records |
-| Script and evaluation | 60,000 input bytes for `source`, less than 256 KiB of emitted assembly, 31 nested calls, 250,000 operations and 64 KiB of temporary value storage |
+| Script and evaluation | 60,000 input bytes for `source`, less than 256 KiB of emitted assembly, 31 nested calls and 64 KiB of temporary value storage. A cell may run as long as it likes; Ctrl-C stops it |
 
 Limits interact. A large script can exhaust the generated code or value budget before reaching the input limit. The console is ASCII. Text processing preserves UTF-8 bytes even when the display substitutes question marks.
 

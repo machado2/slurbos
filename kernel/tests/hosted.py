@@ -358,7 +358,7 @@ def interactive_slurb():
           ('2147483647 + 1', 'integer overflow'), ('previous', '4'),
           ('int F(int x) => x * 2;', ''), ('F(n)', '8'), ('int F(int x) => x * 3;', ''), ('F(n)', '12'),
           ('int F(int x) => ;', '1:17: type mismatch\nint F(int x) => ;\n                ^'),
-          ('F(n)', '12'), ('while (true) { }', 'interactive instruction limit'), ('n', '4'),
+          ('F(n)', '12'), ('n', '4'),
           ('class Item { public int N; public Item(int n){ N=n; } public int Twice() => N*2; }', ''),
           ('Item(6).Twice()', '12'), ('let name = "ok";', ''), ('$"{name} {n}"', '"ok 4"'))
 
@@ -552,6 +552,10 @@ int KernelMain() {
         assert result.returncode == 1 and result.stderr.startswith(b"2:"), (body, result)
 
 
+# Commands the terminal tests stop with Ctrl+C, and how long they run first.
+STOPS = [(b"run spin", 0.3), (b"selfhost", 1.0), (b"while (true) { }", 0.3), (b"run spin", 0.05)]
+
+
 def terminal():
     if sys.platform == "win32":
         startup = subprocess.STARTUPINFO()
@@ -591,9 +595,12 @@ def terminal():
             assert not termios.tcgetattr(slave)[3] & (termios.ICANON | termios.ECHO)
             os.write(master, b"hellx\bo\r?\r" + b"echo text\r" * 30)
             read_until(b"> echo text\ntext\n> ")
-            # Ctrl+C stops a process that never calls the kernel and the
-            # compiler, which runs for seconds, with nothing more printed.
-            for command, delay in ((b"run spin", 0.3), (b"selfhost", 1.0), (b"run spin", 0.05)):
+            os.write(master, b"let mut k = 7\r")
+            read_until(b"> let mut k = 7\n> ")
+            # Ctrl+C stops a process that never calls the kernel, the
+            # compiler, which runs for seconds, and a Slurb cell that never
+            # ends, with nothing more printed. The session keeps k.
+            for command, delay in STOPS:
                 os.write(master, command + b"\r")
                 read_until(b"> " + command + b"\n")
                 sleep(delay)
@@ -605,6 +612,8 @@ def terminal():
             sleep(0.3)
             os.write(master, b"\x03")
             read_until(b"> run spin\n^C\n> ")
+            os.write(master, b"k\r")
+            read_until(b"> k\n7\n> ")
             os.write(master, b"echo kept\r")
             read_until(b"> echo kept\nkept\n> ")
             # A command that ends by itself leaves what was typed meanwhile.
@@ -619,10 +628,10 @@ def terminal():
             read_until(b"> abc^C\n> ")
             os.write(master, b"hello\rhalt\r")
             result = read_until(b"halted\n")
-            stops = b"".join(b"> " + command + b"\n^C\n" for command in
-                             (b"run spin", b"selfhost", b"run spin", b"run spin"))
+            stops = b"".join(b"> " + command + b"\n^C\n" for command, _ in STOPS + [(b"run spin", 0)])
             compare(result, BANNER + b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
-                    b"> echo text\ntext\n" * 30 + stops + b"> echo kept\nkept\n" +
+                    b"> echo text\ntext\n" * 30 + b"> let mut k = 7\n" + stops +
+                    b"> k\n7\n> echo kept\nkept\n" +
                     b"> selfhost\ncompiler assembled\n> echo after\nafter\n> abc^C\n> hello\n" +
                     GREETING + b"> halt\nhalted\n")
             assert child.wait(timeout=5) == 0 and termios.tcgetattr(slave) == original

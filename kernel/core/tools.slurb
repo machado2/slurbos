@@ -25,7 +25,6 @@ import Processes.Spawn;
 import Loader.Programs;
 import Processes.Attach;
 import Processes.Allow;
-import Processes.Budget;
 import Processes.Mapped;
 import Processes.Run;
 import Processes.State;
@@ -59,7 +58,6 @@ int InvokeCompiler(int size, int replacement, int interactive) {
     let p = replacement == 0 ? Spawn(Programs() - 1, job) : Launch(1, Header(), replacement, -1, job);
     if (p < 0) { return -2; }
     Allow(p, 19000);
-    Budget(p, 3000);
     let mut v = 64;
     while (v < 64 + 17920) {
         if (Attach(p, v, 2) < 0) { Collect(p); return -2; }

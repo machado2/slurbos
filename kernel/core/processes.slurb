@@ -114,7 +114,7 @@ import Loader.Programs;
 //     on a worker, 6 waiting for file I/O, 7 sleeping, 8 console request
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
-//   28 tick budget, 32 times scheduled, 36 job, 40 most pages it may hold,
+//   28 tick budget or -1 for none, 32 times scheduled, 36 job, 40 most pages it may hold,
 //   44 heap pages, 48 most stack pages, 52 most heap pages, 56 pages held,
 //   60 ticks used when its budget last began
 //   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file, 4 shared memory),
@@ -244,7 +244,7 @@ int Launch(int kind, int base, int limit, int program, int job) {
     let high = VirtualPages() - 1024;
     Set32(a + 8, entry >= high * 4096 ? high : VirtualPages());
     if (p >= Get32(35120)) { Set32(35120, p + 1); }
-    Set32(a + 28, 100);
+    Set32(a + 28, -1);  // runs until it ends, faults or Ctrl+C stops it
     Set32(a + 36, job);
     return p;
 }
@@ -1077,8 +1077,8 @@ int MemoryCall(int p, int number, int base, int n, int flag) {
 
 // What became of a process after it ran: 0 a system call, 1 the end of
 // its quantum, 2/3 a missing page on read/write, anything else fatal. A
-// process that used its tick budget stops with status -1, like one that
-// faults.
+// process that used a tick budget it was given stops with status -1, like
+// one that faults.
 int Settle(int p, int event, int ticks, int background) {
     let a = Record(p);
     Set32(a, 1);
@@ -1091,7 +1091,8 @@ int Settle(int p, int event, int ticks, int background) {
         if (spot < 0 || (Touch(p, spot / 4096, event - 2) != 0 && GrowStack(p, spot / 4096) != 0)) { Stop(p, -1); }
     }
     else { Stop(p, -1); }
-    if (State(p) != 4 && Get32(a + 20) - Get32(a + 60) >= Get32(a + 28)) { Stop(p, -1); }
+    let budget = Get32(a + 28);
+    if (budget >= 0 && State(p) != 4 && Get32(a + 20) - Get32(a + 60) >= budget) { Stop(p, -1); }
     if (State(p) == 1) {
         if (event == 1 || event == 0) { Balance(p); }
         Ready(p);
@@ -1205,8 +1206,8 @@ int Interrupt(int job, int away, int workers, int background) {
 // the given job that are still blocked then can never continue, since
 // nothing is left to wake them: they stop with status -5 and the first is
 // recorded for the wait diagnostics. Processes of other jobs stay as they
-// are, blocked until a later run wakes them, and each run gives them a
-// fresh tick budget. With background set, storage scrubbing advances as
+// are, blocked until a later run wakes them, and each run restarts any
+// tick budget they have. With background set, storage scrubbing advances as
 // the scheduler works. Returns 0, -5 after stopping stalled processes, or
 // -9 when Ctrl+C ended the job, which is noticed before every dispatch.
 int Run(int job, int background) {
