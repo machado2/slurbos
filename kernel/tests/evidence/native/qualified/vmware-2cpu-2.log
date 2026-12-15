@@ -1,0 +1,180 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+2 online
+> disk
+ide
+> pages
+39816 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> volume
+v3 entries 128 data sectors 32511
+> waits
+shell waited on request 55 for 0 ticks
+request 55 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 5 status -2
+program 1 runs 1 ticks 0 pages 5 status -1
+program 2 runs 1 ticks 0 pages 5 status -2
+program 3 runs 1 ticks 0 pages 5 status -1
+program 4 runs 9 ticks 0 pages 5 status 4192113
+disk reads 291 writes 0 flushes 0
+scrub checked 8 damaged 0
+> ipcbench
+31 calls each, median TSC direct 308796 process 655752 trace 1174 probe 60
+> ledger
+ledger recovered at 4 commit steps, balance 1167
+> deposit 37 1 1
+committed balance 602
+> deposit 37 1 1
+committed balance 602
+> deposit 38 1 1
+request amount conflict
+> balance
+balance 1167
+> run bank
+exit -2
+> run shell
+exit -2
+> install shell
+> which shell
+disk
+> run shell
+exit -2
+> rm shell
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> timers
+timers ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+wait 19 job 100 process 0 program 5 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 2
+matching endpoint held outside the process table
+shell waited on request 55 for 0 ticks
+request 55 waited on the digest process, generation 0
+the digest was terminated before replying
+> waitchain
+wait cycle resolved, all three processes reclaimed
+> waits
+1 stalled, first process 0 program 6 receiving on channel 0
+wait 20 job 103 process 0 program 6 receive 0 queued 0 age 1 ticks, CPU 0 pages 3 dispatches 1
+wait 22 job 103 process 1 program 6 receive 1 queued 0 age 0 ticks, CPU 1 pages 3 dispatches 1
+wait 21 job 103 process 2 program 6 receive 2 queued 0 age 1 ticks, CPU 0 pages 3 dispatches 1
+cycle to process 0
+shell waited on request 55 for 0 ticks
+request 55 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 185 MiB free in 22 map entries, largest 145 MiB
+> pages
+39816 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck slc
+> loader
+loader ok
+> memcheck
+memory ok
+> pagecheck
+paging ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 39752 system reserve 64 pressure normal
+demand fills 20 decommitted 3 evicted 2 refused 1
+compressed 0 saved bytes 0 swap 0/0 writes 0 restored 1 stall ticks 0
+> heap
+heap ok
+> fill
+fill 1812 pages resident of 39816
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> affinity
+16 threads, 256 resumes, identity and accounting ok
+> queues
+job 134
+cpu 0 dispatches 721 migrations 13 peak 10 ticks 0
+cpu 1 dispatches 79 migrations 8 peak 8 ticks 0
+> swarm
+77 processes on 2 online
+> pair
+pair 27 ticks on 2 cpus, 9 given away
+> pages
+39816 pages free
+> bench
+one cpu 44 ticks, 2 cpus 25 ticks, remote 2000 local 2000
+> cat io
+OK
+> cat io2
+OK
+> cmp io io2
+equal
+> rm io
+> rm io2
+> cmp assembly output
+equal
+> rm assembly
+> rm output
+> cat copied
+ONETWO
+> rm copied
+> run demo
+okexit 42
+> rm demo
+> rm src
+> pages
+39816 pages free
+> ls docs
+msg
+> cat docs/msg
+onetwo
+> rm docs/msg
+> rm docs
+> cat note
+after
+> rm note
+> cat note
+not found
+> which hello
+disk
+> run hello
+Hello, world!
+> rm hello
+> which ping
+disk
+> rm ping
+> which ping
+boot
+> which hello
+boot
+> run hello
+Hello, world!
+> hello
+Hello, world!
+> halt
+halted

@@ -1,0 +1,35 @@
+//= 8888 4 2 321 42\n
+module P;
+enum Issue { Failed }
+class Token : Drop {
+    int n;
+    public Token(int x) { n = x; }
+    mut void Drop() { Print($"{n}"); }
+}
+bool Test(Token a, bool b) => b;
+int Pair(Token a, int b) => b;
+int Bad() { fail Issue.Failed; }
+int Work() {
+    let keep = Token(1);
+    let result = try Bad();
+    return Pair(Token(2), result catch (_) => { let tail = Token(3); return 42; });
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut i = 0;
+    let mut ran = 0;
+    while (Test(Token(8), (try {
+        i += 1;
+        if (i == 2) { continue; }
+        if (i == 4) { break; }
+        true
+    }).OrPropagate())) {
+        ran += 1;
+        Assert(i < 5);
+    }
+    Print(" ");
+    Print($"{i} {ran} ");
+    let value = Work();
+    Print($" {value}\n");
+    return 0;
+}

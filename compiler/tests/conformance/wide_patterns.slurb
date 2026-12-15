@@ -1,0 +1,14 @@
+//= 1 2 3 4 5 6 7 8 9 0 1\n
+module Patterns;
+int Big(long n) => match n { -9223372036854775808 => 1, 0x1_0000_0000 => 2, 0 => 3, _ => 0 };
+int High(ulong n) => match n { 18446744073709551615 => 4, _ => 0 };
+int Small(sbyte n) => match n { -128 => 5, 127 => 6, _ => 0 };
+int Float(float n) => match n { -0.0 => 7, 1.25 => 8, _ => 0 };
+int Double(double n) => match n { -0.5 => 9, 0.0 => 1, _ => 0 };
+int Pair((bool, long) p) => match p { (true, 1) => 0, (true, _) => 1, (_, _) => 2 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Big(-9223372036854775808)} {Big(4294967296)} {Big(0)} {High(18446744073709551615)} ");
+    Print($"{Small(-128)} {Small(127)} {Float(0.0)} {Float(1.25)} {Double(-0.5)} {Double(0.0 / 0.0)} {Pair((true, (long)7))}\n");
+    return 0;
+}

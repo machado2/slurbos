@@ -2,7 +2,7 @@
 
 This guide describes the historical K04 baseline. For the current tree see [implementation and verification](../IMPLEMENTATION.md).
 
-From the repository root, run `python build.py --test` on Windows or `python3 build.py --test` on Linux. Install Python 3.8 or later, NASM and GNU binutils, including `ld` and `objcopy`. On Windows, use x86-64 MinGW binutils with `dlltool` and `as`. To build the ISO, check that `ld -V` lists `i386pep`. A host-only Linux build needs just the ELF target.
+From the repository root, run `python build.py --test` on Windows or `python3 build.py --test` on Linux. Install Python 3.11 or later, NASM and GNU binutils, including `ld` and `objcopy`. On Windows, use x86-64 MinGW binutils with `dlltool` and `as`. To build the ISO, check that `ld -V` lists `i386pep`. A host-only Linux build needs just the ELF target.
 
 ## Development loop
 
@@ -38,8 +38,8 @@ The [profile](../compiler/mvp/profile.inc) uses 16-byte stack alignment before c
 
 - [Linux](platform/linux/entry.asm) uses system calls and `termios`. [Windows](platform/windows/entry.asm) uses Kernel32 handles and console modes. Both support redirected input and restore the original terminal mode on controlled exits. The [boot record](platform/common.inc) exposes no host pointers to the Slurb core.
 - The [image writer](image/iso.py) checks the PE32+ entry, EFI subsystem, relocations, metadata and absence of imported functions. It places `EFI/BOOT/BOOTX64.EFI` in an 8 MiB FAT16 image with an EFI El Torito catalog entry. The PE, link map, objects and metadata are in `build/uefi`.
-- The [UEFI entry](platform/x86_64/entry.asm) obtains the GOP framebuffer, allocates the arena, gets the final memory map and retries a stale map key up to three times. After `ExitBootServices` it switches to its own stack, installs a GDT and fault gates, configures the i8042 and calls Slurb. The image retains the initial firmware mappings. The map is reserved for later use. The only allocatable memory is the arena.
-- [Slurb device code](platform/x86_64/devices.slurb) decodes translated PS/2 scan set 1 with a US layout, maintains text cells and scrolls the screen. Native code polls hardware, blits glyphs and mirrors bytes to COM1. Use a 32-bit RGB or BGR linear framebuffer of at least 640×400. The guest polls with interrupts disabled on one CPU. It can consume a full virtual CPU while idle. `halt` stops that CPU and leaves the final screen visible.
+- The [UEFI entry](platform/x86_64/entry.asm) obtains the GOP framebuffer and reserves memory. The [handoff](platform/x86_64/handoff.inc) refreshes a stale map key at most three times after the first attempt. The kernel then switches stacks, installs its own mappings and descriptor tables, initializes devices and enters Slurb.
+- [Slurb device code](platform/x86_64/devices.slurb) decodes translated PS/2 scan set 1 with a US layout, maintains text cells and scrolls the screen. IRQ1 supplies a bounded queue with a polling fallback. Native code blits glyphs and mirrors bytes to COM1. Use a 32-bit RGB or BGR linear framebuffer of at least 640×400. `halt` stops execution and leaves the final screen visible.
 
 ## Repeat the VM checks
 

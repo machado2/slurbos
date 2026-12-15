@@ -1,0 +1,45 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> helx lo
+Hello, world!
+> qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+line too long
+> ?
+unknown command
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> echo scroll
+scroll
+> hello
+Hello, world!
+> halt
+halted

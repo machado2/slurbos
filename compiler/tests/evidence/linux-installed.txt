@@ -1,0 +1,23 @@
+5ee368dd7e08841ae5fce7d352d8ef1c02aab6db8f068f28f9dd949271ebc161  slurb-0.1-linux-x86_64.tar.gz
+Slurb 0.1 (linux-x86_64)
+Examples passed in check, test, debug and release modes.
+
+Unused export
+old      original-libcoords.so
+new      libcoords.so
+kept     5 contracts
+added    Coords.Extra 0
+added    Coords.Extra/effect 0
+added    Coords.Extra/shape stack16-4|g0_:1:0:0:3:0
+verdict  compatible: programs built against the old library start with the new one
+The original client printed 11 22.
+
+Reordered fields
+old      original-libcoords.so
+new      libcoords.so
+kept     2 contracts
+changed  Coords.Pair.Pair/shape stack16-4|m11_M:CCoords@Pair.:0:0:1:0|Coords.Pair=class:1_F0.1Left.1_F8.1Right. -> stack16-4|m11_M:CCoords@Pair.:0:0:1:0|Coords.Pair=class:1_F0.1Right.1_F8.1Left.
+changed  Coords.Pair/layout 1_F0.1Left.1_F8.1Right. -> 1_F0.1Right.1_F8.1Left.
+changed  Coords.Pair/shape stack16-4|layout|Coords.Pair=class:1_F0.1Left.1_F8.1Right. -> stack16-4|layout|Coords.Pair=class:1_F0.1Right.1_F8.1Left.
+verdict  incompatible: 3 contracts of the old library are not kept
+The original client rejected the provider before initialization. The rebuilt client printed 11 22.

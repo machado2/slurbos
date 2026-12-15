@@ -1,0 +1,10 @@
+# slurb build, two modules, elapsed wall time in ms
+# edit ms caller provider
+clean 1327.00 miss miss
+unchanged 895.11 hit hit
+private-body 1146.75 hit miss
+public-result 1156.51 miss miss
+wrong-slot 945.23 miss miss
+truncated-cache 924.29 miss miss
+repaired 878.29 hit hit
+truncated-objects 1341.89 hit hit

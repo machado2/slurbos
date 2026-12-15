@@ -1,0 +1,7 @@
+Linux x86-64
+128 field ownership joins per stage, 80 accepted and 48 rejected.
+3be242ad8c0bd7ebe42aa4dbebf84c1e09f36fa308ffcc7b3578d01c5cab9945  diagnostic SHA-256
+
+Windows x86-64
+128 field ownership joins per stage, 80 accepted and 48 rejected.
+3be242ad8c0bd7ebe42aa4dbebf84c1e09f36fa308ffcc7b3578d01c5cab9945  diagnostic SHA-256

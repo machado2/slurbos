@@ -11,7 +11,7 @@ Type `hello` at a SlurbOS shell, run [hello.slurb](../programs/hello.slurb), pri
 | VMware Workstation | x86-64 UEFI ISO | Cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 | VirtualBox | Same UEFI ISO and hash | Independent cold boot, post-handoff marker, keyboard input, framebuffer output and serial log |
 
-The [MVP](MVP.md) runs the shell and linked Hello module on all four targets. The [test report](tests/evidence/README.md) covers both hosts and two cold boots per hypervisor. The milestones below describe the acceptance criteria, including fault injection tests that are still pending.
+The [MVP](MVP.md) established the four-target shell contract. The [historical tests](tests/evidence/README.md) and [current runs](tests/evidence/native/README.md) record the VM and hosted results. The [handoff tests](tests/handoff.asm) drive the real map and exit routine with fake firmware and exercise the keyboard queue through wraparound and overflow.
 
 ## Architecture
 
@@ -98,7 +98,7 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 
 ## K04 · Release the kernel MVP
 
-- Integrate the K02 shell and Hello object into the K03 image. Render a bitmap font in the framebuffer, including newline, backspace, wrapping and scrolling. Poll the keyboard for make and break events. Verify key translation in both guests.
+- Integrate the K02 shell and Hello object into the K03 image. Render a bitmap font in the framebuffer, including newline, backspace, wrapping and scrolling. Handle keyboard make and break events and drain the controller on missed interrupts. Verify key translation in both guests.
 - Cold boot the final ISO in each hypervisor. Separate the early boot diagnostics from the shell transcript beginning at `SlurbOS kernel`. Mirror output to serial. Type the reference commands using each VM's keyboard. Confirm both `hello` invocations print the greeting on screen and return to a working prompt. Compare each captured session with the reference transcript used on both hosts.
 - Repeat with a long line, unknown command, backspace and enough output to scroll. After `halt`, observe a stable final screen, no new prompt, no reboot and no further accepted input. The VM may remain powered on.
 - Rebuild from a fresh checkout. Publish the image recipe, both VM configurations, hashes, logs, exact test commands and known hardware limits. Repeat the hosted suite against the same source revision.
@@ -107,7 +107,7 @@ Commands are case-sensitive. A blank line produces another prompt. Backspace and
 
 ## After the MVP
 
-The [current implementation report](../IMPLEMENTATION.md) covers the bounded K05 allocator, kernel mappings and the K06�K12 experiments. The tables below retain the full acceptance criteria. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md). Keep the original shell session as a regression test while moving normal command execution into user space.
+The [implementation report](../IMPLEMENTATION.md) and [test recipes](tests/README.md) cover K05–K12 on the supported VM profile. The tables retain the acceptance criteria. K07 and K08 enable the [first user sessions and disk-based programs](../ROADMAP.md#command-line-userland). K09 supplies the channel for [graphical clients and system services](../desktop/roadmap.md).
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ The [current implementation report](../IMPLEMENTATION.md) covers the bounded K05
 
 K05 establishes page accounting, K06 supplies event timing, K07 provides storage and K08 introduces process boundaries. Plan for stable object identity at K07 and explicit rights on handles at K08. Run the isolated Hello program with a console handle and private memory. Prove it cannot read an unrelated file or another process's memory. The [desktop roadmap](../desktop/roadmap.md) builds on these mechanisms. The application manager, policy UI and selection of library providers belong outside the kernel.
 
-The [architecture notes](architecture.md) describe the proposed experiments after K08. Their order may change with the measurements.
+The [architecture notes](architecture.md) describe the post-K08 work. The [service tests](tests/services.slurb) check interrupted writes and copies. The [receipt tests](tests/receipts.slurb) check recovery for independent clients. The [guest sessions](tests/boot.py) record process isolation, request tracing, queue placement, thread identity, disk completion and the effect of adding CPUs.
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |

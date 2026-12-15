@@ -1,11 +1,14 @@
 """Bootstrap the Slurb compiler and build SlurbOS for the local host and x64 UEFI."""
 import argparse
 from hashlib import sha256
+import os
 from pathlib import Path
+import platform
 import re
 import struct
 import subprocess
 import sys
+from time import perf_counter
 
 sys.dont_write_bytecode = True
 from compiler.bootstrap import build as seed
@@ -29,9 +32,10 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("caller", "Caller.Main", 4, 0), ("transfer", "Transfer.Main", 4, 0),
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
-            ("shell", "Shell.Main", 4, 0), ("upper", "Upper.Main", 4, 0))
+            ("shell", "Shell.Main", 4, 0), ("upper", "Upper.Main", 4, 0),
+            ("iocheck", "IoCheck.Main", 4, 0))
 CORE = ["console", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "kernel"]
-HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper")
+HOSTED = ("ping", "adder", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck")
 
 
 def run(*args, **options):
@@ -111,13 +115,16 @@ def translate(compiler, source, asm):
 
 
 def bootstrap(test):
+    began = perf_counter()
     run(sys.executable, seed.ROOT / "build.py", *(["--test"] if test else []))
     bridge = assemble(seed.ROOT / "src/seed.asm", "bridge", HOST, "-DBRIDGE")
     stage0 = OUT / ("stage0" + EXE)
     seed.link(stage0, [bridge], shell=True)
     runtime = assemble(PLATFORM / HOST / "entry.asm", "driver", HOST, "-DCOMPILER")
+    timings = [("seed", stage0, perf_counter() - began)]
     previous = None
     for i in (1, 2, 3):
+        began = perf_counter()
         asm = OUT / f"stage{i}.asm"
         if i == 1:
             run(stage0, "emit", COMPILER, asm)
@@ -128,6 +135,7 @@ def bootstrap(test):
         obj = assemble(canonical, f"compiler{i}")
         previous = SLURB if i == 3 else OUT / (f"stage{i}" + EXE)
         link(previous, [runtime, obj], validate=i > 1)
+        timings.append((f"stage{i}", previous, perf_counter() - began))
     if (OUT / "stage2.asm").read_bytes() != (OUT / "stage3.asm").read_bytes():
         sys.exit("compiler bootstrap did not converge")
     if (OUT / ("compiler2" + seed.OBJ)).read_bytes() != (OUT / ("compiler3" + seed.OBJ)).read_bytes():
@@ -136,6 +144,22 @@ def bootstrap(test):
         driver = OUT / "slurb"
         driver.write_bytes((ROOT / "compiler/driver.py").read_bytes().replace(b"\r\n", b"\n"))
         driver.chmod(0o755)
+    if test:
+        cpu = platform.processor() or platform.machine()
+        if HOST == "linux" and Path("/proc/cpuinfo").exists():
+            cpu = next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                        if line.startswith("model name")), cpu)
+        report = [f"Slurb 0.1 {HOST}-x64, {platform.system()} {platform.release()}",
+                  f"{cpu}, {os.cpu_count()} logical processors", f"Python {platform.python_version()}"]
+        for tool in (["nasm", "-v"], ["ld", "-v"]):
+            report.append(subprocess.check_output(tool, text=True).splitlines()[0])
+        report += [f"compiler source {sha256(COMPILER.read_bytes()).hexdigest()}",
+                   "# stage wall-seconds executable-sha256 object-sha256"]
+        for name, image, seconds in timings:
+            obj = bridge if name == "seed" else OUT / ("compiler" + name[-1] + seed.OBJ)
+            report.append(f"{name} {seconds:.3f} {sha256(image.read_bytes()).hexdigest()} "
+                          f"{sha256(obj.read_bytes()).hexdigest()}")
+        (OUT / "bootstrap.txt").write_bytes(("\n".join(report) + "\n").encode("utf-8"))
     # conformance: stages
     print(f"Slurb stages 2 and 3 agree ({HOST}).", flush=True)
 
@@ -170,7 +194,8 @@ def native_compiler():
     cache = OUT / "compiler.bin"
     stamp = cache.with_suffix(".sha256")
     digest = sha256()
-    for path in (source, adapter, ROOT / "compiler/mvp/profile.inc", seed.ROOT / "src/decimal.inc"):
+    for path in (source, adapter, ROOT / "compiler/mvp/profile.inc", seed.ROOT / "src/decimal.inc",
+                 seed.ROOT / "src/diagnostic.inc"):
         digest.update(path.read_bytes())
     if not cache.exists() or not stamp.exists() or stamp.read_text() != digest.hexdigest():
         temporary = cache.with_suffix(".tmp")
@@ -254,6 +279,9 @@ def main():
     if args.test:
         from compiler.tests import edition
         edition.test()
+        from compiler.tools import package
+        archive = package.archive(OUT)
+        print(archive, sha256(archive.read_bytes()).hexdigest(), flush=True)
     if args.compiler_only:
         return
     objects = system(HOST)

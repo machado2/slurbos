@@ -153,32 +153,13 @@ efi_main:
     rep stosd
 
     call reserve_ap
-    mov dword [attempts],4
-.map:
-    mov qword [map_length],MAP_BYTES
-    lea rcx,[map_length]
-    lea rdx,[memory_map]
-    lea r8,[map_key]
-    lea r9,[desc_size]
-    lea rax,[desc_version]
-    mov [rsp+32],rax
-    mov rax,[services]
-    call [rax+56]                       ; GetMemoryMap
-    lea rsi,[bad_map]
-    test rax,rax
-    jnz fatal
-    mov rcx,[image_handle]
-    mov rdx,[map_key]
-    mov rax,[services]
-    call [rax+232]                      ; ExitBootServices
-    test rax,rax
+    call final_map
+    test eax,eax
     jz .takeover
+    lea rsi,[bad_map]
+    cmp eax,1
+    je fatal
     lea rsi,[bad_exit]
-    mov rdx,0x8000000000000002           ; EFI_INVALID_PARAMETER (stale key)
-    cmp rax,rdx
-    jne fatal
-    dec dword [attempts]
-    jnz .map
     jmp fatal
 .takeover:
     cli
@@ -270,8 +251,10 @@ api Write,1
 api Read,0
     jmp sl_Devices.Key
 
-; i8042. Quiesce both ports, select translation, disable IRQs, enable
-; the first port and scanning. Each setup operation has a finite timeout.
+%include "x86_64/keyring.inc"
+
+; i8042. Quiesce both ports, select translation, enable IRQ1 on the
+; first port and enable scanning. Each operation has a finite timeout.
 kbd_ready:
     mov ecx,100000
 .wait:
@@ -303,7 +286,7 @@ keyboard_init:
     mov al,0x60
     out 0x64,al
     call kbd_ready
-    mov al,0x64
+    mov al,0x65
     out 0x60,al
     call kbd_ready
     mov al,0xae
@@ -313,19 +296,56 @@ keyboard_init:
     out 0x60,al
     ret
 
-api Scan,0
-.wait:
+; Preserve every interrupted register. Nothing here calls the console
+; or accesses a user mapping. A bounded drain also handles controllers
+; that coalesce multiple bytes behind a single interrupt.
+keyboard_irq:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    call keyboard_drain
+    mov al,0x20
+    out 0x20,al
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
+keyboard_drain:
+    mov ecx,64
+.next:
     in al,0x64
     test al,1
-    jnz .read
-    hlt
-    jmp .wait
-.read:
+    jz .done
     mov ah,al
     in al,0x60
     test ah,0xe0
-    jnz .wait
-    movzx eax,al
+    jnz .skip
+    call key_push
+.skip:
+    loop .next
+.done:
+    ret
+
+api Scan,0
+.wait:
+    cli
+    call key_pop
+    test eax,eax
+    jns .got
+    ; Recover an edge lost during PIC initialization. The timer also
+    ; wakes a guest whose keyboard never asserts its interrupt line.
+    call keyboard_drain
+    call key_pop
+    test eax,eax
+    jns .got
+    sti
+    hlt
+    jmp .wait
+.got:
+    sti
     ret
 
 ; Glyph(x,y,ascii). Centered 80x25 terminal, 8x16, 12x24 or 16x32 cells.
@@ -393,6 +413,7 @@ api Glyph,111
 section .rdata
 font:
 %include "font.inc"
+%include "handoff.inc"
 
 %include "paging.inc"
 %include "traps.inc"

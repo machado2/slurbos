@@ -101,6 +101,31 @@ def texts(is_single, rng):
     return out
 
 
+def literals(is_single, seed=11):
+    """Literal tokens and their IEEE encodings, including both sides of
+    underflow, ties, long inputs and values not roundable via binary64."""
+    items = texts(is_single, random.Random(seed))
+    getcontext().prec = 1200
+    half = Decimal(2) ** (-150 if is_single else -1075)
+    tie = 1 + Decimal(2) ** (-24 if is_single else -53)
+    for value in (half, tie, tie * 3 - 2):
+        for offset in (-1, 0, 1):
+            items.append(format(value * (1 + Decimal(offset).scaleb(-900)), "e"))
+    for index, item in enumerate(items):
+        text = item.lstrip("+")
+        if text.startswith("."):
+            text = "0" + text
+        if text.endswith("."):
+            text += "0"
+        if "." not in text and "e" not in text.lower():
+            text += ".0"
+        if index % 3 == 1 and not text.startswith("-"):
+            text = "-" + text
+        value = round_single(text) if is_single else float(text)
+        if abs(value) != float("inf"):
+            yield text, struct.pack(">f" if is_single else ">d", value).hex()
+
+
 def case(is_single, seed=7):
     """A program printing each parsed value, and its expected output."""
     rng = random.Random(seed)

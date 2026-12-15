@@ -20,6 +20,8 @@ import Storage.Replace;
 import Storage.Install;
 import Storage.Resolve;
 import Storage.ReadFile;
+import Storage.ReadAt;
+import Storage.Stage;
 import Storage.OpenId;
 import Loader.Check;
 import Loader.Locate;
@@ -346,9 +348,13 @@ int Worker(int job, int pages, int seed, int allowed) {
 
 // The isolated workers validate identity across both voluntary yields
 // and wakeups. Account for exactly one dispatch per completed quantum.
-int Affinity() {
+int Affinity(int file) {
     let free = Count(0);
     let active = Get32(35164);
+    let requests = Get32(35140);
+    let snapshots = Count(1533);
+    let bytes = file < 0 ? 0 : ReadAt(file, 0, 4096);
+    if (bytes < 0) { return -1; }
     let job = NextJob();
     let cpus = Cores();
     let list = 0x515b0300;
@@ -358,12 +364,21 @@ int Affinity() {
         if (p < 0) { break; }
         Set32(list + count * 4, p);
         let id = ThreadNumber(p);
-        Poke(p, 0, 4);
+        Poke(p, 0, file < 0 ? 4 : 5);
         Poke(p, 1, id & 255);
         Poke(p, 2, (id >> 8) & 255);
         Poke(p, 3, (id >> 16) & 255);
         Poke(p, 4, (id >> 24) & 255);
         Poke(p, 5, cpus);
+        if (file >= 0) {
+            if (Grant(p, 2, 3, 1, file) != 0) { Finish(p); break; }
+            Poke(p, 6, bytes & 255);
+            Poke(p, 7, bytes >> 8);
+            if (bytes > 0) {
+                Poke(p, 8, Fetch(Stage()));
+                Poke(p, 9, Fetch(Stage() + bytes - 1));
+            }
+        }
         count += 1;
     }
     let mut ok = count == 16 && Run(job, 1) == 0;
@@ -384,6 +399,10 @@ int Affinity() {
         total -= Get32(lane + 16);
         ticks -= Get32(lane + 28);
         cpu += 1;
+    }
+    if (file >= 0) {
+        if (Get32(35140) != (requests + 63) % 1000000000 + 1 || Get32(35144) != Get32(35140) ||
+            Get32(35180) != 0 || Count(1533) != snapshots) { return -2; }
     }
     return ok && total == 0 && ticks == 0 && Count(0) == free && Get32(35164) == active ? 0 : -1;
 }

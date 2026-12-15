@@ -34,6 +34,19 @@ def session(data, expected, status=0, exe=build.SHELL, err=b"", timeout=5):
 
 
 def corpus():
+    session(b"ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
+            BANNER + b"ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n"
+            b"> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n"
+            b"active waits 0 timers 0 sleeps 0 timeouts 0\nlast wait process 0 state 6 ticks 0\n"
+            b"IDE interrupts 0 fallback samples 0 sleeps 0 timeouts 0\n"
+            b"> ioaccount\nprogram 21 requests 11 read 13 written 4096 cancelled 2 errors 1 max ticks 0\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
+    session(b"touch empty\nwrite dest stale\nrun transfer empty dest\ncmp empty dest\n"
+            b"write src example\nrun transfer src dest\nrm src\ncat dest\nioaccount\npages\nhalt\n",
+            BANNER + b"touch empty\n> write dest stale\n> run transfer empty dest\n> cmp empty dest\nequal\n"
+            b"> write src example\n> run transfer src dest\n> rm src\n> cat dest\nexample\n"
+            b"> ioaccount\nprogram 15 requests 2 read 7 written 7 cancelled 0 errors 0 max ticks 0\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
     for _ in range(2):
         result = session(SESSION, EXPECTED)
         (OUT / "shell.log").write_bytes(result)
@@ -80,6 +93,10 @@ def corpus():
             b"> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n"
             b"> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
+    file_workers = b"64 file requests retired, 16 threads, 256 resumes, identity and accounting ok\n"
+    session(b"affinity missing\ntouch data\naffinity data\nwrite data text\naffinity data\ncat data\npages\nhalt\n",
+            BANNER + b"affinity missing\ninvalid file grant\n> touch data\n> affinity data\n" + file_workers +
+            b"> write data text\n> affinity data\n" + file_workers + b"> cat data\ntext\n> pages\n65520 pages free\n> halt\nhalted\n")
     session(b"swarm\nswarm\npages\nhalt\n",
             BANNER + b"swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n"
             b"> pages\n65520 pages free\n> halt\nhalted\n")
@@ -117,6 +134,7 @@ def corpus():
     steps = [(b"mkdir docs", b""), (b"mkdir docs/a", b""), (b"write docs/a/x abc", b"")]
     steps += [(b"append docs/a/x " + chunk, b"")] * 8
     steps += [(b"cp docs/a/x docs/copy", b""), (b"ls docs", b"a/\ncopy\n"),
+              (b"affinity docs/copy", file_workers),
               (b"rm docs/a", b"invalid path or file kind\n"), (b"rm docs/a/x", b""),
               (b"rm docs/a", b""), (b"cat docs/copy", b"abc" + chunk * 8 + b"\n"),
               (b"write dest stale", b""), (b"run transfer docs/copy dest", b""),
@@ -163,6 +181,16 @@ def corpus():
             BANNER + b"balance\nbalance 0\n> deposit 0\ninvalid arguments\n> deposit 1000001\ninvalid arguments\n"
             b"> deposit 1000000\nbalance 1000000\n> run bank\nexit -2\n> balance\nbalance 1000000\n"
             b"> deposit 42\nbalance 1000042\n> halt\nhalted\n")
+    session(b"deposit 5 9 1\ndeposit 5 1\ndeposit 5 1 2\ndeposit 5 1 1\ndeposit 9 8 1\n"
+            b"deposit 5 1 1\ndeposit 6 1 1\ndeposit 6 1 2\ndeposit 5 1 1\n"
+            b"write ledger bad\nrm ledger\ncat ledger\nbalance\npages\nhalt\n",
+            BANNER + b"deposit 5 9 1\ninvalid arguments\n> deposit 5 1\ninvalid arguments\n"
+            b"> deposit 5 1 2\nrequest out of order\n> deposit 5 1 1\ncommitted balance 5\n"
+            b"> deposit 9 8 1\ncommitted balance 14\n> deposit 5 1 1\ncommitted balance 5\n"
+            b"> deposit 6 1 1\nrequest amount conflict\n> deposit 6 1 2\ncommitted balance 20\n"
+            b"> deposit 5 1 1\nstale request\n> write ledger bad\ninvalid path or file kind\n"
+            b"> rm ledger\ninvalid path or file kind\n> cat ledger\nreserved file\n> balance\nbalance 20\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
     # Processes on the host are coroutines over the same core: a client and
     # a service exchange messages over channels, two floating-point workers
     # take turns, every handle check is enforced and a client left without
@@ -197,7 +225,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\nrun spin\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell upper slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper iocheck slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -219,7 +247,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -245,6 +273,8 @@ def native_tools():
              (b"compile src out", b"compiled\n"), (b"cat out", assembly),
              (b"build src demo", b"built\n"), (b"run demo", b"cannot run here\n"),
              (b"build src src", b"output would replace source\n"), (b"cat src", source + b"\n"),
+             (b"write bad module Issue; int Main() { let n = 1; let n = 2; return n; }", b""),
+             (b"build bad demo", b"1:43: duplicate local\n1:32: note: previous declaration\n"),
              (b"write bad module Bad; int Missing(", b""), (b"build bad demo", b"1:25: expected type\n"),
              (b"write other module Other; int Add() => 4;", b""), (b"build other demo", b"cannot link program\n"),
              (b"write mismatch module App; import User.Yield; int Main() => Yield(1);", b""),
@@ -255,7 +285,10 @@ def native_tools():
              (b"test check", b"cannot run here\n"),
              *[((b"append wide " if i else b"write wide ") + line, b"")
                for i, line in enumerate((HERE / "wide.slurb").read_bytes().splitlines())],
-             (b"test wide", b"cannot run here\n"), (b"selfhost", b"compiler assembled\n"),
+             (b"test wide", b"cannot run here\n"),
+             *[((b"append src2 " if i else b"write src2 ") + line, b"")
+               for i, line in enumerate((HERE / "tickets.slurb").read_bytes().splitlines())],
+             (b"build src2 requests", b"built\n"), (b"selfhost", b"compiler assembled\n"),
              (b"pages", b"65520 pages free\n")]
     session(b"".join(cmd + b"\n" for cmd, _ in steps) + b"halt\n",
             BANNER + b"".join(cmd + b"\n" + result + b"> " for cmd, result in steps) + b"halt\nhalted\n",
@@ -281,6 +314,21 @@ def probe(objects):
 
     reject([adapter, console, *core, shell], "Hello.Main")
     reject([adapter], "incompatible Slurb ABI", "uefi")
+    handoff = build.assemble(HERE / "handoff.asm", "handoff")
+    build.link(exe, [adapter, handoff])
+    session(b"", b"", exe=exe)
+    caller = build.assemble(build.ROOT / "compiler/tests/frame.asm", "frame")
+    recursive = compile_source("""
+module Layout;
+import Kernel.Aligned;
+public int Sum(int n) {
+    if (Aligned(8, 9) != 0) { return 999; }
+    if (n == 0) { return 0; }
+    return n + Sum(n - 1);
+}
+""", "recursive")
+    build.link(exe, [adapter, caller, recursive])
+    session(b"", b"", exe=exe)
     mismatched = compile_source("module Hello; int Main(bool x) { return 0; }")
     reject([adapter, console, *core, shell, mismatched], "Hello.Main")
     replacement = compile_source('module Hello; int Main() { Print("Second build!\\n"); return 0; }')
@@ -328,6 +376,9 @@ int KernelMain() {
     code = build.module(HERE / "services.slurb", "services", build.HOST)
     build.link(exe, [adapter, console, *core, code, hello])
     session(b"", b"4321", exe=exe, timeout=120)
+    receipts = build.module(HERE / "receipts.slurb", "receipts", build.HOST)
+    build.link(exe, [adapter, console, *core, receipts, hello])
+    session(b"", b"", exe=exe, timeout=30)
 
     src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
     bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))

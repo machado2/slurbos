@@ -56,6 +56,14 @@ entry_rel: dd 0
 %define USE_ReadAt
 %define USE_WriteAt
 %define USE_Truncate
+%define USE_BeginRead
+%define USE_BeginWrite
+%define USE_BeginTruncate
+%define USE_CopyFile
+%define USE_BeginCopy
+%define USE_PollFile
+%define USE_WaitFile
+%define USE_CancelFile
 %define USE_Pass
 %define USE_Send
 %define USE_Receive
@@ -201,9 +209,11 @@ sl_Channel.Terminate:
     ud2
 %ifdef USE_Get
 sl_Channel.Get:
+    cmp dword [rsp+8],516
+    jae sl_Platform.Abort
 sl_User.Get:                            ; Get(index)
     mov eax,[rsp+8]
-    cmp eax,516
+    cmp eax,4096
     jae sl_Platform.Abort
     mov rdx,BUFFER
     movzx eax,byte [rdx+rax]
@@ -212,7 +222,7 @@ sl_User.Get:                            ; Get(index)
 %ifdef USE_Set
 sl_User.Set:                            ; Set(index, value)
     mov eax,[rsp+24]
-    cmp eax,516
+    cmp eax,4096
     jae sl_Platform.Abort
     mov rdx,BUFFER
     mov ecx,[rsp+8]
@@ -323,6 +333,22 @@ imports:
     dd sl_User.WriteAt-$$
     db "User.Truncate,11",0
     dd sl_User.Truncate-$$
+    db "User.BeginRead,111",0
+    dd sl_User.BeginRead-$$
+    db "User.CopyFile,11",0
+    dd sl_User.CopyFile-$$
+    db "User.BeginCopy,11",0
+    dd sl_User.BeginCopy-$$
+    db "User.BeginWrite,111",0
+    dd sl_User.BeginWrite-$$
+    db "User.BeginTruncate,11",0
+    dd sl_User.BeginTruncate-$$
+    db "User.PollFile,1",0
+    dd sl_User.PollFile-$$
+    db "User.WaitFile,1",0
+    dd sl_User.WaitFile-$$
+    db "User.CancelFile,1",0
+    dd sl_User.CancelFile-$$
     db "User.ReadFile,1",0
     dd sl_User.ReadFile-$$
     db "User.Pass,111",0

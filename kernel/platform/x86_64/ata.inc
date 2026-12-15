@@ -2,6 +2,9 @@
 ; marked SlurbOS scratch or paging devices permit disk writes.
 section .bss
 channel_failed: resb 1
+ata_event: resb 1
+alignb 4
+ata_checked: resd 1
 section .rdata
 disk_signature: db "SlurbOS scratch disk v3",0
 signature_len equ $-disk_signature
@@ -223,8 +226,59 @@ ata_delay:
     in al,dx
     ret
 
-; One status sample per scheduler visit. Read or write the sector at
-; DRQ, then poll for completion on later visits, including cache flush.
+; Acknowledge the device before the two PICs. The scheduler is the
+; only consumer of the data register, including synchronous drains.
+; No process context, mapping or user memory is needed in the IRQ.
+ata_irq:
+    push rax
+    push rdx
+    mov dx,0x1f7
+    in al,dx
+    cmp byte [pending_state],1
+    jne .eoi
+    mov byte [ata_event],1
+    inc dword [disk_irqs]
+.eoi:
+    mov al,0x20
+    out 0xa0,al
+    out 0x20,al
+    pop rdx
+    pop rax
+    iretq
+
+ata_quiet:
+    mov dx,0x3f6
+    mov al,2
+    out dx,al
+    ret
+
+; CF = wait for an IRQ. PIO writes need the first data transfer
+; before they interrupt. Reads interrupt at DRQ, not after data.
+; A tick permits a fallback sample even if the edge was lost.
+ata_waiting:
+    cmp byte [pending_state],1
+    jne .now
+    cmp byte [ata_event],0
+    jne .now
+    mov eax,[ticks]
+    cmp [ata_checked],eax
+    jne .now
+    cmp byte [pending_output],0
+    je .read
+    cmp byte [pending_finish],0
+    je .now
+    stc
+    ret
+.read:
+    cmp byte [pending_finish],0
+    jne .now
+    stc
+    ret
+.now:
+    clc
+    ret
+
+; One status sample per wakeup or data phase, including cache flush.
 ; A completion observed on the deadline wins. On timeout fence the
 ; device before releasing its private buffer or accepting another call.
 poll_part:
@@ -259,15 +313,17 @@ poll_part:
     cmp byte [pending_finish],0
     je .wait
     mov byte [pending_state],2
-    ret
+    jmp ata_quiet
 .wait:
     mov eax,[ticks]
     sub eax,[pending_tick]
     cmp eax,100
     jb .out
+    inc dword [disk_timeouts]
 .failed:
     mov byte [channel_failed],1
     mov byte [pending_state],3
+    jmp ata_quiet
 .out:
     ret
 
@@ -287,8 +343,10 @@ drain_part:
     pause
     dec r11d
     jnz .next
+    inc dword [disk_timeouts]
     mov byte [channel_failed],1
     mov byte [pending_state],3
+    call ata_quiet
 .restore:
     pop r9
     pop r8

@@ -1,0 +1,8 @@
+//! local child must be joined with wait
+module Check;
+int Child() { return 0; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let result = try { let h = start Child(); 1 };
+    return result catch (_) => 0;
+}

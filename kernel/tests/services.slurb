@@ -79,6 +79,7 @@ import Storage.ReadBuffer;
 import Platform.BeginPart;
 import Platform.BeginOutput;
 import Storage.StartModify;
+import Storage.StartCopy;
 import Storage.AdvanceModify;
 import Storage.ChangePhase;
 import Storage.WriteBuffer;
@@ -375,9 +376,35 @@ int ConcurrentFile(int id) {
     return 0;
 }
 
+// A destination stays intact up to submission of its replacement
+// header. Later cancellation must report the actual outcome. Remount on
+// every path to check both the sector chains and the destination identity.
+int CopyChecks(int id, int dest) {
+    if (StartCopy(id, id) != 3 || StartCopy(-1, dest) != 3 || StartCopy(id, -1) != 3) { return 1; }
+    let mut stop = 1;
+    while (stop <= 8) {
+        if (Truncate(dest, 1) != 0 || StartCopy(id, dest) != -2) { return 2; }
+        let mut visits = 0;
+        while (ChangePhase() != stop && visits < 200) {
+            if (AdvanceModify(0) != -2) { return 3; }
+            visits += 1;
+        }
+        if (visits == 200 || Size(OpenId(dest)) != 1) { return 4; }
+        let mut result = -2;
+        while (result == -2 && visits < 400) { result = AdvanceModify(1); visits += 1; }
+        if (result != (stop >= 7 ? 0 : 6) || EndPart() != -1 || Mount() != 0) { return 5; }
+        if (Size(OpenId(id)) != 4113 || Size(OpenId(dest)) != (stop >= 7 ? 4113 : 1)) { return 6; }
+        if (stop < 7 && Fetch(Payload(OpenId(dest))) != 101) { return 7; }
+        if (stop >= 7 && (ReadFile(dest) != 4113 || Fetch(Stage() + 16) != 16 ||
+            Fetch(Stage() + 3004) != 244 || Fetch(Stage() + 4112) != 4095 % 239)) { return 8; }
+        stop += 1;
+    }
+    return 0;
+}
+
 // Drive each phase separately, including cancellation with a
 // continuation read, write, data barrier or header still outstanding.
-int WriteChecks(int id) {
+int WriteChecks(int id, int dest) {
     if (BeginOutput(1, Sectors()) != -1 || BeginOutput(2, Blocks()) != -1 ||
         BeginOutput(3, 1) != -1 || BeginOutput(-1, 0) != -1) { return 1; }
     if (BeginOutput(3, 0) != 0 || BeginPart(0) != -1 || BeginOutput(3, 0) != -1 ||
@@ -405,6 +432,8 @@ int WriteChecks(int id) {
     }
     let mixed = ConcurrentFile(id);
     if (mixed != 0) { return 20 + mixed; }
+    let copied = CopyChecks(id, dest);
+    if (copied != 0) { return 30 + copied; }
     let mut stop = 1;
     let mut current = 0;
     while (stop <= 8) {
@@ -678,6 +707,7 @@ int KernelMain() {
     if (Fetch(Payload(OpenId(id))) != 100) { return 12; }
     if (Replace(0, 1, 0, 0, 1, 0) != 0 || Mount() != 0 || OpenId(id) != -1) { return 13; }
     if (Replace(0, 1, 2, 1, 0, 0) != 0 || OpenId(id) != -1 || Resolve(0, 1) == id) { return 14; }
+    let dest = Resolve(0, 1);
     i = 1;
     while (i < Entries()) {
         Put(0, 65 + i / 64);
@@ -748,7 +778,7 @@ int KernelMain() {
     let mappedChecks = ViewChecks(large, size);
     if (mappedChecks != 0) { return 230 + mappedChecks; }
     if (Truncate(large, size + 1) == 0 || Truncate(large, 17) != 0 || ReadFile(large) != 17) { return 42; }
-    let checking = WriteChecks(large);
+    let checking = WriteChecks(large, dest);
     if (checking != 0) { return 150 + checking; }
     // Grow beyond the staging buffer. The final write fits in
     // 4 MiB and must preserve the old prefix across remount.
@@ -757,6 +787,24 @@ int KernelMain() {
     if (WriteAt(large, 17, 4194304) != 0 || Mount() != 0 || Size(OpenId(large)) != 4194321) { return 43; }
     if (ReadFile(large) != -1 || ReadAt(large, 16, 2) != 2 || Fetch(Stage()) != 16 || Fetch(Stage() + 1) != 211) { return 44; }
     if (ReadAt(large, 4194320, 2) != 1 || Fetch(Stage()) != 212) { return 45; }
+    // Stream from the source chain into two successive generations of
+    // the same destination. Three large chains fit the test volume. A
+    // fourth cannot fit and must leave the old one-byte file untouched.
+    i = 0;
+    while (i < 2) {
+        let mut result = StartCopy(large, dest);
+        while (result == -2) { result = AdvanceModify(0); }
+        if (result != 0 || Mount() != 0 || Size(OpenId(dest)) != 4194321 ||
+            ReadAt(dest, 16, 2) != 2 || Fetch(Stage()) != 16 || Fetch(Stage() + 1) != 211 ||
+            ReadAt(dest, 4194320, 2) != 1 || Fetch(Stage()) != 212) { return 52; }
+        i += 1;
+    }
+    Put(0, 65);
+    Put(1, 66);
+    let small = Resolve(0, 2);
+    let mut result = StartCopy(large, small);
+    while (result == -2) { result = AdvanceModify(0); }
+    if (result != 2 || Mount() != 0 || ReadFile(small) != 1 || Fetch(Stage()) != 101) { return 53; }
     Put(0, 90);
     if (Replace(0, 1, 2, 1, 0, 0) != 2) { return 16; }
     return 0;

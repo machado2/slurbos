@@ -9,9 +9,35 @@ import User.ReceiveFor;
 import User.Channel;
 import User.WriteAt;
 import User.ReadAt;
+import User.BeginRead;
+import User.WaitFile;
+import User.PollFile;
+import User.CancelFile;
 import User.Close;
 import User.Set;
 import User.Get;
+
+// Every worker has the same local handle number and distinct tickets.
+// An earlier completion can only be observed by the thread that issued
+// it. Exercise both a pending cancellation and a completion that won.
+int FileResume(int id) {
+    let n = Get(6) + Get(7) * 256;
+    let first = Get(8);
+    let last = Get(9);
+    let part = n == 0 ? 0 : 1;
+    let a = BeginRead(2, 0, 4096);
+    let b = BeginRead(2, n - part, 1);
+    let c = BeginRead(2, 0, 1);
+    let d = BeginRead(2, 0, 4096);
+    if (a < 0 || b < 0 || c < 0 || d < 0 || CancelFile(d) < 0) { return 20; }
+    if (Close(2) != 0 || Sleep(id % 3) != 0 || ThreadId() != id) { return 21; }
+    if (WaitFile(b) != part || (n > 0 && Get(0) != last) || ThreadId() != id) { return 22; }
+    if (PollFile(a) != n || (n > 0 && (Get(0) != first || Get(n - 1) != last))) { return 23; }
+    let result = WaitFile(d);
+    if ((result != -6 && result != n) || ThreadId() != id || PollFile(d) != -1) { return 24; }
+    if (PollFile(c) != part || (n > 0 && Get(0) != first)) { return 25; }
+    return 0;
+}
 
 // Two roles use a one-way channel. The receiver must wake once for
 // data, disarm its deadline and see the sender's final close as EOF.
@@ -35,16 +61,21 @@ int Main() {
         if (ReadAt(2, 3000 + id, 1) != 1 || Get(0) != 240 + id) { return 13; }
         return 0;
     }
-    if (mode == 4) {
+    if (mode == 4 || mode == 5) {
         // A scheduler can move this thread between processors. Check both
         // our stack and our private buffer after each resume.
         let id = ThreadId();
         if (id <= 0 || id != Get(1) + Get(2) * 256 + Get(3) * 65536 + Get(4) * 16777216) { return 14; }
+        let cpus = Get(5);
+        if (mode == 5) {
+            let result = FileResume(id);
+            if (result != 0) { return result; }
+        }
         let mut seen = 0;
         let mut i = 0;
         while (i < 16) {
             let cpu = CpuId();
-            if (cpu < 0 || cpu >= Get(5)) { return 15; }
+            if (cpu < 0 || cpu >= cpus) { return 15; }
             seen |= 1 << cpu;
             let mark = (id + 13 * i) % 251;
             Set(6, mark);

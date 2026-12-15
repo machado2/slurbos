@@ -1,0 +1,13 @@
+Breakpoint 1 at 0x401036: file recursive.slurb, line 5.
+
+Breakpoint 1, Trace.Sum () at recursive.slurb:5
+5	        return 0;
+#0  Trace.Sum () at recursive.slurb:5
+#1  0x0000000000401078 in Trace.Sum () at recursive.slurb:7
+#2  0x0000000000401078 in Trace.Sum () at recursive.slurb:7
+#3  0x0000000000401078 in Trace.Sum () at recursive.slurb:7
+#4  0x0000000000401078 in Trace.Sum () at recursive.slurb:7
+#5  0x00000000004010c0 in Trace.Main () at recursive.slurb:12
+#6  0x0000000000401523 in _start.started ()
+10
+[Inferior 1 (process 116555) exited normally]

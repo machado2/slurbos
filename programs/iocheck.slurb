@@ -1,0 +1,50 @@
+module IoCheck;
+import User.BeginRead;
+import User.BeginWrite;
+import User.BeginTruncate;
+import User.CopyFile;
+import User.PollFile;
+import User.WaitFile;
+import User.CancelFile;
+import User.ReadAt;
+import User.Set;
+import User.Get;
+import User.Yield;
+import User.Close;
+
+// runrw iocheck FILE replaces FILE with "OK". Use a scratch file.
+int Main() {
+    if (PollFile(0) != -1 || WaitFile(-1) != -1 || CancelFile(4) != -1) { return 1; }
+    let mut i = 0;
+    while (i < 4096) { Set(i, i % 251); i += 1; }
+    Set(0, 79);
+    Set(1, 75);
+    let write = BeginWrite(2, 0, 4096);
+    Set(0, 33);
+    let head = BeginRead(2, 0, 2);
+    let tail = BeginRead(2, 4090, 6);
+    let shrink = BeginTruncate(2, 2);
+    if (write < 0 || head < 0 || tail < 0 || shrink < 0) { return 2; }
+    if (BeginRead(2, 0, 1) != -7 || Get(0) != 33) { return 3; }
+    // Wait out of issue order. A completed read cannot alter this
+    // buffer before it is collected, even after another read finishes.
+    if (WaitFile(shrink) != 0 || Get(0) != 33) { return 4; }
+    if (PollFile(tail) != 6 || Get(5) != 4095 % 251) { return 5; }
+    if (CancelFile(head) != 1 || WaitFile(head) != 2 || Get(0) != 79 || Get(1) != 75) { return 6; }
+    if (PollFile(write) != 4096 || WaitFile(write) != -1) { return 7; }
+    if (CopyFile(2, 2) != -3) { return 14; }
+    let other = BeginWrite(2, 0, 516);
+    if (other == write || PollFile(write) != -1) { return 8; }
+    let cancelled = CancelFile(other);
+    let outcome = WaitFile(other);
+    if (cancelled < 0 || (outcome != -6 && outcome != 516)) { return 9; }
+    if (outcome == 516 && WaitFile(BeginTruncate(2, 2)) != 0) { return 10; }
+    let read = BeginRead(2, 0, 516);
+    if (ReadAt(2, 2, 1) != 0 || WaitFile(read) != 2) { return 11; }
+    let last = BeginRead(2, 0, 1);
+    // Abandon a ready read and a pending request at exit.
+    if (BeginRead(2, 0, 2) < 0 || Yield() != 0) { return 12; }
+    let pending = BeginWrite(2, 0, 2);
+    if (pending < 0 || Close(2) != 0 || WaitFile(last) != 1 || Get(0) != 79) { return 13; }
+    return 0;
+}

@@ -1,0 +1,5 @@
+//! unreachable arm
+module P;
+int Choose(string s) => match s { "a" => 1, "\u0061" => 2, _ => 0 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

@@ -4,6 +4,7 @@
 Linux targets are ELF executables and shared objects. Windows targets are
 PE executables and DLLs, with the same metadata, checks and startup order."""
 import argparse
+from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 import build
 from compiler import metadata as slmd
+from compiler.dwarf import DebugImage
 
 WINDOWS = build.seed.WINDOWS
 PROFILE = "windows-app" if WINDOWS else "linux-app"
@@ -41,6 +43,14 @@ def library_file(name):
 
 def library_name(file):
     return file[:-4] if WINDOWS else file[3:-3]
+
+
+def linux_library(name):
+    # Match the x86-64 glibc loader used for native entries. Runtime-only
+    # distributions can lack the unversioned libc.so and libm.so scripts.
+    if name in ("c", "m"):
+        return f"-l:lib{name}.so.6"
+    return f"-l{name}"
 
 
 def manifest(path):
@@ -89,7 +99,7 @@ def targets(path, selected, testing):
         yield name, sources, target.get("entry"), kind, native
 
 
-def dependencies(path, directory, stage, built_targets, chain=(), closure=None):
+def dependencies(path, directory, stage, built_targets, chain=(), closure=None, debug=False):
     # Build each local dependency's shared library target, after that
     # package's own dependencies, and place the whole graph beside the
     # package's binaries, where they load it from. Returns the libraries of
@@ -125,9 +135,9 @@ def dependencies(path, directory, stage, built_targets, chain=(), closure=None):
         if (root, target) not in built_targets:
             built = Path(tempfile.mkdtemp(dir=stage))
             inner = {}
-            needed = dependencies(root, built, stage, built_targets, chain + (name,), inner)
+            needed = dependencies(root, built, stage, built_targets, chain + (name,), inner, debug)
             compile_target(target, sources, None, built, "dll", "dll", needed, native,
-                           root / "build/slurb/.cache", identity)
+                           root / "build/slurb/.cache", identity, debug)
             inner[library] = (identity, built / library)
             built_targets[root, target] = inner
         inner = built_targets[root, target]
@@ -151,31 +161,41 @@ class Unit:
     """The files of one module, compiled together. Each file keeps its module
     statement and imports; diagnostics name the file a line came from."""
 
-    def __init__(self, files):
+    def __init__(self, files, inputs):
         self.files = files
         self.name = files[0].name
+        # All passes, diagnostics and line programs must use the bytes
+        # the module scanner saw, even if an editor saves during a build.
+        self.parts = [inputs[file] for file in files]
+        if len(files) == 1:
+            self.text = self.parts[0]
+        else:
+            parts = []
+            for index, text in enumerate(self.parts):
+                if index and text.startswith(b"\xef\xbb\xbf"):
+                    text = text[3:]
+                parts.append(text if text.endswith(b"\n") else text + b"\n")
+            self.text = b"".join(parts)
 
     def __str__(self):
         return str(self.files[0])
 
     def read_bytes(self):
-        parts = []
-        for index, file in enumerate(self.files):
-            text = file.read_bytes()
-            if index and text.startswith(b"\xef\xbb\xbf"):
-                text = text[3:]
-            parts.append(text if text.endswith(b"\n") else text + b"\n")
-        return b"".join(parts) if len(parts) > 1 else self.files[0].read_bytes()
+        return self.text
 
     def locate(self, message):
-        # Map "line:column: reason" in the merged text back to its file.
+        # The primary diagnostic and related declarations can come from
+        # different files. Use the scanner's newline rules for every site.
+        return "\n".join(self._location(line) for line in message.split("\n"))
+
+    def _location(self, message):
         match = re.match(r"(\d+):(\d+):", message)
         if not match:
             return f"{self}:{message}"
         line = int(match.group(1))
-        for file in self.files:
-            count = len(file.read_bytes().split(b"\n"))
-            count -= 1 if file.read_bytes().endswith(b"\n") else 0
+        for file, text in zip(self.files, self.parts):
+            count = (text.count(b"\n") + text.count(b"\r") - text.count(b"\r\n")
+                     + int(not text.endswith((b"\n", b"\r"))))
             if line <= count or file is self.files[-1]:
                 return f"{file}:{line}{message[len(match.group(1)):]}"
             line -= count
@@ -183,19 +203,21 @@ class Unit:
 
 def module_units(sources):
     """Group the listed files by the module each declares, in listing order."""
+    inputs = {source: source.read_bytes() for source in sources}
     if len(sources) == 1:
-        return [Unit(sources)]
+        return [Unit(sources, inputs)]
     modules = {}
     for source in sources:
-        result = subprocess.run([build.SLURB], input=b"#texts\n" + source.read_bytes(), capture_output=True)
+        result = subprocess.run([build.SLURB], input=b"#texts\n" + inputs[source], capture_output=True)
         if result.returncode:
-            raise ValueError(Unit([source]).locate(result.stderr.decode(errors="replace").strip()))
+            raise ValueError(Unit([source], inputs).locate(result.stderr.decode(errors="replace").strip()))
         module = result.stdout.decode("ascii").splitlines()[0].split()[1]
         modules.setdefault(module, []).append(source)
-    return [Unit(files) for files in modules.values()]
+    return [Unit(files, inputs) for files in modules.values()]
 
 
-def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=(), cache=None, package=None):
+def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=(), cache=None,
+                   package=None, debug=False):
     # Direct dependency file names and their startup or first-use policy.
     # Never publish partial binaries. Classify the entry and imports using
     # compiler records, not by scanning comments or strings in user source.
@@ -223,9 +245,11 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         sources = module_units(sources)
         prefix, effects, loans, transfers, imports_of = records(sources, providers)
         outputs = translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
+        debug_image = DebugImage(WINDOWS) if debug else None
         for index, source in enumerate(sources):
             asm = work / f"unit{index}.asm"
-            asm.write_bytes(deferred_references(outputs[index], providers))
+            code = deferred_references(outputs[index], providers)
+            asm.write_bytes(debug_image.annotate(source, code) if debug_image else code)
             module = None
             for line in outputs[index].decode("ascii").splitlines():
                 if line.startswith("sl_header "):
@@ -263,7 +287,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                 if line.startswith("sl_reference_enter "):
                     exported.update(entry + line.split()[1] for entry in ("sl_ref.", "sl_async."))
             defines = ["-DAPPLICATION"] + (["-DSHARED"] if shared else [])
-            objects.append(assemble(asm, work / f"unit{index}.o", *defines))
+            objects.append(cached_object(cache, asm, work / f"unit{index}.o", *defines))
         own = set(public)
         for provider in providers:
             if public & provider["public"]:
@@ -286,11 +310,11 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         # The entry's result type and whether it takes the program arguments.
         symbol, entry_kind = next(iter(entries.items())) if entries else ("Platform.Abort", ["1"])
         if WINDOWS:
-            runtime = windows_runtime(cache, work)
+            runtime = cached_object(cache, ROOT / "compiler/runtime/windows.asm", work / "runtime.o")
         else:
-            runtime = assemble(ROOT / "compiler/runtime/linux.asm", work / "runtime.o",
-                               "-DENTRY=sl_" + symbol, *(["-DVOID_MAIN"] if entry_kind[0] == "5" else []),
-                               *(["-DMAIN_ARGS"] if "args" in entry_kind else []))
+            runtime = cached_object(cache, ROOT / "compiler/runtime/linux.asm", work / "runtime.o",
+                                    "-DENTRY=sl_" + symbol, *(["-DVOID_MAIN"] if entry_kind[0] == "5" else []),
+                                    *(["-DMAIN_ARGS"] if "args" in entry_kind else []))
         build.contracts(objects + [runtime], PROFILE,
                         [(provider["path"], provider["records"]) for provider in providers])
         # The linker has checked the compact projection extracted by
@@ -308,7 +332,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         order = ordered(inits, units)
         if natives and not native:
             raise ValueError(f"{name}: native functions need native libraries in the target")
-        foreign = [f"-l{lib}" for lib in native] if natives else []
+        foreign = [linux_library(lib) for lib in native] if natives and not WINDOWS else []
         delayed = [provider for provider in providers if provider["lazy"]]
         if delayed:
             if shared:
@@ -324,7 +348,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                            .removeprefix("sl_") not in remote)
             return windows_target(name, objects, own, order, directory, work, action, foreign, exported,
                                   providers, imports, layouts, shared, runtime, local, symbol, entry_kind,
-                                  bool(handlers))
+                                  bool(handlers), cache)
         if shared:
             return library(name, objects, own, order, directory, work, action, foreign, exported,
                            providers, imports, layouts)
@@ -333,7 +357,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
         if action == "check":
             return 0
         image = work / "program"
-        links = ["-z", "noexecstack", "-o", image, "-e", "_start"]
+        links = ["-z", "noexecstack", "--eh-frame-hdr", "-o", image, "-e", "_start"]
         if providers:
             # The system loader maps the providers. The runtime checks them
             # before running any Slurb code in them.
@@ -347,7 +371,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             links += [f"--export-dynamic-symbol={symbol}" for symbol in sorted(exported)]
         if delayed:
             links += ["-z", "now", "-z", "origin"]
-            foreign += ["-lc"]
+            foreign += [linux_library("c")]
         build.run("ld", *links, *objects, *(f"-l{provider['name']}" for provider in eager), *foreign)
         destination = directory / name
         os.replace(image, destination)
@@ -447,7 +471,7 @@ def deferred_object(work, providers, imports, layouts, objects):
 
 
 def windows_target(name, objects, public, inits, directory, work, action, foreign, exported, providers,
-                   imports, layouts, shared, runtime, slots, entry, entry_kind, custom):
+                   imports, layouts, shared, runtime, slots, entry, entry_kind, custom, cache):
     """Link a PE executable or DLL. An image that uses libraries, and every
     library, shares the runtime in slurbrt.dll beside it; an executable on
     its own contains the runtime.
@@ -508,9 +532,9 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     objects = objects + [assemble(source, work / "image.o")]
     if action == "check":
         return 0
-    systems = [runtime.with_name(runtime.stem + "-" + name) for name in ("kernel32.a", "KERNELBASE.a")]
+    systems = windows_imports(cache, work)
     if use_runtime_dll:
-        base = runtime_library(directory, work, runtime, systems)
+        base = runtime_library(directory, work, runtime, systems, cache)
     else:
         base = [runtime_object(runtime, work), *systems]
     if shared:
@@ -581,42 +605,51 @@ def definition(work, file, exports, kind="LIBRARY"):
     return path
 
 
-def windows_runtime(cache, work):
-    """The runtime object and the import libraries of the system functions
-    it calls. They depend only on the runtime's sources and the toolchain,
-    so they are kept in the cache under a key of those sources."""
-    cache.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(b"slurb-runtime-1\0" + " ".join(KERNEL32 + KERNELBASE).encode())
-    for folder in ("compiler/runtime", "compiler/mvp", "compiler/bootstrap/src"):
-        for source in sorted((ROOT / folder).glob("*.[ai][sn][mc]")):
-            key.update(source.name.encode() + b"\0" + source.read_bytes())
-    runtime = cache / f"runtime-{key.hexdigest()[:24]}.o"
-    if not runtime.exists():
-        assemble(ROOT / "compiler/runtime/windows.asm", work / "runtime.o")
-        for name, exports in (("kernel32", KERNEL32), ("KERNELBASE", KERNELBASE)):
-            library = work / (name + ".a")
-            build.run("dlltool", "-m", "i386:x86-64", "-d", definition(work, name + ".dll", exports), "-l", library)
-            os.replace(library, runtime.with_name(f"{runtime.stem}-{name}.a"))
-        os.replace(work / "runtime.o", runtime)
-    return runtime
+@lru_cache(maxsize=None)
+def tool_identity(program):
+    path = shutil.which(program)
+    if not path:
+        raise FileNotFoundError(program)
+    return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
-def runtime_library(directory, work, runtime, systems):
+def windows_imports(cache, work):
+    """Materialize verified private inputs, including for a shared runtime."""
+    tools = tool_identity("dlltool") + tool_identity("as")
+    systems = []
+    for name, exports in (("kernel32", KERNEL32), ("KERNELBASE", KERNELBASE)):
+        source = definition(work, name + ".dll", exports)
+        key = hashlib.sha256(b"win64-import-1\0" + tools + source.read_bytes())
+        entry = cache / "objects" / (name + "-" + key.hexdigest())
+        library = work / (name + ".a")
+        data = cache_read(entry)
+        if data is None:
+            build.run("dlltool", "-m", "i386:x86-64", "-D", name + ".dll", "-d", source, "-l", library)
+            cache_write(entry, library.read_bytes())
+        else:
+            library.write_bytes(data)
+        systems.append(library)
+    return systems
+
+
+def runtime_library(directory, work, runtime, systems, cache):
     # The runtime every image of the process shares, placed beside them.
-    # It depends only on the cached runtime object.
-    cached = runtime.with_name(runtime.stem + "-" + RUNTIME)
-    if not cached.exists():
+    key = hashlib.sha256(b"win64-runtime-1\0" + tool_identity("nm") + tool_identity("ld"))
+    for path in (runtime, *systems):
+        key.update(hashlib.sha256(path.read_bytes()).digest())
+    cached = cache / "objects" / (RUNTIME + "-" + key.hexdigest())
+    data = cache_read(cached)
+    if data is None:
         names = subprocess.run(["nm", "-g", "--defined-only", runtime], check=True, capture_output=True)
         exports = sorted(line.split()[-1] for line in names.stdout.decode("ascii").splitlines()
                          if line.split()[-1].startswith("sl_"))
         image = work / RUNTIME
         build.run("ld", "-shared", "--no-insert-timestamp", "-e", "0", "-o", image, runtime,
                   definition(work, RUNTIME, exports), *systems)
-        os.replace(image, cached)
+        data = image.read_bytes()
+        cache_write(cached, data)
     destination = directory / RUNTIME
-    temporary = directory / (RUNTIME + ".tmp")
-    temporary.write_bytes(cached.read_bytes())
-    os.replace(temporary, destination)
+    cache_bytes(destination, data)
     return [destination]
 
 
@@ -685,7 +718,7 @@ def library(name, objects, public, inits, directory, work, action, foreign=(), e
     # libraries it imports from beside itself.
     needs = ["-rpath", "$ORIGIN", "-L", directory] if providers else []
     needs += [f"-l{provider['name']}" for provider in providers]
-    build.run("ld", "-shared", "-z", "noexecstack", "-z", "text", "-z", "now", "--hash-style=gnu",
+    build.run("ld", "-shared", "-z", "noexecstack", "-z", "text", "-z", "now", "--eh-frame-hdr", "--hash-style=gnu",
               "-soname", f"lib{name}.so", "--version-script", script, "-o", image, *objects, *needs, *foreign)
     destination = directory / f"lib{name}.so"
     os.replace(image, destination)
@@ -698,6 +731,35 @@ def loan_mask(origin, method=False):
         return 0
     return sum(1 if position == "receiver" else 1 << (int(position) - 1 + int(method))
                for position in origin.split(","))
+
+
+def cache_bytes(path, data):
+    """Never expose half an entry or share a temporary between concurrent builds."""
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".cache-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def cache_read(path):
+    try:
+        stored = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    data = stored[32:]
+    return data if data and cache_digest(path, data) == stored[:32] else None
+
+
+def cache_digest(path, data):
+    # A complete entry copied to a different slot is also a cache miss.
+    return hashlib.sha256(path.name.encode("ascii") + b"\0" + data).digest()
+
+
+def cache_write(path, data):
+    cache_bytes(path, cache_digest(path, data) + data)
 
 
 def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache):
@@ -732,19 +794,16 @@ def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
             records += [f"#send {name} {mask % (1 << 26)} {mask >> 26}\n".encode() for name, mask in sorted(transfers.items())
                         if mask and (wanted is None or ".".join(name.partition("$")[0].split(".")[:2]) in wanted)]
             data = b"".join(records) + text
-            key = hashlib.sha256(b"slurb-cache-1\0" + compiler + data).hexdigest()
+            key = hashlib.sha256(b"slurb-cache-2\0" + compiler + data).hexdigest()
             entry = cache / key
-            if entry.exists():
-                output = entry.read_bytes()
-            else:
+            output = cache_read(entry)
+            if output is None:
                 result = subprocess.run([build.SLURB], input=data, capture_output=True)
                 if result.returncode:
                     failures.append(source.locate(result.stderr.decode(errors="replace").strip()))
                     continue
                 output = result.stdout
-                temporary = cache / (key + ".tmp")
-                temporary.write_bytes(output)
-                os.replace(temporary, entry)
+                cache_write(entry, output)
                 missed.add(source)
             outputs.append(output)
             lines = output.decode("ascii").splitlines()
@@ -768,7 +827,7 @@ def translate_all(sources, prefix, effects, loans, transfers, imports_of, cache)
             if failures:
                 raise ValueError(failures[0])
             log = "".join(f"{'miss' if source in missed else 'hit'} {source.name}\n" for source in sources)
-            (cache / "cache.log").write_text(log, encoding="ascii")
+            cache_bytes(cache / "cache.log", log.encode("utf-8"))
             return outputs
         effects, loans, transfers = found, learned, required
 
@@ -955,6 +1014,40 @@ def quote(text):
     return '"' + text + '"' if '"' not in text else ",".join(str(b) for b in text.encode())
 
 
+@lru_cache(maxsize=1)
+def assembler_identity():
+    """One fingerprint per driver invocation for the assembler and all includes."""
+    key = hashlib.sha256(b"slurb-object-1\0" + PROFILE.encode() + b"\0")
+    key.update(subprocess.check_output(["nasm", "-v"]))
+    key.update(os.fsencode(os.environ.get("NASMENV", "")) + b"\0")
+    for folder in ("compiler/runtime", "compiler/mvp", "compiler/bootstrap/src"):
+        for source in sorted((ROOT / folder).glob("*.[ai][sn][mc]")):
+            key.update(source.relative_to(ROOT).as_posix().encode() + b"\0")
+            key.update(hashlib.sha256(source.read_bytes()).digest())
+    return key.digest()
+
+
+def cached_object(cache, source, output, *defines):
+    """Keep the linker's working objects private to the current build.
+
+    The key includes the exact assembly, including selected providers
+    and any debug paths. Metadata and imports are rechecked on every link.
+    """
+    key = hashlib.sha256(assembler_identity())
+    key.update(("\0".join((source.name, *defines)) + "\0").encode())
+    key.update(source.read_bytes())
+    folder = cache / "objects"
+    folder.mkdir(exist_ok=True)
+    entry = folder / key.hexdigest()
+    data = cache_read(entry)
+    if data is None:
+        assemble(source, output, *defines)
+        cache_write(entry, output.read_bytes())
+    else:
+        output.write_bytes(data)
+    return output
+
+
 def assemble(source, output, *defines):
     build.run("nasm", "-Werror", "--reproducible", "-f", "win64" if WINDOWS else "elf64",
               "-I", str(ROOT / "compiler/mvp") + "/", "-I", str(build.seed.ROOT / "src") + "/",
@@ -992,9 +1085,13 @@ def main():
             return subprocess.run([build.SLURB]).returncode
         os.execv(build.SLURB, [str(build.SLURB)])
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"Slurb 0.1 ({build.HOST}-x86_64)")
     parser.add_argument("command", choices=["check", "build", "test"])
     parser.add_argument("path", nargs="?", type=Path, default=Path.cwd())
     parser.add_argument("--target")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--debug", action="store_true", help="include DWARF source line tables")
+    modes.add_argument("--release", action="store_true", help="omit source line tables (default)")
     args = parser.parse_args()
     path = args.path.resolve()
     directory = (path if path.is_dir() else path.parent) / "build" / "slurb"
@@ -1007,10 +1104,10 @@ def main():
         with tempfile.TemporaryDirectory(dir=directory, prefix=".build-") as temp:
             stage = Path(temp)
             output = stage / "output"
-            libraries = dependencies(path, output, stage, {})
+            libraries = dependencies(path, output, stage, {}, debug=args.debug)
             for name, sources, entry, kind, native in units:
                 status = compile_target(name, sources, entry, output, args.command, kind,
-                                        libraries, native, directory / ".cache", package)
+                                        libraries, native, directory / ".cache", package, args.debug)
                 if status:
                     print(f"{name}: test exited with {status}", file=sys.stderr)
                     return 1

@@ -1,12 +1,12 @@
 # Slurb and SlurbOS
 
-**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. The driver checks, builds and tests standalone programs and package targets on Linux and Windows, including Slurb shared libraries that executables check before running any of their code. The current profile includes checked arithmetic on all eight integer types, IEEE `float` and `double`, classes, enums with payloads, tuples, options, results, vectors, boxes and dictionaries, exhaustive pattern matching, loans with borrow checking, deterministic Drop hooks, Clone and derived equality, generic functions, classes, enums and methods with shared bodies, interfaces, closures, lazy iterator adapters, mutable slices, partial moves, overloads, module initializers, strings, text slices and byte buffers, correctly rounded number parsing and printing, error capture with logical traces, local children, OS threads and raw native calls in unsafe code. The [implementation report](IMPLEMENTATION.md) lists the remaining gaps against [Slurb 0.1](language/docs/specification.md).
+**Slurb** is a statically typed language that compiles to native x86-64 code. Its [compiler](compiler/mvp/compiler.slurb) is written in Slurb and can rebuild itself from a small assembly bootstrap. The driver checks, builds and tests standalone programs and package targets on Linux and Windows, including Slurb shared libraries that executables check before running any of their code. The current profile includes checked arithmetic on all eight integer types, IEEE `float` and `double`, classes, enums with payloads, tuples, options, results, vectors, boxes and dictionaries, exhaustive pattern matching, loans with borrow checking, deterministic Drop hooks, Clone and derived equality, generic functions, classes, enums and methods with shared bodies, interfaces, closures, lazy iterator adapters, mutable slices, partial moves, overloads, module initializers, strings, text slices and byte buffers, correctly rounded number parsing and printing, error capture with logical traces, local children, OS threads and raw native calls in unsafe code. Use `--debug` for native source lines in executables and shared libraries. The [implementation report](IMPLEMENTATION.md) describes the limits of [Slurb 0.1](language/docs/specification.md).
 
-**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. The same Slurb core also runs as a process on Windows and Linux. In the guest, programs loaded from a boot volume or from files run as user-mode processes with their own stacks, heaps, handles and channels. The kernel manages page tables, timers, noncontiguous physical memory and a hierarchical scratch filesystem. It schedules up to 1,024 processes across up to eight virtual CPUs on the supported VMware configuration. The guest can [build and test freestanding programs](IMPLEMENTATION.md#building-programs-in-slurbos) and rebuild the compiler from its bundled source. See the [verification report](kernel/tests/evidence/native/README.md) and [long-term roadmap](ROADMAP.md).
+**SlurbOS** boots from a UEFI ISO in VMware Workstation and VirtualBox. The same Slurb core also runs as a process on Windows and Linux. In the guest, programs loaded from a boot volume or from files run as user-mode processes with their own stacks, heaps, handles and channels. The kernel manages page tables, timers, noncontiguous physical memory and a hierarchical scratch filesystem. Applications can queue reads, writes, truncations and whole-file copies, then poll, wait or cancel by ticket. It schedules up to 1,024 processes across up to eight virtual CPUs on the supported VMware configuration. The guest can [build and test freestanding programs](IMPLEMENTATION.md#building-programs-in-slurbos) and rebuild the compiler from its bundled source. See the [verification report](kernel/tests/evidence/native/README.md) and [long-term roadmap](ROADMAP.md).
 
 ## Run SlurbOS
 
-On an x86-64 host, install Python 3.8 or later, NASM and GNU binutils. Building the ISO requires an `ld` linker with `i386pep` support. Windows also requires `dlltool` and `as`. Run the commands below from the repository root.
+On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building the ISO requires an `ld` linker with `i386pep` support. Windows also requires `dlltool` and `as`. Run the commands below from the repository root. The full test command creates `build/<host>/slurb-0.1-<host>-x86_64.tar.gz`. To use the compiler outside the repository, unpack that archive and run `bin/slurb --version` on Linux or `.\bin\slurb.cmd --version` on Windows. See the [installation guide](compiler/tools/INSTALL.md) and [test recipes](kernel/tests/README.md) for a clean Linux build and boot checks.
 
 | Development host | Build, test and package | Start the shell |
 | --- | --- | --- |
@@ -39,6 +39,17 @@ Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect p
 
 Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
 
+To exercise asynchronous I/O, use a new disposable file. The program deliberately replaces the file contents. `cat scratch` should print `OK`. The final two commands show the global queue and per-program counters.
+
+```text
+touch scratch
+runrw iocheck scratch
+cat scratch
+affinity scratch
+iostat
+ioaccount
+```
+
 ## Build Linux applications
 
 After `python3 build.py --test`, the following commands use the native compiler and the Linux application runtime. Package manifests require Python 3.11 or later.
@@ -52,7 +63,7 @@ programs/build/slurb/hello
 
 The [examples](compiler/examples) also cover file copying, concurrent reads, cancellation, integer loans and vector operations.
 
-On Windows the same driver builds PE executables and DLLs: `python compiler/driver.py build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
+On Windows the same driver builds PE executables and DLLs. Try `python compiler/driver.py build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
 
 ## Test the assembly seed separately
 
@@ -72,13 +83,15 @@ The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with statu
 | [Project roadmap](ROADMAP.md) | Current progress, next milestone, planned applications and release criteria |
 | [Language](language/docs/specification.md) | Edition 0.1, [detailed rules](language/docs/language.md), [examples](language/docs/examples.md) and [design rationale](language/docs/design-rationale.md) |
 | [Compiler](compiler/mvp/compiler.slurb) | [Assembly seed](compiler/bootstrap/README.md), [native ABI and metadata](language/docs/compiler.md) and [language milestones](language/docs/roadmap.md) |
+| [Compiler checks](compiler/tests/evidence/README.md) | Build hashes, per-fixture timings, library replacements and a GDB backtrace |
 | [SlurbOS kernel plan](kernel/roadmap.md) | Shared Slurb core, hosted devices, Hello World and boot tests in both hypervisors |
+| [Kernel checks](kernel/tests/evidence/native/qualified/README.md) | Guest transcripts, screenshots, disk recovery and scheduling on one to eight CPUs |
 | [Kernel architecture](kernel/architecture.md) | Isolation, service boundaries, replay, I/O, recovery and performance experiments |
 | [Desktop design](desktop/design.md) | Copyable applications, private libraries, versioned data, memory policy and responsiveness |
 | [Application permissions](desktop/permissions.md) | Local installation identity, user grants, manual updates, removable media and revocation |
 | [Desktop roadmap](desktop/roadmap.md) | Testable milestones for running, installing and managing applications |
 
-Linux x86-64 is the primary development platform for the full toolchain. Both Linux and Windows support the assembly seed, the MVP compiler and the hosted kernel.
+Linux x86-64 is the primary development platform. Both Linux and Windows support the assembly seed, the self-hosted 0.1 compiler, the hosted kernel and UEFI image creation.
 
 ## License
 

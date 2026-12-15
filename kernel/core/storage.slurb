@@ -111,10 +111,31 @@ int Parts(int header, int block, int mode) {
     }
     return 0;
 }
+// The original ledger stores just a balance. RCP1 keeps eight receipts
+// alongside the balance, still inside the same checksummed header.
+int Receipt(int a, int client) => Payload(a) + 8 + (client - 1) * 12;
+int ValidBalance(int a) {
+    let balance = Get32(Payload(a));
+    if (balance < 0) { return 0; }
+    if (Size(a) == 4) { return 1; }
+    if (Size(a) != 104 || Get32(Payload(a) + 4) != 0x31504352) { return 0; }
+    let mut client = 1;
+    while (client <= 8) {
+        let r = Receipt(a, client);
+        let seq = Get32(r);
+        let amount = Get32(r + 4);
+        let after = Get32(r + 8);
+        if (seq < 0 || seq > 9999999 || amount < 0 || amount > 1000000 || after < amount || after > balance) { return 0; }
+        if (seq == 0 && (amount != 0 || after != 0)) { return 0; }
+        if (seq != 0 && amount == 0) { return 0; }
+        client += 1;
+    }
+    return 1;
+}
 int Valid(int a, int block, int mode) {
     if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > FileLimit() || Fetch(a + 15) > 3) { return 0; }
     if (Fetch(a + 15) == 2 && Size(a) > 4194304) { return 0; }
-    if (Fetch(a + 15) == 1 && Size(a) != 4) { return 0; }
+    if (Fetch(a + 15) == 1 && ValidBalance(a) != 1) { return 0; }
     if ((Fetch(a + 12) == 0 || Fetch(a + 15) == 3) && Size(a) != 0) { return 0; }
     let seq = Get32(a + 4);
     if (seq <= 0 || seq > LastSequence() || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
@@ -408,10 +429,31 @@ int ReadFile(int id) {
     if (a < 0 || Size(a) > 4194304) { return -1; }
     return ReadAt(id, 0, Size(a));
 }
-int SaveBalance(int interrupt) {
+int SaveBalance(int interrupt, int client, int sequence) {
     let a = OpenId(Resolve(100, 6));
     if (a >= 0 && Fetch(a + 15) != 1) { return 3; }
-    return Record(100, 6, 120, 4, 0, interrupt, 1);
+    let previous = a < 0 ? 0 : Get32(Payload(a));
+    let proposal = Get32(120);
+    if (proposal <= previous || client < 0 || client > 8) { return 3; }
+    if (client == 0 && (a < 0 || Size(a) == 4)) {
+        return Record(100, 6, 120, 4, 0, interrupt, 1);
+    }
+    let data = Stage();
+    Set32(data, proposal);
+    Set32(data + 4, 0x31504352);
+    let mut i = 8;
+    while (i < 104) {
+        Set32(data + i, a >= 0 && Size(a) == 104 ? Get32(Payload(a) + i) : 0);
+        i += 4;
+    }
+    if (client != 0) {
+        let r = data + 8 + (client - 1) * 12;
+        if (sequence != Get32(r) + 1 || sequence > 9999999 || proposal - previous > 1000000) { return 3; }
+        Set32(r, sequence);
+        Set32(r + 4, proposal - previous);
+        Set32(r + 8, proposal);
+    }
+    return Record(100, 6, data, 104, 0, interrupt, 1);
 }
 // 0 success, 1 missing, 2 full, 3 invalid, 4 device error,
 // 5 unknown after submission, 6 interrupted before dispatch.
@@ -464,7 +506,7 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     if (added > 0 && data != Stage() && data != WriteBuffer() && (data < 0 || data > 127 - added)) { return -3; }
     let size = op == 5 ? begin : (begin + added > previous ? begin + added : previous);
     if (kind < 0 || kind > 4 || (kind == 2 && size > 4194304)) { return -3; }
-    if ((kind == 1 && size != 4) || (kind == 3 && size != 0)) { return -3; }
+    if ((kind == 1 && size != 4 && size != 104) || (kind == 3 && size != 0)) { return -3; }
     // A path copy uses the old file only as its input. Only an
     // identity-based in-place write names the old header itself.
     let mut slot = source >= 0 && first == original + 16 ? source % Entries() : Find(first, n);
@@ -476,6 +518,7 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     }
     let old = Area(Active(slot));
     if (!fresh) {
+        if (Fetch(old + 15) == 1 && kind != 1) { return -3; }
         if (Fetch(old + 15) == 3) {
             if (remove == 0 || Children(first, n, 0) != 0) { return -3; }
         } else if (kind == 3) { return -3; }
@@ -498,6 +541,7 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
         i = 0;
         let inline = size < InlineSize() ? size : InlineSize();
         if (Fragment(Payload(a), 0, inline, source, data, begin, added) != 0) { return -4; }
+        if (kind == 1 && ValidBalance(a) != 1) { return -3; }
     }
     return block;
 }
@@ -526,8 +570,9 @@ int Publish(int first, int n, int data, int added, int interrupt, int op, int so
 }
 // A single controller owns the active replacement. The FIFO keeps
 // queued submissions separate. Change fields in bytes are phase, block,
-// source ID, patch offset, patch length, remaining sectors to reserve,
-// ordinal, destination sector, source sector, failure and search length.
+// destination ID, patch offset and length, remaining sectors to reserve,
+// ordinal, destination sector, source sector, failure, search length,
+// patch data, source ID and the validated source generation.
 // Every visit does bounded CPU work or polls one outstanding command.
 int WriteBuffer() => 0x5140b000;
 int Change() => 0x5140c000;
@@ -551,6 +596,30 @@ int StartRange(int id, int begin, int added, int trim, int data) {
     if (added == 0 && (trim == 0 || begin == Size(old))) { return 0; }
     let block = PrepareHeader(old + 16, Fetch(old + 12), data, added, trim == 1 ? 5 : 0, id, begin);
     if (block < 0) { return 0 - block; }
+    return StartReplacement(block, id, id, begin, added, data);
+}
+// Copy between already granted files in one transaction. Build a fresh
+// generation of the destination, retaining its identity and path. The
+// source supplies both the inline prefix and the old sectors to merge.
+// No staging buffer grows with the file and no partial copy is published.
+int StartCopy(int source, int id) {
+    let input = OpenId(source);
+    let old = OpenId(id);
+    if (source == id || input < 0 || old < 0 || Fetch(input + 15) != 0 || Fetch(old + 15) != 0) { return 3; }
+    let block = PrepareHeader(old + 16, Fetch(old + 12), 0, 0, 5, id, 0);
+    if (block < 0) { return 0 - block; }
+    let size = Size(input);
+    let a = Area(block);
+    Set32(a + 500, size);
+    let mut i = 0;
+    while (i < size && i < InlineSize()) {
+        Put(Payload(a) + i, Fetch(Payload(input) + i));
+        i += 1;
+    }
+    return StartReplacement(block, id, source, 0, 0, WriteBuffer());
+}
+int StartReplacement(int block, int id, int source, int begin, int added, int data) {
+    let old = OpenId(source);
     let size = Size(Area(block));
     let r = Change();
     Set32(r + 4, block);
@@ -564,6 +633,8 @@ int StartRange(int id, int begin, int added, int trim, int data) {
     Set32(r + 36, 0);
     Set32(r + 40, 0);
     Set32(r + 44, data);
+    Set32(r + 48, source);
+    Set32(r + 52, Get32(old + 4));
     return Phase(1);
 }
 // Once submission of the header could have changed the disk, an
@@ -691,12 +762,15 @@ int AdvanceModify(int cancelled) {
     if (phase == 2) { return ReserveChain(r, block); }
     if (phase == 6) { return SubmitHeader(block); }
     if (phase == 5) { return Phase(3); }
-    let old = OpenId(Get32(r + 8));
-    if (old < 0 || Get32(old + 4) + 1 != Get32(Area(block) + 4)) { return FailChange(4); }
+    let dest = OpenId(Get32(r + 8));
+    if (dest < 0 || Get32(dest + 4) + 1 != Get32(Area(block) + 4)) { return FailChange(4); }
+    let source = Get32(r + 48);
+    let old = OpenId(source);
+    if (old < 0 || Get32(old + 4) != Get32(r + 52)) { return FailChange(4); }
     let sector = Get32(r + 32);
     let index = Get32(r + 24);
     if (phase == 4) {
-        if (CheckPart(old, block ^ 1, index, sector) != 0) { return FailChange(4); }
+        if (CheckPart(old, Active(source % Entries()), index, sector) != 0) { return FailChange(4); }
         Set32(r + 32, Get32(Link(sector)) - 1);
         return SubmitPart(r, block, old);
     }
@@ -848,9 +922,9 @@ int FileCommand(int op, int first, int end) {
     if (a < 0) { return Print("not found\n"); }
     let kind = Fetch(a + 15);
     if (kind == 3) { return Print("directory\n"); }
+    if (kind == 1) { return Print("reserved file\n"); }
     let size = Size(a);
     if (op == 6) {
-        if (kind == 1) { return Print("reserved file\n"); }
         return ResultMessage(Publish(i + 1, end - i - 1, 0, 0, 0, kind, id, 0));
     }
     if (op == 5) {

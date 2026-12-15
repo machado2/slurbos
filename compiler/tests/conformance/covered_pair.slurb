@@ -1,0 +1,10 @@
+//! unreachable arm
+module P;
+int Choose((long, bool) p) => match p {
+    (0x1_0000_0000, true) => 1,
+    (4294967296, false) => 2,
+    (4294967296, _) => 3,
+    _ => 0,
+};
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

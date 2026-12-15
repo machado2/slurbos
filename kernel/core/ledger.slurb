@@ -4,6 +4,8 @@ import Storage.Mount;
 import Platform.Fetch;
 import Storage.Size;
 import Storage.Payload;
+import Storage.Receipt;
+import Storage.ValidBalance;
 import Storage.SaveBalance;
 import Storage.Resolve;
 import Storage.OpenId;
@@ -39,7 +41,7 @@ int Balance() {
     Name();
     let a = OpenId(Resolve(100, 6));
     if (a < 0) { return 0; }
-    if (Fetch(a + 15) != 1 || Size(a) != 4) { return -1; }
+    if (Fetch(a + 15) != 1 || ValidBalance(a) != 1) { return -1; }
     return Get32(Payload(a));
 }
 int Waiting() => Get32(13596);
@@ -135,9 +137,11 @@ int Publish(int outcome) {
 // Stop the service at each selected commit boundary. Only a new
 // generation can answer a recovery request. Once submitted, a batch
 // can only be observed, never dispatched again by recovery.
-int Serve(int interrupt) {
+int Serve(int interrupt) => Apply(interrupt, 0, 0);
+int Apply(int interrupt, int client, int sequence) {
     let old = Balance();
     if (old < 0 || Waiting() < 1 || Waiting() > 8) { return Publish(3); }
+    if (client != 0 && Waiting() != 1) { return Publish(3); }
     Set32(Batch(), Get32(Batch()) % 1000000000 + 1);
     let mut up = Create();
     let mut down = Create();
@@ -149,7 +153,7 @@ int Serve(int interrupt) {
     }
     Name();
     Set32(120, proposal);
-    let result = SaveBalance(interrupt);
+    let result = SaveBalance(interrupt, client, sequence);
     let mut phase = 2;
     if (interrupt != 0 || result == 5) {
         End(p, up, down);
@@ -182,6 +186,33 @@ int Deposit(int amount) {
     // A single client receives its outcome immediately and owns any retry.
     Set32(13596, 0);
     return outcome;
+}
+
+// Clients keep one outstanding sequence at a time. An exact retry
+// returns the original post-deposit balance, even after other clients
+// have committed. A stale request, gap or amount conflict never writes.
+int LookupReceipt(int amount, int client, int sequence) {
+    if (Fetch(13320) != 0 || Balance() < 0) { return -4; }
+    if (amount < 1 || amount > 1000000 || client < 1 || client > 8 || sequence < 1 || sequence > 9999999) { return -4; }
+    let a = OpenId(Resolve(100, 6));
+    if (a < 0 || Size(a) == 4) { return sequence == 1 ? 0 : -2; }
+    let r = Receipt(a, client);
+    let last = Get32(r);
+    if (sequence < last) { return -1; }
+    if (sequence > last) { return sequence == last + 1 ? 0 : -2; }
+    if (Get32(r + 4) != amount) { return -3; }
+    return Get32(r + 8);
+}
+int DepositOnce(int amount, int client, int sequence, int interrupt) {
+    let known = LookupReceipt(amount, client, sequence);
+    if (known != 0) { return known; }
+    if (Waiting() != 0 || Enqueue(amount) != 0) { return -4; }
+    let outcome = Apply(interrupt, client, sequence);
+    Set32(13596, 0);
+    if (outcome == 2) { return 0; }
+    if (outcome != 1) { return -4; }
+    let committed = LookupReceipt(amount, client, sequence);
+    return committed > 0 ? committed : -4;
 }
 
 // Interrupt one replacement at each commit step. Every waiting client must

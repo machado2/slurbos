@@ -3,6 +3,7 @@ ELF programs and shared objects on Linux, PE programs and DLLs on Windows."""
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -11,6 +12,7 @@ from time import perf_counter
 
 import build
 from compiler.tests import number_text as generated
+from compiler.tests import patterns
 
 ENTRY = "[OnUnhandled(Std.ReportUnhandled)]\nint Main()"
 WINDOWS = build.HOST == "windows"
@@ -373,12 +375,79 @@ def test():
     print(f"Passed stage 2/3 language corpus and {'Windows' if WINDOWS else 'Linux'} application checks.")
 
 
+def stage_two(root):
+    """Give the second compiler a complete, private driver installation."""
+    from compiler.tools.package import members
+    home = root / "stage2"
+    for name, source in members():
+        path = home / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        if source == build.SLURB:
+            source = build.OUT / ("stage2" + build.EXE)
+        shutil.copyfile(source, path)
+        if not WINDOWS and name.startswith("build/"):
+            path.chmod(0o755)
+    return [sys.executable, home / ("bin/slurb.py" if WINDOWS else "bin/slurb")]
+
+
 def conformance(root, driver):
     """Run the fixtures that map the specification to observable outcomes.
 
     A header line states the outcome: //= the standard output, //# the exit
     status, or //! a diagnostic that must reject the program."""
-    folder = root / "conformance"
+    # Separate build trees prevent the second driver reusing a cached
+    # translation from the first, even if their executables are identical.
+    second = stage_two(root)
+    outcomes = {}
+    for name, tool, mode in (("conformance", driver, "--release"), ("conformance-debug", second, "--debug")):
+        fixture_suite(root / name, tool, mode, outcomes)
+        diagnostic_sites(root / (name + "-sites"), tool, mode)
+
+
+def diagnostic_sites(folder, driver, mode):
+    """Check exact primary and secondary sites on both sides of a file boundary."""
+    folder.mkdir()
+    (folder / "slurb.toml").write_text(
+        '[package]\nname="sites"\nversion="1"\n[[target]]\nname="sites"\nkind="exe"\n'
+        'sources=["base.slurb","actions.slurb"]\nentry="App.Main"\n')
+
+    def reject(base, actions, *expected):
+        # No trailing newline. Both files have a BOM, with distinct line endings.
+        (folder / "base.slurb").write_bytes(b"\xef\xbb\xbfmodule App;\r" + base.replace("\n", "\r").encode())
+        (folder / "actions.slurb").write_bytes(b"\xef\xbb\xbfmodule App;\r\n" + actions.replace("\n", "\r\n").encode())
+        actual = run([*driver, "check", mode, "."], folder, 1).stderr.splitlines()
+        assert len(actual) == len(expected), actual
+        for line, site in zip(actual, expected):
+            assert line.endswith(site.encode()), (site, line)
+
+    reject("int Value() => 4;", "int Value() => 5;",
+           "actions.slurb:2:5: duplicate function", "base.slurb:2:5: note: previous declaration")
+    reject("interface Size { int Count(); }", "class R : Size { public R() {} public bool Count() => true; }",
+           "actions.slurb:2:7: interface method result differs", "base.slurb:2:22: note: required interface method",
+           "base.slurb:2:11: note: interface declared here", "actions.slurb:2:44: note: implementation declared here")
+    reject("int F(int n, long m) => n;\nint F(long m, int n) => n;", "int Test() => F(1, 1);",
+           "actions.slurb:2:15: ambiguous overloaded call", "base.slurb:2:5: note: candidate declared here",
+           "base.slurb:3:5: note: candidate declared here")
+    item = "class Item { public Item() {} }\nvoid Take(Item i) {}"
+    reject(item, "int Test(bool flag) {\n    let a = Item();\n    if (flag) { Take(a); }\n    Take(a);\n    return 0;\n}",
+           "actions.slurb:5:10: use after move", "actions.slurb:4:22: note: moved here",
+           "actions.slurb:3:9: note: binding declared here")
+    reject(item + "\nclass Pair { public Item A; public Item B; public Pair() { A = Item(); B = Item(); } }",
+           "int Test() {\n    let mut p = Pair();\n    Take(p.A);\n    Take(p.B);\n    p.B = Item();\n"
+           "    Take(p.A);\n    return 0;\n}",
+           "actions.slurb:7:12: use after move", "actions.slurb:4:12: note: moved here",
+           "actions.slurb:3:13: note: binding declared here")
+    pair = "void Two(ref int a, ref int b) {}"
+    reject(pair, "int Test() {\n    let mut n = 1;\n    Two(ref n, ref n);\n    return 0;\n}",
+           "actions.slurb:4:20: conflicting exclusive loan", "actions.slurb:4:13: note: borrowed here",
+           "actions.slurb:3:13: note: borrowed binding declared here")
+    reject(pair + "\nclass Item { public int X; public Item() { X = 1; } }",
+           "int Test() {\n    let mut n = Item();\n    Two(ref n.X, ref n.X);\n    return 0;\n}",
+           "actions.slurb:4:22: conflicting exclusive loan", "actions.slurb:4:13: note: borrowed here",
+           "actions.slurb:3:13: note: borrowed binding declared here")
+
+
+def fixture_suite(folder, driver, mode, outcomes):
     folder.mkdir()
     source = folder / "p.slurb"
     # Each fixture's outcome and the milliseconds its build and run took
@@ -387,17 +456,19 @@ def conformance(root, driver):
     try:
         for path in sorted(CONFORMANCE.glob("*.slurb")):
             rows.append([path.stem, "failed", 0, 0])
-            fixture(path, folder, source, driver, rows[-1])
+            result = fixture(path, folder, source, driver, rows[-1], mode)
+            previous = outcomes.setdefault(path.name, result)
+            assert result == previous, (path.name, previous, result)
             rows[-1][1] = "passed"
     finally:
         failed = sum(row[1] == "failed" for row in rows)
         report = [f"# {len(rows)} fixtures on {build.HOST}, {failed} failed, "
                   f"{sum(row[2] + row[3] for row in rows)} ms\n", "# fixture outcome build-ms run-ms\n"]
         report += ["%s %s %d %d\n" % tuple(row) for row in rows]
-        (build.OUT / "conformance.txt").write_bytes("".join(report).encode("ascii"))
+        (build.OUT / (folder.name + ".txt")).write_bytes("".join(report).encode("ascii"))
 
 
-def fixture(path, folder, source, driver, row):
+def fixture(path, folder, source, driver, row, mode):
     text = path.read_text(encoding="utf-8")
     output = reject = None
     status = 0
@@ -410,17 +481,18 @@ def fixture(path, folder, source, driver, row):
             status = int(line[4:])
     source.write_text(text, encoding="utf-8")
     began = perf_counter()
-    built = subprocess.run([*driver, "build", source], cwd=folder, capture_output=True, timeout=60)
+    built = subprocess.run([*driver, "build", mode, source], cwd=folder, capture_output=True, timeout=60)
     row[2] = round((perf_counter() - began) * 1000)
     if reject is not None:
         assert built.returncode != 0 and reject in built.stderr, (path.name, built.stderr)
-        return
+        return "rejected", built.returncode, built.stdout, built.stderr.replace(os.fsencode(folder), b".")
     assert built.returncode == 0, (path.name, built.stderr)
     began = perf_counter()
     result = subprocess.run([target_file(folder, "p")], cwd=folder, capture_output=True, timeout=20)
     row[3] = round((perf_counter() - began) * 1000)
     assert result.returncode == status, (path.name, result.returncode, result.stderr)
     assert output is None or result.stdout == output, (path.name, result.stdout)
+    return "ran", result.returncode, result.stdout, result.stderr
 
 
 def steady(root, driver):
@@ -462,6 +534,13 @@ public class Detail { public string Why; public Detail(string w) { Why = w; } }
 [ThreadBound]
 public class Local { public int N; public Local(int n) { N = n; } }
 public interface Source<T> { mut T? Next(); }
+public class Repeat<T> : Iterator<T> where T : Clone {
+    T item;
+    int left;
+    public Repeat(T value) { item = value; left = 2; }
+    public int Next(int n) => n;
+    public mut T? Next() { if (left == 0) { return None; } left -= 1; return Some(item.Clone()); }
+}
 int Compute(int n) => n + 4;
 public static let limit: int = 7;
 public static let label: string = $"lib-{Compute(-1)}";
@@ -480,6 +559,7 @@ ACROSS_APP = """module App;
 import Lib.Problem; import Lib.Tone; import Lib.Detail; import Lib.limit; import Lib.label; import Lib.shade;
 import Lib.total; import Lib.Add; import Lib.Fail; import Lib.IsProblem; import Lib.Work; import Lib.Shout;
 import Lib.Report; import Lib.Local; import Lib.Source; import Lib.First; import Lib.Head;
+import Lib.Repeat;
 class Count : Source<int> { int n; public Count() { n = 2; } public mut int? Next() { n += 1; return Some(n); } }
 int Raise() { fail Problem.Missing("mine"); }
 [OnUnhandled(Report)]
@@ -498,6 +578,8 @@ int Main() {
     let tone = match shade { Warm => "warm", Cool => "cool" };
     let mut count = Count();
     let words = ["head", "tail"];
+    let lengths = Repeat<string>("xyz").Map((s) => s.Count).Collect();
+    Assert(lengths.Count == 2 && lengths[1] == 3);
     Print($"{limit} {label} {tone} {*held} {a} {b} {seen} {w} {x} {First(ref count)} {Head(in words).Copy()}\\n");
     return Raise();
 }
@@ -536,8 +618,22 @@ def across(root, driver):
                                        'kind = "exe"\nsources = ["app.slurb"]\nentry = "App.Main"\n')
     (client / "app.slurb").write_text(ACROSS_APP)
     run([*driver, "build"], provider)
-    run([*driver, "build"], client)
+    run([*driver, "build", "--debug"], client)
     assert run([target_file(client, "app")], client, 1).stdout == expected
+    shared = target_file(client, "app").parent / library_file("lib")
+    assert b"lib.slurb" in run(["objdump", "--dwarf=decodedline", shared], client).stdout
+    if not WINDOWS:
+        assert b"GNU_EH_FRAME" in run(["readelf", "-lW", shared], client).stdout
+    else:
+        # Interrupted cache writes must not leave the linker or a running
+        # client with a partial runtime or a dangling import library.
+        objects = client / "build/slurb/.cache/objects"
+        for pattern in ("slurbrt.dll-*", "kernel32-*", "KERNELBASE-*"):
+            for entry in objects.glob(pattern):
+                entry.write_bytes(b"partial")
+            assert list(objects.glob(pattern))
+        run([*driver, "build", "--debug"], client)
+        assert run([target_file(client, "app")], client, 1).stdout == expected
     (client / "app.slurb").write_text(bound)
     assert b"a thread-bound value stays on its thread" in run([*driver, "build"], client, 1).stderr
 
@@ -613,10 +709,126 @@ def moved(root, driver):
         assert b"missing or private provider for Lib.Hidden" in run([*driver, "check"], folder, 1).stderr
 
 
+def debug_lines(root, driver):
+    """Resolve instructions in two modules and a second file of one module."""
+    folder = root / "debug lines"
+    folder.mkdir()
+    (folder / "slurb.toml").write_text(
+        '[package]\nname = "lines"\nversion = "1"\n[[target]]\nname = "lines"\nkind = "exe"\n'
+        'sources = ["main.slurb", "next file.slurb", "lib.slurb"]\nentry = "App.Main"\n')
+    (folder / "main.slurb").write_bytes(
+        b'\xef\xbb\xbfmodule App;\r\n[OnUnhandled(Std.ReportUnhandled)]\r\nint Main() {\r\n    return Answer();\r\n}')
+    (folder / "next file.slurb").write_bytes(
+        b'\xef\xbb\xbfmodule App;\nimport Lib.Twice;\nint Answer() => Twice(21);\n')
+    (folder / "lib.slurb").write_bytes(
+        b'module Lib;\npublic int Twice(int n) {\n    if (n == 0) { return 0; }\n    return n * 2;\n}\n')
+    binary = target_file(folder, "lines")
+    run([*driver, "build", "--debug"], folder)
+    run([binary], folder, 42)
+    decoded = run(["objdump", "--dwarf=decodedline", binary], folder).stdout
+    info = run(["objdump", "--dwarf=info", binary], folder).stdout
+    assert info.count(b"DW_TAG_subprogram") >= 3, info
+    for name in (b"App.Main", b"App.Answer", b"Lib.Twice"):
+        assert name in info, info
+    addresses = re.findall(rb"\s+\d+\s+(0x[0-9a-f]+)\s+x", decoded)
+    assert addresses, decoded
+    locations = run(["addr2line", "-e", binary, *(a.decode() for a in addresses)], folder).stdout.splitlines()
+    for filename, line in (("main.slurb", 4), ("next file.slurb", 3), ("lib.slurb", 4)):
+        assert any(location.endswith(f"{filename}:{line}".encode()) for location in locations), locations
+    if not WINDOWS:
+        frames = run(["readelf", "--debug-dump=frames", binary], folder).stdout
+        assert frames.count(b"FDE cie=") >= 3 and b"DW_CFA_def_cfa_register: r6" in frames, frames
+        assert b"DW_CFA_undefined: r16" in frames, frames
+        assert b"GNU_EH_FRAME" in run(["readelf", "-lW", binary], folder).stdout
+        symbols = run(["readelf", "-sW", binary], folder).stdout
+        for name in (b"App.Main", b"App.Answer", b"Lib.Twice"):
+            assert re.search(rb"\s[1-9]\d* FUNC\s+GLOBAL\s+DEFAULT\s+\d+ sl_" +
+                             re.escape(name) + rb"$", symbols, re.M), symbols[-800:]
+    run([*driver, "build", "--release"], folder)
+    assert b".debug_line" not in run(["objdump", "-h", binary], folder).stdout
+    run([binary], folder, 42)
+
+
+def incremental(root, driver):
+    """Measure the same two-module application across edits and cache repair."""
+    folder = root / "incremental"
+    folder.mkdir()
+    filename = "módulo.slurb"
+    (folder / "slurb.toml").write_text(
+        '[package]\nname = "timed"\nversion = "1"\n[[target]]\nname = "timed"\nkind = "exe"\n'
+        f'sources = ["main.slurb", "{filename}"]\nentry = "App.Main"\n', encoding="utf-8")
+    (folder / "main.slurb").write_text(
+        'module App; import Lib.Value;\n' + ENTRY + ' { Print($"{Value()}"); return 0; }\n')
+    library = folder / filename
+    provider = "module Lib; int Helper() => 21; public int Value() => Helper() * 2;\n"
+    library.write_text(provider)
+    cache = folder / "build/slurb/.cache"
+    rows = ["# slurb build, two modules, elapsed wall time in ms", "# edit ms caller provider"]
+
+    def measure(edit, caller, callee, expected):
+        before = perf_counter()
+        run([*driver, "build"], folder)
+        elapsed = 1000 * (perf_counter() - before)
+        log = (cache / "cache.log").read_text(encoding="utf-8")
+        assert log == f"{caller} main.slurb\n{callee} {filename}\n", (edit, log)
+        assert run([target_file(folder, "timed")], folder).stdout == expected
+        rows.append(f"{edit} {elapsed:.2f} {caller} {callee}")
+
+    measure("clean", "miss", "miss", b"42")
+    measure("unchanged", "hit", "hit", b"42")
+    provider = provider.replace("21", "20")
+    library.write_text(provider)
+    measure("private-body", "hit", "miss", b"40")
+    library.write_text(provider.replace("public int", "public long").replace("Helper() *", "(long)Helper() *"))
+    measure("public-result", "miss", "miss", b"40")
+    entries = [entry for entry in cache.iterdir() if re.fullmatch("[0-9a-f]{64}", entry.name)]
+    # A well-formed entry from another module has a valid payload checksum.
+    # It must not become a hit under the other module's key.
+    payloads = [entry.read_bytes() for entry in entries]
+    assert len(payloads) > 1
+    for entry, data in zip(entries, payloads[1:] + payloads[:1]):
+        entry.write_bytes(data)
+    measure("wrong-slot", "miss", "miss", b"40")
+    for entry in cache.iterdir():
+        if re.fullmatch("[0-9a-f]{64}", entry.name):
+            entry.write_bytes(entry.read_bytes()[:55])
+    measure("truncated-cache", "miss", "miss", b"40")
+    measure("repaired", "hit", "hit", b"40")
+    objects = {entry: entry.read_bytes() for entry in (cache / "objects").iterdir()}
+    assert len(objects) >= 4, len(objects)
+    for entry, data in objects.items():
+        entry.write_bytes(data[:-1])
+    measure("truncated-objects", "hit", "hit", b"40")
+    assert sum(entry.read_bytes() == data for entry, data in objects.items()) >= 2
+    assert not list(cache.glob(".cache-*"))
+    (build.OUT / "incremental.txt").write_bytes(("\n".join(rows) + "\n").encode("ascii"))
+
+
+def literal_bits(root):
+    # Compare the compiler's immediates, independent of the parser and
+    # formatter in the runtime. Include signed zero and exact halfway cases.
+    for single, kind, register in ((False, "double", "rax"), (True, "float", "eax")):
+        items = list(generated.literals(single))
+        for start in range(0, len(items), 64):
+            batch = items[start:start + 64]
+            source = "module Literals;\n" + "".join(
+                f"{kind} F{i}() => {value};\n" for i, (value, _) in enumerate(batch))
+            for compiler in [build.OUT / ("stage2" + build.EXE), build.SLURB]:
+                assembly = run([compiler], root, data=source.encode()).stdout.decode("ascii")
+                actual = re.findall(rf"^mov {register},0x([a-f0-9]+)$", assembly, re.M)
+                assert len(actual) == len(batch), (compiler, kind, len(actual), len(batch))
+                for bits, (literal, expected) in zip(actual, batch):
+                    assert bits == expected, (compiler, kind, literal, bits, expected)
+
+
 def applications(root, cases):
     driver = DRIVER
     mapping()
     conformance(root, driver)
+    incremental(root, driver)
+    literal_bits(root)
+    patterns.test((build.OUT / ("stage2" + build.EXE), build.SLURB))
+    debug_lines(root, driver)
     moved(root, driver)
     steady(root, driver)
     across(root, driver)
@@ -1075,10 +1287,16 @@ def packaged(root):
     with tarfile.open(first[0]) as archive:
         archive.extractall(root / "installed", filter="data")
     (home,) = (root / "installed").iterdir()
+    assert (home / "LICENSE").read_text(encoding="utf-8") == (build.ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert (home / "README.md").is_file()
     work = root / "work"
     work.mkdir()
     (work / "hello.slurb").write_bytes(b"module Hello;\n" + ENTRY.encode() + b' { Print("installed\\n"); return 0; }\n')
     installed = [sys.executable, home / "bin/slurb.py"] if WINDOWS else [home / "bin/slurb"]
+    version = f"Slurb 0.1 ({build.HOST}-x86_64)".encode()
+    assert run([*installed, "--version"], work).stdout.strip() == version
+    if WINDOWS:
+        assert run([home / "bin/slurb.cmd", "--version"], work).stdout.strip() == version
     result = run([*installed, "build", work / "hello.slurb"], work)
     assert str(home) not in str(build.ROOT) and result.stdout.strip().endswith(b"hello" + build.EXE.encode())
     assert run([target_file(work, "hello")], work).stdout == b"installed\n"

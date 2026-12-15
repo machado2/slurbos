@@ -1,0 +1,58 @@
+module Kernel;
+import Memory.ProbePages;
+import Memory.Count;
+import Ledger.Deposit;
+import Ledger.DepositOnce;
+import Ledger.Balance;
+import Ledger.Name;
+import Ledger.Waiting;
+import Storage.Mount;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Size;
+import Storage.Receipt;
+
+int KernelMain() {
+    if (ProbePages() != 0 || Mount() != 0) { return 1; }
+    let free = Count(0);
+    if (Deposit(13) != 1 || Balance() != 13) { return 2; }
+    Name();
+    let id = Resolve(100, 6);
+    if (Size(OpenId(id)) != 4) { return 3; }
+    let mut expected = 13;
+    let mut step = 1;
+    while (step <= 4) {
+        let answer = DepositOnce(7, 1, step, step);
+        if (answer != (step == 1 ? 0 : expected + 7) || Waiting() != 0) { return 4; }
+        if (Mount() != 0 || Balance() != (step == 1 ? expected : expected + 7)) { return 5; }
+        let writes = Get32(13524);
+        expected += 7;
+        if (DepositOnce(7, 1, step, 0) != expected || Balance() != expected) { return 6; }
+        if (Get32(13524) != writes + (step == 1 ? 1 : 0)) { return 7; }
+        if (DepositOnce(8, 1, step, 0) != -3 || DepositOnce(7, 1, step + 2, 0) != -2) { return 8; }
+        if (step > 1 && DepositOnce(7, 1, step - 1, 0) != -1) { return 9; }
+        if (Deposit(1) != 1 || Mount() != 0 || DepositOnce(7, 1, step, 0) != expected) { return 10; }
+        expected += 1;
+        step += 1;
+    }
+    let mut client = 2;
+    while (client <= 8) {
+        expected += client;
+        if (DepositOnce(client, client, 1, 0) != expected) { return 11; }
+        client += 1;
+    }
+    if (Mount() != 0 || Balance() != expected || Size(OpenId(id)) != 104) { return 12; }
+    let writes = Get32(13524);
+    while (client > 2) {
+        client -= 1;
+        if (DepositOnce(client, client, 1, 0) != expected) { return 13; }
+        expected -= client;
+    }
+    if (Get32(13524) != writes || Count(0) != free || Waiting() != 0) { return 14; }
+    // Reject an inconsistent receipt and restore it from the disk.
+    Set32(Receipt(OpenId(id), 8) + 4, 0);
+    if (Balance() != -1 || Mount() != 0 || Balance() != 80) { return 15; }
+    return 0;
+}

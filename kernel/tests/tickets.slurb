@@ -1,0 +1,21 @@
+module Tickets;
+import User.BeginRead; import User.BeginWrite; import User.BeginTruncate; import User.BeginCopy;
+import User.Get; import User.Set; import User.WaitFile; import User.PollFile;
+import User.CopyFile; import User.CancelFile;
+int Main() {
+    Set(0, 79); Set(1, 75); Set(2, 33);
+    let write = BeginWrite(3, 0, 3);
+    Set(0, 55);
+    let read = BeginRead(2, 0, 2);
+    let trim = BeginTruncate(3, 2);
+    let copy = BeginCopy(2, 3);
+    if (WaitFile(copy) != 2 || Get(0) != 55) { return 1; }
+    if (PollFile(trim) != 0 || PollFile(write) != 3 || WaitFile(write) != -1) { return 2; }
+    if (WaitFile(read) != 2 || Get(0) != 79 || Get(1) != 75) { return 3; }
+    if (CopyFile(2, 3) != 2) { return 4; }
+    let pending = BeginRead(2, 0, 1);
+    if (CancelFile(pending) < 0) { return 5; }
+    let result = WaitFile(pending);
+    if (result != -6 && result != 1) { return 6; }
+    return 0;
+}

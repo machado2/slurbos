@@ -95,9 +95,11 @@ import Storage.StartRead;
 import Storage.AdvanceRead;
 import Storage.ReadBuffer;
 import Storage.StartModify;
+import Storage.StartCopy;
 import Storage.AdvanceModify;
 import Storage.WriteBuffer;
 import Platform.EndPart;
+import Platform.WaitPart;
 import Storage.Size;
 import Loader.Check;
 import Loader.Load;
@@ -360,6 +362,7 @@ int Stop(int p, int status) {
     EndWait(p);
     Set32(Record(p), 4);
     Set32(Record(p) + 16, status);
+    AbandonFiles(p);
     CloseRanges(p);
     // Release channel ends now so blocked peers see EOF before the next
     // scheduling decision. Collection may happen much later.
@@ -541,10 +544,98 @@ int TakeReply(int c, int p, int target, int n) {
 // Resolve the active file generation at the head so reads following a
 // write observe the committed data. Queued writes own a snapshot frame
 // (owner 1533), never an application pointer or a shared mutable page.
-int RequestSlot(int p) => 0x51401000 + p * 32;
+// The first 1024 request numbers are reserved for blocking operations.
+// Each process also has four independent asynchronous slots. Their extra
+// words hold state (0 free, 1 queued, 2 ready, 3 cancel requested), ticket,
+// private read frame and result. Only collection touches a user buffer.
+int RequestSlot(int q) => q < 1024 ? 0x51401000 + q * 32 : 0x515c0000 + (q - 1024) * 64;
+int AsyncBase(int p) => 1024 + p * 4;
+// One row per boot program, plus a row for other executables. Keep
+// timing separate from the request since storage uses all eight words
+// of a synchronous request. Count logical bytes at completion, including
+// a commit resolved after its owner stopped, never on a later poll.
+int IoRow(int program) => 0x514c1000 + (program < 0 || program >= 64 ? 64 : program) * 64;
+int Submitted(int q) => 0x514c3000 + q * 4;
+int Increment(int a) {
+    let n = Get32(a);
+    return n == 2147483647 ? 0 : Set32(a, n + 1);
+}
+int AddBytes(int a, int n) {
+    // Volumes are smaller than a billion bytes. Store two base-10^9
+    // digits to keep the total exact across repeated large transfers.
+    let mut sum = Get32(a) + n;
+    if (sum >= 1000000000) { Increment(a + 4); sum -= 1000000000; }
+    return Set32(a, sum);
+}
+int RecordIo(int p, int q, int op, int result) {
+    let row = IoRow(Get32(Record(p) + 4));
+    let duration = Elapsed(Clock(), Get32(Submitted(q)));
+    if (duration > Get32(row + 28)) { Set32(row + 28, duration); }
+    Increment(row);
+    if (result == -6) { return Increment(row + 20); }
+    if (result < 0) { return Increment(row + 24); }
+    if (op == 6 || op == 12 || op == 45) { AddBytes(row + 4, result); }
+    if (op == 13 || op == 35 || op == 45) { AddBytes(row + 12, result); }
+    return 0;
+}
+int ReleaseFile(int r) {
+    let page = Get32(r + 40);
+    if (page > 0) { Release(1533, page); }
+    Set32(r + 40, 0);
+    return Set32(r + 32, 0);
+}
+int AbandonFiles(int p) {
+    let mut i = 0;
+    while (i < 4) {
+        let r = RequestSlot(AsyncBase(p) + i);
+        if (Get32(r + 32) == 2) { ReleaseFile(r); }
+        if (Get32(r + 32) == 1) { Set32(r + 32, 3); }
+        i += 1;
+    }
+    return 0;
+}
+int FileResult(int p, int r) {
+    let result = Get32(r + 44);
+    let page = Get32(r + 40);
+    if (page > 0) {
+        let mut i = 0;
+        while (i < result) { Poke(p, i, FrameRead(page, i)); i += 1; }
+    }
+    ReleaseFile(r);
+    return Reply(p, result);
+}
+int FileControl(int p, int ticket, int op) {
+    if (ticket < 4) { return Reply(p, -1); }
+    let r = RequestSlot(AsyncBase(p) + ticket % 4);
+    let state = Get32(r + 32);
+    if (state == 0 || Get32(r + 36) != ticket) { return Reply(p, -1); }
+    if (op == 44) {
+        // Cancellation is a request. Once publication begins the actual
+        // commit outcome is authoritative and must still be collected.
+        if (state == 2) { return Reply(p, 1); }
+        Set32(r + 32, 3);
+        return Reply(p, 0);
+    }
+    if (state == 2) { return FileResult(p, r); }
+    if (op == 42) { return Reply(p, -7); }
+    BeginWait(p, 6, 0, -1);
+    return Set32(Record(p), 6);
+}
 int SubmitFile(int p, int id, int position, int n, int page) {
-    let r = RequestSlot(p);
-    let op = Reg(p, 0);
+    let mut q = p;
+    let mut op = Reg(p, 0);
+    if ((op >= 39 && op <= 41) || op == 46) {
+        op = op == 46 ? 45 : op - 27;
+        q = AsyncBase(p);
+        while (q < AsyncBase(p) + 4 && Get32(RequestSlot(q) + 32) != 0) { q += 1; }
+        if (q == AsyncBase(p) + 4) { return Reply(p, -7); }
+    }
+    let r = RequestSlot(q);
+    if (q >= 1024 && op == 12 && n > 0) {
+        let buffer = NewFrame(1533);
+        if (buffer < 0) { return Reply(p, -2); }
+        Set32(r + 40, buffer);
+    }
     let mut snapshot = 0;
     if (op == 35) { snapshot = page; }  // virtual range, captured at the FIFO head
     if (op == 13 && n > 0) {
@@ -564,20 +655,36 @@ int SubmitFile(int p, int id, int position, int n, int page) {
     Set32(r + 20, -1);
     Set32(r + 24, 0);
     Set32(r + 28, op);
+    Set32(Submitted(q), Clock());
     let tail = Get32(35136);
-    if (tail == 0) { Set32(35132, p + 1); }
-    else { Set32(RequestSlot(tail - 1) + 24, p + 1); }
-    Set32(35136, p + 1);
+    if (tail == 0) { Set32(35132, q + 1); }
+    else { Set32(RequestSlot(tail - 1) + 24, q + 1); }
+    Set32(35136, q + 1);
     Set32(35140, Get32(35140) % 1000000000 + 1);
     Set32(35180, Get32(35180) + 1);
     if (Get32(35180) > Get32(35184)) { Set32(35184, Get32(35180)); }
+    if (q >= 1024) {
+        let ticket = (Get32(r + 36) / 4 % 500000000 + 1) * 4 + q % 4;
+        Set32(r + 36, ticket);
+        Set32(r + 32, 1);
+        return Reply(p, ticket);
+    }
     BeginWait(p, 6, 0, -1);
     return Set32(Record(p), 6);
 }
-int WriteStep(int p, int r) {
-    let cancelled = State(p) != 6;
+int WriteStep(int p, int r, bool cancelled) {
     if (Get32(r + 28) == 35) { return SyncStep(p, r, cancelled ? 1 : 0); }
     if (Get32(r + 20) != -1) { return AdvanceModify(cancelled ? 1 : 0); }
+    if (Get32(r + 28) == 45) {
+        if (cancelled) { return 6; }
+        let source = Get32(r + 8);
+        let step = StartCopy(source, Get32(r));
+        if (step == -2) {
+            Set32(r + 12, Size(OpenId(source)));
+            Set32(r + 20, 0);
+        }
+        return step;
+    }
     let n = Get32(r + 12);
     let page = Get32(r + 16);
     if (page > 0) {
@@ -592,10 +699,10 @@ int WriteStep(int p, int r) {
     Set32(r + 20, 0);
     return StartModify(Get32(r), Get32(r + 8), n, Get32(r + 28) == 14 ? 1 : 0);
 }
-int ReadStep(int p, int r) {
-    if (State(p) != 6) {
+int ReadStep(int p, int r, bool cancelled) {
+    if (cancelled) {
         if (Get32(r + 20) > 0 && EndPart() == 1) { return -2; }
-        return -1;
+        return -6;
     }
     if (Get32(r + 20) == -1) {
         let id = Get32(r);
@@ -611,21 +718,42 @@ int ReadStep(int p, int r) {
 // Retire once, even when the process hit its budget immediately after
 // submitting. Never copy a late completion into a stopped process.
 int ProgressFile() {
-    let p = Get32(35132) - 1;
-    if (p < 0) { return 0; }
-    let r = RequestSlot(p);
+    let q = Get32(35132) - 1;
+    if (q < 0) { return 0; }
+    let p = q < 1024 ? q : (q - 1024) / 4;
+    let r = RequestSlot(q);
+    let cancelled = q < 1024 ? State(p) != 6 : Get32(r + 32) == 3;
     let op = Get32(r + 28);
-    let writing = op == 13 || op == 14 || op == 35;
-    let result = writing ? WriteStep(p, r) : ReadStep(p, r);
+    let writing = op == 13 || op == 14 || op == 35 || op == 45;
+    let result = writing ? WriteStep(p, r, cancelled) : ReadStep(p, r, cancelled);
     if (result == -2) { return 0; }
     let next = Get32(r + 24);
     Set32(35132, next);
     if (next == 0) { Set32(35136, 0); }
     Set32(35144, Get32(35144) % 1000000000 + 1);
     Set32(35180, Get32(35180) - 1);
+    let outcome = writing ? (result == 0 ? Get32(r + 12) : 0 - result) : result;
+    RecordIo(p, q, op, outcome);
+    if (q >= 1024) {
+        if (State(p) == 4 || State(p) == 0) { return ReleaseFile(r); }
+        if (!writing && result > 0) {
+            let page = Get32(r + 40);
+            let mut i = 0;
+            while (i < result) { FrameWrite(page, i, Fetch(ReadBuffer() + i)); i += 1; }
+        }
+        Set32(r + 44, outcome);
+        Set32(r + 32, 2);
+        // An owner may be running on another CPU, asleep, waiting for
+        // a channel, or waiting for a different request. Leave it alone.
+        if (State(p) != 6 || Reg(p, 0) != 43 || Reg(p, 1) != Get32(r + 36)) { return 0; }
+        EndWait(p);
+        FileResult(p, r);
+        Set32(Record(p), 1);
+        return Ready(p);
+    }
     EndWait(p);
     if (State(p) != 6) { return 0; }
-    if (writing) { Reply(p, result == 0 ? Get32(r + 12) : 0 - result); }
+    if (writing) { Reply(p, outcome); }
     else {
         let offset = Reg(p, 2);
         let page = Translate(p, offset, Reg(p, 3), 1);
@@ -787,17 +915,25 @@ int Service(int p) {
         if (target < 0) { return Stop(p, -2); }
         return SubmitFile(p, id, 0, cap, target);
     }
-    if (number == 12 || number == 13 || number == 14) {
+    if (number >= 42 && number <= 44) { return FileControl(p, Reg(p, 1), number); }
+    if (number == 45 || number == 46) {
+        let source = Lookup(p, Reg(p, 1), 3, 1);
+        let dest = Lookup(p, Reg(p, 4), 3, 2);
+        if (source < 0 || dest < 0) { return Stop(p, -2); }
+        return SubmitFile(p, dest, source, 0, 0);
+    }
+    if ((number >= 12 && number <= 14) || (number >= 39 && number <= 41)) {
         // Explicit offsets make progress independent of handle sharing.
         // The caller never supplies a path or a kernel address.
-        let reading = number == 12;
+        let reading = number == 12 || number == 39;
         let id = Lookup(p, Reg(p, 1), 3, reading ? 1 : 2);
         if (id < 0) { return Stop(p, -2); }
         let position = Reg(p, 4);
-        if (number == 14) { return SubmitFile(p, id, position, 0, 0); }
+        if (number == 14 || number == 41) { return SubmitFile(p, id, position, 0, 0); }
         let n = Reg(p, 3);
         if (n < 0 || n > 4096) { return Stop(p, -2); }
         let offset = Reg(p, 2);
+        if (number >= 39 && offset != 131072) { return Stop(p, -2); }
         let page = Translate(p, offset, n, reading ? 1 : 0);
         if (page < 0) { return Stop(p, -2); }
         return SubmitFile(p, id, position, n, page);
@@ -1060,7 +1196,8 @@ int Run(int job, int background) {
         }
         let chosen = TakeReady(0);
         if (chosen < 0) {
-            if (away > 0 || Get32(35132) != 0) { continue; }
+            if (away > 0) { continue; }
+            if (Get32(35132) != 0) { WaitPart(); continue; }
             if (TimerHead() >= 0) {
                 if (Info(2) == 3) { WaitTick(); }
                 continue;
@@ -1139,6 +1276,9 @@ int Retire(int p, int account) {
     let status = Get32(a + 16);
     let ticks = Get32(a + 20);
     if (State(p) != 4) { Stop(p, status); }
+    // A supervisor may reap outside Run. Keep the slot until all old
+    // work is detached, including a transaction past its commit point.
+    while (Get32(35132) != 0) { ProgressFile(); WaitPart(); }
     let pages = Count(16 + p);
     Prepare(p);
     let left = Reap(16 + p);

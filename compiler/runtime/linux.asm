@@ -326,7 +326,24 @@ sl_run:
     add rsp,32
     mov rbx,rax
 %else
-global _start
+; The initial stack begins with argc, not a caller's return address.
+; Explicitly terminate a native unwind at this entry, even with arguments.
+section .eh_frame progbits alloc noexec nowrite align=8
+..@entry_cie:
+    dd ..@entry_fde - $ - 4, 0
+    db 1,'zR',0,1,0x78,16,1,0x1b
+    db 0x0c,7,0,0x07,16             ; CFA = rsp, RIP undefined
+    times (-($-..@entry_cie)) & 7 db 0
+..@entry_fde:
+    dd ..@entry_end - $ - 4
+    dd $ - ..@entry_cie
+    dd _start - $
+    dd exit - _start
+    db 0
+    times (-($-..@entry_fde)) & 7 db 0
+..@entry_end:
+section .text
+global _start:function
 extern ENTRY, sl_startup, sl_unhandled_handler
 _start:
     mov rbx,rsp

@@ -1,0 +1,5 @@
+//! iterator needs public mut Next()
+module P;
+class Wrong : Iterator<int> { public Wrong() {} private mut int? Next() => None; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

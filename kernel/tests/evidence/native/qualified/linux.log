@@ -1,0 +1,35 @@
+SlurbOS kernel
+> help
+help echo mem hello halt
+ls [PATH]  mkdir PATH  rmdir PATH  touch PATH  rm PATH
+echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)
+cat PATH  cp FROM TO  cmp LEFT RIGHT  disk  volume
+Type help all for more commands.
+> hello
+Hello, world!
+> mem
+arena 4096 KiB
+> unknown
+unknown command
+> echo still running
+still running
+> mkdir docs
+> touch docs/note
+> echo first > docs/note
+> echo second >> docs/note
+> ls
+docs/
+> ls docs
+note
+> cat docs/note
+first
+second
+> rmdir docs
+directory not empty
+> rm docs/note
+> rmdir docs
+> ls
+> hello
+Hello, world!
+> halt
+halted

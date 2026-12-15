@@ -8,10 +8,13 @@ default rel
 %define OUTPUT (INPUT + 0x100000)
 %define LIMIT 0x400000
 %define TOP (CONTROL + 0x600000)
+%define NOTE_AREA r12+CONTROL+32
+%include "diagnostic.inc"
 section .text
     jmp guest
     times 5-($-$$) db 0x90             ; host entry stays at byte 5
 host:
+    mov dword [NOTE_AREA],0
     mov [r12+CONTROL+16],rsp
     mov [r12+CONTROL+24],rbp
     lea rsp,[r12+TOP]
@@ -73,24 +76,11 @@ sl_Platform.Byte:
 .invalid:
     mov eax,-1
     ret
+sl_Platform.Note:
+    save_note
 sl_Platform.Error:
     lea rdi,[r12+OUTPUT]
-    mov eax,[rsp+24]
-    call append_uint
-    mov al,58
-    stosb
-    mov eax,[rsp+8]
-    call append_uint
-    mov ax,0x203a
-    stosw
-    mov rsi,[rsp+40]
-    lodsd
-    cmp eax,256
-    ja sl_Platform.Abort
-    mov ecx,eax
-    rep movsb
-    mov al,10
-    stosb
+    primary_and_notes
     lea rdx,[r12+OUTPUT]
     sub rdi,rdx
     mov [r12+CONTROL+8],edi
@@ -123,6 +113,8 @@ imports:
     dd sl_Platform.Byte-$$
     db "Platform.Error,311",0
     dd sl_Platform.Error-$$
+    db "Platform.Note,311",0
+    dd sl_Platform.Note-$$
     db 0
     dd imports-$$, entry_rel-$$
 %else

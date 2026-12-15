@@ -1,5 +1,7 @@
 # Native development profile
 
+The [compiler and kernel qualification runs](qualified/README.md) cover the current reference and scrolling sessions, two boot images, disposable IDE disks, paging, interrupt handling and service recovery. The [compiler evidence](../../../../compiler/tests/evidence/README.md) records the separate build and conformance checks. Older measurements below retain the image hashes from their original runs.
+
 ## 14 December 2026
 
 The Windows-built ISO at `0316602` had SHA-256 `23e1073df02f82f2421a20dae4dd49d6e6e7d6ffa02be9207ed342a09b26d127`. It passed the following VMware sessions. In an earlier run, both boots passed the memory checks and the reboot then exceeded the scheduler limit by one tick (31 with a limit of 30). The two-boot test was repeated on fresh media with the threshold unchanged.

@@ -20,9 +20,13 @@ align 4
 directory_blocks: dd 1024
 data_sectors: dd 32768-1-1024
 volume_version: dd 4
+disk_irqs: dd 0
+disk_fallbacks: dd 0
+disk_sleeps: dd 0
+disk_timeouts: dd 0
 api DiskField,1
     mov ecx,[ARG1]
-    cmp ecx,2
+    cmp ecx,6
     ja invalid
     lea rax,[directory_blocks]
     mov eax,[rax+rcx*4]
@@ -249,26 +253,37 @@ begin_io:
 %if TARGET_ID = 3
     cmp byte [disk_mode],1
     jne .ram
+    cmp byte [channel_failed],0
+    jne invalid
+    ; Publish the request before enabling interrupts on the device.
+    ; The very first completion can arrive inside ata_transfer.
+    mov eax,[ticks]
+    mov [pending_tick],eax
+    mov [ata_checked],eax
+    mov byte [ata_event],0
+    mov byte [pending_state],1
+    mov dx,0x3f6
+    xor eax,eax
+    out dx,al
     movzx r8d,byte [pending_output]
     cmp r8d,2
     je .flush
     add r8d,2
     call ata_transfer
     test eax,eax
-    jnz invalid
+    jnz .error
     jmp .issued
+.error:
+    mov byte [pending_state],0
+    call ata_quiet
+    jmp invalid
 .flush:
-    cmp byte [channel_failed],0
-    jne invalid
     mov byte [pending_finish],1
     mov dx,0x1f7
     mov al,0xe7
     out dx,al
     call ata_delay
 .issued:
-    mov eax,[ticks]
-    mov [pending_tick],eax
-    mov byte [pending_state],1
     xor eax,eax
     ret
 .ram:
@@ -290,13 +305,44 @@ begin_io:
     xor eax,eax
     ret
 
+; When no other work can run, sleep until a device or timer interrupt.
+; The cli/check/sti/hlt sequence cannot miss an intervening completion.
+api WaitPart,0
+%if TARGET_ID = 3
+    pushfq
+    cli
+    call ata_waiting
+    jnc .done
+    inc dword [disk_sleeps]
+    sti
+    hlt
+.done:
+    popfq
+%endif
+    xor eax,eax
+    ret
+
 api EndPart,0
 %if TARGET_ID = 3
     cmp byte [pending_state],1
     jne .ready
+    call ata_waiting
+    jc .busy
+    xor eax,eax
+    xchg al,[ata_event]
+    test al,al
+    jnz .sample
+    mov eax,[ticks]
+    cmp [ata_checked],eax
+    je .sample
+    inc dword [disk_fallbacks]
+.sample:
+    mov eax,[ticks]
+    mov [ata_checked],eax
     call poll_part
     cmp byte [pending_state],1
     jne .ready
+.busy:
     mov eax,1
     ret
 .ready:

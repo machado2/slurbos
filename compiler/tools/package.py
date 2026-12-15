@@ -26,9 +26,9 @@ import build
 
 NAME = f"slurb-0.1-{build.HOST}-x86_64"
 # The driver imports the build script for its paths and its contract check.
-SOURCES = ["build.py", "compiler/bootstrap/build.py", "compiler/driver.py", "compiler/metadata.py",
-           "compiler/mvp/profile.inc",
-           "language/docs/specification.md"]
+SOURCES = ["LICENSE", "build.py", "compiler/bootstrap/build.py", "compiler/driver.py", "compiler/metadata.py",
+           "compiler/mvp/profile.inc", "compiler/dwarf.py",
+           "language/docs/specification.md", "language/docs/language.md", "language/docs/compiler.md"]
 FOLDERS = [("compiler/runtime", "*.asm"), ("compiler/runtime", "*.inc"), ("compiler/bootstrap/src", "*.inc"),
            ("compiler/examples", "*.slurb"), ("compiler/tools", "abi.py")]
 
@@ -40,7 +40,10 @@ def members():
         files += [(f"{folder}/{path.name}", path) for path in sorted((ROOT / folder).glob(pattern))]
     compiler = build.SLURB
     files.append((compiler.relative_to(ROOT).as_posix(), compiler))
+    files.append(("README.md", ROOT / "compiler/tools/INSTALL.md"))
     files.append(("bin/slurb.py" if build.seed.WINDOWS else "bin/slurb", ROOT / "compiler/driver.py"))
+    if build.seed.WINDOWS:
+        files.append(("bin/slurb.cmd", ROOT / "compiler/tools/slurb.cmd"))
     return sorted(files)
 
 
@@ -49,8 +52,13 @@ def archive(folder):
     with tarfile.open(fileobj=data, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for name, source in members():
             content = source.read_bytes()
-            if source.suffix in (".py", ".inc", ".asm", ".slurb", ".md"):
+            if name == "LICENSE" or source.suffix in (".py", ".inc", ".asm", ".slurb", ".md"):
                 content = content.replace(b"\r\n", b"\n")
+            if name == "README.md":
+                # The installation guide moves from compiler/tools to the archive root.
+                content = content.replace(b"](../../", b"](")
+            if source.suffix == ".cmd":
+                content = content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             info = tarfile.TarInfo(f"{NAME}/{name}")
             info.size = len(content)
             info.mode = 0o755 if name.startswith(("bin/", "build/")) else 0o644

@@ -36,10 +36,10 @@ def binary(name, subfolder):
     raise FileNotFoundError(name)
 
 
-def wait_for(log, ending, timeout=10):
+def wait_for(log, ending, timeout=10, *, after=0):
     deadline = monotonic() + timeout
     while monotonic() < deadline:
-        if log.exists() and log.read_bytes().endswith(ending):
+        if log.exists() and log.stat().st_size > after and log.read_bytes().endswith(ending):
             return
         sleep(0.1)
     raise TimeoutError(f"Expected {ending!r} in {log}")
@@ -53,9 +53,7 @@ def transcript(log, expected=GOLDEN):
     return prefix[prefix.index(b"SlurbOS loader:"):] + sep + tail
 
 
-def exercise(folder, name, send, capture, extra):
-    log = folder / "COM1.log"
-    wait_for(log, b"SlurbOS kernel\n> ", 300)
+def scenario(extra):
     if extra:
         commands = ["helx\blo", "q" * 128, "?", *["echo scroll"] * 16, "hello", "halt"]
         expected = (MARK + b"> helx\b \blo\nHello, world!\n> " + b"q" * 127 +
@@ -64,12 +62,27 @@ def exercise(folder, name, send, capture, extra):
     else:
         commands = INPUT.decode("ascii").splitlines()
         expected = GOLDEN
-    for command in commands:
+    return commands, expected
+
+
+def exercise(folder, name, send, capture, extra):
+    log = folder / "COM1.log"
+    wait_for(log, b"SlurbOS kernel\n> ", 300)
+    commands, expected = scenario(extra)
+    for index, command in enumerate(commands):
+        # Wait for an actual new prompt. A slow interpreter may still be
+        # scrolling the framebuffer after accepting the previous command.
+        before = log.stat().st_size
         send(command)
-    wait_for(log, b"halted\n")
-    send("hello")
+        ending = b"halted\n" if index + 1 == len(commands) else b"\n> "
+        wait_for(log, ending, 30, after=before)
     sleep(0.5)
     capture(folder / "screen.png")
+    send("hello")
+    sleep(0.5)
+    capture(folder / "after.png")
+    if (folder / "screen.png").read_bytes() != (folder / "after.png").read_bytes():
+        raise AssertionError("guest framebuffer changed after halt")
     output = transcript(log, expected)
     (folder / "serial.log").write_bytes(output)
     print(f"{name} passed, {len(expected)} shell bytes. Evidence in {folder}")
@@ -169,8 +182,11 @@ def disk_session(folder, send, capture, second, smp, mib):
                                      r"disk reads \d+ writes \d+ flushes \d+\nscrub checked \d+ damaged 0\n")),
               ("ipcbench", re.compile(r"31 calls each, median TSC direct [1-9]\d* process [1-9]\d* "
                                       r"trace [1-9]\d* probe [1-9]\d*\n")),
-              ("ledger", f"ledger recovered at 4 commit steps, balance {1130 if second else 565}"),
-              ("balance", f"balance {1130 if second else 565}"), ("run bank", "exit -2"),
+              ("ledger", f"ledger recovered at 4 commit steps, balance {1167 if second else 565}"),
+              ("deposit 37 1 1", "committed balance 602"),
+              ("deposit 37 1 1", "committed balance 602"),
+              ("deposit 38 1 1", "request amount conflict"),
+              ("balance", f"balance {1167 if second else 602}"), ("run bank", "exit -2"),
               ("run shell", "exit -2"), ("install shell", ""), ("which shell", "disk"),
               ("run shell", "exit -2"), ("rm shell", "")]
     # Processes: a client and a service over channels and two preempted
@@ -196,7 +212,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -223,6 +239,8 @@ def disk_session(folder, send, capture, second, smp, mib):
     # An executable installed in a file on the first boot is found on the
     # disk and loaded from it on the second.
     if second:
+        steps += [("cat io", "OK"), ("cat io2", "OK"), ("cmp io io2", "equal"),
+                  ("rm io", ""), ("rm io2", "")]
         steps += [("cmp assembly output", "equal"), ("rm assembly", ""), ("rm output", "")]
         steps += [("cat copied", "ONETWO"), ("rm copied", ""), ("run demo", "okexit 42"), ("rm demo", ""), ("rm src", ""), ("pages", pages),
                   ("ls docs", "msg"), ("cat docs/msg", "onetwo"), ("rm docs/msg", ""), ("rm docs", ""),
@@ -236,15 +254,24 @@ def disk_session(folder, send, capture, second, smp, mib):
                   ("which hello", "disk"), ("cat hello", "executable"), ("run hello", "Hello, world!"),
                   ("ls", "ledger\nnote\nhello"), ("install ping", ""), ("which ping", "disk"),
                   ("mkdir docs", ""), ("write docs/msg one", ""), ("append docs/msg two", "")]
-        steps += [("write copied obsolete", ""), ("run memcheck docs/msg", "private mapping ok"),
+        steps += [("write io test", ""), ("run iocheck io", "exit -2"), ("runrw iocheck io", ""),
+                  ("cat io", "OK"),
+                  ("iostat", re.compile(r"file requests (\d+) retired \1 pending 0 peak [4-9]\d* concurrent dispatches [1-9]\d*\n"
+                                        r"active waits 0 timers \d+ sleeps \d+ timeouts \d+\n"
+                                        r"last wait process \d+ state \d+ ticks \d+\n"
+                                        r"IDE interrupts [1-9]\d* fallback samples \d+ sleeps \d+ timeouts 0\n")),
+                  ("write copied obsolete", ""), ("run memcheck docs/msg", "private mapping ok"),
                   ("run transfer docs/msg copied", ""),
                   ("run transfer docs/msg", "exit -2"), ("cat copied", "onetwo"),
                   ("run upper copied", "exit 4"), ("cat copied", "onetwo"),
                   ("runrw upper copied", ""), ("cat copied", "ONETWO"), ("pages", pages)]
         steps += [('write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }', ""),
                   ("compile src assembly", "compiled"), ("write output empty", ""),
+                  ("affinity assembly", "64 file requests retired, 16 threads, 256 resumes, identity and accounting ok"),
                   ("run transfer assembly output", ""), ("cmp assembly output", "equal"),
                   ("build src demo", "built"), ("run demo", "okexit 42"),
+                  ("write bad module Issue; int Main() { let n = 1; let n = 2; return n; }", ""),
+                  ("build bad demo", "1:43: duplicate local\n1:32: note: previous declaration"),
                   ("write bad module Bad; int Missing(", ""), ("build bad demo", "1:25: expected type"),
                   ("run demo", "okexit 42"), ("rm bad", ""),
                   ("write check module Check; import User.Yield; import User.Reserve; import User.Commit;", ""),
@@ -254,6 +281,15 @@ def disk_session(folder, send, capture, second, smp, mib):
                   *[(("append wide " if i else "write wide ") + line, "")
                     for i, line in enumerate((HERE / "wide.slurb").read_text().splitlines())],
                   ("test wide", "test passed"), ("rm wide", ""),
+                  *[(("append src2 " if i else "write src2 ") + line, "")
+                    for i, line in enumerate((HERE / "tickets.slurb").read_text().splitlines())],
+                  ("build src2 requests", "built"), ("write io2 old", ""),
+                  ("run requests io io2", ""), ("cat io2", "OK"), ("cmp io io2", "equal"),
+                  ("ioaccount", re.compile(r"(?:program \d+ requests \d+ read \d+ written \d+ cancelled \d+ "
+                                           r"errors \d+ max ticks \d+\n)*external requests 6 "
+                                           r"(?:read 6 written 7 cancelled 1|read 7 written 7 cancelled 0) "
+                                           r"errors 0 max ticks \d+\n")),
+                  ("rm requests", ""), ("rm src2", ""),
                   ("selfhost", "self-host verified"), ("pages", pages)]
     if mib > 16:
         path = "persistent-name-longer-than-thirty-one"
@@ -327,7 +363,21 @@ def check_swap_disk(folder):
     if (not any(left) or not any(right) or left == right or bytes(range(251)) in medium or
             any(medium[512 + PAGING_SLOTS * 4096:])):
         raise AssertionError("unexpected swap extent contents")
-    print(f"VMware paging passed in {folder}")
+
+
+def invalid_swap_session(folder, send):
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+    for command in ("disk", "pages", "vmstat", "memcheck", "pagecheck", "vmstat", "pages", "halt"):
+        send(command)
+    wait_for(log, b"halted\n", 30)
+    out = log.read_bytes().replace(b"\r", b"")
+    counts = re.findall(rb"(\d+) pages free\n", out)
+    if (len(counts) != 2 or counts[0] != counts[1] or b"> disk\nram\n" not in out or
+            b"> memcheck\nmemory ok\n> pagecheck\npaging ok\n" not in out or
+            out.count(b"swap 0/0 writes 0 ") != 2 or b"swap 0/0 writes 0 restored 1 " not in out):
+        raise AssertionError(out)
+    (folder / "invalid-marker.log").write_bytes(out)
 
 
 def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
@@ -355,21 +405,32 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
             file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "paging.vmdk"\n')
     if disk:
         scratch_disk(folder, vmx, disk_mib)
-    for i in range(2 if disk else 1):
+    for i in range(2 if disk or paging else 1):
+        if paging and i:
+            check_swap_disk(folder)
+            # Damage only the start-sector complement on our own fresh
+            # medium. A rejected extent must not receive a single write.
+            medium = folder / "paging-flat.vmdk"
+            with medium.open("r+b") as stream:
+                stream.seek(64 + 16 + 8)
+                stream.write(struct.pack("<I", 0))
+            before = sha256(medium.read_bytes()).digest()
         run(runner, "-T", "ws", "start", vmx, "nogui")
         try:
             if paging:
-                paging_session(folder, send)
+                (invalid_swap_session if i else paging_session)(folder, send)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
                 exercise(folder, "VMware", send, capture, extra)
         finally:
             run(runner, "-T", "ws", "stop", vmx, "hard")
-        if disk:
+        if disk or paging:
             (folder / "COM1.log").rename(folder / f"COM1-{i}.log")
     if paging:
-        check_swap_disk(folder)
+        if sha256(medium.read_bytes()).digest() != before:
+            raise AssertionError("modified a disk with an invalid swap extent")
+        print(f"VMware paging and invalid extent checks passed in {folder}")
     if disk:
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
@@ -385,11 +446,10 @@ def virtualbox(folder, extra, interpreter):
         for i, part in enumerate(command.split("\b")):
             if i:
                 control("keyboardputscancode", "0e", "8e")
-            for pos in range(0, len(part), 12):
-                control("keyboardputstring", part[pos:pos+12])
-                sleep(0.1)
+            for pos in range(0, len(part), 8):
+                control("keyboardputstring", part[pos:pos+8])
+                sleep(0.15)
         control("keyboardputscancode", "1c", "9c")
-        sleep(0.2)
 
     run(vbox, "createvm", "--name", name, "--ostype", "Other_64", "--basefolder", folder, "--register")
     try:

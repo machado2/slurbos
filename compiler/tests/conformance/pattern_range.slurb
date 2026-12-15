@@ -1,0 +1,5 @@
+//! literal out of range
+module P;
+int Choose(sbyte n) => match n { -129 => 1, _ => 0 };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

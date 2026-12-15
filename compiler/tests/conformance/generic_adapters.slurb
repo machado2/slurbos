@@ -1,0 +1,23 @@
+//= xxx 3 2 0 1\n
+module P;
+class Repeat<T> : Iterator<T> where T : Clone {
+    T item; int left;
+    public Repeat(T v, int n) { item = v; left = n; }
+    public int Next(int n) => n;
+    public mut T? Next() { if (left == 0) { return None; } left -= 1; return Some(item.Clone()); }
+}
+Iterator<T> Select<T>(T v, bool keep) where T : Clone {
+    return Repeat<T>(v, 2).Filter((in T x) => keep);
+}
+Iterator<int> Source() => Repeat<int>(1, 3);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut text = ""; let mut lists = 0;
+    foreach (s in Repeat<string>("x", 3)) { text = $"{text}{s}"; }
+    foreach (v in Repeat<Vector<int>>([1], 3)) { lists += v.Count; }
+    let words = Repeat<string>("ab", 2).Map((s) => s.Count).Collect();
+    let none = Select<Vector<int>>([3], false).Collect();
+    let mut nums = Source();
+    Print($"{text} {lists} {words[1]} {none.Count} {nums.Next() ?? 0}\n");
+    return 0;
+}

@@ -5,8 +5,15 @@
 *.py text eol=lf
 *.slurb text eol=lf
 *.md text eol=lf
+compiler/tests/conformance/cases.txt text eol=lf
+compiler/tests/evidence/*.txt text eol=lf
+compiler/tests/evidence/*.sha256 text eol=lf
+compiler/tests/evidence/*.log -text
 kernel/tests/* text eol=lf
 kernel/tests/evidence/*.log -text
 *.vmx text eol=lf
 *.vbox text eol=lf
 kernel/tests/evidence/native/*.log -text
+kernel/tests/evidence/native/qualified/*.log -text
+kernel/tests/evidence/native/qualified/*.sha256 text eol=lf
+kernel/tests/evidence/native/qualified/*.map text eol=lf

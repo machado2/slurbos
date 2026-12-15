@@ -1,0 +1,34 @@
+//= 6 2 6 6 3 1\n
+module P;
+enum Issue { Failed }
+class Log : Drop {
+    int n;
+    public Log(int value) { n = value; }
+    mut void Drop() { Print($"{n} "); }
+}
+int Bad() { fail Issue.Failed; }
+int Pair(Log a, int b) => b;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut i = 0;
+    let mut sum = 0;
+    while (i < 8) {
+        i += 1;
+        let result = try {
+            if (i == 2) { let first = Log(2); continue; }
+            if (i == 4) { fail Issue.Failed; }
+            if (i == 6) { return 3; }
+            i
+        };
+        let value = Pair(Log(6), result catch (e) => { break; });
+        sum += value;
+    }
+    let mut j = 0;
+    let r = try {
+        while (j < 5) { j += 1; if (j < 3) { continue; } break; }
+        Bad()
+    };
+    let last = r catch (_) => 1;
+    Print($"{j} {last}\n");
+    return 0;
+}

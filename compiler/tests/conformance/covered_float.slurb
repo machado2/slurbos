@@ -1,0 +1,9 @@
+//! unreachable arm
+module P;
+int Choose(float n) => match n {
+    1.0 => 1,
+    1.000000059604644775390625 => 2,
+    _ => 0
+};
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => 0;

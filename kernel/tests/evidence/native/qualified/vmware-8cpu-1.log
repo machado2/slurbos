@@ -1,0 +1,273 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> cores
+8 online
+> disk
+ide
+> pages
+1280104 pages free
+> isolate
+isolation ok
+> waits
+no stalled requests
+> service
+service recovered
+> volume
+v4 entries 2048 data sectors 520191
+> waits
+shell waited on request 3 for 1 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> account
+program 0 runs 1 ticks 0 pages 5 status -2
+program 1 runs 1 ticks 0 pages 5 status -1
+program 2 runs 1 ticks 0 pages 5 status -2
+program 3 runs 1 ticks 0 pages 5 status -1
+program 4 runs 9 ticks 1 pages 5 status 738487
+disk reads 4104 writes 0 flushes 0
+scrub checked 8 damaged 0
+> ipcbench
+31 calls each, median TSC direct 316706 process 720490 trace 1182 probe 62
+> ledger
+ledger recovered at 4 commit steps, balance 565
+> deposit 37 1 1
+committed balance 602
+> deposit 37 1 1
+committed balance 602
+> deposit 38 1 1
+request amount conflict
+> balance
+balance 602
+> run bank
+exit -2
+> run shell
+exit -2
+> install shell
+> which shell
+disk
+> run shell
+exit -2
+> rm shell
+> tasks
+ping 1 sum 6
+ping 2 sum 12
+ping 3 sum 18
+tasks ok
+> timers
+timers ok
+> handles
+sealed
+handles ok
+> waits
+1 stalled, first process 0 program 5 receiving on channel 1
+wait 20 job 102 process 0 program 5 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 2
+matching endpoint held outside the process table
+shell waited on request 3 for 1 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> waitchain
+wait cycle resolved, all three processes reclaimed
+> waits
+1 stalled, first process 0 program 6 receiving on channel 0
+wait 21 job 105 process 0 program 6 receive 0 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1
+wait 22 job 105 process 1 program 6 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1
+wait 23 job 105 process 2 program 6 receive 2 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1
+cycle to process 0
+shell waited on request 3 for 1 ticks
+request 3 waited on the digest process, generation 0
+the digest was terminated before replying
+> fair
+fair after 10 preemptions
+> ram
+ram 5049 MiB free in 24 map entries, largest 2816 MiB
+> pages
+1280104 pages free
+> programs
+hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck slc
+> loader
+loader ok
+> memcheck
+memory ok
+> pagecheck
+paging ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 1280040 system reserve 64 pressure normal
+demand fills 20 decommitted 3 evicted 2 refused 1
+compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 stall ticks 16
+> heap
+heap ok
+> fill
+fill 1812 pages resident of 1280104
+> deep
+deep ok, stack 7 pages
+> serve
+serving
+> call 5
+total 5
+> hello
+Hello, world!
+> call 7
+total 12
+> stop
+service ended 0
+> call 1
+no service
+> affinity
+16 threads, 256 resumes, identity and accounting ok
+> queues
+job 136
+cpu 0 dispatches 172 migrations 14 peak 4 ticks 0
+cpu 1 dispatches 127 migrations 17 peak 5 ticks 1
+cpu 2 dispatches 121 migrations 18 peak 3 ticks 4
+cpu 3 dispatches 107 migrations 17 peak 2 ticks 2
+cpu 4 dispatches 98 migrations 13 peak 2 ticks 1
+cpu 5 dispatches 68 migrations 11 peak 3 ticks 6
+cpu 6 dispatches 52 migrations 10 peak 3 ticks 6
+cpu 7 dispatches 55 migrations 6 peak 3 ticks 2
+> swarm
+1024 processes on 8 online
+> pair
+pair 20 ticks on 8 cpus, 10 given away
+> pages
+1280104 pages free
+> bench
+one cpu 56 ticks, 8 cpus 17 ticks, remote 3500 local 500
+> write note before
+> cat note
+before
+> write note after
+> which hello
+boot
+> install hello
+> which hello
+disk
+> cat hello
+executable
+> run hello
+Hello, world!
+> ls
+ledger
+note
+hello
+> install ping
+> which ping
+disk
+> mkdir docs
+> write docs/msg one
+> append docs/msg two
+> write io test
+> run iocheck io
+exit -2
+> runrw iocheck io
+> cat io
+OK
+> iostat
+file requests 13 retired 13 pending 0 peak 4 concurrent dispatches 11
+active waits 0 timers 70 sleeps 66 timeouts 2
+last wait process 0 state 6 ticks 0
+IDE interrupts 14 fallback samples 1 sleeps 5 timeouts 0
+> write copied obsolete
+> run memcheck docs/msg
+private mapping ok
+> run transfer docs/msg copied
+> run transfer docs/msg
+exit -2
+> cat copied
+onetwo
+> run upper copied
+exit 4
+> cat copied
+onetwo
+> runrw upper copied
+> cat copied
+ONETWO
+> pages
+1280104 pages free
+> write src module App; int Twice(int x) => 2 * x; int Main() { Print("ok"); return Twice(21); }
+> compile src assembly
+compiled
+> write output empty
+> affinity assembly
+64 file requests retired, 16 threads, 256 resumes, identity and accounting ok
+> run transfer assembly output
+> cmp assembly output
+equal
+> build src demo
+built
+> run demo
+okexit 42
+> write bad module Issue; int Main() { let n = 1; let n = 2; return n; }
+> build bad demo
+1:43: duplicate local
+1:32: note: previous declaration
+> write bad module Bad; int Missing(
+> build bad demo
+1:25: expected type
+> run demo
+okexit 42
+> rm bad
+> write check module Check; import User.Yield; import User.Reserve; import User.Commit;
+> append check import User.Poke; import User.Peek; int Main() { Yield(); let a = Reserve(1);
+> append check if (Commit(a, 1) != 0) { return 1; } Poke(a, 42); return Peek(a) - 42; }
+> test check
+test passed
+> rm check
+> write wide module Wide; int Main() { let x: long = 5000000000; let y: long = -9223372036854775808;
+> append wide if ((x * 3 - 1) / 2 != 7499999999 || x % -1 != 0 || y >> 62 != -2) { return 1; }
+> append wide let u: ulong = 18446744073709551615; if (u / 3 != 6148914691236517205) { return 2; }
+> append wide if ((u >> 63) != 1 || (u % 7) != 1 || (u - 1) >= u) { return 3; }
+> append wide let n: uint = 4294967295; let m = n / 3;
+> append wide if (m * 3 != n || (n >> 31) != 1 || (long)m != 1431655765) { return 4; }
+> append wide let z: long = 4; return (int)((x << 1) / x + z) - 6; }
+> test wide
+test passed
+> rm wide
+> write src2 module Tickets;
+> append src2 import User.BeginRead; import User.BeginWrite; import User.BeginTruncate; import User.BeginCopy;
+> append src2 import User.Get; import User.Set; import User.WaitFile; import User.PollFile;
+> append src2 import User.CopyFile; import User.CancelFile;
+> append src2 int Main() {
+> append src2     Set(0, 79); Set(1, 75); Set(2, 33);
+> append src2     let write = BeginWrite(3, 0, 3);
+> append src2     Set(0, 55);
+> append src2     let read = BeginRead(2, 0, 2);
+> append src2     let trim = BeginTruncate(3, 2);
+> append src2     let copy = BeginCopy(2, 3);
+> append src2     if (WaitFile(copy) != 2 || Get(0) != 55) { return 1; }
+> append src2     if (PollFile(trim) != 0 || PollFile(write) != 3 || WaitFile(write) != -1) { return 2; }
+> append src2     if (WaitFile(read) != 2 || Get(0) != 79 || Get(1) != 75) { return 3; }
+> append src2     if (CopyFile(2, 3) != 2) { return 4; }
+> append src2     let pending = BeginRead(2, 0, 1);
+> append src2     if (CancelFile(pending) < 0) { return 5; }
+> append src2     let result = WaitFile(pending);
+> append src2     if (result != -6 && result != 1) { return 6; }
+> append src2     return 0;
+> append src2 }
+> build src2 requests
+built
+> write io2 old
+> run requests io io2
+> cat io2
+OK
+> cmp io io2
+equal
+> ioaccount
+program 9 requests 2 read 6 written 0 cancelled 0 errors 1 max ticks 0
+program 15 requests 2 read 853 written 853 cancelled 0 errors 0 max ticks 0
+program 17 requests 64 read 13584 written 0 cancelled 16 errors 0 max ticks 2
+program 20 requests 1 read 0 written 6 cancelled 0 errors 0 max ticks 0
+program 21 requests 11 read 13 written 4096 cancelled 2 errors 1 max ticks 2
+external requests 6 read 7 written 7 cancelled 0 errors 0 max ticks 1
+> rm requests
+> rm src2
+> selfhost
+self-host verified
+> pages
+1280104 pages free
+> write persistent-name-longer-than-thirty-one saved
+> hello
+Hello, world!
+> halt
+halted

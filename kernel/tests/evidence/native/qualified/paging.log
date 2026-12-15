@@ -1,0 +1,34 @@
+SlurbOS loader: UEFI
+ExitBootServices OK
+SlurbOS kernel
+> disk
+ram
+> pages
+39823 pages free
+> swap
+swap 4096/4096 pages enabled
+> swap 256
+swap 256/4096 pages enabled
+> memcheck
+memory ok
+> pagecheck
+paging ok
+> vmstat
+4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0
+available 39759 system reserve 64 pressure normal
+demand fills 20 decommitted 3 evicted 2 refused 1
+compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 stall ticks 3
+> swap 0
+swap 0/4096 pages enabled
+> pagecheck
+paging ok
+> swap 4097
+invalid swap size
+> swap 4096
+swap 4096/4096 pages enabled
+> pagecheck
+paging ok
+> pages
+39823 pages free
+> halt
+halted

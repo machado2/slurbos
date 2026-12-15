@@ -20,12 +20,16 @@ META
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
     db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10,"-Shell.Main 0",10,"-Upper.Main 0",10
     db "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
+    db "-IoCheck.Main 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
     db "+User.ThreadId 0",10,"+User.CpuId 0",10
     db "+User.Sleep 1",10,"+User.SendFor 111",10,"+User.ReceiveFor 11",10
     db "+User.Send 11", 10, "+User.Receive 1", 10, "+User.Yield 0", 10
     db "+User.ReadAt 111",10,"+User.WriteAt 111",10,"+User.Truncate 11",10
+    db "+User.BeginRead 111",10,"+User.BeginWrite 111",10,"+User.BeginTruncate 11",10
+    db "+User.CopyFile 11",10,"+User.BeginCopy 11",10
+    db "+User.PollFile 1",10,"+User.WaitFile 1",10,"+User.CancelFile 1",10
     db "+User.Ticks 0", 10, "+User.ReadFile 1", 10, "+User.Get 1", 10
     db "+User.Set 11", 10, "+User.Grow 1", 10, "+User.Channel 0", 10
     db "+User.Share 11", 10, "+User.Close 1", 10, "+User.Pass 111", 10
@@ -55,6 +59,10 @@ global sl_User.ThreadId, sl_User.CpuId
 global sl_User.Sleep, sl_User.SendFor, sl_User.ReceiveFor
 global sl_User.Send, sl_User.Receive, sl_User.Yield, sl_User.Ticks, sl_User.ReadFile
 global sl_User.ReadAt, sl_User.WriteAt, sl_User.Truncate
+global sl_User.BeginRead, sl_User.BeginWrite, sl_User.BeginTruncate
+global sl_User.CopyFile, sl_User.BeginCopy
+global sl_User.PollFile, sl_User.WaitFile, sl_User.CancelFile
+extern sl_IoCheck.Main
 global sl_User.ReadKey, sl_User.PutChar, sl_User.TextByte, sl_User.TextLength
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
 global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke
@@ -65,7 +73,7 @@ align 8
 ; probes and the spinner need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,0
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -530,13 +538,13 @@ sl_User.Pass:                           ; Pass(handle, length, moved handle)
     jmp host_call
 sl_User.Get:                            ; Get(index)
     mov eax,[rsp+8]
-    cmp eax,516
+    cmp eax,4096
     jae host_fault
     add eax,BUFFER
     jmp peek
 sl_User.Set:                            ; Set(index, value)
     mov eax,[rsp+24]
-    cmp eax,516
+    cmp eax,4096
     jae host_fault
     add eax,BUFFER
     jmp poke

@@ -24,7 +24,10 @@ alignb 4
 rx_pos: resd 1
 rx_len: resd 1
 tx_len: resd 1
-diagnostic: resb 256
+%ifdef COMPILER
+diagnostic: resb 1280
+diagnostic_notes: resb 4+1024
+%endif
 
 section .data
 failure: db "fatal: arithmetic or bounds",10
@@ -157,24 +160,14 @@ api Store,11
     mov [rdx+rcx*4],eax
     ret
 
+%define NOTE_AREA diagnostic_notes
+%include "diagnostic.inc"
+api Note,311
+    save_note
+
 api Error,311
     lea rdi,[diagnostic]
-    mov eax,[ARG2]
-    call append_uint
-    mov al,':'
-    stosb
-    mov eax,[ARG1]
-    call append_uint
-    mov ax,': '
-    stosw
-    mov rsi,[ARG3]
-    lodsd
-    mov ecx,eax
-    cmp ecx,200
-    ja sl_Platform.Abort
-    rep movsb
-    mov al,10
-    stosb
+    primary_and_notes
     lea rcx,[diagnostic]
     sub rdi,rcx
     mov edx,edi

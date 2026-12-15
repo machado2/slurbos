@@ -1,0 +1,890 @@
+
+There are no discarded input sections
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+*default*        0x0000000000000000 0xffffffffffffffff
+
+Linker script and memory map
+
+                0x0000000000400000                __image_base__ = 0x400000
+                0x0000000000000000                __dll__ = 0x0
+                0x0000000000400000                __ImageBase = 0x400000
+                0x0000000000001000                __section_alignment__ = 0x1000
+                0x0000000000000200                __file_alignment__ = 0x200
+                0x0000000000000004                __major_os_version__ = 0x4
+                0x0000000000000000                __minor_os_version__ = 0x0
+                0x0000000000000000                __major_image_version__ = 0x0
+                0x0000000000000000                __minor_image_version__ = 0x0
+                0x0000000000000005                __major_subsystem_version__ = 0x5
+                0x0000000000000002                __minor_subsystem_version__ = 0x2
+                0x000000000000000a                __subsystem__ = 0xa
+                0x0000000000200000                __size_of_stack_reserve__ = 0x200000
+                0x0000000000001000                __size_of_stack_commit__ = 0x1000
+                0x0000000000100000                __size_of_heap_reserve__ = 0x100000
+                0x0000000000001000                __size_of_heap_commit__ = 0x1000
+                0x0000000000000000                __loader_flags__ = 0x0
+                0x0000000000000160                __dll_characteristics__ = 0x160
+LOAD build\uefi\platform.obj
+LOAD build\uefi\devices.obj
+LOAD build\uefi\console.obj
+LOAD build\uefi\memory.obj
+LOAD build\uefi\virtual.obj
+LOAD build\uefi\pager.obj
+LOAD build\uefi\views.obj
+LOAD build\uefi\storage.obj
+LOAD build\uefi\loader.obj
+LOAD build\uefi\waits.obj
+LOAD build\uefi\queues.obj
+LOAD build\uefi\processes.obj
+LOAD build\uefi\jobs.obj
+LOAD build\uefi\channel.obj
+LOAD build\uefi\ledger.obj
+LOAD build\uefi\assembler.obj
+LOAD build\uefi\tools.obj
+LOAD build\uefi\digest.obj
+LOAD build\uefi\kernel.obj
+                0x00000000000002a0                . = SIZEOF_HEADERS
+                0x0000000000001000                . = ALIGN (__section_alignment__)
+
+.text           0x0000000000401000    0x3b400
+ *(SORT_NONE(.init))
+ *(.text)
+ .text          0x0000000000401000     0x4681 build\uefi\platform.obj
+                0x0000000000401000                sl_Platform.Length
+                0x0000000000401008                sl_Platform.Byte
+                0x0000000000401081                sl_Platform.Cell
+                0x000000000040108d                sl_Platform.SetCell
+                0x00000000004010d6                sl_Platform.FrameRead
+                0x0000000000401109                sl_Platform.FrameWrite
+                0x000000000040114c                sl_Platform.Slots
+                0x000000000040116a                sl_Platform.VirtualPages
+                0x00000000004011aa                sl_Platform.Mapping
+                0x00000000004011c6                sl_Platform.Span
+                0x00000000004011e4                sl_Platform.PageMode
+                0x0000000000401208                sl_Platform.PageTag
+                0x000000000040122c                sl_Platform.Young
+                0x0000000000401254                sl_Platform.TagPage
+                0x00000000004012ac                sl_Platform.Bind
+                0x0000000000401374                sl_Platform.Map
+                0x0000000000401468                sl_Platform.Extent
+                0x000000000040146f                sl_Platform.Info
+                0x000000000040149e                sl_Platform.Fetch
+                0x00000000004014ab                sl_Platform.Put
+                0x00000000004014c9                sl_Platform.DiskField
+                0x00000000004014e1                sl_Platform.ClearPage
+                0x000000000040150d                sl_Platform.ToolByte
+                0x0000000000401569                sl_Platform.Image
+                0x0000000000401584                sl_Platform.Stamp
+                0x0000000000401592                sl_Platform.Clock
+                0x0000000000401599                sl_Platform.WaitTick
+                0x00000000004015ab                sl_Platform.DiskMode
+                0x00000000004015b3                sl_Platform.FlushDisk
+                0x00000000004015c8                sl_Platform.BlockRead
+                0x00000000004015cd                sl_Platform.BlockWrite
+                0x000000000040160c                sl_Platform.Inspect
+                0x0000000000401631                sl_Platform.ReadPart
+                0x0000000000401636                sl_Platform.WritePart
+                0x0000000000401698                sl_Platform.BeginPart
+                0x00000000004016ca                sl_Platform.BeginOutput
+                0x0000000000401835                sl_Platform.WaitPart
+                0x000000000040184a                sl_Platform.EndPart
+                0x0000000000401ae6                sl_Platform.SwapSlots
+                0x0000000000401dc8                sl_Platform.SwapOut
+                0x0000000000401e5d                sl_Platform.SwapIn
+                0x0000000000401f10                sl_Platform.SwapForget
+                0x0000000000401f32                efi_main
+                0x00000000004021bd                sl_Platform.Abort
+                0x000000000040221f                sl_Platform.Write
+                0x000000000040222d                sl_Platform.Read
+                0x0000000000402340                sl_Platform.Scan
+                0x000000000040235e                sl_Platform.Glyph
+                0x00000000004025f4                sl_Platform.Ram
+                0x0000000000402e47                sl_Platform.Prepare
+                0x0000000000402e90                sl_Platform.Start
+                0x0000000000402ee9                sl_Platform.Enter
+                0x0000000000402fc0                sl_Platform.Reg
+                0x000000000040300f                sl_Platform.Reply
+                0x0000000000403023                sl_Platform.Fault
+                0x0000000000403035                sl_Platform.InProcess
+                0x0000000000403038                sl_Platform.Trap
+                0x000000000040540a                sl_Platform.Cores
+                0x0000000000405413                sl_Platform.Submit
+                0x0000000000405488                sl_Platform.Dispatch
+                0x000000000040551a                sl_Platform.Remote
+                0x00000000004055c6                sl_Platform.RemoteTicks
+                0x00000000004055cd                sl_Platform.CpuId
+                0x00000000004055e7                sl_Platform.WorkCpu
+                0x0000000000405617                sl_Platform.Collect
+ *fill*         0x0000000000405681        0xf
+ .text          0x0000000000405690      0x9d7 build\uefi\devices.obj
+                0x0000000000405690                sl_Devices.Cell
+                0x0000000000405725                sl_Devices.Scroll
+                0x00000000004058e4                sl_Devices.HideCursor
+                0x0000000000405985                sl_Devices.Display
+                0x0000000000405bb3                sl_Devices.Key
+ *fill*         0x0000000000406067        0x9
+ .text          0x0000000000406070       0xf7 build\uefi\console.obj
+                0x0000000000406070                sl_Console.Print
+ *fill*         0x0000000000406167        0x9
+ .text          0x0000000000406170     0x2db1 build\uefi\memory.obj
+                0x0000000000406170                sl_Memory.Slot
+                0x00000000004061b5                sl_Memory.FrameWord
+                0x00000000004062d8                sl_Memory.StoreWord
+                0x0000000000406423                sl_Memory.Count
+                0x00000000004064fd                sl_Memory.Emergency
+                0x0000000000406510                sl_Memory.Pending
+                0x000000000040652e                sl_Memory.Resident
+                0x000000000040654c                sl_Memory.Refused
+                0x000000000040656a                sl_Memory.Fills
+                0x0000000000406588                sl_Memory.Returned
+                0x00000000004065a6                sl_Memory.Available
+                0x000000000040661a                sl_Memory.Pressure
+                0x00000000004066c4                sl_Memory.Refuse
+                0x0000000000406724                sl_Memory.Cached
+                0x0000000000406742                sl_Memory.Evicted
+                0x0000000000406760                sl_Memory.CacheDelta
+                0x00000000004067a1                sl_Memory.Evict
+                0x0000000000406803                sl_Memory.Ensure
+                0x0000000000406868                sl_Memory.Promise
+                0x00000000004068f4                sl_Memory.Cancel
+                0x0000000000406976                sl_Memory.ReturnedPages
+                0x00000000004069d8                sl_Memory.Reserve
+                0x0000000000406a91                sl_Memory.Claim
+                0x0000000000406d99                sl_Memory.Owned
+                0x0000000000406e85                sl_Memory.Commit
+                0x0000000000406fa0                sl_Memory.Aliased
+                0x0000000000407027                sl_Memory.Retain
+                0x0000000000407172                sl_Memory.Relinquish
+                0x0000000000407216                sl_Memory.Release
+                0x0000000000407563                sl_Memory.Refund
+                0x00000000004075e2                sl_Memory.NewFrame
+                0x0000000000407683                sl_Memory.Materialize
+                0x0000000000407822                sl_Memory.Reap
+                0x0000000000407925                sl_Memory.ProbePages
+                0x0000000000407abf                sl_Memory.Exercise
+                0x0000000000408445                sl_Memory.Pin
+                0x000000000040857e                sl_Memory.Unpin
+                0x00000000004086b9                sl_Memory.BlockSize
+                0x0000000000408763                sl_Memory.ForgetCreator
+                0x0000000000408866                sl_Memory.BlockPage
+                0x0000000000408940                sl_Memory.ReadByte
+                0x00000000004089d1                sl_Memory.WriteByte
+                0x0000000000408a70                sl_Memory.FreeBlock
+                0x0000000000408c07                sl_Memory.Allocate
+ *fill*         0x0000000000408f21        0xf
+ .text          0x0000000000408f30     0x4328 build\uefi\virtual.obj
+                0x0000000000408f30                sl_Virtual.Info
+                0x0000000000408f75                sl_Virtual.Reserved
+                0x0000000000408fa5                sl_Virtual.Owed
+                0x0000000000408fea                sl_Virtual.Shared
+                0x000000000040902f                sl_Virtual.Limit
+                0x0000000000409074                sl_Virtual.Offered
+                0x00000000004090b9                sl_Virtual.Room
+                0x0000000000409160                sl_Virtual.Backing
+                0x00000000004091a5                sl_Virtual.CanCreate
+                0x00000000004092d4                sl_Virtual.Charge
+                0x0000000000409385                sl_Virtual.Uncharge
+                0x000000000040943e                sl_Virtual.CloseBudget
+                0x00000000004094c1                sl_Virtual.Admit
+                0x000000000040957f                sl_Virtual.Valid
+                0x00000000004096d2                sl_Virtual.Find
+                0x000000000040995f                sl_Virtual.Offer
+                0x0000000000409d64                sl_Virtual.Discard
+                0x0000000000409ebb                sl_Virtual.TrimCaches
+                0x0000000000409fa1                sl_Virtual.Recover
+                0x000000000040a31c                sl_Virtual.Index
+                0x000000000040a412                sl_Virtual.SetIndex
+                0x000000000040a51f                sl_Virtual.FileRow
+                0x000000000040a579                sl_Virtual.FileSlot
+                0x000000000040a72f                sl_Virtual.DropFile
+                0x000000000040a79b                sl_Virtual.MapFile
+                0x000000000040abcc                sl_Virtual.FileFault
+                0x000000000040b020                sl_Virtual.Snapshot
+                0x000000000040b4cd                sl_Virtual.Split
+                0x000000000040b6a1                sl_Virtual.FreeOne
+                0x000000000040bc05                sl_Virtual.ReserveRange
+                0x000000000040be44                sl_Virtual.CommitRange
+                0x000000000040c090                sl_Virtual.Touch
+                0x000000000040c48e                sl_Virtual.Remove
+                0x000000000040c754                sl_Virtual.Protect
+                0x000000000040ccb3                sl_Virtual.MapShared
+                0x000000000040d043                sl_Virtual.CloseRanges
+ *fill*         0x000000000040d258        0x8
+ .text          0x000000000040d260     0x268c build\uefi\pager.obj
+                0x000000000040d260                sl_Pager.State
+                0x000000000040d2a5                sl_Pager.Parked
+                0x000000000040d2d5                sl_Pager.Backed
+                0x000000000040d31a                sl_Pager.Window
+                0x000000000040d35f                sl_Pager.Row
+                0x000000000040d3b9                sl_Pager.Buffer
+                0x000000000040d413                sl_Pager.Compressed
+                0x000000000040d431                sl_Pager.OnDisk
+                0x000000000040d44f                sl_Pager.Writes
+                0x000000000040d46d                sl_Pager.Restores
+                0x000000000040d48b                sl_Pager.PackedBytes
+                0x000000000040d4a9                sl_Pager.Stalls
+                0x000000000040d4c7                sl_Pager.Saved
+                0x000000000040d505                sl_Pager.RecordStall
+                0x000000000040d5a9                sl_Pager.SwapLimit
+                0x000000000040d60c                sl_Pager.ResizeSwap
+                0x000000000040d780                sl_Pager.FindFree
+                0x000000000040d8ba                sl_Pager.Slot
+                0x000000000040d9c9                sl_Pager.Pack
+                0x000000000040dbd3                sl_Pager.Unpack
+                0x000000000040de1b                sl_Pager.Store
+                0x000000000040e00b                sl_Pager.Unstore
+                0x000000000040e125                sl_Pager.CountOut
+                0x000000000040e1d6                sl_Pager.PageOut
+                0x000000000040e665                sl_Pager.Cold
+                0x000000000040e8db                sl_Pager.Rotate
+                0x000000000040ea5e                sl_Pager.Load
+                0x000000000040f141                sl_Pager.Forget
+                0x000000000040f45b                sl_Pager.Balance
+ *fill*         0x000000000040f8ec        0x4
+ .text          0x000000000040f8f0     0x1848 build\uefi\views.obj
+                0x000000000040f8f0                sl_Views.Head
+                0x000000000040f9da                sl_Views.Link
+                0x000000000040fa34                sl_Views.Acquire
+                0x000000000040fe38                sl_Views.ReleasePage
+                0x000000000040ffed                sl_Views.MapSharedFile
+                0x00000000004105d3                sl_Views.Published
+                0x00000000004107c2                sl_Views.SyncStep
+ *fill*         0x0000000000411138        0x8
+ .text          0x0000000000411140     0x98cb build\uefi\storage.obj
+                0x0000000000411140                sl_Storage.Blocks
+                0x000000000041115e                sl_Storage.Entries
+                0x000000000041119c                sl_Storage.Sectors
+                0x00000000004111ba                sl_Storage.PathLimit
+                0x00000000004111fd                sl_Storage.Magic
+                0x0000000000411240                sl_Storage.Payload
+                0x0000000000411284                sl_Storage.InlineSize
+                0x00000000004112b7                sl_Storage.FileLimit
+                0x0000000000411325                sl_Storage.LastSequence
+                0x000000000041138d                sl_Storage.Get32
+                0x0000000000411490                sl_Storage.Set32
+                0x00000000004115d1                sl_Storage.Stage
+                0x00000000004115e4                sl_Storage.Size
+                0x000000000041161e                sl_Storage.Area
+                0x00000000004116b4                sl_Storage.Bank
+                0x00000000004116e3                sl_Storage.Active
+                0x000000000041173d                sl_Storage.Link
+                0x0000000000411797                sl_Storage.Chain
+                0x00000000004117dc                sl_Storage.Forget
+                0x00000000004118b2                sl_Storage.TakeSector
+                0x00000000004119d9                sl_Storage.Parts
+                0x0000000000411f6e                sl_Storage.Receipt
+                0x0000000000411fef                sl_Storage.ValidBalance
+                0x0000000000412312                sl_Storage.Valid
+                0x000000000041277f                sl_Storage.Fragment
+                0x0000000000412983                sl_Storage.WriteChain
+                0x0000000000412f62                sl_Storage.ReadBlock
+                0x0000000000412fbe                sl_Storage.WriteBlock
+                0x000000000041301a                sl_Storage.Flush
+                0x0000000000413064                sl_Storage.Scrub
+                0x00000000004133f4                sl_Storage.Mount
+                0x000000000041390d                sl_Storage.Find
+                0x0000000000413ae8                sl_Storage.Resolve
+                0x0000000000413bee                sl_Storage.OpenId
+                0x0000000000413d45                sl_Storage.IndexFile
+                0x0000000000414034                sl_Storage.CheckPart
+                0x0000000000414234                sl_Storage.ReadBuffer
+                0x0000000000414247                sl_Storage.StartRead
+                0x00000000004144c3                sl_Storage.AdvanceRead
+                0x0000000000414b66                sl_Storage.ReadAt
+                0x0000000000414bef                sl_Storage.Window
+                0x0000000000415173                sl_Storage.ReadFile
+                0x0000000000415215                sl_Storage.SaveBalance
+                0x000000000041570f                sl_Storage.Replace
+                0x0000000000415816                sl_Storage.Install
+                0x00000000004158b4                sl_Storage.Record
+                0x00000000004159c0                sl_Storage.WriteAt
+                0x0000000000415bae                sl_Storage.Truncate
+                0x0000000000415d2d                sl_Storage.PrepareHeader
+                0x000000000041698e                sl_Storage.Publish
+                0x0000000000416d5e                sl_Storage.WriteBuffer
+                0x0000000000416d71                sl_Storage.Change
+                0x0000000000416d84                sl_Storage.ChangePhase
+                0x0000000000416da2                sl_Storage.Phase
+                0x0000000000416dd3                sl_Storage.StartModify
+                0x0000000000416e29                sl_Storage.StartRange
+                0x00000000004171c2                sl_Storage.StartCopy
+                0x00000000004174d1                sl_Storage.StartReplacement
+                0x000000000041783e                sl_Storage.FailChange
+                0x00000000004178e7                sl_Storage.ReleaseChain
+                0x0000000000417a0a                sl_Storage.ReserveChain
+                0x0000000000417d8e                sl_Storage.SubmitOutput
+                0x0000000000417eba                sl_Storage.SubmitHeader
+                0x0000000000417fd3                sl_Storage.SubmitPart
+                0x000000000041856b                sl_Storage.AdvanceModify
+                0x0000000000418e04                sl_Storage.Show
+                0x0000000000418eaa                sl_Storage.Path
+                0x0000000000419236                sl_Storage.Below
+                0x00000000004193e0                sl_Storage.Children
+                0x000000000041974f                sl_Storage.ResultMessage
+                0x000000000041986a                sl_Storage.CompareFiles
+                0x0000000000419bb1                sl_Storage.EchoFile
+                0x0000000000419e7a                sl_Storage.FileCommand
+ *fill*         0x000000000041aa0b        0x5
+ .text          0x000000000041aa10     0x10fc build\uefi\loader.obj
+                0x000000000041aa10                sl_Loader.Byte
+                0x000000000041aa9b                sl_Loader.Half
+                0x000000000041ab87                sl_Loader.Word
+                0x000000000041ac90                sl_Loader.Check
+                0x000000000041b1d3                sl_Loader.Load
+                0x000000000041b521                sl_Loader.Programs
+                0x000000000041b647                sl_Loader.Locate
+                0x000000000041b6ec                sl_Loader.Length
+                0x000000000041b791                sl_Loader.Letter
+                0x000000000041b821                sl_Loader.Named
+                0x000000000041b9c2                sl_Loader.Twin
+ *fill*         0x000000000041bb0c        0x4
+ .text          0x000000000041bb10      0xf9d build\uefi\waits.obj
+                0x000000000041bb10                sl_Waits.History
+                0x000000000041bb23                sl_Waits.Step
+                0x000000000041bb7d                sl_Waits.Node
+                0x000000000041bbc2                sl_Waits.List
+                0x000000000041bc4e                sl_Waits.First
+                0x000000000041bca1                sl_Waits.TimerHead
+                0x000000000041bcd4                sl_Waits.Now
+                0x000000000041bcf6                sl_Waits.Elapsed
+                0x000000000041bd59                sl_Waits.Earlier
+                0x000000000041bdb1                sl_Waits.Late
+                0x000000000041be78                sl_Waits.Expired
+                0x000000000041bf17                sl_Waits.Arm
+                0x000000000041c292                sl_Waits.BeginWait
+                0x000000000041c60b                sl_Waits.EndWait
+ *fill*         0x000000000041caad        0x3
+ .text          0x000000000041cab0      0xf90 build\uefi\queues.obj
+                0x000000000041cab0                sl_Queues.Lane
+                0x000000000041caf5                sl_Queues.Home
+                0x000000000041cb3a                sl_Queues.ThreadNumber
+                0x000000000041cb7f                sl_Queues.Cpu
+                0x000000000041cbc4                sl_Queues.Control
+                0x000000000041cbd7                sl_Queues.Running
+                0x000000000041cc31                sl_Queues.ReadyCount
+                0x000000000041cc4f                sl_Queues.Profile
+                0x000000000041cc82                sl_Queues.LastJob
+                0x000000000041ccb5                sl_Queues.ResetHome
+                0x000000000041cdc5                sl_Queues.BeginQueues
+                0x000000000041cfa7                sl_Queues.Ready
+                0x000000000041d315                sl_Queues.TakeReady
+                0x000000000041d80b                sl_Queues.Complete
+                0x000000000041da17                sl_Queues.EndQueues
+ .text          0x000000000041da40     0xba90 build\uefi\processes.obj
+                0x000000000041da40                sl_Processes.Record
+                0x000000000041da85                sl_Processes.State
+                0x000000000041dab5                sl_Processes.Queue
+                0x000000000041dafa                sl_Processes.Mapped
+                0x000000000041db2d                sl_Processes.NextJob
+                0x000000000041db9f                sl_Processes.EnsureSpan
+                0x000000000041dd39                sl_Processes.TrimSpan
+                0x000000000041dec6                sl_Processes.Attach
+                0x000000000041e1f9                sl_Processes.Detach
+                0x000000000041e3a7                sl_Processes.Limits
+                0x000000000041e437                sl_Processes.GrowStack
+                0x000000000041e5db                sl_Processes.Launch
+                0x000000000041eb80                sl_Processes.Spawn
+                0x000000000041ec08                sl_Processes.Create
+                0x000000000041edfa                sl_Processes.Hold
+                0x000000000041f1d5                sl_Processes.Unpin
+                0x000000000041f208                sl_Processes.Entry
+                0x000000000041f274                sl_Processes.Drop
+                0x000000000041f44f                sl_Processes.Grant
+                0x000000000041f833                sl_Processes.Lookup
+                0x000000000041f95d                sl_Processes.Spare
+                0x000000000041fa1f                sl_Processes.Budget
+                0x000000000041fa72                sl_Processes.Allow
+                0x000000000041fbb1                sl_Processes.Poke
+                0x000000000041fc04                sl_Processes.Peek
+                0x000000000041fc49                sl_Processes.Used
+                0x000000000041fc8e                sl_Processes.Held
+                0x000000000041fcd3                sl_Processes.Depth
+                0x000000000041fd8f                sl_Processes.Translate
+                0x0000000000420066                sl_Processes.Stop
+                0x0000000000420176                sl_Processes.Wake
+                0x0000000000420afa                sl_Processes.Reaches
+                0x0000000000420ee7                sl_Processes.Deliver
+                0x0000000000421666                sl_Processes.Post
+                0x00000000004219fc                sl_Processes.TakeReply
+                0x0000000000421d70                sl_Processes.RequestSlot
+                0x0000000000421e1e                sl_Processes.AsyncBase
+                0x0000000000421e63                sl_Processes.IoRow
+                0x0000000000421ee9                sl_Processes.Submitted
+                0x0000000000421f2e                sl_Processes.Increment
+                0x0000000000421fa5                sl_Processes.AddBytes
+                0x0000000000422063                sl_Processes.RecordIo
+                0x0000000000422307                sl_Processes.ReleaseFile
+                0x00000000004223d4                sl_Processes.AbandonFiles
+                0x0000000000422527                sl_Processes.FileResult
+                0x000000000042264c                sl_Processes.FileControl
+                0x00000000004228dc                sl_Processes.SubmitFile
+                0x00000000004231db                sl_Processes.WriteStep
+                0x0000000000423600                sl_Processes.ReadStep
+                0x000000000042385d                sl_Processes.ProgressFile
+                0x00000000004240e3                sl_Processes.Block
+                0x0000000000424231                sl_Processes.TimeOut
+                0x000000000042439a                sl_Processes.WakeTimers
+                0x00000000004243ed                sl_Processes.ConsoleText
+                0x0000000000424a5b                sl_Processes.Service
+                0x000000000042670f                sl_Processes.MemoryCall
+                0x0000000000426fb2                sl_Processes.Settle
+                0x00000000004274bd                sl_Processes.WaitPeer
+                0x0000000000427745                sl_Processes.TraceWait
+                0x0000000000427c22                sl_Processes.Run
+                0x0000000000428908                sl_Processes.Row
+                0x0000000000428a19                sl_Processes.Collect
+                0x0000000000428a45                sl_Processes.Retire
+                0x0000000000428f55                sl_Processes.Execute
+                0x000000000042910d                sl_Processes.WaitEvent
+                0x000000000042926a                sl_Processes.ProbeClock
+                0x0000000000429359                sl_Processes.ProbeUser
+ .text          0x00000000004294d0     0x5389 build\uefi\jobs.obj
+                0x00000000004294d0                sl_Jobs.Finish
+                0x0000000000429518                sl_Jobs.WaitChain
+                0x0000000000429dc7                sl_Jobs.Timers
+                0x000000000042a190                sl_Jobs.Tasks
+                0x000000000042a946                sl_Jobs.Sealed
+                0x000000000042ab2e                sl_Jobs.Reader
+                0x000000000042ac35                sl_Jobs.Handles
+                0x000000000042b10d                sl_Jobs.Fair
+                0x000000000042b4b9                sl_Jobs.Pair
+                0x000000000042b81d                sl_Jobs.Worker
+                0x000000000042b924                sl_Jobs.Affinity
+                0x000000000042c2b2                sl_Jobs.Swarm
+                0x000000000042c733                sl_Jobs.PagingTest
+                0x000000000042c8db                sl_Jobs.MemoryTest
+                0x000000000042cde3                sl_Jobs.Heap
+                0x000000000042d052                sl_Jobs.Fill
+                0x000000000042d27f                sl_Jobs.Deep
+                0x000000000042d4b7                sl_Jobs.Defect
+                0x000000000042d5b0                sl_Jobs.ProbeLoader
+                0x000000000042dc2a                sl_Jobs.ProgramFile
+                0x000000000042dd00                sl_Jobs.FileGrant
+                0x000000000042ddc9                sl_Jobs.RunNamed
+                0x000000000042e27a                sl_Jobs.Where
+                0x000000000042e307                sl_Jobs.InstallNamed
+                0x000000000042e45d                sl_Jobs.Serve
+                0x000000000042e5de                sl_Jobs.Call
+                0x000000000042e78e                sl_Jobs.Stop
+ *fill*         0x000000000042e859        0x7
+ .text          0x000000000042e860     0x1978 build\uefi\channel.obj
+                0x000000000042e860                sl_Channel.Get
+                0x000000000042e8db                sl_Channel.Terminate
+                0x000000000042e8ee                sl_Channel.TraceSlot
+                0x000000000042e9db                sl_Channel.Record
+                0x000000000042eb96                sl_Channel.Dispatch
+                0x000000000042f1d7                sl_Channel.Request
+                0x000000000042f26d                sl_Channel.Sample
+                0x000000000042f445                sl_Channel.Median
+                0x000000000042f495                sl_Channel.IpcBench
+                0x000000000042f70a                sl_Channel.DigestBlock
+                0x000000000042f781                sl_Channel.ProbeService
+                0x000000000042f904                sl_Channel.Round
+                0x000000000042fbbb                sl_Channel.Bench
+                0x000000000042ff6e                sl_Channel.ProbeCores
+ *fill*         0x00000000004301d8        0x8
+ .text          0x00000000004301e0     0x1c94 build\uefi\ledger.obj
+                0x00000000004301e0                sl_Ledger.Name
+                0x000000000043027e                sl_Ledger.Balance
+                0x0000000000430367                sl_Ledger.Waiting
+                0x0000000000430385                sl_Ledger.Enqueue
+                0x00000000004304b8                sl_Ledger.Outcome
+                0x0000000000430508                sl_Ledger.Generation
+                0x000000000043051b                sl_Ledger.Batch
+                0x0000000000430543                sl_Ledger.Wire
+                0x000000000043056b                sl_Ledger.Begin
+                0x0000000000430707                sl_Ledger.End
+                0x0000000000430806                sl_Ledger.Exchange
+                0x0000000000430e0b                sl_Ledger.Authorized
+                0x0000000000430f7d                sl_Ledger.Publish
+                0x0000000000431056                sl_Ledger.Serve
+                0x0000000000431089                sl_Ledger.Apply
+                0x0000000000431659                sl_Ledger.Deposit
+                0x00000000004316eb                sl_Ledger.LookupReceipt
+                0x00000000004319c1                sl_Ledger.DepositOnce
+                0x0000000000431b49                sl_Ledger.Probe
+ *fill*         0x0000000000431e74        0xc
+ .text          0x0000000000431e80     0x43b5 build\uefi\assembler.obj
+                0x0000000000431e80                sl_Assembler.Image
+                0x0000000000431e93                sl_Assembler.Header
+                0x0000000000431ea6                sl_Assembler.State
+                0x0000000000431eb9                sl_Assembler.EndLine
+                0x0000000000431f3f                sl_Assembler.Starts
+                0x000000000043204d                sl_Assembler.Number
+                0x00000000004321b8                sl_Assembler.NameSize
+                0x0000000000432263                sl_Assembler.Symbol
+                0x000000000043257f                sl_Assembler.Op
+                0x0000000000432750                sl_Assembler.Imm
+                0x000000000043279c                sl_Assembler.Wide
+                0x0000000000432bfc                sl_Assembler.Rel
+                0x0000000000432c58                sl_Assembler.Local
+                0x0000000000432de4                sl_Assembler.Stack
+                0x0000000000432f1e                sl_Assembler.Fixed
+                0x0000000000433fb6                sl_Assembler.Library
+                0x000000000043426a                sl_Assembler.Instruction
+                0x0000000000434eb8                sl_Assembler.Pass
+                0x0000000000435c86                sl_Assembler.Pack
+ *fill*         0x0000000000436235        0xb
+ .text          0x0000000000436240     0x10b4 build\uefi\tools.obj
+                0x0000000000436240                sl_Tools.Transfer
+                0x000000000043643d                sl_Tools.Invoke
+                0x0000000000436868                sl_Tools.Compile
+                0x0000000000436eec                sl_Tools.Source
+                0x0000000000436fed                sl_Tools.SelfHost
+ *fill*         0x00000000004372f4        0xc
+ .text          0x0000000000437300      0x300 build\uefi\digest.obj
+                0x0000000000437300                sl_Digest.Compute
+ .text          0x0000000000437600     0x4cac build\uefi\kernel.obj
+                0x0000000000437600                sl_Kernel.Boot
+                0x0000000000437af4                sl_Kernel.Decimal
+                0x0000000000437bac                sl_Kernel.Signed
+                0x0000000000437c5b                sl_Kernel.ByteTotal
+                0x0000000000437dc5                sl_Kernel.IoAccount
+                0x0000000000438069                sl_Kernel.Number
+                0x0000000000438222                sl_Kernel.Request
+                0x0000000000438744                sl_Kernel.ReadCommand
+                0x0000000000438890                sl_Kernel.ExplainWait
+                0x0000000000438ce6                sl_Kernel.Dispatch
+                0x000000000043c052                sl_Kernel.KernelMain
+ *(SORT_BY_NAME(.text$*))
+ *(.text.*)
+ *(.gnu.linkonce.t.*)
+ *(.glue_7t)
+ *(.glue_7)
+                0x000000000043c2b0                . = ALIGN (0x8)
+ *fill*         0x000000000043c2ac        0x4
+ *(SORT_NONE(.fini))
+ *(.gcc_exc)
+                [!provide]                        PROVIDE (etext = .)
+ *(.gcc_except_table)
+
+.data           0x000000000043d000      0x400
+                0x000000000043d000                __data_start__ = .
+ *(.data)
+ .data          0x000000000043d000      0x272 build\uefi\platform.obj
+                0x000000000043d010                arena
+                0x000000000043d028                extension
+                0x000000000043d030                extent
+ *(.data2)
+ *(SORT_BY_NAME(.data$*))
+ *(.jcr)
+                0x000000000043d272                __data_end__ = .
+ *(.data_cygwin_nocopy)
+
+.rdata          0x000000000043e000   0x126e00
+ *(.rdata)
+ .rdata         0x000000000043e000   0x125378 build\uefi\platform.obj
+ .rdata         0x0000000000563378       0x70 build\uefi\devices.obj
+ .rdata         0x00000000005633e8      0x197 build\uefi\storage.obj
+ *fill*         0x000000000056357f        0x1
+ .rdata         0x0000000000563580       0xbb build\uefi\processes.obj
+ *fill*         0x000000000056363b        0x5
+ .rdata         0x0000000000563640      0x5ac build\uefi\assembler.obj
+ *fill*         0x0000000000563bec        0x4
+ .rdata         0x0000000000563bf0      0x1a2 build\uefi\tools.obj
+ *fill*         0x0000000000563d92        0x6
+ .rdata         0x0000000000563d98      0xf28 build\uefi\kernel.obj
+ *(SORT_BY_NAME(.rdata$*))
+                0x0000000000564cc0                . = ALIGN (0x4)
+                0x0000000000564cc0                __rt_psrelocs_start = .
+ *(.rdata_runtime_pseudo_reloc)
+                0x0000000000564cc0                __rt_psrelocs_end = .
+                0x0000000000564cc0                . = ALIGN (0x8)
+                0x0000000000564cc0                __DELAY_IMPORT_DIRECTORY_start__ = .
+ SORT_BY_NAME(*)(.didat$2)
+ SORT_BY_NAME(*)(.didat$3)
+                0x0000000000564cc0                __DELAY_IMPORT_DIRECTORY_end__ = .
+                0x0000000000564cc0                . = (. + (__DELAY_IMPORT_DIRECTORY_end__ - __DELAY_IMPORT_DIRECTORY_start__)?0x20:0x0)
+                0x0000000000564cc0                . = ALIGN (0x8)
+ SORT_BY_NAME(*)(.didat$4)
+ SORT_BY_NAME(*)(.didat$6)
+ SORT_BY_NAME(*)(.didat$7)
+                0x0000000000564cc0                . = ALIGN (0x8)
+                0x0000000000564cc0                ___CTOR_LIST__ = .
+                0x0000000000564cc0                __CTOR_LIST__ = .
+                0x0000000000564cc0        0x4 LONG 0xffffffffffffffff
+                0x0000000000564cc4        0x4 LONG 0xffffffffffffffff
+ *(.ctors)
+ *(.ctor)
+ *(SORT_BY_NAME(.ctors.*))
+                0x0000000000564cc8        0x4 LONG 0x0
+                0x0000000000564ccc        0x4 LONG 0x0
+                0x0000000000564cd0                ___DTOR_LIST__ = .
+                0x0000000000564cd0                __DTOR_LIST__ = .
+                0x0000000000564cd0        0x4 LONG 0xffffffffffffffff
+                0x0000000000564cd4        0x4 LONG 0xffffffffffffffff
+ *(.dtors)
+ *(.dtor)
+ *(SORT_BY_NAME(.dtors.*))
+                0x0000000000564cd8        0x4 LONG 0x0
+                0x0000000000564cdc        0x4 LONG 0x0
+                0x0000000000564ce0                ___crt_xc_start__ = .
+ *(SORT_BY_NAME(.CRT$XC*))
+                0x0000000000564ce0                ___crt_xc_end__ = .
+                0x0000000000564ce0                ___crt_xi_start__ = .
+ *(SORT_BY_NAME(.CRT$XI*))
+                0x0000000000564ce0                ___crt_xi_end__ = .
+                0x0000000000564ce0                ___crt_xl_start__ = .
+ *(SORT_BY_NAME(.CRT$XL*))
+                0x0000000000564ce0                ___crt_xp_start__ = .
+ *(SORT_BY_NAME(.CRT$XP*))
+                0x0000000000564ce0                ___crt_xp_end__ = .
+                0x0000000000564ce0                ___crt_xt_start__ = .
+ *(SORT_BY_NAME(.CRT$XT*))
+                0x0000000000564ce0                ___crt_xt_end__ = .
+                0x0000000000564ce0                ___crt_xd_start__ = .
+ *(SORT_BY_NAME(.CRT$XD*))
+                0x0000000000564ce0                ___crt_xd_end__ = .
+                0x0000000000564cc0                ___RUNTIME_PSEUDO_RELOC_LIST_END__ = __rt_psrelocs_end
+                0x0000000000564cc0                __RUNTIME_PSEUDO_RELOC_LIST_END__ = __rt_psrelocs_end
+                0x0000000000564cc0                ___RUNTIME_PSEUDO_RELOC_LIST__ = __rt_psrelocs_start
+                0x0000000000564cc0                __RUNTIME_PSEUDO_RELOC_LIST__ = __rt_psrelocs_start
+
+.slmeta         0x0000000000565000     0xf000
+ .slmeta        0x0000000000565000      0x596 build\uefi\platform.obj
+ .slmeta        0x0000000000565596      0x291 build\uefi\devices.obj
+ .slmeta        0x0000000000565827       0xb2 build\uefi\console.obj
+ .slmeta        0x00000000005658d9      0xad3 build\uefi\memory.obj
+ .slmeta        0x00000000005663ac     0x119e build\uefi\virtual.obj
+ .slmeta        0x000000000056754a      0xb8e build\uefi\pager.obj
+ .slmeta        0x00000000005680d8      0x85d build\uefi\views.obj
+ .slmeta        0x0000000000568935     0x12a0 build\uefi\storage.obj
+ .slmeta        0x0000000000569bd5      0x24c build\uefi\loader.obj
+ .slmeta        0x0000000000569e21      0x4ff build\uefi\waits.obj
+ .slmeta        0x000000000056a320      0x504 build\uefi\queues.obj
+ .slmeta        0x000000000056a824     0x3541 build\uefi\processes.obj
+ .slmeta        0x000000000056dd65     0x1f41 build\uefi\jobs.obj
+ .slmeta        0x000000000056fca6      0x83c build\uefi\channel.obj
+ .slmeta        0x00000000005704e2      0x78a build\uefi\ledger.obj
+ .slmeta        0x0000000000570c6c      0x7ce build\uefi\assembler.obj
+ .slmeta        0x000000000057143a      0x6fb build\uefi\tools.obj
+ .slmeta        0x0000000000571b35       0xd2 build\uefi\digest.obj
+ .slmeta        0x0000000000571c07     0x225e build\uefi\kernel.obj
+
+.eh_frame
+ *(.eh_frame*)
+
+.pdata
+ *(.pdata*)
+
+.xdata
+ *(.xdata*)
+
+.bss            0x0000000000574000  0x3fcc5f0
+                0x0000000000574000                __bss_start__ = .
+ *(.bss)
+ .bss           0x0000000000574000  0x3fcc5f0 build\uefi\platform.obj
+                0x0000000001d7c000                maps
+ *(COMMON)
+                0x00000000045405f0                __bss_end__ = .
+
+.edata
+ *(.edata)
+
+/DISCARD/
+ *(.debug$S)
+ *(.debug$T)
+ *(.debug$F)
+ *(.drectve)
+ *(.note.GNU-stack)
+ *(.gnu.lto_*)
+ *(.gnu_object_only)
+
+.idata          0x0000000004541000      0x200
+ SORT_BY_NAME(*)(.idata$2)
+ SORT_BY_NAME(*)(.idata$3)
+                0x0000000004541000        0x4 LONG 0x0
+                0x0000000004541004        0x4 LONG 0x0
+                0x0000000004541008        0x4 LONG 0x0
+                0x000000000454100c        0x4 LONG 0x0
+                0x0000000004541010        0x4 LONG 0x0
+                0x0000000004541018                . = ALIGN (0x8)
+ *fill*         0x0000000004541014        0x4
+ SORT_BY_NAME(*)(.idata$4)
+                0x0000000004541018                __IAT_start__ = .
+ SORT_BY_NAME(*)(.idata$5)
+                0x0000000004541018                __IAT_end__ = .
+ SORT_BY_NAME(*)(.idata$6)
+ SORT_BY_NAME(*)(.idata$7)
+
+.didat
+ SORT_BY_NAME(*)(.didat$5)
+
+.tls            0x0000000004542000        0x0
+                0x0000000004542000                ___tls_start__ = .
+ *(.tls$AAA)
+ *(.tls)
+ *(.tls$)
+ *(SORT_BY_NAME(.tls$*))
+ *(.tls$ZZZ)
+                0x0000000004542000                ___tls_end__ = .
+
+.endjunk        0x0000000004542000        0x0
+                [!provide]                        PROVIDE (end = .)
+                [!provide]                        PROVIDE (_end = .)
+                0x0000000004542000                __end__ = .
+
+.rsrc
+ *(.rsrc)
+ *(.rsrc$*)
+
+.reloc          0x0000000004542000      0x200
+ *(.reloc)
+ .reloc         0x0000000004542000       0xc4 dll stuff
+
+.stab
+ *(.stab)
+
+.stabstr
+ *(.stabstr)
+
+.debug_aranges
+ *(.debug_aranges)
+
+.zdebug_aranges
+ *(.zdebug_aranges)
+
+.debug_pubnames
+ *(.debug_pubnames)
+
+.zdebug_pubnames
+ *(.zdebug_pubnames)
+
+.debug_info
+ *(.debug_info .gnu.linkonce.wi.*)
+
+.zdebug_info
+ *(.zdebug_info .zdebug.gnu.linkonce.wi.*)
+
+.debug_abbrev
+ *(.debug_abbrev)
+
+.zdebug_abbrev
+ *(.zdebug_abbrev)
+
+.debug_line
+ *(.debug_line)
+
+.zdebug_line
+ *(.zdebug_line)
+
+.debug_frame
+ *(.debug_frame*)
+
+.zdebug_frame
+ *(.zdebug_frame*)
+
+.debug_str
+ *(.debug_str)
+
+.zdebug_str
+ *(.zdebug_str)
+
+.debug_loc
+ *(.debug_loc)
+
+.zdebug_loc
+ *(.zdebug_loc)
+
+.debug_macinfo
+ *(.debug_macinfo)
+
+.zdebug_macinfo
+ *(.zdebug_macinfo)
+
+.debug_weaknames
+ *(.debug_weaknames)
+
+.zdebug_weaknames
+ *(.zdebug_weaknames)
+
+.debug_funcnames
+ *(.debug_funcnames)
+
+.zdebug_funcnames
+ *(.zdebug_funcnames)
+
+.debug_typenames
+ *(.debug_typenames)
+
+.zdebug_typenames
+ *(.zdebug_typenames)
+
+.debug_varnames
+ *(.debug_varnames)
+
+.zdebug_varnames
+ *(.zdebug_varnames)
+
+.debug_pubtypes
+ *(.debug_pubtypes)
+
+.zdebug_pubtypes
+ *(.zdebug_pubtypes)
+
+.debug_ranges
+ *(.debug_ranges)
+
+.zdebug_ranges
+ *(.zdebug_ranges)
+
+.debug_types
+ *(.debug_types .gnu.linkonce.wt.*)
+
+.zdebug_types
+ *(.zdebug_types .gnu.linkonce.wt.*)
+
+.debug_addr
+ *(.debug_addr)
+
+.zdebug_addr
+ *(.zdebug_addr)
+
+.debug_line_str
+ *(.debug_line_str)
+
+.zdebug_line_str
+ *(.zdebug_line_str)
+
+.debug_loclists
+ *(.debug_loclists)
+
+.zdebug_loclists
+ *(.zdebug_loclists)
+
+.debug_macro
+ *(.debug_macro)
+
+.zdebug_macro
+ *(.zdebug_macro)
+
+.debug_names
+ *(.debug_names)
+
+.zdebug_names
+ *(.zdebug_names)
+
+.debug_rnglists
+ *(.debug_rnglists)
+
+.zdebug_rnglists
+ *(.zdebug_rnglists)
+
+.debug_str_offsets
+ *(.debug_str_offsets)
+
+.zdebug_str_offsets
+ *(.zdebug_str_offsets)
+
+.debug_sup
+ *(.debug_sup)
+
+.debug_gdb_scripts
+ *(.debug_gdb_scripts)
+
+.zdebug_gdb_scripts
+ *(.zdebug_gdb_scripts)
+OUTPUT(build\uefi\BOOTX64.EFI pei-x86-64)
+LOAD dll stuff

@@ -1,0 +1,26 @@
+//~ steady 0 32121
+module P;
+enum Issue { Failed }
+class Token : Drop {
+    int n;
+    public Token(int x) { n = x; }
+    mut void Drop() { Print($"{n}"); }
+}
+int Pair(Token a, int b) => b;
+int Maybe(bool failNow) { if (failNow) { fail Issue.Failed; } return 5; }
+int Work(bool early) {
+    let keep = Token(1);
+    let result = try Maybe(early);
+    return Pair(Token(2), result catch (_) => { let tail = Token(3); return 42; });
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args[0].ParseInt();
+    let mut i = 0;
+    while (i < rounds) {
+        Assert(Work(true) == 42);
+        Assert(Work(false) == 5);
+        i += 1;
+    }
+    return 0;
+}

@@ -60,6 +60,11 @@ int Key() {
     let mut extended = false;
     while (true) {
         let sc = Scan();
+        if (sc == 0) {
+            extended = false;
+            Put(4100, 0); Put(4101, 0); Put(4102, 0);
+            continue;
+        }
         if (extended) {
             extended = false;
             if (sc == 83) { return 127; }

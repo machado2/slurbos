@@ -7,6 +7,7 @@ import Channel.TraceSlot;
 import Channel.Median;
 import Ledger.Probe;
 import Ledger.Deposit;
+import Ledger.DepositOnce;
 import Ledger.Balance;
 import Storage.Scrub;
 import Memory.Count;
@@ -19,10 +20,12 @@ import Processes.Execute;
 import Processes.ProbeClock;
 import Processes.ProbeUser;
 import Processes.Row;
+import Processes.IoRow;
 import Tools.Compile;
 import Tools.SelfHost;
 import Jobs.Tasks;
 import Jobs.Affinity;
+import Jobs.FileGrant;
 import Queues.Lane;
 import Queues.LastJob;
 import Jobs.WaitChain;
@@ -128,6 +131,38 @@ int Signed(int value) {
     if (value == -2147483648) { return Print("-2147483648"); }
     if (value < 0) { Write(45); return Decimal(0 - value); }
     return Decimal(value);
+}
+
+int ByteTotal(int a) {
+    let low = Get32(a);
+    let high = Get32(a + 4);
+    if (high == 0) { return Decimal(low); }
+    Decimal(high);
+    let mut place = 100000000;
+    while (place > 0) { Write(48 + low / place % 10); place /= 10; }
+    return 0;
+}
+
+int IoAccount() {
+    let mut program = 0;
+    let mut found = 0;
+    while (program <= 64) {
+        let row = IoRow(program);
+        if (Get32(row) > 0) {
+            if (program == 64) { Print("external"); }
+            else { Print("program "); Decimal(program); }
+            Print(" requests "); Decimal(Get32(row));
+            Print(" read "); ByteTotal(row + 4);
+            Print(" written "); ByteTotal(row + 12);
+            Print(" cancelled "); Decimal(Get32(row + 20));
+            Print(" errors "); Decimal(Get32(row + 24));
+            Print(" max ticks "); Decimal(Get32(row + 28));
+            Write(10);
+            found = 1;
+        }
+        program += 1;
+    }
+    return found == 0 ? Print("no file requests\n") : 0;
 }
 
 // Decimal arguments are bounded by each command.
@@ -327,8 +362,13 @@ int Dispatch(int op, int length, int size) {
         Print(" sleeps "); Decimal(Get32(35156)); Print(" timeouts "); Decimal(Get32(35152));
         Print("\nlast wait process "); Decimal(Get32(35176)); Print(" state "); Decimal(Get32(35172));
         Print(" ticks "); Decimal(Get32(35168));
+        Print("\nIDE interrupts "); Decimal(DiskField(3));
+        Print(" fallback samples "); Decimal(DiskField(4));
+        Print(" sleeps "); Decimal(DiskField(5));
+        Print(" timeouts "); Decimal(DiskField(6));
         return Write(10);
     }
+    if (op == 58) { return IoAccount(); }
     if (op == 23) {  // account
         let mut program = 0;
         while (program < Programs()) {
@@ -350,8 +390,11 @@ int Dispatch(int op, int length, int size) {
         Print(" damaged "); Decimal(Get32(13540));
         return Write(10);
     }
-    if (op == 56) {  // affinity
-        if (Affinity() != 0) { return Print("affinity failed\n"); }
+    if (op == 56 || op == 59) {  // affinity [FILE]
+        let file = op == 56 ? -1 : FileGrant(0, length);
+        if (op == 59 && file < 0) { return Print("invalid file grant\n"); }
+        if (Affinity(file) != 0) { return Print("affinity failed\n"); }
+        if (op == 59) { Print("64 file requests retired, "); }
         return Print("16 threads, 256 resumes, identity and accounting ok\n");
     }
     if (op == 57) {  // queues
@@ -410,8 +453,25 @@ int Dispatch(int op, int length, int size) {
     if (op == 8 || op == 9) {  // balance, deposit
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
         if (op == 9) {
-            let amount = Number(0, length, 1000000);
+            let mut split = 0;
+            while (split < length && Fetch(split) != 32) { split += 1; }
+            let amount = Number(0, split, 1000000);
             if (amount <= 0) { return Print("invalid arguments\n"); }
+            if (split < length) {
+                let mut second = split + 1;
+                while (second < length && Fetch(second) != 32) { second += 1; }
+                let client = Number(split + 1, second, 8);
+                let sequence = Number(second + 1, length, 9999999);
+                if (client <= 0 || sequence <= 0) { return Print("invalid arguments\n"); }
+                let receipt = DepositOnce(amount, client, sequence, 0);
+                if (receipt == -1) { return Print("stale request\n"); }
+                if (receipt == -2) { return Print("request out of order\n"); }
+                if (receipt == -3) { return Print("request amount conflict\n"); }
+                if (receipt < 0) { return Print("deposit failed\n"); }
+                if (receipt == 0) { return Print("not committed\n"); }
+                Print("committed balance "); Decimal(receipt);
+                return Write(10);
+            }
             let outcome = Deposit(amount);
             if (outcome == 2) { return Print("not committed\n"); }
             if (outcome != 1) { return Print("deposit failed\n"); }

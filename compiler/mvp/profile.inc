@@ -148,6 +148,53 @@ default rel
     %endif
 %endmacro
 
+; Linux hosted code has one common DWARF CIE per module. PC-relative
+; addresses keep the frame data read-only in both images and libraries.
+%ifdef APPLICATION
+    %ifidn __?OUTPUT_FORMAT?__,elf64
+        %define SL_FRAMES
+        section .eh_frame progbits alloc noexec nowrite align=8
+..@sl_cie:
+        dd ..@sl_cie_end - $ - 4,0
+        db 1,'zR',0,1,0x78,16,1,0x1b
+        db 0x0c,7,8,0x90,1           ; CFA = rsp + 8, RIP at CFA - 8
+        times (-($-..@sl_cie)) & 7 db 0
+..@sl_cie_end:
+        section .text
+    %endif
+%endif
+
+%macro sl_frame 0
+.frame_start:
+    push rbp
+    mov rbp,rsp
+    sub rsp, (.slots * 8 + 15) & ~15
+    %ifdef APPLICATION
+        push r14
+        push r15
+    %endif
+    %ifdef SL_FRAMES
+%%body:
+        section .eh_frame
+.fde:
+        dd .fde_end - .fde - 4
+        dd $ - ..@sl_cie
+        dd .frame_start - $
+        dd .frame_end - .frame_start
+        db 0                           ; empty augmentation
+        db 0x41,0x0e,16,0x86,2         ; after push rbp
+        db 0x43,0x0d,6                 ; after mov rbp,rsp
+        db 0x04
+        dd %%body - .frame_start - 4
+        ; .slots is rounded to an even count. Encode the saved r14
+        ; and r15 offsets as two-byte ULEBs, including large frames.
+        db 0x8e,128 | ((.slots+3) & 127),(.slots+3) >> 7
+        db 0x8f,128 | ((.slots+4) & 127),(.slots+4) >> 7
+        %xdefine SL_ROW %%body
+        section .text
+    %endif
+%endmacro
+
 %macro sl_export 2-3 1
     META
     db "+", %str(%1), " ", %str(%2)
@@ -156,19 +203,13 @@ default rel
     %endif
     db 10
     section .text
-    %ifdef ELF_SHARED
-        global sl_%1:function
+    %ifdef SL_FRAMES
+        global sl_%1:function (sl_%1.frame_end - sl_%1)
     %else
         global sl_%1
     %endif
 sl_%1:
-    push rbp
-    mov rbp,rsp
-    sub rsp, (.slots * 8 + 15) & ~15
-    %ifdef APPLICATION
-        push r14
-        push r15
-    %endif
+    sl_frame
 %endmacro
 
 ; Shared text and byte blocks. sl_keep gives the value in rax another
@@ -220,13 +261,7 @@ sl_%1:
 %macro sl_local 1
     section .text
 %1:
-    push rbp
-    mov rbp,rsp
-    sub rsp, (.slots * 8 + 15) & ~15
-    %ifdef APPLICATION
-        push r14
-        push r15
-    %endif
+    sl_frame
 %endmacro
 
 ; The function an executable selected to report unhandled errors.
@@ -777,6 +812,13 @@ thread@%1:
 ; Record the function's code range for error traces.
 %macro sl_trace 1
     %ifdef APPLICATION
+        %ifdef SL_FRAMES
+.frame_end:
+            section .eh_frame
+            times (-($-.fde)) & 7 db 0
+.fde_end:
+            section .text
+        %endif
 %%end:
         %ifdef ELF_SHARED
             section sltrace progbits alloc noexec write align=8
@@ -800,7 +842,20 @@ thread@%1:
         mov r15,[rbp - ((.slots * 8 + 15) & ~15) - 16]
     %endif
     leave
+    %ifdef SL_FRAMES
+%%return:
+        section .eh_frame
+        db 0x04
+        dd %%return - SL_ROW
+        db 0x0a,0x0c,7,8,0xc6,0xce,0xcf ; remember, CFA=rsp+8, restore registers
+        db 0x41,0x0b                   ; resume body rules beyond ret
+        section .text
+    %endif
     ret
+    %ifdef SL_FRAMES
+%%after:
+        %xdefine SL_ROW %%after
+    %endif
 %endmacro
 
 %macro sl_capture 1

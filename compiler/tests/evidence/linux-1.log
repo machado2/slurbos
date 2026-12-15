@@ -1,0 +1,137 @@
+Built /tmp/slurb-1-1wrn7wxb/compiler/bootstrap/build/linux/slurb and /tmp/slurb-1-1wrn7wxb/compiler/bootstrap/build/linux/program
+Checked source diagnostics, artifact metadata, unwind records, and native execution.
+Slurb stages 2 and 3 agree (linux).
+Checked 910 pattern matrices per stage ({'unreachable arm': 220, 'accepted': 518, 'nonexhaustive match': 172}).
+Passed stage 2/3 language corpus and Linux application checks.
+/tmp/slurb-1-1wrn7wxb/build/linux/slurb-0.1-linux-x86_64.tar.gz 5ee368dd7e08841ae5fce7d352d8ef1c02aab6db8f068f28f9dd949271ebc161
+/tmp/slurb-1-1wrn7wxb/build/linux/slurbos f28f832d90fb7d92d4735948d80227708e929215ee84d298bfc49c317adf200c
+Passed compiler, static link, shell, device and interactive terminal checks.
+Host linux
+PASS  C1c Typed metadata records field identities and offsets  [{'name': 'Left', 'offset': 0, 'public': True, 'type': '1'}, {'name': 'Right', 'offset': 8, 'public': True, 'type': '1'}]
+PASS  C1d Invalid SLMD records rejected  4
+PASS  C1a Reject reordered fields in ABI report  b'verdict  incompatible: 3 contracts of the old library are not kept'
+PASS  C1b Reject reordered fields before initialization  old client b'', init False, rebuilt client b'11 22\n'
+PASS  Deferred graph initialized once on first use, case 1  (b'main\nseed\nlate\n8 13\n', b'heap live 0\n')
+PASS  Deferred graph initialized once on first use, case 2  (b'main\nseed\nlate\njoined 17\n', b'heap live 0\n')
+PASS  Deferred graph initialized once on first use, case 3  (b'main\nseed\nlate\n18 28\n', b'heap live 0\n')
+PASS  Deferred graph initialized once on first use, case 4  (b'main\nseed\nlate\n11 12 13\n', b'heap live 0\n')
+PASS  Unreached import does not open a missing library  b'main\n'
+PASS  Missing library rejected on a data access  (1, b'main\n', b'slurb: missing provider $ORIGIN/libdeferred.so\n')
+PASS  Deferred replacement rejected before initialization of deferred  (1, b'main\n', b'slurb: incompatible provider $ORIGIN/libdeferred.so: missing +Late.Add 1\n')
+PASS  Deferred replacement rejected before initialization of seed  (1, b'main\n', b'slurb: incompatible provider libseed.so: missing +Seed.SeedValue 1\n')
+PASS  Trace names survive more than sixteen mixed startup and deferred providers  (b'M0.Fail0M1.Fail1M2.Fail2M3.Fail3M4.Fail4M5.Fail5M6.Fail6M7.Fail7M8.Fail8M9.Fail9M10.Fail10M11.Fail11M12.Fail12M13.Fail13M14.Fail14M15.Fail15M16.Fail16M17.Fail17M18.Fail18', b'heap live 0\n')
+PASS  SLMD recursive generic identity  stack16-4|layout|Lib.Node=class:vsLib@Node.p0._F0.1Children.p0_F8.1Item._G1
+PASS  SLMD generic slot, bound and hidden argument layout  [{'kind': 'descriptor', 'offset': 32, 'parameter': 0}, {'interface': 'nLib@Source$1.', 'kind': 'table', 'offset': 16, 'parameter': 0}]
+PASS  SLMD rejects inconsistent generic records  four tables
+PASS  Generic replacement bool Unused(bool x) => x;  ([b'verdict  compatible: programs built against the old library start with the new one'], 0, b'')
+PASS  Generic replacement where U : Clone  ([b'verdict  incompatible: 2 contracts of the old library are not kept'], 1, b'slurb: incompatible provider libgenericapi.so: missing +Lib.Choose g2K0_p0p1\n')
+PASS  Generic replacement where T : Source<long> =>  ([b'verdict  incompatible: 2 contracts of the old library are not kept'], 1, b'slurb: incompatible provider libgenericapi.so: missing +Lib.Probe g1I0Lib@Source$1._ip0\n')
+PASS  Generic replacement Adapter  ([b'verdict  incompatible: 3 contracts of the old library are not kept'], 1, b'slurb: incompatible provider libgenericapi.so: missing +Lib.Adapter.Adapter/shape stack16-')
+PASS  Generic replacement T? Read()  ([b'verdict  incompatible: 9 contracts of the old library are not kept'], 1, b'slurb: incompatible provider libgenericapi.so: missing +Lib.Adapter.Read m\n')
+PASS  Generic error identity and release across libraries  (b'foreign local string hello enum\nFailureLib.Invalid<App.Tag>\n', b'heap live 0\n')
+PASS  Descriptor storage grows beyond a fixed pool  b'heap live 0\n'
+PASS  Dense function, method and closure tables  (0, 2640, b'')
+PASS  Reject the first excess function  b'2675:13: too many functions\n'
+PASS  Recovery after root and I/O worker creation failures  (b'1 2 3 4 5\n', b'heap live 0\n')
+PASS  Generic task results, waits and executor lifetime across libraries  (b'42\n', b'heap live 0\n')
+PASS  Imported shared, generic and exclusive loans  both branches and access modes
+PASS  Imported loan protects x for Either(in x, in y, false)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:220: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Imported loan protects y for Either(in x, in y, false)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:220: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Imported loan protects x for Pick(in x, in y, true)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:217: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Imported loan protects y for Pick(in x, in y, true)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:217: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Imported loan protects x for Select(ref x, ref y, true)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:221: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Imported loan protects y for Select(ref x, ref y, true)  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:221: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  Forwarding retains additional loan origins  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/imported_loans/borrower/app.slurb:1:251: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/impo'
+PASS  SLMD verifies complete lender sets  four invalid origins
+PASS  Precise multi-module lenders in together  b'heap live 0\n'
+PASS  Precise multi-module lenders in caller  b'heap live 0\n'
+PASS  SLMD emits canonical subsets  {'Lib.Either': '1,3', 'Lib.Pick': '1', 'Lib.Second': '2', 'Lib.Forward': '2,3'}
+PASS  Cached caller rechecked when the returned origin changes  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/inferred_origins/together/app.slurb:8:46: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/buil'
+PASS  Changed lender contract rejected before library initialization  b'slurb: incompatible provider libchosen.so: missing +Lib.Either/shape stack16-4|g0_7772:7:1,3:0:3:0\n'
+PASS  Direct and interface method loans in methodcaller  (b'3 8 15 8 15 20\n', b'heap live 0\n')
+PASS  Direct and interface method loans in siblings  (b'3 8 15 8 15 20\n', b'heap live 0\n')
+PASS  Method SLMD distinguishes receiver, arguments and dispatch  {'Records.Record.Record': '0', 'Records.Record.Choose': 'receiver,2', 'Records.Record.Ignore': 'receiver', 'Records.Record.Argument': '1', 'Records.Record.Forward': 'receiver', 'Records.Record.Last': '2', 'Records.Dispatch': 'all', 'Records.Via': 'all'}
+PASS  Changed method source invalidates the old client  b'slurb: incompatible provider libmethods.so: missing +Records.Record.Choose/shape stack16-4|m772:7:receiver,2:0:1:0|Records.Record=class:1_F0.1Value.:nRecords@Se'
+PASS  Only transferred arguments must cross threads in sender  (b'init\n7 7 4 2 9 9\n', b'heap live 0\n')
+PASS  Imported thread restriction in sender  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/sender/app.slurb:13:14: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in sender  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/sender/app.slurb:13:48: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in sender  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/sender/app.slurb:13:117: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in sender  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/sender/app.slurb:10:53: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in sender  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/sender/app.slurb:13:39: a thread-bound value stays on its thread\n'
+PASS  Only transferred arguments must cross threads in siblings  (b'init\n7 7 4 2 9 9\n', b'heap live 0\n')
+PASS  Imported thread restriction in siblings  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/siblings/app.slurb:13:14: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in siblings  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/siblings/app.slurb:13:48: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in siblings  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/siblings/app.slurb:13:117: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in siblings  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/siblings/app.slurb:10:53: a thread-bound value stays on its thread\n'
+PASS  Imported thread restriction in siblings  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/transfer_contracts/siblings/app.slurb:13:39: a thread-bound value stays on its thread\n'
+PASS  Generic launch and forwarding in SLMD  {'Jobs.Initialize': 0, 'Jobs.Use': 0, 'Jobs.Forward': 2, 'Jobs.Panel.Panel': 0, 'Jobs.Create': 65536, 'Jobs.Read': 0, 'Jobs.Capture': 134217728, 'Jobs.RunHere': 0, 'Jobs.Submit': 256, 'Jobs.RunAway': 256, 'Jobs.Launch': 1, 'Jobs.Worker.Worker': 0, 'Jobs.Worker.Run': 1}
+PASS  Closure environment contracts in SLMD  {'Jobs.Initialize': 0, 'Jobs.Use': 0, 'Jobs.Forward': 2, 'Jobs.Panel.Panel': 0, 'Jobs.Create': 65536, 'Jobs.Read': 0, 'Jobs.Capture': 134217728, 'Jobs.RunHere': 0, 'Jobs.Submit': 256, 'Jobs.RunAway': 256, 'Jobs.Launch': 1, 'Jobs.Worker.Worker': 0, 'Jobs.Worker.Run': 1}
+PASS  A replacement transferring a different argument must not initialize  b'slurb: incompatible provider libshipping.so: missing +Jobs.Forward/shape stack16-4|g2_p0p1:1:0:0:1:2\n'
+PASS  Nested and forwarded interface inference across libraries  (b'8 x 13 8 x 15 x 8 x 8\n', b'heap live 0\n')
+PASS  A generic receiver cannot supply a different interface instance  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/bound_inference/caller/app.slurb:20:44: type argument does not conform to the bound\n'
+PASS  Generic interface dispatch with imported and local implementations  (b'13 17 23 31 2 42 42 15 42\n', b'heap live 0\n')
+PASS  SLMD distinguishes method slots and the receiver's hidden arguments  ({'hidden': [{'kind': 'descriptor', 'parameter': 1}, {'interface': 'nLib@Score.', 'kind': 'table', 'parameter': 1}], 'index': 0, 'mutable': False, 'name': 'Add', 'offset': 8, 'parameters': ['p0', 'p1'], 'result': '1', 'typeParameters': [{'bounds': ['nLib@Score.'], 'index': 1}]}, {'effects': [False], 'interface': 'nLib@IntRead.', 'slots': ['Lib.ReadBoth.Read$1'], 'type': 'Lib.ReadBoth', 'typeParameters': []})
+PASS  SLMD rejects the wrong overload in an interface slot  ['Lib.ReadBoth.Read']
+PASS  SLMD transitive generic representation  stack16-4|layout|Branch.Twig=class:sLeaf@Item.p0._F0.1Child._G1|Leaf.Item=class:p0_F0.1Value._G1|Tree.Root=class:sBranch@Twig.p0._F0.1Left._G1
+PASS  C2 Successful check leaves installed dependencies alone  published target and provider
+PASS  C2 Keep working package after failed check  command exit 1, library changed False, old client exit 0 b''
+PASS  C2 Keep working package after failed build  command exit 1, library changed False, old client exit 0 b''
+PASS  Returning shared fields keeps no ownerless cells  b'heap live 0\n'
+PASS  Reject borrowed result from "constant"  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/returned_places/fields.slurb:14:40: borrowed return requires a place\n'
+PASS  Reject borrowed result from n.Name.Copy()  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/returned_places/fields.slurb:14:43: borrowed return requires a place\n'
+PASS  First owner in a later argument  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.slurb:7:145: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.'
+PASS  Second owner in a later argument  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.slurb:7:145: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.'
+PASS  Independent owner in a later argument  b''
+PASS  Active exclusive child  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.slurb:7:143: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.'
+PASS  Last use of exclusive child  b''
+PASS  Shared child prevents write  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.slurb:7:139: conflicting live loan\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/reborrows/loans.'
+PASS  Shared child permits read  b''
+PASS  Generic field moves drop each owner once  (0, b'drop a\ndrop c\ndrop d\nb e\nfoo1\ndrop e\ndrop b\n', b'heap live 0\n')
+PASS  Generic field cannot move twice  b'slurb: /tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/generic_moves/move.slurb:20:14: use after move\n/tmp/slurb-1-1wrn7wxb/build/audit-gvdjcwus/generic_mo'
+PASS  C3e Incomparable methods are ambiguous  check exit 1 :1:90: note: candidate declared here
+PASS  C7a A loan may originate in either branch  check exit 1 :1:87: note: borrowed binding declared here
+PASS  C7b A loop may run zero times  check exit 1 :1:70: note: borrowed binding declared here
+PASS  C7c A live loan crosses a break  check exit 1 :1:87: note: borrowed binding declared here
+PASS  C7d Both branches replace the same loan  check exit 0
+PASS  C7e Each back edge restores its owner  check exit 0
+PASS  C7f A continue skips reinitialization  check exit 1 :1:70: note: binding declared here
+PASS  C7g A break carries a move to the exit  check exit 1 :1:66: note: binding declared here
+PASS  C7h A loop-carried loan invalidates an earlier mutation  check exit 1 :1:83: note: borrowed binding declared here
+PASS  C7i A loan ends within its iteration  check exit 0
+PASS  C7j Both alternatives may consume the same owner  check exit 0
+PASS  C7k A failure bypasses reinitialization  check exit 1 :1:113: note: binding declared here
+PASS  C7l A moved field cannot initialize itself  check exit 1 :1:128: note: binding declared here
+PASS  C7m An outer field must be restored on continue  check exit 1 :1:178: move across loop back edge
+PASS  C7n A later iteration can invalidate a condition loan  check exit 1 :1:83: note: borrowed binding declared here
+PASS  C7o Interpolation keeps an element loan live  check exit 1 :1:70: note: borrowed binding declared here
+PASS  C7p An outer loan is dead before a loop  check exit 0
+PASS  C7q A closure cannot take conflicting ref arguments  check exit 1 :1:125: note: borrowed binding declared here
+PASS  C7r An argument cannot move its receiver  check exit 1 :1:123: note: borrowed binding declared here
+PASS  C7s A loan used only by the other branch is dead here  check exit 0
+PASS  C7t Literal text and escapes do not extend a loan  check exit 0
+PASS  C7u A loan origin can take two iterations to reach a use  check exit 1 :1:96: note: borrowed binding declared here
+PASS  C7v A move on an inner break reaches the outer continue  check exit 1 :1:70: note: binding declared here
+PASS  C7w Reinitialization after the inner break is sufficient  check exit 0
+PASS  C7x A failure preserves the previous loan origin  check exit 1 :1:66: note: borrowed binding declared here
+PASS  C3a Incomparable overloads are ambiguous  check exit 1 :1:52: note: candidate declared here
+PASS  C3b Borrowing mode alone cannot define an overload  check exit 1 :1:18: note: previous declaration
+PASS  C3c Public overloads by type are valid  check exit 0
+PASS  C6 Table-free text diagnostic for Graphemes  1
+PASS  C6 Table-free text diagnostic for NormalizeNfc  1
+PASS  C4 A sibling file must import Add itself  build exit 1
+PASS  C4 File-local import of Pair  1
+PASS  C4 File-local import of Num  1
+PASS  C4 File-local import of Tone  1
+PASS  C3d Cross-library overload selection  0
+PASS  C1e Enum tag order in multi-module metadata  b'verdict  incompatible: 2 contracts of the old library are not kept'
+PASS  C5 SplitAtMut has steady live allocations  {3: 0, 9: 0, 1000: 0}
+PASS  Growing heap reuse  (0, b'')
+PASS  Growing heap count  (0, b'heap live 0\n')
+PASS  K1 handles preserves a pre-existing file named cap  b'note'
+PASS  K1 ledger preserves a pre-existing file named ledger  b'note'
+PASS  K2 Page probe preserves ownership with a resident service  [65520, 65516, 65516, 65520, 65520]
+PASS  K3 which and run resolve the same program  b'boot\n> run hello\nHello, world!'
+PASS  K4 Sender exit wakes receiver  exit 0 b'Hello, world!\nclean end of channel'
+PASS  K5 Scrub isolates damaged bytes  exit 0 b'intact after scrub'
+0 of 126 focused regression checks failed.
+/tmp/slurb-1-1wrn7wxb/build/uefi/SlurbOS.iso 4455de42e2a58364540a74672945a945dae7560c72fd27e0c71a71c4f5ab4e0d

@@ -73,7 +73,8 @@ sl_iter_map_drop:
     jmp sl_free
 
 ; Filter: [16] the source, [24] the predicate, [32] the glue of an item's
-; cell. With [40] set the predicate borrows the item; otherwise it takes a
+; cell (a specialized descriptor for mode 2). With [40] set the predicate
+; borrows the item, otherwise it takes a
 ; copy that the routine at [48] reads out of the cell in rax. A rejected
 ; item goes with its cell.
 sl_iter_filter_next:
@@ -88,8 +89,8 @@ sl_iter_filter_next:
     push rax
     push rax
     mov rdx,[rsp+16]
-    cmp qword [rdx+40],1
-    je .lend
+    cmp qword [rdx+40],0
+    jne .lend
     call [rdx+48]
 .lend:
     ; Keep ownership of the option until the predicate accepts the item.
@@ -116,14 +117,14 @@ sl_iter_filter_next:
     jnz .keep
     mov rdx,[rsp]
     mov rax,rcx
-    call [rdx+32]
+    call .discard
     jmp .again
 .failed:
     mov rdx,[rsp+16]
     push rax
     push rax
     mov rax,[rsp+16]
-    call [rdx+32]
+    call .discard
     pop rax
     pop rax
     jmp sl_rethrow
@@ -132,3 +133,11 @@ sl_iter_filter_next:
 .done:
     add rsp,16
     ret
+.discard:
+    cmp qword [rdx+40],2
+    jne .plain
+    mov rcx,[rdx+32]
+    lea rdx,[rcx-8]
+    jmp [rcx]
+.plain:
+    jmp [rdx+32]
