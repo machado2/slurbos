@@ -260,7 +260,7 @@ x_context:                              ; CreateGC
 X_REQUESTS equ $-x_create
 ; Keysyms that are not characters, with the console's codes.
 align 4
-x_special: dd 0xff08,8, 0xff09,9, 0xff0d,13, 0xff8d,13, 0xff1b,27, 0xffff,127
+x_special: dd 0xff08,8, 0xff09,9, 0xfe20,9, 0xff0d,13, 0xff8d,13, 0xff1b,27, 0xffff,127
            dd 0xff51,2, 0xff52,16, 0xff53,6, 0xff54,14, 0
 section .bss
 alignb 8
@@ -450,6 +450,11 @@ x_handle:
     jmp .find
 .found:
     mov eax,[r8+4]
+    cmp eax,9
+    jne .character
+    test edx,1
+    jz .character
+    mov eax,137                         ; Shift+Tab
 .character:
     or eax,0x10000000
     jmp input_push

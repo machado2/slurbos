@@ -956,6 +956,7 @@ int Scripted(int p) {
     while (true) {
         let kind = Read();
         if (kind < 0) { Stop(p, -5); return 0; }
+        if (kind == 10 || kind == 13) { continue; }
         Set32(35640, 32);
         let a = Field();
         let b = Field();

@@ -14,15 +14,24 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import form  # noqa: E402
 import paint  # noqa: E402
 import screen  # noqa: E402
 
 TITLE = "SlurbOS screen"
 
 
+# The console's codes for keys that are not characters, as Windows
+# virtual keys and as X11 keysyms. 137 is Shift+Tab.
+VIRTUAL = {2: 0x25, 16: 0x26, 6: 0x27, 14: 0x28, 127: 0x2e}
+KEYSYMS = {8: 0xff08, 9: 0xff09, 13: 0xff0d, 27: 0xff1b, 127: 0xffff,
+           2: 0xff51, 16: 0xff52, 6: 0xff53, 14: 0xff54}
+
+
 class Windows:
     def __init__(self, deadline):
         import ctypes as c
+        import ctypes.wintypes
         from ctypes import wintypes as w
         self.c = c
         user = self.user = c.WinDLL("user32", use_last_error=True)
@@ -52,6 +61,33 @@ class Windows:
         user.GetClientRect(window, c.byref(rect))
         assert (rect.right, rect.bottom) == (screen.WIDTH, screen.HEIGHT), (rect.right, rect.bottom)
         self.buttons = 0
+        self.clear_of_pointer()
+
+    def clear_of_pointer(self):
+        """Windows makes up pointer moves from the real pointer, for one when
+        the window lets go of the capture, so move the window off it."""
+        c, w, user = self.c, self.c.wintypes, self.user
+        user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
+        point, rect = w.POINT(), w.RECT()
+        user.GetCursorPos(c.byref(point))
+        user.GetWindowRect(self.window, c.byref(rect))
+        if not (rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom):
+            return
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        # Stay on the window's monitor, where it can be captured.
+        user.MonitorFromWindow.restype = w.HANDLE
+        user.MonitorFromWindow.argtypes = [w.HWND, w.DWORD]
+        info = (c.c_int32 * 10)(40)
+        user.GetMonitorInfoW.argtypes = [w.HANDLE, c.c_void_p]
+        assert user.GetMonitorInfoW(user.MonitorFromWindow(self.window, 2), info)
+        left, top, right, bottom = info[5:9]  # the work area
+        for x, y in ((point.x - width - 1, rect.top), (point.x + 1, rect.top),
+                     (rect.left, point.y - height - 1), (rect.left, point.y + 1)):
+            if left <= x and x + width <= right and top <= y and y + height <= bottom:
+                user.SetWindowPos(self.window, None, x, y, 0, 0, 0x15)  # NOSIZE NOZORDER NOACTIVATE
+                return
+        print("note: the pointer is over the window, which may disturb the pointer checks")
 
     def capture(self):
         c, user, gdi = self.c, self.user, self.gdi
@@ -80,7 +116,16 @@ class Windows:
         assert self.user.PostMessageW(self.window, message, flags, y << 16 | x)
 
     def key(self, code):
-        assert self.user.PostMessageW(self.window, 0x102, code, 1)  # WM_CHAR
+        post = self.user.PostMessageW
+        if code in VIRTUAL:
+            assert post(self.window, 0x100, VIRTUAL[code], 1)  # WM_KEYDOWN
+        elif code == 137:
+            # The window tracks Shift from its own key messages.
+            assert post(self.window, 0x100, 0x10, 1)
+            assert post(self.window, 0x102, 9, 1)  # WM_CHAR
+            assert post(self.window, 0x101, 0x10, 0xc0000001)  # WM_KEYUP
+        else:
+            assert post(self.window, 0x102, code, 1)
 
 
 class X11:
@@ -102,10 +147,11 @@ class X11:
         reply = self.request(struct.pack("<BxHBBxx", 101, 2, self.low, high - self.low + 1))
         per = reply[1]
         syms = struct.unpack(f"<{(len(reply) - 32) // 4}I", reply[32:])
+        # Each keysym's keycode and whether it needs Shift.
         self.codes = {}
         for i in range(high - self.low + 1):
-            for sym in syms[i * per:i * per + min(per, 2)]:
-                self.codes.setdefault(sym, self.low + i)
+            for column, sym in enumerate(syms[i * per:i * per + min(per, 2)]):
+                self.codes.setdefault(sym, (self.low + i, column))
         while not (window := self.find(self.root)):
             if time.monotonic() > deadline:
                 raise TimeoutError("no window")
@@ -177,7 +223,9 @@ class X11:
         self.buttons = buttons
 
     def key(self, code):
-        self.send(2, self.codes[code], 0, 0, 0)
+        shift = code == 137
+        keycode, column = self.codes[KEYSYMS.get(9 if shift else code, code)]
+        self.send(2, keycode, 0, 0, 1 if shift or column else 0)
 
 
 def until(window, want, deadline, rows=range(screen.HEIGHT)):
@@ -271,10 +319,43 @@ def drive(process):
     return followed
 
 
+def filling(kernel, session):
+    events = form.SESSIONS[session]
+    result, digest = form.expected(events)
+    with start(kernel, b"run form") as process:
+        try:
+            window = driver(time.monotonic() + 8)
+            model = form.Form()
+            window.pointer(512, 384, 0)
+            pixels, wrong = until(window, model.frame(), time.monotonic() + 8)
+            assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
+            started = time.monotonic()
+            # Every event but the last, which ends the form.
+            for kind, *values in events[:-1]:
+                (window.pointer if kind == "p" else window.key)(*values)
+                model.event(kind, *values)
+            want = model.frame()
+            pixels, wrong = until(window, want, time.monotonic() + 10)
+            assert not wrong, f"{session}: " + describe(pixels, want, wrong)
+            followed = time.monotonic() - started
+            kind, *values = events[-1]
+            (window.pointer if kind == "p" else window.key)(*values)
+        except BaseException:
+            process.kill()
+            raise
+        output, _ = process.communicate(b"screen\nhalt\n", timeout=30)
+    text = output.decode()
+    assert result in text, text
+    assert f"last frame {digest:08x}" in text, text
+    print(f"the form followed {len(events)} events by {session} in {followed:.1f} s: {result.strip()}")
+
+
 def main():
     kernel = sys.argv[1]
     picture(kernel)
     painting(kernel)
+    filling(kernel, "mouse")
+    filling(kernel, "keyboard")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,201 @@
+import User.Screen;
+import User.Present;
+import User.Grow;
+import User.Peek;
+import User.Poke;
+import User.TextLength;
+import User.TextByte;
+
+// The toolkit draws in a canvas the size of the screen, with the pointer's
+// arrow on top, and presents the rows that changed straight from it. A
+// program that uses it is built with these files and the font after its
+// own source. Every name starts with Ui.
+//
+// The state takes two heap pages. The first holds
+//   0 canvas, 4 pointer x, 8 pointer y, 12 arrow shown,
+//   16 first and 20 last changed row + 1, 24 widgets, 28 focus + 1,
+//   32 pressed button + 1, 36 buttons held, 40 default button + 1,
+//   64 the pixels under the arrow, and widgets from 1024, 64 bytes each.
+// The second holds the widgets' text, 128 bytes each.
+int UiStore(int at, int value) {
+    Poke(at, value & 255);
+    Poke(at + 1, (value >> 8) & 255);
+    Poke(at + 2, (value >> 16) & 255);
+    return Poke(at + 3, (value >> 24) & 127);
+}
+int UiLoad(int at) => Peek(at) + Peek(at + 1) * 256 + Peek(at + 2) * 65536 + Peek(at + 3) * 16777216;
+
+// Claim the screen. The result is the state for every other call, or a
+// negative number when the screen or the memory is missing.
+int UiStart() {
+    if (Screen() != 1024 * 65536 + 768) { return -1; }
+    let s = Grow(2);
+    let canvas = Grow(768);
+    if (s < 0 || canvas < 0) { return -2; }
+    UiStore(s, canvas);
+    UiStore(s + 4, 512);
+    UiStore(s + 8, 384);
+    UiStore(s + 16, 768);
+    return s;
+}
+
+int UiPanel() => 0xf0f0f0;
+int UiAccent() => 0x3070d0;
+
+int UiPut(int s, int x, int y, int colour) {
+    if (x < 0 || y < 0 || x >= 1024 || y >= 768) { return 0; }
+    let at = UiLoad(s) + y * 4096 + x * 4;
+    Poke(at, colour & 255);
+    Poke(at + 1, (colour >> 8) & 255);
+    return Poke(at + 2, (colour >> 16) & 255);
+}
+int UiGet(int s, int x, int y) {
+    if (x < 0 || y < 0 || x >= 1024 || y >= 768) { return 0; }
+    let at = UiLoad(s) + y * 4096 + x * 4;
+    return Peek(at + 2) * 65536 + Peek(at + 1) * 256 + Peek(at);
+}
+
+// Rows top to bottom - 1 need presenting.
+int UiMark(int s, int top, int bottom) {
+    let first = top < 0 ? 0 : top;
+    let last = bottom > 768 ? 768 : bottom;
+    if (first >= last) { return 0; }
+    if (first < UiLoad(s + 16)) { UiStore(s + 16, first); }
+    if (last > UiLoad(s + 20)) { UiStore(s + 20, last); }
+    return 0;
+}
+
+// The arrow, nine pixels wide and twelve high, outlined in black.
+int UiArrow(int dx, int dy) {
+    if (dx < 0 || dy < 0 || dy >= 12 || dx > dy || dx >= 9) { return -1; }
+    if (dx == 0 || dx == dy || dy == 11 || dx == 8) { return 0x000000; }
+    return 0xffffff;
+}
+// Drawing first takes the arrow away, so that it never lands in the
+// canvas; UiFlush puts it back.
+int UiHide(int s) {
+    if (UiLoad(s + 12) == 0) { return 0; }
+    UiStore(s + 12, 0);
+    let x = UiLoad(s + 4);
+    let y = UiLoad(s + 8);
+    let mut dy = 0;
+    while (dy < 12) {
+        let mut dx = 0;
+        while (dx <= dy && dx < 9) {
+            UiPut(s, x + dx, y + dy, UiLoad(s + 64 + (dy * 9 + dx) * 4));
+            dx += 1;
+        }
+        dy += 1;
+    }
+    return UiMark(s, y, y + 12);
+}
+int UiShow(int s) {
+    if (UiLoad(s + 12) != 0) { return 0; }
+    UiStore(s + 12, 1);
+    let x = UiLoad(s + 4);
+    let y = UiLoad(s + 8);
+    let mut dy = 0;
+    while (dy < 12) {
+        let mut dx = 0;
+        while (dx <= dy && dx < 9) {
+            UiStore(s + 64 + (dy * 9 + dx) * 4, UiGet(s, x + dx, y + dy));
+            UiPut(s, x + dx, y + dy, UiArrow(dx, dy));
+            dx += 1;
+        }
+        dy += 1;
+    }
+    return UiMark(s, y, y + 12);
+}
+// Move the arrow without showing it yet.
+int UiMove(int s, int x, int y) {
+    UiHide(s);
+    UiStore(s + 4, x);
+    UiStore(s + 8, y);
+    return 0;
+}
+
+// Show the arrow and present every changed row.
+int UiFlush(int s) {
+    UiShow(s);
+    let top = UiLoad(s + 16);
+    let bottom = UiLoad(s + 20);
+    if (top >= bottom) { return 0; }
+    UiStore(s + 16, 768);
+    UiStore(s + 20, 0);
+    return Present(0, top, 1024, bottom - top, UiLoad(s) + top * 4096);
+}
+
+int UiFill(int s, int x, int y, int w, int h, int colour) {
+    UiHide(s);
+    let left = x < 0 ? 0 : x;
+    let top = y < 0 ? 0 : y;
+    let right = x + w > 1024 ? 1024 : x + w;
+    let bottom = y + h > 768 ? 768 : y + h;
+    if (left >= right || top >= bottom) { return 0; }
+    UiMark(s, top, bottom);
+    let canvas = UiLoad(s);
+    let blue = colour & 255;
+    let green = (colour >> 8) & 255;
+    let red = (colour >> 16) & 255;
+    let mut row = top;
+    while (row < bottom) {
+        let mut at = canvas + row * 4096 + left * 4;
+        let end = at + (right - left) * 4;
+        while (at < end) {
+            Poke(at, blue);
+            Poke(at + 1, green);
+            Poke(at + 2, red);
+            at += 4;
+        }
+        row += 1;
+    }
+    return 0;
+}
+// A rectangle one pixel wide.
+int UiBox(int s, int x, int y, int w, int h, int colour) {
+    UiFill(s, x, y, w, 1, colour);
+    UiFill(s, x, y + h - 1, w, 1, colour);
+    UiFill(s, x, y, 1, h, colour);
+    return UiFill(s, x + w - 1, y, 1, h, colour);
+}
+
+int UiHex(int c) => c >= 97 ? c - 87 : c - 48;
+// Character c with its cell's top left corner at x, y. Only ink is drawn.
+int UiGlyph(int s, int x, int y, int c, int colour) {
+    if (c < 32 || c > 126) { return 0; }
+    let font = UiFont();
+    let mut row = 0;
+    while (row < 16) {
+        let at = (c - 32) * 32 + row * 2;
+        let bits = UiHex(TextByte(font, at)) * 16 + UiHex(TextByte(font, at + 1));
+        let mut column = 0;
+        while (bits != 0 && column < 8) {
+            if ((bits & (128 >> column)) != 0) { UiPut(s, x + column, y + row, colour); }
+            column += 1;
+        }
+        row += 1;
+    }
+    return 0;
+}
+int UiText(int s, int x, int y, string text, int colour) {
+    UiHide(s);
+    UiMark(s, y, y + 16);
+    let n = TextLength(text);
+    let mut i = 0;
+    while (i < n) {
+        UiGlyph(s, x + i * 8, y, TextByte(text, i), colour);
+        i += 1;
+    }
+    return n;
+}
+// The n characters at address at.
+int UiBytes(int s, int x, int y, int at, int n, int colour) {
+    UiHide(s);
+    UiMark(s, y, y + 16);
+    let mut i = 0;
+    while (i < n) {
+        UiGlyph(s, x + i * 8, y, Peek(at + i), colour);
+        i += 1;
+    }
+    return n;
+}

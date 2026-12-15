@@ -20,7 +20,7 @@ META
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
     db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10,"-Shell.Main 0",10,"-Upper.Main 0",10
     db "-Spin.Main 0", 10, "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
-    db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10
+    db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10,"-Form.Main 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
     db "+User.Exchange 0",10
@@ -55,7 +55,7 @@ extern arena, extension, extent, current_slot, trap_entry
 extern preempt_entry, twin_begin, twin_end, twin_text_end
 extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main, sl_LedgerWorker.Main, sl_Shell.Main, sl_Upper.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
-extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main, sl_Paint.Main, sl_Ticker.Main
+extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main, sl_Paint.Main, sl_Ticker.Main, sl_Form.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
 global sl_User.ThreadId, sl_User.CpuId
@@ -78,7 +78,7 @@ align 8
 ; probes need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,sl_Spin.Main
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,sl_Form.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16

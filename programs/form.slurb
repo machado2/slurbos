@@ -1,0 +1,63 @@
+module Form;
+import User.Wait;
+import User.PutChar;
+
+// A coffee order, built with the toolkit, that works with the pointer and
+// with the keyboard alone. Order prints the order on the console, Cancel
+// or Escape prints "cancelled", and an order without a name asks for one.
+int Report(int s, int name, int size, int milk) {
+    Print("order: ");
+    let mut k = 0;
+    while (k < UiLength(s, name)) {
+        PutChar(UiByte(s, name, k));
+        k += 1;
+    }
+    let choice = UiValue(s, size);
+    if (choice == 0) { Print(", small"); }
+    else if (choice == 1) { Print(", medium"); }
+    else { Print(", large"); }
+    if (UiValue(s, milk) != 0) { Print(", milk\n"); }
+    else { Print(", no milk\n"); }
+    return 0;
+}
+
+int Main() {
+    let s = UiStart();
+    if (s < 0) { return 1; }
+    UiFill(s, 0, 0, 1024, 768, 0x2f3b4a);
+    UiBox(s, 311, 183, 402, 402, 0x101820);
+    UiFill(s, 312, 184, 400, 400, UiPanel());
+    UiFill(s, 312, 184, 400, 32, 0x3060a0);
+    UiText(s, 324, 192, "Coffee order", 0xffffff);
+    UiLabel(s, 336, 240, 64, "Name", 0x202020);
+    let name = UiField(s, 336, 260, 352, 40);
+    UiLabel(s, 336, 304, 64, "Size", 0x202020);
+    let size = UiList(s, 336, 324, 160, "Small\nMedium\nLarge", 1);
+    let milk = UiCheck(s, 336, 408, "Milk", 0);
+    let status = UiLabel(s, 336, 470, 352, "Tab: next  Enter: order  Esc: cancel", 0x606060);
+    let order = UiButton(s, 488, 528, 96, "Order");
+    let cancel = UiButton(s, 600, 528, 96, "Cancel");
+    UiDefault(s, order);
+    UiDrawAll(s);
+    UiFocus(s, name);
+    UiFlush(s);
+    while (true) {
+        let event = Wait(-1);
+        if (event < 0) { return 2; }
+        let mut chosen = -1;
+        if ((event >> 28) == 1 && (event & 255) == 27) { chosen = cancel; }
+        else { chosen = UiHandle(s, event); }
+        if (chosen == order && UiLength(s, name) == 0) {
+            UiSetText(s, status, "Please enter a name.", 0xc02020);
+            UiFocus(s, name);
+            chosen = -1;
+        }
+        UiFlush(s);
+        if (chosen == cancel) {
+            Print("cancelled\n");
+            return 0;
+        }
+        if (chosen == order) { return Report(s, name, size, milk); }
+    }
+    return 0;
+}

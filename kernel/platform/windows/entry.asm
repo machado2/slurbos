@@ -12,7 +12,7 @@ extern WaitForSingleObject, CloseHandle, QueryPerformanceCounter, QueryPerforman
 extern SetProcessDPIAware, RegisterClassExW, LoadCursorW, AdjustWindowRect, CreateWindowExW
 extern GetMessageW, TranslateMessage, DispatchMessageW, DefWindowProcW, BeginPaint, EndPaint
 extern InvalidateRect, PostMessageW, DestroyWindow, PostQuitMessage, SetDIBitsToDevice
-extern SetCapture, ReleaseCapture
+extern SetCapture, ReleaseCapture, GetKeyState
 %endif
 
 section .bss
@@ -305,6 +305,7 @@ section .bss
 alignb 8
 window: resq 1
 window_thread: resq 1
+shift_held: resd 1                      ; Shift is down in the window
 window_ready: resq 1
 window_class: resb 80                   ; WNDCLASSEXW
 paint: resb 72                          ; PAINTSTRUCT
@@ -530,8 +531,9 @@ window_main:
 
 ; Pointer messages carry the buttons held after the event and a position
 ; that may lie outside the window while a button holds the capture. Keys
-; come as characters, except the arrows and Delete. Ctrl+C in the window
-; is Ctrl+C for the kernel.
+; come as characters, except the arrows and Delete, and Tab with Shift
+; held, which the window tracks itself, is 137. Ctrl+C in the window is
+; Ctrl+C for the kernel.
 window_procedure:
     push rbx
     sub rsp,96
@@ -547,6 +549,10 @@ window_procedure:
     je .character
     cmp edx,0x100                       ; WM_KEYDOWN
     je .key
+    cmp edx,0x101                       ; WM_KEYUP
+    je .key_up
+    cmp edx,8                           ; WM_KILLFOCUS
+    je .unfocused
     cmp edx,WM_ERASEBKGND
     je .erased
     cmp edx,WM_CLOSE                    ; only the kernel closes it
@@ -603,6 +609,21 @@ window_procedure:
     je .handled
     cmp dword [pointer_buttons],0
     je .release
+    ; Hold the capture only while a button of the real mouse is down.
+    ; Taking it makes Windows report where the real pointer is.
+    mov ecx,1                           ; VK_LBUTTON
+    call GetKeyState
+    test ax,ax
+    js .capture
+    mov ecx,2                           ; VK_RBUTTON
+    call GetKeyState
+    test ax,ax
+    js .capture
+    mov ecx,4                           ; VK_MBUTTON
+    call GetKeyState
+    test ax,ax
+    jns .handled
+.capture:
     mov rcx,rbx
     call SetCapture
     jmp .handled
@@ -617,9 +638,23 @@ window_procedure:
     jb .handled
     cmp eax,126
     ja .handled
+    cmp eax,9
+    jne .typed
+    cmp dword [shift_held],0
+    je .typed
+    mov eax,137                         ; Shift+Tab
+.typed:
     or eax,0x10000000
     call input_push
     jmp .handled
+.key_up:
+    cmp r8d,0x10                        ; VK_SHIFT
+    jne .default
+.unfocused:
+    mov dword [shift_held],0
+.default:
+    call DefWindowProcW
+    jmp .out
 .break:
     mov dword [break_flag],1
     xor ecx,ecx
@@ -635,6 +670,11 @@ window_procedure:
     call CloseHandle
     jmp .handled
 .key:
+    cmp r8d,0x10                        ; VK_SHIFT
+    jne .arrows
+    mov dword [shift_held],1
+    jmp .handled
+.arrows:
     mov eax,2
     cmp r8d,0x25                        ; VK_LEFT
     je .special

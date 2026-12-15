@@ -45,7 +45,7 @@ Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware 
 
 To exercise asynchronous I/O, use a new disposable file. The program deliberately replaces the file contents. `cat scratch` should print `OK`. The final two commands show the global queue and per-program counters.
 
-To try the screen, type `run picture`. The guest, or a window on Windows and on Linux with an X11 display, shows a test picture for ten seconds. Press Ctrl+C to end it sooner. The console comes back afterwards, and `screen` prints a hash of the last frame. Type `paint` to draw with the mouse while another program keeps computing: its progress moves the bar at the top. Press q to quit. In VMware, click into the window to give the guest the pointer. See [the screen](IMPLEMENTATION.md#screen) and [input](IMPLEMENTATION.md#input).
+To try the screen, type `run picture`. The guest, or a window on Windows and on Linux with an X11 display, shows a test picture for ten seconds. Press Ctrl+C to end it sooner. The console comes back afterwards, and `screen` prints a hash of the last frame. Type `paint` to draw with the mouse while another program keeps computing: its progress moves the bar at the top. Press q to quit. In VMware, click into the window to give the guest the pointer. Type `run form` for a small form built with the toolkit: fill it in with the mouse, or with Tab, Shift+Tab, the arrows, Space and Enter alone. See [the screen](IMPLEMENTATION.md#screen), [input](IMPLEMENTATION.md#input) and [the toolkit](IMPLEMENTATION.md#toolkit).
 
 ```text
 touch scratch

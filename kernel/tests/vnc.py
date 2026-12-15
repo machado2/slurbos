@@ -5,6 +5,12 @@ import socket
 import struct
 import time
 
+SHIFT = 0xffe1
+# The console's codes for keys that are not characters, as keysyms.
+KEYSYMS = {8: 0xff08, 9: 0xff09, 13: 0xff0d, 27: 0xff1b, 127: 0xffff,
+           2: 0xff51, 16: 0xff52, 6: 0xff53, 14: 0xff54}
+SHIFTED = '~!@#$%^&*()_+{}|:"<>?'
+
 
 class Vnc:
     def __init__(self, port, timeout=30):
@@ -44,9 +50,22 @@ class Vnc:
         mask = (buttons & 1) | (4 if buttons & 2 else 0) | (2 if buttons & 4 else 0)
         self.socket.sendall(struct.pack(">BBHH", 5, mask, x, y))
 
-    def key(self, keysym):
+    def key(self, keysym, shift=False):
+        if shift:
+            self.socket.sendall(struct.pack(">BBxxI", 4, 1, SHIFT))
         for down in (1, 0):
             self.socket.sendall(struct.pack(">BBxxI", 4, down, keysym))
+        if shift:
+            self.socket.sendall(struct.pack(">BBxxI", 4, 0, SHIFT))
+
+    def press(self, code):
+        """A key in the console's codes, with Shift where it needs one."""
+        if code == 137:
+            return self.key(KEYSYMS[9], True)
+        if code in KEYSYMS:
+            return self.key(KEYSYMS[code])
+        character = chr(code)
+        self.key(code, character.isupper() or character in SHIFTED)
 
     def close(self):
         self.socket.close()

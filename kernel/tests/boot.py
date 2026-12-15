@@ -217,7 +217,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -558,21 +558,6 @@ def screen_session(folder, send, press, capture):
 VNC_PORT = 5973
 
 
-def find_cursor(width, height, pixels):
-    """Where the paint program's arrow is in a screenshot, or None."""
-    import paint
-    import screen
-    inner, _ = screen.centred(width, height, pixels)
-    for y in range(paint.TOP, screen.HEIGHT - 12):
-        row = y * screen.WIDTH
-        for x in range(screen.WIDTH - 9):
-            if inner[row + x] == 0 and inner[row + screen.WIDTH + x] == 0 and inner[row + screen.WIDTH + x + 1] == 0:
-                if all(paint.cursor(dx, dy) < 0 or inner[(y + dy) * screen.WIDTH + x + dx] == paint.cursor(dx, dy)
-                       for dy in range(12) for dx in range(9)):
-                    return x, y
-    return None
-
-
 def paint_session(folder, send, press, capture):
     """Paint with the pointer through VMware's VNC server while the ticker
     runs beside the paint program. Compare the screenshot with the model,
@@ -653,6 +638,74 @@ def paint_session(folder, send, press, capture):
           f"{followed:.1f} s while the ticker ran. Evidence in {folder}")
 
 
+def form_session(folder, send, press, capture):
+    """Fill in the toolkit's form through VMware's VNC server, once with
+    the pointer and once with the keyboard alone. Compare the screenshot
+    with the model before the last event, then the printed order and the
+    hash of the last frame."""
+    import form
+    import screen
+    from vnc import Vnc
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def shown(name, want, timeout=30):
+        started = monotonic()
+        while True:
+            capture(folder / name)
+            width, height, pixels = screen.read_png(folder / name)
+            inner, _ = screen.centred(width, height, pixels)
+            wrong = [i for i in range(len(inner)) if inner[i] != want[i]]
+            if not wrong:
+                return monotonic() - started
+            if monotonic() - started > timeout:
+                x, y = wrong[0] % screen.WIDTH, wrong[0] // screen.WIDTH
+                raise AssertionError(f"{name}: {len(wrong)} pixels differ, first at {x},{y}: "
+                                     f"{inner[wrong[0]]:06x} for {want[wrong[0]]:06x}")
+            sleep(0.2)
+
+    viewer = Vnc(VNC_PORT)
+    try:
+        for session in ("mouse", "keyboard"):
+            events = form.SESSIONS[session]
+            result, digest = form.expected(events)
+            before = log.stat().st_size
+            send("run form")
+            model = form.Form()
+            # VMware learns where the pointer is from the first position.
+            viewer.pointer(511, 383)
+            sleep(0.3)
+            viewer.pointer(512, 384)
+            shown(f"{session}-start.png", model.frame())
+            started = monotonic()
+            for i, (kind, *values) in enumerate(events):
+                if i == len(events) - 1:
+                    shown(f"{session}-filled.png", model.frame())
+                    filled = monotonic() - started
+                if kind == "p":
+                    viewer.pointer(*values)
+                else:
+                    viewer.press(values[0])
+                model.event(kind, *values)
+                sleep(0.15)
+            wait_for(log, b"\n> ", 30, after=before + 9)
+            reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+            if reply != "run form\n" + result + "> ":
+                raise AssertionError(f"form by {session}: {reply!r}")
+            before = log.stat().st_size
+            send("screen")
+            wait_for(log, b"\n> ", 30, after=before + 7)
+            reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+            if reply != f"screen\nlast frame {digest:08x}\n> ":
+                raise AssertionError(f"screen after {session}: {reply!r}")
+            print(f"VMware form by {session}: {len(events)} events shown within {filled:.1f} s, {result.strip()}")
+    finally:
+        viewer.close()
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware form passed. Evidence in {folder}")
+
+
 def check_swap_disk(folder):
     medium = (folder / "paging-flat.vmdk").read_bytes()
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
@@ -697,7 +750,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
     config = re.sub(r'memsize = "[0-9]+"', f'memsize = "{MEMORY}"', vmx.read_text())
-    if extra == "paint":
+    if extra in ("paint", "form"):
         # Pointer input arrives through the built-in VNC server, on this
         # machine only.
         config += (f'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "{VNC_PORT}"\n'
@@ -732,6 +785,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 screen_session(folder, send, press, capture)
             elif extra == "paint":
                 paint_session(folder, send, press, capture)
+            elif extra == "form":
+                form_session(folder, send, press, capture)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
@@ -792,6 +847,7 @@ if __name__ == "__main__":
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
     parser.add_argument("--paint", action="store_true", help="paint with the pointer through VNC")
+    parser.add_argument("--form", action="store_true", help="fill in the toolkit's form through VNC")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -806,10 +862,10 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
-    if args.screen or args.paint:
-        if args.screen and args.paint or args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
-            parser.error("--screen and --paint run alone, on vmware")
-        args.extra = "screen" if args.screen else "paint"
+    if args.screen + args.paint + args.form:
+        if args.screen + args.paint + args.form > 1 or args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
+            parser.error("--screen, --paint and --form run alone, on vmware")
+        args.extra = "screen" if args.screen else "paint" if args.paint else "form"
     if args.repl:
         if args.extra or args.disk or args.swap_only:
             parser.error("--repl runs a separate diskless session")

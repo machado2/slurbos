@@ -99,7 +99,7 @@ int Decode(int sc) {
     if (sc == 58) { Put(4102, 1 - Fetch(4102)); return -1; }
     if (sc == 1) { return 27; }
     if (sc == 14) { return 8; }
-    if (sc == 15) { return 9; }
+    if (sc == 15) { return Fetch(4100) + Fetch(4101) > 0 ? 137 : 9; }
     if (sc == 28) { return 13; }
     if (sc == 57) { return 32; }
     if (sc < 2) { return -1; }

@@ -1,0 +1,283 @@
+// Widgets on a panel of colour UiPanel(): labels, text fields, lists,
+// check boxes and buttons. Kinds 1 to 5 in that order. A record holds
+//   0 kind, 4 x, 8 y, 12 width, 16 height, 20 text length,
+//   24 value: a label's colour, a field's caret, a list's selection or
+//      whether a box is checked,
+//   28 a field's limit or a list's number of rows.
+// A list's items are its text, one per line.
+//
+// Everything but a label can take the focus, which a ring in the accent
+// colour shows. A click focuses what it lands on; Tab and Shift+Tab (key
+// 137) move the focus forward and back. A field takes characters,
+// Backspace, Delete and Left and Right; a list moves with Up and Down;
+// Space ticks a box and presses a button; Enter presses the focused
+// button, or else the default one.
+int UiWidget(int s, int i) => s + 1024 + i * 64;
+int UiChars(int s, int i) => s + 4096 + i * 128;
+int UiKind(int s, int i) => UiLoad(UiWidget(s, i));
+int UiLength(int s, int i) => UiLoad(UiWidget(s, i) + 20);
+int UiValue(int s, int i) => UiLoad(UiWidget(s, i) + 24);
+int UiByte(int s, int i, int k) => Peek(UiChars(s, i) + k);
+
+int UiCopy(int s, int i, string text) {
+    let n = TextLength(text) > 127 ? 127 : TextLength(text);
+    let at = UiChars(s, i);
+    let mut k = 0;
+    while (k < n) {
+        Poke(at + k, TextByte(text, k));
+        k += 1;
+    }
+    return UiStore(UiWidget(s, i) + 20, n);
+}
+int UiAdd(int s, int kind, int x, int y, int w, int h, string text, int value) {
+    let i = UiLoad(s + 24);
+    if (i >= 32) { return -1; }
+    let r = UiWidget(s, i);
+    UiStore(r, kind);
+    UiStore(r + 4, x);
+    UiStore(r + 8, y);
+    UiStore(r + 12, w);
+    UiStore(r + 16, h);
+    UiStore(r + 24, value);
+    UiCopy(s, i, text);
+    UiStore(s + 24, i + 1);
+    return i;
+}
+// A label clears w pixels when its text changes.
+int UiLabel(int s, int x, int y, int w, string text, int colour) => UiAdd(s, 1, x, y, w, 16, text, colour);
+int UiField(int s, int x, int y, int w, int limit) {
+    let i = UiAdd(s, 2, x, y, w, 24, "", 0);
+    if (i >= 0) { UiStore(UiWidget(s, i) + 28, limit > 127 ? 127 : limit); }
+    return i;
+}
+int UiList(int s, int x, int y, int w, string items, int selected) {
+    let mut rows = 1;
+    let mut k = 0;
+    while (k < TextLength(items)) {
+        if (TextByte(items, k) == 10) { rows += 1; }
+        k += 1;
+    }
+    let i = UiAdd(s, 3, x, y, w, rows * 20 + 4, items, selected);
+    if (i >= 0) { UiStore(UiWidget(s, i) + 28, rows); }
+    return i;
+}
+int UiCheck(int s, int x, int y, string text, int checked) => UiAdd(s, 4, x, y, 24 + TextLength(text) * 8, 24, text, checked);
+int UiButton(int s, int x, int y, int w, string text) => UiAdd(s, 5, x, y, w, 28, text, 0);
+int UiDefault(int s, int i) => UiStore(s + 40, i + 1);
+
+int UiSetText(int s, int i, string text, int colour) {
+    UiCopy(s, i, text);
+    if (UiKind(s, i) == 1) { UiStore(UiWidget(s, i) + 24, colour); }
+    return UiDraw(s, i);
+}
+
+int UiDraw(int s, int i) {
+    let r = UiWidget(s, i);
+    let kind = UiLoad(r);
+    let x = UiLoad(r + 4);
+    let y = UiLoad(r + 8);
+    let w = UiLoad(r + 12);
+    let h = UiLoad(r + 16);
+    let n = UiLoad(r + 20);
+    let value = UiLoad(r + 24);
+    let chars = UiChars(s, i);
+    if (kind == 1) {
+        UiFill(s, x, y, w, h, UiPanel());
+        return UiBytes(s, x, y, chars, n, value);
+    }
+    UiFill(s, x - 3, y - 3, w + 6, h + 6, UiPanel());
+    if (kind == 2) {
+        UiFill(s, x, y, w, h, 0xffffff);
+        UiBox(s, x, y, w, h, 0x808080);
+        UiBytes(s, x + 4, y + 4, chars, n, 0x101010);
+        if (UiLoad(s + 28) == i + 1) { UiFill(s, x + 3 + value * 8, y + 4, 1, 16, 0x000000); }
+    } else if (kind == 3) {
+        UiFill(s, x, y, w, h, 0xffffff);
+        UiBox(s, x, y, w, h, 0x808080);
+        let mut row = 0;
+        let mut first = 0;
+        let mut k = 0;
+        while (k <= n) {
+            if (k == n || Peek(chars + k) == 10) {
+                let top = y + 2 + row * 20;
+                let mut colour = 0x101010;
+                if (row == value) {
+                    UiFill(s, x + 2, top, w - 4, 20, UiAccent());
+                    colour = 0xffffff;
+                }
+                UiBytes(s, x + 6, top + 2, chars + first, k - first, colour);
+                row += 1;
+                first = k + 1;
+            }
+            k += 1;
+        }
+    } else if (kind == 4) {
+        UiFill(s, x, y + 4, 16, 16, 0xffffff);
+        UiBox(s, x, y + 4, 16, 16, 0x606060);
+        if (value != 0) { UiFill(s, x + 4, y + 8, 8, 8, UiAccent()); }
+        UiBytes(s, x + 24, y + 4, chars, n, 0x202020);
+    } else {
+        UiFill(s, x, y, w, h, UiLoad(s + 32) == i + 1 ? 0xb8c0cc : 0xe0e0e0);
+        UiBox(s, x, y, w, h, 0x707070);
+        UiBytes(s, x + (w - n * 8) / 2, y + 6, chars, n, 0x101010);
+    }
+    if (UiLoad(s + 28) == i + 1) {
+        UiBox(s, x - 3, y - 3, w + 6, h + 6, UiAccent());
+        UiBox(s, x - 2, y - 2, w + 4, h + 4, UiAccent());
+    }
+    return 0;
+}
+int UiDrawAll(int s) {
+    let mut i = 0;
+    while (i < UiLoad(s + 24)) {
+        UiDraw(s, i);
+        i += 1;
+    }
+    return 0;
+}
+
+int UiFocus(int s, int i) {
+    let old = UiLoad(s + 28) - 1;
+    if (old == i) { return 0; }
+    UiStore(s + 28, i + 1);
+    if (old >= 0) { UiDraw(s, old); }
+    if (i >= 0) { UiDraw(s, i); }
+    return 0;
+}
+// Focus the next widget that can take it, step 1 forward or -1 back.
+int UiNext(int s, int step) {
+    let n = UiLoad(s + 24);
+    let focus = UiLoad(s + 28) - 1;
+    let mut i = focus >= 0 ? focus : (step > 0 ? n - 1 : 0);
+    let mut tries = 0;
+    while (tries < n) {
+        i = (i + step + n) % n;
+        if (UiKind(s, i) >= 2) { return UiFocus(s, i); }
+        tries += 1;
+    }
+    return 0;
+}
+// The widget under x, y that can take the focus, or -1.
+int UiAt(int s, int x, int y) {
+    let mut i = 0;
+    while (i < UiLoad(s + 24)) {
+        let r = UiWidget(s, i);
+        let left = UiLoad(r + 4);
+        let top = UiLoad(r + 8);
+        if (UiLoad(r) >= 2 && x >= left && x < left + UiLoad(r + 12) && y >= top && y < top + UiLoad(r + 16)) {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+// Edit the focused field i with key.
+int UiType(int s, int i, int key) {
+    let r = UiWidget(s, i);
+    let n = UiLoad(r + 20);
+    let caret = UiLoad(r + 24);
+    let at = UiChars(s, i);
+    if (key >= 32 && key <= 126) {
+        if (n >= UiLoad(r + 28)) { return 0; }
+        let mut k = n;
+        while (k > caret) {
+            Poke(at + k, Peek(at + k - 1));
+            k -= 1;
+        }
+        Poke(at + caret, key);
+        UiStore(r + 20, n + 1);
+        UiStore(r + 24, caret + 1);
+    } else if (key == 8 || key == 127) {
+        let gone = key == 8 ? caret - 1 : caret;
+        if (gone < 0 || gone >= n) { return 0; }
+        let mut k = gone;
+        while (k < n - 1) {
+            Poke(at + k, Peek(at + k + 1));
+            k += 1;
+        }
+        UiStore(r + 20, n - 1);
+        UiStore(r + 24, gone);
+    } else if (key == 2 && caret > 0) {
+        UiStore(r + 24, caret - 1);
+    } else if (key == 6 && caret < n) {
+        UiStore(r + 24, caret + 1);
+    } else {
+        return 0;
+    }
+    return UiDraw(s, i);
+}
+
+int UiPoint(int s, int event) {
+    let x = event & 1023;
+    let y = (event >> 10) & 1023;
+    let buttons = (event >> 20) & 7;
+    let was = UiLoad(s + 36);
+    UiStore(s + 36, buttons);
+    UiMove(s, x, y);
+    if ((buttons & 1) != 0 && (was & 1) == 0) {
+        let i = UiAt(s, x, y);
+        if (i < 0) { return -1; }
+        let r = UiWidget(s, i);
+        let kind = UiLoad(r);
+        let left = x - UiLoad(r + 4);
+        let down = y - UiLoad(r + 8);
+        if (kind == 2) {
+            let caret = left / 8;
+            UiStore(r + 24, caret > UiLoad(r + 20) ? UiLoad(r + 20) : caret);
+        } else if (kind == 3) {
+            if (down >= 2 && (down - 2) / 20 < UiLoad(r + 28)) { UiStore(r + 24, (down - 2) / 20); }
+        } else if (kind == 4) {
+            UiStore(r + 24, 1 - UiLoad(r + 24));
+        } else {
+            UiStore(s + 32, i + 1);
+        }
+        UiFocus(s, i);
+        UiDraw(s, i);
+        return -1;
+    }
+    if ((buttons & 1) == 0 && (was & 1) != 0) {
+        let pressed = UiLoad(s + 32) - 1;
+        if (pressed < 0) { return -1; }
+        UiStore(s + 32, 0);
+        UiDraw(s, pressed);
+        if (UiAt(s, x, y) == pressed) { return pressed; }
+    }
+    return -1;
+}
+
+int UiKey(int s, int key) {
+    if (key == 9) { return UiNext(s, 1) - 1; }
+    if (key == 137) { return UiNext(s, -1) - 1; }
+    let i = UiLoad(s + 28) - 1;
+    let fallback = UiLoad(s + 40) - 1;
+    if (i < 0) { return key == 13 ? fallback : -1; }
+    let r = UiWidget(s, i);
+    let kind = UiLoad(r);
+    if (kind == 5) { return key == 13 || key == 32 ? i : -1; }
+    if (key == 13) { return fallback; }
+    if (kind == 2) { return UiType(s, i, key) - 1; }
+    let value = UiLoad(r + 24);
+    if (kind == 3) {
+        let mut next = value;
+        if (key == 16 && value > 0) { next = value - 1; }
+        if (key == 14 && value < UiLoad(r + 28) - 1) { next = value + 1; }
+        if (next != value) {
+            UiStore(r + 24, next);
+            UiDraw(s, i);
+        }
+    } else if (kind == 4 && key == 32) {
+        UiStore(r + 24, 1 - value);
+        UiDraw(s, i);
+    }
+    return -1;
+}
+
+// Handle an input event from Wait. The result is the button the event
+// pressed, or -1. Call UiFlush afterwards to show the changes.
+int UiHandle(int s, int event) {
+    let kind = event >> 28;
+    if (kind == 2) { return UiPoint(s, event); }
+    if (kind == 1) { return UiKey(s, event & 255); }
+    return -1;
+}

@@ -35,9 +35,12 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("bank", "LedgerWorker.Main", 4, 0),
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
             ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800),
-            ("paint", "Paint.Main", 4, 800), ("ticker", "Ticker.Main", 4, 0))
+            ("paint", "Paint.Main", 4, 800), ("ticker", "Ticker.Main", 4, 0),
+            ("form", "Form.Main", 4, 800))
+# Programs built with the toolkit in programs/toolkit, and its font.
+TOOLKIT = ("form",)
 CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker")
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form")
 
 
 # A quick check must finish within this many seconds. Longer ones belong
@@ -185,13 +188,43 @@ def bootstrap(test, reuse=False):
     print(f"Slurb stages 2 and 3 agree ({HOST}).", flush=True)
 
 
+def font():
+    """The toolkit's font as the string it reads: two hex digits for each
+    of the sixteen rows of each printable ASCII character, the leftmost
+    pixel in the high bit. See programs/toolkit/font.txt."""
+    glyphs, code = {}, None
+    for line in (ROOT / "programs/toolkit/font.txt").read_text(encoding="ascii").splitlines():
+        if line.startswith(";"):
+            continue
+        if line.startswith("="):
+            code = int(line.split()[1])
+            glyphs[code] = []
+            continue
+        if code is None or len(line) > 8 or not set(line) <= set("#."):
+            raise ValueError(f"font: bad row {line!r}")
+        glyphs[code].append(sum(128 >> i for i, c in enumerate(line) if c == "#"))
+    if sorted(glyphs) != list(range(32, 127)) or any(len(rows) != 13 for rows in glyphs.values()):
+        raise ValueError("font: every printable character needs thirteen rows")
+    return "".join(f"{row:02x}" for c in range(32, 127) for row in [0, 0, *glyphs[c], 0])
+
+
 def module(source, name, target):
     folder = EFI if target == "uefi" else OUT
+    # The freestanding linker accepts a single Slurb unit per program, so
+    # the parts of a program go into one file with their imports first.
+    parts = []
     if name == "shell":
-        # The freestanding linker accepts a single Slurb unit per program.
-        parts = [source, *sorted((source.parent / "shell").glob("*.slurb"))]
-        source = folder / "shell.slurb"
-        source.write_bytes(b"\n".join(part.read_bytes() for part in parts))
+        parts = sorted((source.parent / "shell").glob("*.slurb"))
+    if name in TOOLKIT:
+        parts = sorted((ROOT / "programs/toolkit").glob("*.slurb"))
+    if parts:
+        lines = [line for part in [source, *parts] for line in part.read_text(encoding="ascii").split("\n")]
+        if name in TOOLKIT:
+            lines.append(f'string UiFont() => "{font()}";')
+        imports = list(dict.fromkeys(line for line in lines if line.startswith("import ")))
+        rest = [line for line in lines if not line.startswith(("import ", "module "))]
+        source = folder / (name + ".slurb")
+        source.write_bytes("\n".join([lines[0], *imports, *rest, ""]).encode("ascii"))
     return assemble(translate(SLURB, source, folder / (name + ".asm")), name, target)
 
 
