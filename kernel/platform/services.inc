@@ -32,6 +32,17 @@ api DiskField,1
     mov eax,[rax+rcx*4]
     ret
 
+; While an interrupted command unwinds, its remaining output is dropped.
+section .bss
+quiet: resb 1
+api Quiet,1
+    mov eax,[ARG1]
+    cmp eax,1
+    ja invalid
+    mov [quiet],al
+    xor eax,eax
+    ret
+
 api ClearPage,1
     mov eax,[ARG1]
     cmp eax,16

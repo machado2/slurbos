@@ -3,10 +3,12 @@ import Platform.Byte;
 import Platform.Fetch;
 import Platform.Put;
 import Platform.Scan;
+import Platform.Poll;
 import Platform.Glyph;
 
 // The guest reserves arena offsets 4096..4097 for the cursor, and
-// 8192..10191 for the text cells. The shell owns 0..126.
+// 8192..10191 for the text cells. The shell owns 0..126. Modifier and
+// prefix state is at 4100..4105 and typeahead at 4106..6159.
 int Cell(int x, int y, int c) {
     Put(8192 + y * 80 + x, c);
     return Glyph(x, y, c);
@@ -55,56 +57,93 @@ int Display(int c) {
 }
 
 // Translated scan set 1, US layout. Independent Shift and Ctrl keys.
-// Keep state across calls, including releases delivered after a character.
-int Key() {
-    let mut extended = false;
-    while (true) {
-        let sc = Scan();
-        if (sc == 0) {
-            extended = false;
-            Put(4100, 0); Put(4101, 0); Put(4102, 0);
-            Put(4103, 0); Put(4104, 0);
-            continue;
-        }
-        if (sc == 29 || sc == 157) {
-            Put(extended ? 4104 : 4103, sc == 29 ? 1 : 0);
-            extended = false;
-            continue;
-        }
-        if (extended) {
-            extended = false;
-            if (sc == 83) { return 127; }
-            if (sc == 72) { return 16; }
-            if (sc == 80) { return 14; }
-            if (sc == 28) { return 13; }
-            continue;
-        }
-        if (sc == 224) { extended = true; continue; }
-        if (sc == 42) { Put(4100, 1); continue; }
-        if (sc == 54) { Put(4101, 1); continue; }
-        if (sc == 170) { Put(4100, 0); continue; }
-        if (sc == 182) { Put(4101, 0); continue; }
-        if (sc == 58) { Put(4102, 1 - Fetch(4102)); continue; }
-        if (sc == 14) { return 8; }
-        if (sc == 15) { return 9; }
+// Keep state across calls, including releases delivered after a character
+// and a prefix whose code has not arrived. Returns the character a scan
+// code completes, or -1.
+int Decode(int sc) {
+    let extended = Fetch(4105) == 1;
+    Put(4105, sc == 224 ? 1 : 0);
+    if (sc == 0) {
+        let mut i = 4100;
+        while (i < 4105) { Put(i, 0); i += 1; }
+        return -1;
+    }
+    if (sc == 29 || sc == 157) {
+        Put(extended ? 4104 : 4103, sc == 29 ? 1 : 0);
+        return -1;
+    }
+    if (extended) {
+        if (sc == 83) { return 127; }
+        if (sc == 72) { return 16; }
+        if (sc == 80) { return 14; }
         if (sc == 28) { return 13; }
-        if (sc == 57) { return 32; }
-        if (sc < 2) { continue; }
-        if (sc > 53) { continue; }
-        let plain = Byte("1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./", sc - 2);
-        if (plain == 32) { continue; }
-        let shifted = Fetch(4100) + Fetch(4101) > 0;
-        if (plain >= 97) {
-            if (plain <= 122) {
-                if (Fetch(4103) + Fetch(4104) > 0) { return plain - 96; }
-                if (shifted != (Fetch(4102) == 1)) { return plain - 32; }
-                return plain;
+        return -1;
+    }
+    if (sc == 224) { return -1; }
+    if (sc == 42) { Put(4100, 1); return -1; }
+    if (sc == 54) { Put(4101, 1); return -1; }
+    if (sc == 170) { Put(4100, 0); return -1; }
+    if (sc == 182) { Put(4101, 0); return -1; }
+    if (sc == 58) { Put(4102, 1 - Fetch(4102)); return -1; }
+    if (sc == 14) { return 8; }
+    if (sc == 15) { return 9; }
+    if (sc == 28) { return 13; }
+    if (sc == 57) { return 32; }
+    if (sc < 2) { return -1; }
+    if (sc > 53) { return -1; }
+    let plain = Byte("1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./", sc - 2);
+    if (plain == 32) { return -1; }
+    let shifted = Fetch(4100) + Fetch(4101) > 0;
+    if (plain >= 97) {
+        if (plain <= 122) {
+            if (Fetch(4103) + Fetch(4104) > 0) { return plain - 96; }
+            if (shifted != (Fetch(4102) == 1)) { return plain - 32; }
+            return plain;
+        }
+    }
+    if (shifted) {
+        return Byte("!@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?", sc - 2);
+    }
+    return plain;
+}
+
+// Characters typed while a command runs wait here for the next prompt, in
+// a ring of 2048 whose first and next-free positions are at 4106 and 4108.
+// Beyond that the newest are lost.
+int Place(int a) => Fetch(a) + Fetch(a + 1) * 256;
+int SetPlace(int a, int n) {
+    Put(a, n & 255);
+    return Put(a + 1, n >> 8);
+}
+int Key() {
+    let first = Place(4106);
+    if (first != Place(4108)) {
+        SetPlace(4106, (first + 1) % 2048);
+        return Fetch(4112 + first);
+    }
+    let mut c = -1;
+    while (c < 0) { c = Decode(Scan()); }
+    return c;
+}
+// Called between scheduling steps, never waiting. Returns 1 when Ctrl+C
+// was pressed. What was typed before it is discarded, what follows stays.
+int Interrupted() {
+    let mut pressed = 0;
+    while (true) {
+        let sc = Poll();
+        if (sc < 0) { break; }
+        let c = Decode(sc);
+        if (c == 3) {
+            SetPlace(4106, Place(4108));
+            pressed = 1;
+        } else if (c >= 0) {
+            let last = Place(4108);
+            let next = (last + 1) % 2048;
+            if (next != Place(4106)) {
+                Put(4112 + last, c);
+                SetPlace(4108, next);
             }
         }
-        if (shifted) {
-            return Byte("!@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>?", sc - 2);
-        }
-        return plain;
     }
-    return -2;
+    return pressed;
 }

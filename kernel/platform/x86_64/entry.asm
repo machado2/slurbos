@@ -1,9 +1,10 @@
 ; PE32+ UEFI entry. Only the loader calls firmware. No OS runtime or CRT.
 %define TARGET_ID 3
 %include "common.inc"
-extern sl_Devices.Key, sl_Devices.Display, sl_Devices.HideCursor
+extern sl_Devices.Key, sl_Devices.Display, sl_Devices.HideCursor, sl_Devices.Interrupted
 META
     db "-Devices.Key 0",10,"-Devices.Display 1",10,"-Devices.HideCursor 0",10
+    db "-Devices.Interrupted 0",10
 
 %define PAGE_COUNT (ARENA_SIZE / 4096)
 %define MAP_BYTES (256 * 1024)
@@ -245,11 +246,18 @@ serial:
     ret
 
 api Write,1
+    cmp byte [quiet],0
+    jne .quiet
     mov eax,[ARG1]
     call serial
     jmp sl_Devices.Display
+.quiet:
+    xor eax,eax
+    ret
 api Read,0
     jmp sl_Devices.Key
+api Interrupted,0
+    jmp sl_Devices.Interrupted
 
 %include "x86_64/keyring.inc"
 
@@ -344,6 +352,27 @@ api Scan,0
     sti
     hlt
     jmp .wait
+.got:
+    sti
+    ret
+
+; A scan code if one has arrived, or -1 at once. The scheduler asks on
+; every pass. Read the controller itself at most once per tick: its
+; interrupt normally delivers every byte.
+section .bss
+alignb 4
+poll_tick: resd 1
+api Poll,0
+    cli
+    call key_pop
+    test eax,eax
+    jns .got
+    mov ecx,[ticks]
+    cmp ecx,[poll_tick]
+    je .got
+    mov [poll_tick],ecx
+    call keyboard_drain
+    call key_pop
 .got:
     sti
     ret

@@ -1,0 +1,81 @@
+module Kernel;
+import Platform.Fetch;
+import Platform.Put;
+import Devices.Key;
+import Devices.Interrupted;
+
+// The guest's keyboard decoder on a scripted keyboard: scan codes come
+// from bytes 20000 and up, with the next at 19998 and the end at 19999.
+int Poll() {
+    let next = Fetch(19998);
+    if (next == Fetch(19999)) { return -1; }
+    Put(19998, next + 1);
+    return Fetch(20000 + next);
+}
+// A blocking read in this test must never find the keyboard idle.
+int Scan() {
+    let sc = Poll();
+    return sc < 0 ? 28 : sc;
+}
+int Glyph(int x, int y, int c) => 0;
+int Begin() {
+    Put(19998, 0);
+    return Put(19999, 0);
+}
+int Type(int sc) {
+    let end = Fetch(19999);
+    Put(20000 + end, sc);
+    return Put(19999, end + 1);
+}
+
+int KernelMain() {
+    // Typeahead: "a", Shift+"b" and an arrow, all read while a job runs.
+    Begin();
+    Type(30); Type(158); Type(42); Type(48); Type(176); Type(170); Type(224); Type(72);
+    if (Interrupted() != 0 || Interrupted() != 0) { return 1; }
+    Begin();
+    Type(46);
+    if (Key() != 97 || Key() != 66 || Key() != 16 || Key() != 99) { return 2; }
+    // Ctrl+C discards what precedes it and keeps what follows.
+    Begin();
+    Type(30); Type(29); Type(46); Type(174); Type(157); Type(48);
+    if (Interrupted() != 1 || Interrupted() != 0 || Key() != 98 || Key() != 13) { return 3; }
+    // A prefix, a modifier and its release can each arrive on a later poll.
+    Begin();
+    Type(224);
+    if (Interrupted() != 0) { return 4; }
+    Type(29);
+    if (Interrupted() != 0) { return 5; }
+    Type(46);
+    if (Interrupted() != 1) { return 6; }
+    Type(224); Type(157); Type(46);
+    if (Interrupted() != 0 || Key() != 99) { return 7; }
+    // With no job running, the shell reads Ctrl+C as a character.
+    Begin();
+    Type(29); Type(46); Type(157);
+    if (Key() != 3 || Interrupted() != 0) { return 8; }
+    // After an overflow, zero releases every modifier.
+    Begin();
+    Type(29); Type(0); Type(46);
+    if (Interrupted() != 0 || Key() != 99) { return 9; }
+    // The ring wraps, holds 2047 characters and drops the newest after that.
+    let mut round = 0;
+    while (round < 3) {
+        let mut i = 0;
+        while (i < 2100) {
+            Begin();
+            Type(i % 7 == 0 ? 30 : 48);
+            if (Interrupted() != 0) { return 10; }
+            i += 1;
+        }
+        Begin();
+        i = 0;
+        while (i < 2047) {
+            if (Key() != (i % 7 == 0 ? 97 : 98)) { return 11; }
+            i += 1;
+        }
+        if (Key() != 13) { return 12; }
+        round += 1;
+    }
+    return 0;
+}

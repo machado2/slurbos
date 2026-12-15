@@ -1,0 +1,29 @@
+module Breaks;
+import Platform.Interrupted;
+import Platform.Quiet;
+import Storage.Get32;
+import Storage.Set32;
+
+// Ctrl+C belongs to a whole command, which may run several jobs. Once
+// seen it stays at 35612 until the next prompt, so that no later step of
+// the command starts. Commits in progress are counted at 35616: the jobs
+// inside them always finish, and Ctrl+C waits for the next step.
+int Broken() => Get32(35612);
+int Shield(int delta) => Set32(35616, Get32(35616) + delta);
+
+// The scheduler and every long loop of the kernel ask here between steps.
+// From the first answer of 1 the command only unwinds: what it would still
+// print about unfinished work is dropped.
+int Cancelled() {
+    if (Get32(35616) != 0) { return 0; }
+    if (Broken() == 0 && Interrupted() == 1) {
+        Print("^C\n");
+        Set32(35612, 1);
+        Quiet(1);
+    }
+    return Broken();
+}
+int Restart() {
+    Set32(35612, 0);
+    return Quiet(0);
+}

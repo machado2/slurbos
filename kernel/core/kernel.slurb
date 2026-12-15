@@ -89,6 +89,9 @@ import Processes.Poke;
 import Processes.Peek;
 import Processes.ResumeConsole;
 import Processes.Budget;
+import Breaks.Broken;
+import Breaks.Cancelled;
+import Breaks.Restart;
 import Session.Exchange;
 import Session.Restore;
 import Session.Remember;
@@ -211,6 +214,7 @@ int Request(int p) {
 }
 
 int ReadCommand(int cr) {
+    Restart();
     // Always launch the original boot image. Installing a file named
     // shell must never give it the console read right.
     let job = NextJob();
@@ -225,8 +229,15 @@ int ReadCommand(int cr) {
         Run(job, 2);
         while (State(p) == 8) {
             let result = Exchange(p);
+            if (Cancelled() == 1) { break; }
             ResumeConsole(p, result);
             Run(job, 2);
+        }
+        // Ctrl+C while the shell evaluates a cell costs only that cell. The
+        // saved session and history are those of the previous prompt.
+        if (Broken() == 1) {
+            Retire(p, 0);
+            return 2;
         }
         reply = Request(p);
         if (reply >= 0) { Remember(p); }

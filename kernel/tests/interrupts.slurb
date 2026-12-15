@@ -1,0 +1,254 @@
+module Kernel;
+import Platform.Interrupt;
+import Platform.Quiet;
+import Platform.Put;
+import Platform.Fetch;
+import Platform.Slots;
+import Breaks.Broken;
+import Breaks.Restart;
+import Breaks.Cancelled;
+import Memory.ProbePages;
+import Memory.Count;
+import Memory.Pending;
+import Waits.TimerHead;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Mount;
+import Storage.Stage;
+import Storage.Record;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Size;
+import Storage.ReadAt;
+import Storage.ReadFile;
+import Storage.ChangePhase;
+import Processes.State;
+import Processes.Create;
+import Processes.Unpin;
+import Processes.Poke;
+import Processes.Queue;
+import Processes.Spawn;
+import Processes.NextJob;
+import Processes.Grant;
+import Processes.Run;
+import Processes.Collect;
+import Processes.Execute;
+import Jobs.Timers;
+import Jobs.Tasks;
+import Jobs.Handles;
+import Jobs.WaitChain;
+import Jobs.MemoryTest;
+import Jobs.PagingTest;
+import Jobs.Affinity;
+import Jobs.Swarm;
+import Jobs.Heap;
+import Jobs.Deep;
+import Jobs.ProbeLoader;
+import Jobs.Serve;
+import Jobs.Call;
+import Jobs.Stop;
+import Channel.ProbeService;
+import Ledger.Balance;
+import Ledger.Deposit;
+
+// Press Ctrl+C before every scheduling step of real commands. Whatever the
+// processes were doing, the command must unwind completely: no process,
+// page, channel, timer, file request or half-made change survives, and the
+// same command then succeeds.
+int Clean(int free) {
+    let mut i = 0;
+    while (i < Slots()) {
+        if (State(i) != 0) { return 1; }
+        if (Get32(Queue(i) + 8) + Get32(Queue(i) + 12) != 0) { return 2; }
+        i += 1;
+    }
+    if (Get32(35132) != 0 || Get32(35180) != 0 || Get32(35140) != Get32(35144)) { return 3; }
+    if (Get32(35164) != 0 || TimerHead() != -1) { return 4; }
+    if (ChangePhase() != 0 || Count(1533) != 0 || Pending() != 0) { return 5; }
+    if (Get32(35616) != 0 || Get32(13320) != 0) { return 6; }
+    return Count(0) == free ? 0 : 7;
+}
+// The shell names its files in the first bytes of the arena.
+int Named(int c) {
+    Put(0, c);
+    return Resolve(0, 1);
+}
+int CopyJob() {
+    let job = NextJob();
+    let p = Spawn(15, job);
+    if (p < 0) { return 1; }
+    let source = Named(97);
+    let dest = Named(98);
+    Grant(p, 2, 3, 1, source);
+    Grant(p, 3, 3, 2, dest);
+    Run(job, 1);
+    return Collect(p);
+}
+// One process sleeps, one waits for a message with a deadline, one waits
+// without, one copies a file and one is ready. The interrupt itself ends
+// all that have not finished, before anything collects them.
+int Everyone() {
+    let job = NextJob();
+    let c = Create();
+    let first = Spawn(17, job);
+    let second = Spawn(17, job);
+    let third = Spawn(6, job);
+    let fourth = Spawn(15, job);
+    let fifth = Spawn(8, job);
+    if (c != 0 || first != 0 || fifth != 4) { return 1; }
+    Grant(first, 2, 2, 2, c);
+    Grant(second, 2, 2, 1, c);
+    Grant(third, 2, 2, 1, c);
+    Grant(third, 3, 2, 2, c);
+    Grant(fourth, 2, 3, 1, Named(97));
+    Grant(fourth, 3, 3, 2, Named(98));
+    Poke(first, 0, 1);
+    Poke(second, 0, 2);
+    Poke(fifth, 2, 4);
+    Poke(fifth, 3, 1);
+    let result = Run(job, 1);
+    let mut stopped = 0;
+    let mut p = 0;
+    while (p < 5) {
+        if (State(p) != 4) { return 2; }
+        if (Collect(p) == -9) { stopped += 1; }
+        p += 1;
+    }
+    Unpin(c);
+    // Left alone, the third never gets the message it waits for.
+    if (result == -5) { return stopped == 0 ? 0 : 3; }
+    return result == -9 && stopped > 0 ? -9 : 4;
+}
+int Scenario(int which, int file) {
+    if (which == 0) { return Timers(); }
+    if (which == 1) { return Tasks(); }
+    if (which == 2) { return Handles(); }
+    if (which == 3) { return WaitChain(); }
+    if (which == 4) { return MemoryTest(); }
+    if (which == 5) { return PagingTest(); }
+    if (which == 6) { return Affinity(-1); }
+    if (which == 7) { return Affinity(file); }
+    if (which == 8) { return CopyJob(); }
+    if (which == 9) { return Everyone(); }
+    if (which == 10) { return Heap(); }
+    if (which == 11) { return Deep() > 0 ? 0 : 1; }
+    if (which == 12) { return ProbeLoader(); }
+    return Swarm() > 0 ? 0 : 1;
+}
+int Sweep(int which, int file, int dense, int stride) {
+    let free = Count(0);
+    let mut n = 1;
+    while (n < 100000) {
+        Quiet(1);
+        Interrupt(n);
+        let result = Scenario(which, file);
+        let broken = Broken();
+        Interrupt(0);
+        Restart();
+        Quiet(1);
+        if (broken == 0 && result != 0) { return 10; }
+        if (which == 9 && broken == 1 && result != -9) { return 8; }
+        let dirty = Clean(free);
+        if (dirty != 0) { return dirty; }
+        if (broken == 0) { return n < 2 ? 11 : 0; }
+        n += n < dense ? 1 : stride;
+    }
+    return 12;
+}
+// A resident service belongs to no command. It keeps its total and answers
+// the next caller, wherever the previous caller was stopped.
+int Resident() {
+    let free = Count(0);
+    if (Serve() != 0) { return 1; }
+    let mut n = 1;
+    while (n < 1000) {
+        Interrupt(n);
+        let result = Call(1);
+        let broken = Broken();
+        Interrupt(0);
+        Restart();
+        Quiet(1);
+        if (broken == 1 && result != 0 && result != -9) { return 2; }
+        if (Call(0) != 0) { return 3; }
+        if (broken == 0) { break; }
+        n += 1;
+    }
+    if (n < 4 || n == 1000 || Stop() != 0) { return 4; }
+    return Clean(free);
+}
+// A commit is never split. The shell's copy works on sectors nothing refers
+// to yet and stops between them. A deposit and its checksums always finish.
+int Files(int size) {
+    let free = Count(0);
+    let mut n = 1;
+    while (n < 10000) {
+        let mut i = 0;
+        while (i < size) { Put(Stage() + i, 7); i += 1; }
+        Put(0, 99);
+        Interrupt(n);
+        let result = Record(0, 1, Stage(), size, 0, 0, 0);
+        let broken = Broken();
+        Interrupt(0);
+        Restart();
+        Quiet(1);
+        if (result != (broken == 1 ? 6 : 0) || Mount() != 0 || Clean(free) != 0) { return 1; }
+        let id = Named(99);
+        if (broken == 0) {
+            if (ReadFile(id) != size || Fetch(Stage() + size - 1) != 7) { return 2; }
+            break;
+        }
+        if (ReadFile(id) != 5 || Fetch(Stage() + 4) != 9) { return 3; }
+        n += 1;
+    }
+    if (n < 10 || n == 10000) { return 4; }
+    n = 1;
+    while (n < 12) {
+        Interrupt(n);
+        if (Deposit(2) != 1 || Broken() != 0 || Balance() != n * 2) { return 5; }
+        // The key was not consumed: the next cancellable step sees it.
+        let mut asked = 0;
+        while (asked < n) { asked += 1; if (Cancelled() != (asked == n ? 1 : 0)) { return 6; } }
+        Restart();
+        Quiet(1);
+        n += 1;
+    }
+    // Later steps of an interrupted command do not start either, but a
+    // checksum inside them still finishes.
+    Interrupt(1);
+    if (Cancelled() != 1 || Execute(0, 1) != -9 || Deposit(2) != 1) { return 7; }
+    Restart();
+    Quiet(1);
+    if (Execute(0, 1) != 0) { return 8; }
+    return Clean(free);
+}
+
+int KernelMain() {
+    Quiet(1);
+    if (ProbePages() != 0 || Mount() != 0) { return 1; }
+    let size = 9000;
+    let mut i = 0;
+    while (i < size) { Put(Stage() + i, i % 251); i += 1; }
+    Put(0, 97);
+    if (Record(0, 1, Stage(), size, 0, 0, 0) != 0) { return 2; }
+    i = 0;
+    while (i < 5) { Put(Stage() + i, 9); i += 1; }
+    Put(0, 98);
+    if (Record(0, 1, Stage(), 5, 0, 0, 0) != 0) { return 3; }
+    Put(0, 99);
+    if (Record(0, 1, Stage(), 5, 0, 0, 0) != 0) { return 3; }
+    let mut which = 0;
+    while (which < 14) {
+        let result = Sweep(which, Named(97), which == 13 ? 4 : 64, which == 13 ? 997 : 7);
+        if (result != 0) { return 14 * (which + 1) + result; }
+        which += 1;
+    }
+    // Every interrupted copy left the destination whole, the last replaced it.
+    let copy = Named(98);
+    if (Size(OpenId(copy)) != size || ReadAt(copy, 8000, 5) != 5 || Fetch(Stage()) != 8000 % 251) { return 5; }
+    let service = Resident();
+    if (service != 0) { return 220 + service; }
+    let files = Files(9000);
+    if (files != 0) { return 230 + files; }
+    Quiet(0);
+    return 0;
+}

@@ -492,7 +492,48 @@ int KernelMain() {
     build.link(exe, [adapter, console, *core, receipts, hello])
     session(b"", b"", exe=exe, timeout=30)
 
+    interrupts = build.module(HERE / "interrupts.slurb", "interrupts", build.HOST)
+    build.link(exe, [adapter, console, *core, interrupts, hello])
+    session(b"", b"", exe=exe, timeout=120)
+    # The guest's decoder takes its scan codes from the test instead.
+    decoder = (build.PLATFORM / "x86_64/devices.slurb").read_text(encoding="ascii")
+    for name in ("Scan", "Poll", "Glyph"):
+        decoder = decoder.replace(f"import Platform.{name};", f"import Kernel.{name};")
+    decoder = compile_source(decoder, "keydecoder")
+    keys = build.module(HERE / "keys.slurb", "keys", build.HOST)
+    build.link(exe, [adapter, console, decoder, keys])
+    session(b"", b"", exe=exe)
+
     src = (build.ROOT / "kernel/core/kernel.slurb").read_text(encoding="utf-8")
+    # Press Ctrl+C at one scheduling step of the second prompt, named by the
+    # first two input bytes. At any step it costs that line at most: the
+    # shell returns with its earlier variables, history and pages.
+    broken = src.replace("import Breaks.Restart;\n", "import Breaks.Restart;\nimport Platform.Interrupt;\n"
+                         "import Platform.Read;\nimport Storage.Set32;\n")
+    broken = broken.replace('    Print("SlurbOS kernel\\n");\n',
+                            '    let high = Read();\n    Set32(35644, high * 64 + Read());\n'
+                            '    Print("SlurbOS kernel\\n");\n')
+    broken = broken.replace("    Restart();\n", "    Restart();\n    Set32(35640, Get32(35640) + 1);\n"
+                            "    Interrupt(Get32(35640) == 2 ? Get32(35644) : 0);\n")
+    broken = compile_source(broken)
+    build.link(exe, [adapter, console, *core, broken, hello])
+    tail = b"> n\n4\n> pages\n65520 pages free\n> halt\nhalted\n"
+    seen = 0
+    for step in (*range(1, 40), *range(40, 400, 9)):
+        result = subprocess.run([exe], input=bytes((step // 64, step % 64)) + b"let mut n = 4\nn = n + 1\n"
+                                b"n\npages\nhalt\n", capture_output=True, timeout=10)
+        assert result.returncode == 0 and result.stderr == b"", (step, result)
+        out = result.stdout
+        if b"^C\n" not in out:
+            compare(out, BANNER + b"let mut n = 4\n> n = n + 1\n" + tail.replace(b"4", b"5"))
+            break
+        seen += 1
+        # The assignment either never happened or was already saved.
+        assert out.count(b"^C\n") == 1 and out.endswith((tail, tail.replace(b"4", b"5"))), (step, out)
+    else:
+        raise AssertionError("the interrupted prompt never completed")
+    assert seen > 30, seen
+
     bad = compile_source(src.replace("Info(0) != 1", "Info(0) != 2"))
     build.link(exe, [adapter, console, *core, bad, hello])
     session(b"", b"fatal: boot record\n", 1, exe)

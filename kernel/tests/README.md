@@ -9,7 +9,7 @@ python3 build.py --test
 python3 compiler/tests/clean.py
 ```
 
-On Windows run `python build.py --test`. The first command builds from the assembly seed, compares the self-hosted stages, runs the application and kernel tests, creates the compiler archive and writes `build/uefi/SlurbOS.iso`. The second command repeats the full build in two Linux source trees and compares ten artifacts. See [build outputs and checks](../../IMPLEMENTATION.md#release-checks). The [hosted suite](hosted.py) includes the real UEFI handoff against fake firmware, keyboard queue overflow, an assembly caller, storage corruption and recovery, stop and cancellation races, shell transcript comparison and an interactive terminal test. On a Linux development machine with GDB, run `python3 compiler/tests/debugger.py` to check a live breakpoint and the complete stack back to the native entry point.
+On Windows run `python build.py --test`. The first command builds from the assembly seed, compares the self-hosted stages, runs the application and kernel tests, creates the compiler archive and writes `build/uefi/SlurbOS.iso`. The second command repeats the full build in two Linux source trees and compares ten artifacts. See [build outputs and checks](../../IMPLEMENTATION.md#release-checks). The [hosted suite](hosted.py) includes the real UEFI handoff against fake firmware, keyboard queue overflow, an assembly caller, storage corruption and recovery, stop and cancellation races, Ctrl+C at successive scheduling steps, shell transcript comparison and an interactive terminal test. On a Linux development machine with GDB, run `python3 compiler/tests/debugger.py` to check a live breakpoint and the complete stack back to the native entry point.
 
 ## Hypervisor sessions
 
@@ -22,11 +22,13 @@ python kernel/tests/boot.py vmware --repl
 python kernel/tests/boot.py virtualbox
 python kernel/tests/boot.py virtualbox --extra
 python kernel/tests/boot.py vmware --swap-only
+python kernel/tests/boot.py vmware --disk --interrupt
+python kernel/tests/boot.py vmware --disk --interrupt --smp 4
 python kernel/tests/boot.py vmware --disk --smp 2 --disk-mib 16
 python kernel/tests/boot.py vmware --disk --smp 8 --memory 5120 --disk-mib 256
 ```
 
-VMware Workstation needs `vmrun` and `vmcli`. VirtualBox needs `VBoxManage`. Use `--interpreter` with VirtualBox to select its software engine. Only VMware exercises persistence here. The runner creates new marked media exclusively inside each test directory. The 16 MiB option creates a legacy v3 volume. The 256 MiB option uses v4 and a separate paging extent. Both boot twice and check file contents, program execution, recovery and memory reclamation. A [native program](tickets.slurb) built inside the guest issues six file requests and verifies out-of-order collection, copy and cancellation. The paging-only check also boots with a damaged extent marker and compares the entire disk before and after that boot. Never attach a personal disk to this development image.
+VMware Workstation needs `vmrun` and `vmcli`. VirtualBox needs `VBoxManage`. Use `--interpreter` with VirtualBox to select its software engine. Only VMware exercises persistence here. The `--interrupt` session presses Ctrl+C during loops, sleeps, channel waits, file copies, compilation, multiprocessor jobs and shell evaluation, then checks the page count and that the commands still work. The runner creates new marked media exclusively inside each test directory. The 16 MiB option creates a legacy v3 volume. The 256 MiB option uses v4 and a separate paging extent. Both boot twice and check file contents, program execution, recovery and memory reclamation. A [native program](tickets.slurb) built inside the guest issues six file requests and verifies out-of-order collection, copy and cancellation. The paging-only check also boots with a damaged extent marker and compares the entire disk before and after that boot. Never attach a personal disk to this development image.
 
 ## Isolated Linux test tools
 

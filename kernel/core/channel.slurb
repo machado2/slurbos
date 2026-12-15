@@ -15,6 +15,8 @@ import Digest.Compute;
 import Memory.Count;
 import Storage.Get32;
 import Storage.Set32;
+import Breaks.Shield;
+import Breaks.Cancelled;
 
 // One synchronous request can be in flight. Direct calls and hosted runs
 // read the same immutable message copied into a fresh guest stack on dispatch.
@@ -69,7 +71,10 @@ int Dispatch(int a, int worker, int interrupt, int measure) {
     Set32(13556, generation);
     Set32(13560, before);
     Set32(13564, worker == 1 ? 2 : 1);
+    // A checksum can be part of a commit. Ctrl+C waits the moment it takes.
+    Shield(1);
     let response = worker == 1 ? Execute(4, 2) : Compute();
+    Shield(-1);
     let ok = (response >> 16) == id;
     if (!ok) {
         Set32(13568, id);
@@ -112,6 +117,7 @@ int IpcBench() {
     if (reference < 0) { return -1; }
     let mut i = 0;
     while (i < 31) {
+        if (Cancelled() == 1) { return -1; }
         let first = Stamp();
         Sample(3, i, Elapsed(Stamp(), first));
         let mut j = 0;
@@ -160,6 +166,7 @@ int Round(int cpus, int count, int expected, int probe) {
     }
     let mut j = 0;
     while (j < count) {
+        if (j % 16 == 15 && Cancelled() == 1) { ok = 0; break; }
         if (Compute() != expected) { ok = 0; }
         j += 1;
     }

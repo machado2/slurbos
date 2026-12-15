@@ -13,6 +13,7 @@ import Platform.BeginOutput;
 import Platform.EndPart;
 import Platform.WritePart;
 import Channel.DigestBlock;
+import Breaks.Cancelled;
 import Channel.Request;
 
 // Each entry has two 512-byte generations. Both versions store the
@@ -167,6 +168,8 @@ int WriteChain(int header, int block, int size, int data, int source, int begin,
     let mut count = size > InlineSize() ? (size - InlineSize() + 497) / 498 : 0;
     let a = 36352;
     while (count > 0) {
+        // Nothing refers to the new sectors before the header is written.
+        if (Cancelled() == 1) { Forget(block); return 6; }
         count -= 1;
         let sector = TakeSector();
         if (sector == 0) { Forget(block); return 2; }
@@ -946,7 +949,11 @@ int FileParts(int op, int first, int n, int second, int count2) {
         let count = ReadAt(id, pos, 65536);
         if (count <= 0) { return Failure("read failed\n"); }
         let mut j = 0;
-        while (j < count) { Write(Fetch(Stage() + j)); j += 1; }
+        while (j < count) {
+            if (j % 64 == 0 && Cancelled() == 1) { return -1; }
+            Write(Fetch(Stage() + j));
+            j += 1;
+        }
         pos += count;
         if (pos == size && Fetch(Stage() + count - 1) != 10) { Write(10); }
     }

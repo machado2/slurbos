@@ -81,10 +81,39 @@ api Read,0
     mov eax,-2
     ret
 
+%ifndef COMPILER
+; Interrupt(n) makes the nth later poll report Ctrl+C, so that a test can
+; stop a command at each scheduling step.
+section .bss
+alignb 4
+break_polls: resd 1
+api Interrupt,1
+    mov eax,[ARG1]
+    test eax,eax
+    js invalid
+    mov [break_polls],eax
+    xor eax,eax
+    ret
+api Interrupted,0
+    mov eax,[break_polls]
+    test eax,eax
+    jz .done
+    dec eax
+    mov [break_polls],eax
+    setz al
+    movzx eax,al
+.done:
+    ret
+%endif
+
 api Write,1
     mov eax,[ARG1]
     cmp eax,255
     ja invalid
+%ifndef COMPILER
+    cmp byte [quiet],0
+    jne .done
+%endif
     mov ecx,[tx_len]
     lea rdx,[tx]
 %ifdef WINDOWS

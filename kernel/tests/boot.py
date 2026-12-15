@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from threading import Timer
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -370,6 +371,127 @@ def paging_session(folder, send):
     (folder / "paging.log").write_bytes(out)
 
 
+def interrupt_session(folder, send, press, capture, smp):
+    """Press Ctrl+C during every kind of work, on one or several processors."""
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def ask(command, expected=None, timeout=30):
+        before = log.stat().st_size
+        send(command)
+        wait_for(log, b"\n> ", timeout, after=before + len(command))
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        body = reply.removeprefix(command + "\n").removesuffix("> ")
+        if expected is not None and body != (expected + "\n" if expected else ""):
+            raise AssertionError(f"{command}: {body!r}")
+        return body
+
+    def race(command, wanted=3):
+        """Stop a command that lasts a fraction of a second. Each key takes
+        about as long to arrive, so press both almost at once. Wait longer
+        after a key that came before Enter, less after one that came too
+        late, and count only those that hit the command while it ran."""
+        hits = 0
+        lead = 0.1
+        for attempt in range(40):
+            before = log.stat().st_size
+            for pos in range(0, len(command), 12):
+                send(command[pos:pos+12], enter=False)
+            # A negative lead holds back Enter instead.
+            enter = Timer(max(0, -lead), send, ("",))
+            enter.start()
+            sleep(max(0, lead))
+            press()
+            enter.join()
+            sleep(0.3)
+            wait_for(log, b"\n> ", 10, after=before)
+            reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+            if reply.count("^C\n") != 1:
+                raise AssertionError(f"{command}: {reply!r}")
+            if reply == command + "\n^C\n> ":
+                hits += 1
+            elif reply.startswith(command + "^C"):
+                lead += 0.02
+            else:
+                lead -= 0.02
+            ask("pages", free.rstrip("\n"))
+            if hits == wanted:
+                return attempt + 1
+        raise AssertionError(f"{command} was interrupted only {hits} times")
+
+    def stop(command, delay=0.0, typed="", exact=True):
+        before = log.stat().st_size
+        send(command)
+        if typed:
+            send(typed)
+        sleep(delay)
+        press()
+        pressed = monotonic()
+        wait_for(log, b"^C\n> ", 10, after=before)
+        taken = monotonic() - pressed
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        # Nothing but the echo of the key may follow the command.
+        if exact and reply != command + "\n^C\n> ":
+            raise AssertionError(f"{command}: {reply!r}")
+        if not exact and not (reply.startswith(command + "\n") and reply.count("^C\n> ") == 1):
+            raise AssertionError(f"{command}: {reply!r}")
+        return taken
+
+    ask("cores", f"{smp or 1} online")
+    free = ask("pages")
+    ask("write src module Nap; import User.Sleep; int Main() { while (true) { Sleep(1000); } return 0; }", "")
+    ask("build src nap", "built")
+    ask("write src module Hush; import User.Channel; import User.ReceiveFor;", "")
+    ask("append src int Main() { let c = Channel(); while (true) { ReceiveFor(c, 1000); } return 0; }", "")
+    ask("build src hush", "built")
+    ask("write src module Churn; import User.CopyFile; int Main() { while (true) { CopyFile(2, 3); } return 0; }", "")
+    ask("build src churn", "built")
+    ask("write one first", "")
+    ask("write two second", "")
+    ask("install slc", "")
+    slowest = 0
+    for round in range(3):
+        # A loop that never calls the kernel, a sleeper, a receiver and a
+        # program with a file request almost always in flight.
+        for command in ("run spin", "run nap", "run hush", "run churn one two"):
+            slowest = max(slowest, stop(command))
+        ask("cat two", "first")
+        ask("hello", "Hello, world!")
+        ask("pages", free.rstrip("\n"))
+    # The compiler, both compilers and the linker, and a copy in the kernel.
+    for delay in (0, 1, 2.5, 4):
+        stop("selfhost", delay, exact=False)
+    stop("copy slc twin", exact=False)
+    ask("pages", free.rstrip("\n"))
+    # Typeahead before the key is lost. Without the key it is kept.
+    stop("run nap", typed="echo lost")
+    before = log.stat().st_size
+    send("fair")
+    send("echo kept")
+    wait_for(log, b"> echo kept\nkept\n> ", 10, after=before)
+    # A resident service outlives the commands stopped around it.
+    ask("serve", "serving")
+    ask("call 5", "total 5")
+    stop("run spin")
+    stop("run nap")
+    ask("call 7", "total 12")
+    ask("stop", "service ended 0")
+    # Many processes on every processor, stopped while the workers run them.
+    tries = {command: race(command) for command in ("pair", "fair", "swarm", "affinity src", "bench")}
+    # A cell being evaluated costs only itself.
+    ask("let n = 4")
+    tries["cell"] = race("while (true) { }")
+    ask("n", "4")
+    capture(folder / "screen.png")
+    ask("swarm", timeout=60)
+    ask("selfhost", "self-host verified", 90)
+    ask("pages", free.rstrip("\n"))
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    (folder / "interrupt.log").write_bytes(log.read_bytes().replace(b"\r\n", b"\n"))
+    print(f"VMware Ctrl+C checks passed on {smp or 1} CPU, slowest prompt {slowest:.1f} s, attempts {tries}. Evidence in {folder}")
+
+
 def check_swap_disk(folder):
     medium = (folder / "paging-flat.vmdk").read_bytes()
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
@@ -394,16 +516,21 @@ def invalid_swap_session(folder, send):
     (folder / "invalid-marker.log").write_bytes(out)
 
 
-def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
+def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
     shutil.copyfile(VMX, vmx)
 
-    def send(command):
+    def send(command, enter=True):
         for pos in range(0, len(command), 12):
             run(cli, vmx, "MKS", "sendKeySequence", command[pos:pos+12])
-        run(cli, vmx, "MKS", "sendKeySequence", "\n")
+        if enter:
+            run(cli, vmx, "MKS", "sendKeySequence", "\n")
+
+    def press():
+        # HID usage 6 ("c") on the keyboard page with the left Ctrl modifier.
+        run(cli, vmx, "MKS", "sendKeyEvent", "0x60007", "1")
 
     def capture(path):
         run(cli, vmx, "MKS", "captureScreenshot", path)
@@ -419,7 +546,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
             file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "paging.vmdk"\n')
     if disk:
         scratch_disk(folder, vmx, disk_mib)
-    for i in range(2 if disk or paging else 1):
+    for i in range(2 if (disk and not interrupt) or paging else 1):
         if paging and i:
             check_swap_disk(folder)
             # Damage only the start-sector complement on our own fresh
@@ -433,6 +560,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
         try:
             if paging:
                 (invalid_swap_session if i else paging_session)(folder, send)
+            elif interrupt:
+                interrupt_session(folder, send, press, capture, smp)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
@@ -445,7 +574,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False):
         if sha256(medium.read_bytes()).digest() != before:
             raise AssertionError("modified a disk with an invalid swap extent")
         print(f"VMware paging and invalid extent checks passed in {folder}")
-    if disk:
+    if disk and not interrupt:
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
 
@@ -494,6 +623,7 @@ if __name__ == "__main__":
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
+    parser.add_argument("--interrupt", action="store_true", help="with --disk, press Ctrl+C during every kind of work")
     parser.add_argument("--smp", nargs="?", type=int, const=2, choices=(2, 4, 8), help="vCPUs with --disk")
     parser.add_argument("--memory", type=int, choices=(256, 1024, 3072, 5120),
                         help="VMware RAM in MiB, including high physical frame tests")
@@ -514,6 +644,8 @@ if __name__ == "__main__":
         MEMORY = args.memory
     if args.smp and not args.disk:
         parser.error("--smp requires --disk")
+    if args.interrupt and not args.disk:
+        parser.error("--interrupt requires --disk")
     if args.disk and (args.engine != "vmware" or args.extra):
         parser.error("--disk requires vmware without --extra")
     if not args.iso.is_file():
@@ -535,6 +667,6 @@ if __name__ == "__main__":
     shutil.copyfile(args.iso, image)
     (dest / "iso.sha256").write_text(sha256(image.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
-        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128, args.swap_only)
+        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128, args.swap_only, args.interrupt)
     else:
         virtualbox(dest, args.extra, args.interpreter)

@@ -22,6 +22,7 @@ import Processes.Stop;
 import Processes.Collect;
 import Processes.Post;
 import Processes.TakeReply;
+import Breaks.Shield;
 
 // A stateful service: a balance kept in the file "ledger". Clients wait in
 // a queue at 13600, eight bytes each (deposit and outcome), with the count
@@ -138,7 +139,14 @@ int Publish(int outcome) {
 // generation can answer a recovery request. Once submitted, a batch
 // can only be observed, never dispatched again by recovery.
 int Serve(int interrupt) => Apply(interrupt, 0, 0);
+// Ctrl+C never splits a batch: its worker, commit and reply all finish.
 int Apply(int interrupt, int client, int sequence) {
+    Shield(1);
+    let outcome = ApplyBatch(interrupt, client, sequence);
+    Shield(-1);
+    return outcome;
+}
+int ApplyBatch(int interrupt, int client, int sequence) {
     let old = Balance();
     if (old < 0 || Waiting() < 1 || Waiting() > 8) { return Publish(3); }
     if (client != 0 && Waiting() != 1) { return Publish(3); }

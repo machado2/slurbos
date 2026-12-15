@@ -13,6 +13,7 @@ import Platform.ToolByte;
 import Storage.Get32;
 import Storage.Set32;
 import Storage.Stage;
+import Breaks.Cancelled;
 
 int Image() => 0x50500020;
 int Header() => 0x50500000;
@@ -296,7 +297,10 @@ int Pass(int size, int pass, int kit) {
     let mut skip = 0;
     let mut str = 0;
     let mut patch = 0;
+    let mut lines = 0;
     while (s < end) {
+        lines += 1;
+        if (lines % 256 == 0 && Cancelled() == 1) { return -1; }
         let limit = EndLine(s);
         let n = limit - s;
         let line = s;

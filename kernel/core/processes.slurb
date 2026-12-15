@@ -76,6 +76,8 @@ import Queues.EndQueues;
 import Platform.Write;
 import Platform.Read;
 import Platform.Cores;
+import Platform.Quiet;
+import Breaks.Cancelled;
 import Platform.Dispatch;
 import Platform.Remote;
 import Platform.RemoteTicks;
@@ -1154,6 +1156,50 @@ int TraceWait(int first, int limit) {
     return Set32(History() + 8, p);
 }
 
+// The kernel cannot go on. Say why even while output is being dropped.
+int Fatal(string message) {
+    Quiet(0);
+    Print(message);
+    while (true) { WaitTick(); }
+    return -1;
+}
+// Take back a process whose quantum on a worker has ended. Returns 1, or 0
+// when none has. What the trap asked for is not done for a process of the
+// dropped job: it must not start new work or wait for the keyboard.
+int Reclaim(int limit, int workers, int background, int dropped) {
+    let outcome = Remote();
+    if (outcome == -3) { return Fatal("fatal: worker timeout\n"); }
+    if (outcome < 0) { return 0; }
+    let p = outcome / 64;
+    let cpu = (outcome / 8) % 8;
+    let ticks = RemoteTicks();
+    if (p >= limit || cpu < 1 || cpu > workers || State(p) != 5 || Complete(cpu, p, ticks) != 0) {
+        return Fatal("fatal: unexpected completion\n");
+    }
+    if (Get32(Record(p) + 36) == dropped) {
+        Set32(Record(p), 1);
+        Set32(Record(p) + 20, Used(p) + ticks);
+    } else { Settle(p, outcome % 8, ticks, background); }
+    return 1;
+}
+// Ctrl+C: dispatch nothing more, wait for the workers to hand back what
+// they run and stop every process of the job with status -9, whatever it
+// was doing. Processes of other jobs stay ready or blocked for a later run.
+// The caller collects the job as usual, which also drains its file requests.
+int Interrupt(int job, int away, int workers, int background) {
+    let limit = Get32(35120);
+    let mut left = away;
+    while (left > 0) { left -= Reclaim(limit, workers, background, job); }
+    EndQueues();
+    let mut p = 0;
+    while (p < limit) {
+        let state = State(p);
+        if (state != 0 && state != 4 && Get32(Record(p) + 36) == job) { Stop(p, -9); }
+        p += 1;
+    }
+    return -9;
+}
+
 // Each ready queue has two-tick quanta. Idle CPUs steal runnable work.
 // All system calls and faults still settle on the scheduler. Processes of
 // the given job that are still blocked then can never continue, since
@@ -1161,7 +1207,8 @@ int TraceWait(int first, int limit) {
 // recorded for the wait diagnostics. Processes of other jobs stay as they
 // are, blocked until a later run wakes them, and each run gives them a
 // fresh tick budget. With background set, storage scrubbing advances as
-// the scheduler works.
+// the scheduler works. Returns 0, -5 after stopping stalled processes, or
+// -9 when Ctrl+C ended the job, which is noticed before every dispatch.
 int Run(int job, int background) {
     let limit = Get32(35120);
     let cpus = Cores();
@@ -1178,26 +1225,8 @@ int Run(int job, int background) {
     Set32(35116, 0);
     let mut stalled = 0;
     while (true) {
-        while (away > 0) {
-            let outcome = Remote();
-            if (outcome < 0) {
-                if (outcome == -3) {
-                    Print("fatal: worker timeout\n");
-                    while (true) { WaitTick(); }
-                }
-                break;
-            }
-            let finished = outcome / 64;
-            let cpu = (outcome / 8) % 8;
-            let ticks = RemoteTicks();
-            if (finished >= limit || cpu < 1 || cpu > workers || State(finished) != 5 ||
-                Complete(cpu, finished, ticks) != 0) {
-                Print("fatal: unexpected completion\n");
-                while (true) { WaitTick(); }
-            }
-            Settle(finished, outcome % 8, ticks, background);
-            away -= 1;
-        }
+        if (Cancelled() == 1) { return Interrupt(job, away, workers, background); }
+        while (away > 0 && Reclaim(limit, workers, background, 0) == 1) { away -= 1; }
         if (Get32(35132) != 0) { ProgressFile(); }
         if (TimerHead() >= 0) {
             // Hosted coroutines use one simulated tick per dispatch.
@@ -1246,8 +1275,7 @@ int Run(int job, int background) {
             if (Running(cpu) >= 0) { continue; }
             let other = TakeReady(cpu);
             if (other < 0 || Dispatch(other, 2, cpu) != 0) {
-                Print("fatal: invalid worker dispatch\n");
-                while (true) { WaitTick(); }
+                return Fatal("fatal: invalid worker dispatch\n");
             }
             Set32(Record(other), 5);
             Set32(Record(other) + 32, Get32(Record(other) + 32) + 1);
@@ -1261,8 +1289,7 @@ int Run(int job, int background) {
         let event = Enter(chosen, 2);
         let used = Elapsed(Clock(), before);
         if (Complete(0, chosen, used) != 0) {
-            Print("fatal: invalid local completion\n");
-            while (true) { WaitTick(); }
+            return Fatal("fatal: invalid local completion\n");
         }
         Settle(chosen, event, used, background);
     }
