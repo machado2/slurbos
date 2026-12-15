@@ -170,7 +170,7 @@ align 8
          dq %%idt_ap
 section .rdata
 align 8
-%%ap_handlers: dq %%ap_fault,%%ap_fault_code,%%ap_page_fault,ap_spurious,ap_irq,%%ap_tick,%%ap_system_call,ap_spurious,ap_spurious,ap_spurious
+%%ap_handlers: dq %%ap_fault,%%ap_fault_code,%%ap_page_fault,ap_spurious,ap_irq,%%ap_tick,%%ap_system_call,ap_spurious,ap_spurious,ap_spurious,ap_spurious
 section .text
 worker_%1:
     mov ax,16

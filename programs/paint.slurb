@@ -1,0 +1,239 @@
+module Paint;
+import User.Screen;
+import User.Present;
+import User.Grow;
+import User.Poke;
+import User.Peek;
+import User.Wait;
+import User.ReceiveFor;
+import User.Get;
+import User.Close;
+
+// A paint program for the screen and the pointer. The left button paints
+// with the chosen colour, the right button erases, a click on the palette
+// at the bottom picks a colour, keys 1 to 8 pick one too, c clears and q
+// or Escape quits. The bar at the top follows the ticker, a program that
+// computes beside this one and reports each round through handle 2.
+//
+// The canvas holds the picture without the cursor and the bar. What is
+// shown is composed from all three, a rectangle at a time, in a scratch
+// buffer of 64 KiB. State lives in the first heap page:
+//   0 canvas, 4 scratch, 8 cursor x, 12 cursor y, 16 colour,
+//   20 last x, 24 last y, 28 buttons, 32 rounds, 36 handle 2 open.
+int Store(int at, int value) {
+    Poke(at, value & 255);
+    Poke(at + 1, (value >> 8) & 255);
+    Poke(at + 2, (value >> 16) & 255);
+    return Poke(at + 3, (value >> 24) & 127);
+}
+int Load(int at) => Peek(at) + Peek(at + 1) * 256 + Peek(at + 2) * 65536 + Peek(at + 3) * 16777216;
+
+int Swatch(int i) {
+    if (i == 0) { return 0x000000; }
+    if (i == 1) { return 0xffffff; }
+    if (i == 2) { return 0xe03030; }
+    if (i == 3) { return 0x30b040; }
+    if (i == 4) { return 0x3060e0; }
+    if (i == 5) { return 0xf0d020; }
+    if (i == 6) { return 0xc040c0; }
+    return 0x30c0c0;
+}
+int Paper() => 0xf0f0f0;
+int Top() => 16;
+int Bottom() => 728;
+
+int Put(int s, int x, int y, int colour) {
+    let at = Load(s) + (y * 1024 + x) * 4;
+    Poke(at, colour & 255);
+    Poke(at + 1, (colour >> 8) & 255);
+    return Poke(at + 2, colour >> 16);
+}
+int Canvas(int s, int x, int y) {
+    let at = Load(s) + (y * 1024 + x) * 4;
+    return Peek(at + 2) * 65536 + Peek(at + 1) * 256 + Peek(at);
+}
+
+// An arrow nine pixels wide and twelve high, outlined in black.
+int Cursor(int dx, int dy) {
+    if (dx < 0 || dy < 0 || dy >= 12 || dx > dy || dx >= 9) { return -1; }
+    if (dx == 0 || dx == dy || dy == 11 || dx == 8) { return 0x000000; }
+    return 0xffffff;
+}
+int Bar(int s, int x, int y) {
+    let rounds = Load(s + 32);
+    if (y == 15) { return 0x505050; }
+    let marker = rounds * 2 % 992;
+    if (rounds > 0 && x >= marker && x < marker + 32) { return 0x40c0ff; }
+    return 0x303030;
+}
+int Shown(int s, int x, int y) {
+    let c = Cursor(x - Load(s + 8), y - Load(s + 12));
+    if (c >= 0) { return c; }
+    if (y < Top()) { return Bar(s, x, y); }
+    return Canvas(s, x, y);
+}
+
+// Show the rectangle from x0, y0 to x1, y1, excluding the far edges.
+int Update(int s, int x0, int y0, int x1, int y1) {
+    let left = x0 < 0 ? 0 : x0;
+    let top = y0 < 0 ? 0 : y0;
+    let right = x1 > 1024 ? 1024 : x1;
+    let bottom = y1 > 768 ? 768 : y1;
+    if (left >= right || top >= bottom) { return 0; }
+    let w = right - left;
+    let rows = 16384 / w;
+    let scratch = Load(s + 4);
+    let mut y = top;
+    while (y < bottom) {
+        let h = bottom - y < rows ? bottom - y : rows;
+        let mut row = 0;
+        while (row < h) {
+            let mut x = 0;
+            let mut at = scratch + row * w * 4;
+            while (x < w) {
+                let c = Shown(s, left + x, y + row);
+                Poke(at, c & 255);
+                Poke(at + 1, (c >> 8) & 255);
+                Poke(at + 2, c >> 16);
+                at += 4;
+                x += 1;
+            }
+            row += 1;
+        }
+        if (Present(left, y, w, h, scratch) != 0) { return -1; }
+        y += h;
+    }
+    return 0;
+}
+
+// A square brush seven pixels wide, kept between the bar and the palette.
+int Dab(int s, int x, int y, int colour) {
+    let mut dy = -3;
+    while (dy <= 3) {
+        let row = y + dy;
+        if (row >= Top() && row < Bottom()) {
+            let mut dx = -3;
+            while (dx <= 3) {
+                let column = x + dx;
+                if (column >= 0 && column < 1024) { Put(s, column, row, colour); }
+                dx += 1;
+            }
+        }
+        dy += 1;
+    }
+    return 0;
+}
+int Line(int s, int x0, int y0, int x1, int y1, int colour) {
+    let dx = x1 > x0 ? x1 - x0 : x0 - x1;
+    let dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    let sx = x1 > x0 ? 1 : -1;
+    let sy = y1 > y0 ? 1 : -1;
+    let mut x = x0;
+    let mut y = y0;
+    let mut error = dx - dy;
+    while (true) {
+        Dab(s, x, y, colour);
+        if (x == x1 && y == y1) { break; }
+        let twice = error * 2;
+        if (twice > 0 - dy) { error -= dy; x += sx; }
+        if (twice < dx) { error += dx; y += sy; }
+    }
+    let left = x0 < x1 ? x0 : x1;
+    let top = y0 < y1 ? y0 : y1;
+    let right = x0 > x1 ? x0 : x1;
+    let bottom = y0 > y1 ? y0 : y1;
+    return Update(s, left - 3, top - 3, right + 4, bottom + 4);
+}
+
+int Clear(int s) {
+    let mut y = Top();
+    while (y < 768) {
+        let mut x = 0;
+        while (x < 1024) {
+            if (y < Bottom()) { Put(s, x, y, Paper()); }
+            else { Put(s, x, y, 0xc8c8c8); }
+            x += 1;
+        }
+        y += 1;
+    }
+    let mut i = 0;
+    while (i < 8) {
+        y = 736;
+        while (y < 760) {
+            let mut x = 8 + i * 32;
+            while (x < 32 + i * 32) {
+                Put(s, x, y, Swatch(i));
+                x += 1;
+            }
+            y += 1;
+        }
+        i += 1;
+    }
+    return Update(s, 0, 0, 1024, 768);
+}
+
+int Point(int s, int event) {
+    let x = event & 1023;
+    let y = (event >> 10) & 1023;
+    let buttons = (event >> 20) & 7;
+    let was = Load(s + 28);
+    let cx = Load(s + 8);
+    let cy = Load(s + 12);
+    Store(s + 8, x);
+    Store(s + 12, y);
+    Update(s, cx, cy, cx + 9, cy + 12);
+    if (y >= 736 && y < 760 && x >= 8 && (x - 8) % 32 < 24 && (x - 8) / 32 < 8) {
+        if ((buttons & 1) != 0 && (was & 1) == 0) { Store(s + 16, Swatch((x - 8) / 32)); }
+    } else if ((buttons & 3) != 0) {
+        let colour = (buttons & 1) != 0 ? Load(s + 16) : Paper();
+        let held = (was & buttons & 3) != 0;
+        if (held) { Line(s, Load(s + 20), Load(s + 24), x, y, colour); }
+        else { Line(s, x, y, x, y, colour); }
+    }
+    Store(s + 20, x);
+    Store(s + 24, y);
+    Store(s + 28, buttons);
+    return Update(s, x, y, x + 9, y + 12);
+}
+
+int Main() {
+    if (Screen() != 1024 * 65536 + 768) { return 1; }
+    let s = Grow(1);
+    let canvas = Grow(768);
+    let scratch = Grow(16);
+    if (s < 0 || canvas < 0 || scratch < 0) { return 2; }
+    Store(s, canvas);
+    Store(s + 4, scratch);
+    Store(s + 8, 512);
+    Store(s + 12, 384);
+    Store(s + 16, Swatch(0));
+    Store(s + 36, 1);
+    Clear(s);
+    while (true) {
+        let event = Wait(-1);
+        let kind = event >> 28;
+        if (event < 0) { return 3; }
+        if (kind == 7) {
+            let handle = event & 65535;
+            let n = ReceiveFor(handle, 0);
+            if (n == -1) { Close(handle); Store(s + 36, 0); }
+            else if (n >= 3) {
+                Store(s + 32, Get(0) + Get(1) * 256 + Get(2) * 65536);
+                Update(s, 0, 0, 1024, Top());
+            }
+        } else if (kind == 2) {
+            Point(s, event);
+        } else if (kind == 1) {
+            let key = event & 255;
+            if (key == 113 || key == 27) {
+                // Leave a frame that does not depend on the ticker.
+                Store(s + 32, 0);
+                Update(s, 0, 0, 1024, Top());
+                return 0;
+            }
+            if (key == 99) { Clear(s); }
+            if (key >= 49 && key <= 56) { Store(s + 16, Swatch(key - 49)); }
+        }
+    }
+    return 0;
+}

@@ -1,3 +1,5 @@
+; Wait(ticks) returns an input event, a channel handle ready to receive,
+; or 0 when the ticks have passed. A negative count waits for ever.
 ; Screen() claims the screen and returns its size as width * 65536 + height,
 ; or -1. Present(x, y, width, height, buffer) shows a rectangle of 0x00RRGGBB
 ; pixels whose rows are width * 4 bytes apart. The position travels in ebx
@@ -14,6 +16,11 @@
 %ifdef USE_Screen
 sl_User.Screen:
     screen_trap 48
+%endif
+%ifdef USE_Wait
+sl_User.Wait:
+    mov edx,[rsp+8]
+    screen_trap 50
 %endif
 %ifdef USE_Present
 sl_User.Present:

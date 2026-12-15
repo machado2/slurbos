@@ -79,7 +79,7 @@ int Echo(int end, int output) {
     return 0;
 }
 
-// Operations 0..3 are local and 8..60 select supervisor services.
+// Operations 0..3 are local and 8..62 select supervisor services.
 int Command(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
@@ -88,7 +88,7 @@ int Command(int length) {
         Print("account waits waitchain timers iostat ioaccount bench ipcbench\n");
         Print("ledger balance deposit N [CLIENT REQUEST]\ntasks handles fair ram queues affinity [FILE]\n");
         Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME which NAME loader heap fill deep\n");
-        Print("pair swarm serve call N stop screen\n");
+        Print("pair swarm serve call N stop screen paint pointer\n");
         Print("write PATH TEXT  append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
         return FileHelp();
@@ -154,6 +154,8 @@ int Command(int length) {
     if (Matches(length, "volume") == 1) { return 49; }
     if (Matches(length, "disk") == 1) { return 50; }
     if (Matches(length, "screen") == 1) { return 60; }
+    if (Matches(length, "paint") == 1) { return 61; }
+    if (Matches(length, "pointer") == 1) { return 62; }
     Interactive(length);
     return 0;
 }

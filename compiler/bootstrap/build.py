@@ -64,6 +64,7 @@ def main():
             "SetProcessDPIAware", "RegisterClassExW", "LoadCursorW", "AdjustWindowRect",
             "CreateWindowExW", "GetMessageW", "TranslateMessage", "DispatchMessageW", "DefWindowProcW",
             "BeginPaint", "EndPaint", "InvalidateRect", "PostMessageW", "DestroyWindow", "PostQuitMessage",
+            "SetCapture", "ReleaseCapture",
         ])
         import_library("gdi32", ["SetDIBitsToDevice"])
     compiler_obj = OUT / ("seed" + OBJ)

@@ -216,8 +216,10 @@ native_exit:
 ; socket for DISPLAY=:N. SLURB_SCREEN=none, another kind of DISPLAY, or a
 ; server that refuses keeps the surface without a window. Requests use the
 ; server's id base: the window is base + 1 and its graphics context base + 2.
-; The window asks only for Expose events, read between clock ticks, and
-; then paints the whole surface again.
+; The window asks for Expose, key, button and motion events. Each Expose
+; paints the whole surface again at the next clock tick; keys, through the
+; server's keyboard map, and the pointer become input events, and Ctrl+C
+; is Ctrl+C for the kernel.
 section .data
 x_directory: db "/tmp/.X11-unix/X"
 X_DIRECTORY equ $-x_directory
@@ -231,7 +233,7 @@ x_create:                               ; CreateWindow
     dw 10
     dd 0,0                              ; window, root
     dw 0,0,SCREEN_WIDTH,SCREEN_HEIGHT,0,1
-    dd 0,0x802,0,0x8000                 ; parent's visual, black, Exposure
+    dd 0,0x802,0,0x804d                 ; parent's visual, black, events
 x_name:                                 ; ChangeProperty WM_NAME STRING
     db 18,0
     dw 10
@@ -256,6 +258,10 @@ x_context:                              ; CreateGC
     dw 4
     dd 0,0,0
 X_REQUESTS equ $-x_create
+; Keysyms that are not characters, with the console's codes.
+align 4
+x_special: dd 0xff08,8, 0xff09,9, 0xff0d,13, 0xff8d,13, 0xff1b,27, 0xffff,127
+           dd 0xff51,2, 0xff52,16, 0xff53,6, 0xff54,14, 0
 section .bss
 alignb 8
 x_socket: resd 1
@@ -266,6 +272,7 @@ x_rows: resd 1                          ; image rows in one request
 x_pending: resd 1
 x_expose: resd 1
 x_error: resd 1
+x_keys: resd 512                        ; keysyms per keycode, plain and shifted
 x_image: resb 24
 x_event: resb 32
 x_address: resb 112
@@ -359,10 +366,7 @@ x_sync:
     mov dword [x_error],1
     jmp .packet
 .event:
-    and al,0x7f
-    cmp al,12                           ; Expose
-    jne .packet
-    mov dword [x_expose],1
+    call x_handle
     jmp .packet
 .reply:
     mov eax,[x_error]
@@ -370,6 +374,222 @@ x_sync:
     ret
 .failed:
     mov eax,-1
+    ret
+
+; The event in x_event.
+x_handle:
+    movzx eax,byte [x_event]
+    and eax,0x7f
+    cmp eax,12                          ; Expose
+    je .expose
+    cmp eax,2                           ; KeyPress
+    je .key
+    cmp eax,4                           ; ButtonPress
+    je .press
+    cmp eax,5                           ; ButtonRelease
+    je .release
+    cmp eax,6                           ; MotionNotify
+    je .point
+    ret
+.expose:
+    mov dword [x_expose],1
+    ret
+.press:
+    call x_button
+    or [pointer_buttons],eax
+    jmp .point
+.release:
+    call x_button
+    not eax
+    and [pointer_buttons],eax
+.point:
+    movsx ecx,word [x_event+24]
+    movsx edx,word [x_event+26]
+    jmp pointer_push
+.key:
+    movzx eax,byte [x_event+1]
+    movzx edx,word [x_event+28]         ; Shift 1, Lock 2, Control 4
+    lea r8,[x_keys]
+    lea r8,[r8+rax*8]
+    mov eax,[r8]
+    test edx,1
+    jz .plain
+    mov eax,[r8+4]
+.plain:
+    cmp eax,0x20
+    jb .special
+    cmp eax,0x7e
+    ja .special
+    mov ecx,eax
+    or ecx,0x20
+    cmp ecx,'a'
+    jb .character
+    cmp ecx,'z'
+    ja .character
+    test edx,4
+    jnz .control
+    test edx,2
+    jz .character
+    xor eax,0x20                        ; Caps Lock swaps the case
+    jmp .character
+.control:
+    lea eax,[rcx-96]
+    cmp eax,3
+    jne .character
+    mov dword [break_flag],1
+    ret
+.special:
+    lea r8,[x_special]
+.find:
+    mov ecx,[r8]
+    test ecx,ecx
+    jz .ignored
+    cmp ecx,eax
+    je .found
+    add r8,8
+    jmp .find
+.found:
+    mov eax,[r8+4]
+.character:
+    or eax,0x10000000
+    jmp input_push
+.ignored:
+    ret
+
+; The bit of the button in x_event: 1 left, 4 middle, 2 right, else 0.
+x_button:
+    movzx ecx,byte [x_event+1]
+    xor eax,eax
+    cmp ecx,1
+    jne .middle
+    mov eax,1
+.middle:
+    cmp ecx,2
+    jne .right
+    mov eax,4
+.right:
+    cmp ecx,3
+    jne .done
+    mov eax,2
+.done:
+    ret
+
+; Read the events waiting on the socket: 0, or -1 when it broke.
+x_events:
+    mov eax,16                          ; ioctl FIONREAD
+    mov edi,[x_socket]
+    mov esi,0x541b
+    lea rdx,[x_pending]
+    syscall
+    test eax,eax
+    jnz .failed
+    cmp dword [x_pending],32
+    jb .done
+    lea rsi,[x_event]
+    mov edx,32
+    call x_read
+    test eax,eax
+    jnz .failed
+    call x_handle
+    jmp x_events
+.done:
+    xor eax,eax
+    ret
+.failed:
+    mov eax,-1
+    ret
+
+; The keyboard map, for keycodes rsi up to rsi + rcx: 0, or -1.
+x_keyboard:
+    push rbx
+    push r12
+    lea rdi,[x_event]
+    mov dword [rdi],0x00020065          ; GetKeyboardMapping
+    mov [rdi+4],sil
+    mov [rdi+5],cl
+    mov word [rdi+6],0
+    mov ebx,esi
+    mov r12d,ecx
+    lea rsi,[x_event]
+    mov edx,8
+    call x_write
+    test eax,eax
+    jnz .failed
+.packet:
+    lea rsi,[x_reply]
+    mov edx,32
+    call x_read
+    test eax,eax
+    jnz .failed
+    mov al,[x_reply]
+    cmp al,1
+    je .reply
+    test al,al
+    jz .failed
+    mov rax,[x_reply]                   ; an event that came first
+    mov [x_event],rax
+    mov rax,[x_reply+8]
+    mov [x_event+8],rax
+    mov rax,[x_reply+16]
+    mov [x_event+16],rax
+    mov rax,[x_reply+24]
+    mov [x_event+24],rax
+    call x_handle
+    jmp .packet
+.reply:
+    mov edx,[x_reply+4]
+    shl edx,2
+    cmp edx,65536 - 32
+    ja .failed
+    lea rsi,[x_reply+32]
+    test edx,edx
+    jz .table
+    call x_read
+    test eax,eax
+    jnz .failed
+.table:
+    movzx r8d,byte [x_reply+1]          ; keysyms per keycode
+    test r8d,r8d
+    jz .failed
+    mov eax,r8d
+    imul eax,r12d
+    shl eax,2
+    shl dword [x_reply+4],2             ; the length in bytes
+    cmp eax,[x_reply+4]
+    ja .failed
+    lea rsi,[x_reply+32]
+    xor ecx,ecx
+.code:
+    cmp ecx,r12d
+    jae .done
+    lea edx,[rbx+rcx]
+    cmp edx,255
+    ja .done
+    mov eax,ecx
+    imul eax,r8d
+    lea r9,[rsi+rax*4]
+    mov eax,[r9]
+    lea r10,[x_keys]
+    mov [r10+rdx*8],eax
+    cmp r8d,2
+    jb .single
+    mov r11d,[r9+4]
+    test r11d,r11d
+    jz .single
+    mov eax,r11d
+.single:
+    mov [r10+rdx*8+4],eax
+    inc ecx
+    jmp .code
+.done:
+    xor eax,eax
+    pop r12
+    pop rbx
+    ret
+.failed:
+    mov eax,-1
+    pop r12
+    pop rbx
     ret
 
 x_close:
@@ -547,6 +767,19 @@ native_screen_open:
     dec ecx
     jmp .depth
 .create:
+    lea rdi,[x_keys]
+    mov ecx,512
+    xor eax,eax
+    rep stosd
+    movzx esi,byte [rbx+34]             ; min-keycode
+    movzx ecx,byte [rbx+35]
+    sub ecx,esi
+    jb .close
+    inc ecx
+    call x_keyboard
+    test eax,eax
+    jnz .close
+    lea rbx,[x_reply]
     mov eax,[x_window]
     mov [x_create+4],eax
     mov [x_name+4],eax
@@ -640,6 +873,16 @@ native_screen_show:
 native_screen_close:
     jmp x_close
 
+; Input() takes what the server has sent since it last looked.
+native_input:
+    call x_events
+    test eax,eax
+    jz .done
+    call x_close
+    mov dword [screen_window],0
+.done:
+    ret
+
 ; A clock tick while the window is open: wait for the next 10 ms mark,
 ; then read the server's events and paint everything again after an Expose.
 native_nap:
@@ -677,27 +920,9 @@ native_nap:
     syscall
     cmp eax,-4
     je .sleep
-.more:
-    mov eax,16                          ; ioctl FIONREAD
-    mov edi,[x_socket]
-    mov esi,0x541b
-    lea rdx,[x_pending]
-    syscall
+    call x_events
     test eax,eax
     jnz .lost
-    cmp dword [x_pending],32
-    jb .expose
-    lea rsi,[x_event]
-    mov edx,32
-    call x_read
-    test eax,eax
-    jnz .lost
-    mov al,[x_event]
-    and al,0x7f
-    cmp al,12
-    jne .more
-    mov dword [x_expose],1
-    jmp .more
 .expose:
     cmp dword [x_expose],0
     je .done

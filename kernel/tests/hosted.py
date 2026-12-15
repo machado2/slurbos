@@ -17,6 +17,7 @@ OUT = build.OUT
 # No check opens a window; kernel/tests/window.py tests the real ones.
 os.environ["SLURB_SCREEN"] = "none"
 sys.path.insert(0, str(HERE))
+import paint  # noqa: E402
 import screen  # noqa: E402
 
 
@@ -44,6 +45,11 @@ def corpus():
     session(b"screen\nrun picture\nscreen\nrun picture\nscreen\nhalt\n",
             BANNER + b"screen\nno frame shown\n> run picture\n> screen\n" + frame +
             b"> run picture\n> screen\n" + frame + b"> halt\nhalted\n")
+    # Paint follows a scripted pointer and keys while the ticker computes
+    # beside it, and leaves the frame its model predicts.
+    session(b"paint\n" + paint.script().encode() + b"screen\nhalt\n",
+            BANNER + b"paint\npaint 0, ticker kept running\n> screen\n" +
+            b"last frame %08x\n> halt\nhalted\n" % paint.expected())
     session(b"ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
             BANNER + b"ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n"
             b"> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n"
@@ -236,7 +242,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -258,7 +264,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

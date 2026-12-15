@@ -2,10 +2,10 @@
 %define TARGET_ID 3
 %include "common.inc"
 extern sl_Devices.Key, sl_Devices.Display, sl_Devices.HideCursor, sl_Devices.Interrupted
-extern sl_Devices.Redraw
+extern sl_Devices.Redraw, sl_Devices.TakeKey
 META
     db "-Devices.Key 0",10,"-Devices.Display 1",10,"-Devices.HideCursor 0",10
-    db "-Devices.Interrupted 0",10,"-Devices.Redraw 0",10
+    db "-Devices.Interrupted 0",10,"-Devices.Redraw 0",10,"-Devices.TakeKey 0",10
 
 %define PAGE_COUNT (ARENA_SIZE / 4096)
 %define MAP_BYTES (256 * 1024)
@@ -272,9 +272,12 @@ api Interrupted,0
     jmp sl_Devices.Interrupted
 
 %include "x86_64/keyring.inc"
+%include "x86_64/mouse.inc"
 
 ; i8042. Quiesce both ports, select translation, enable IRQ1 on the
-; first port and enable scanning. Each operation has a finite timeout.
+; first port and IRQ12 on the second, and enable scanning and the mouse's
+; reports. Each operation has a finite timeout, and a missing mouse
+; leaves only the keyboard.
 kbd_ready:
     mov ecx,100000
 .wait:
@@ -306,14 +309,46 @@ keyboard_init:
     mov al,0x60
     out 0x64,al
     call kbd_ready
-    mov al,0x65
+    mov al,0x47
     out 0x60,al
     call kbd_ready
     mov al,0xae
     out 0x64,al
     call kbd_ready
+    mov al,0xa8
+    out 0x64,al
+    mov al,0xf6                         ; defaults: 100 reports a second
+    call mouse_command
+    mov al,0xf4                         ; report
+    call mouse_command
+    call absolute_init
+    call kbd_ready
     mov al,0xf4
     out 0x60,al
+    ret
+
+; Send AL to the mouse and take its acknowledgement before interrupts
+; are on, so that it never reaches the packet decoder.
+mouse_command:
+    mov ah,al
+    call kbd_ready
+    mov al,0xd4
+    out 0x64,al
+    call kbd_ready
+    mov al,ah
+    out 0x60,al
+    mov ecx,1000000
+.answer:
+    in al,0x64
+    test al,1
+    jnz .take
+    pause
+    loop .answer
+    ret
+.take:
+    in al,0x60
+    shl dword [mouse_answers],8
+    mov [mouse_answers],al
     ret
 
 ; Preserve every interrupted register. Nothing here calls the console
@@ -333,6 +368,21 @@ keyboard_irq:
     pop rax
     iretq
 
+mouse_irq:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    call keyboard_drain
+    mov al,0x20
+    out 0xa0,al
+    out 0x20,al
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
 keyboard_drain:
     mov ecx,64
 .next:
@@ -341,9 +391,14 @@ keyboard_drain:
     jz .done
     mov ah,al
     in al,0x60
-    test ah,0xe0
+    test ah,0xc0                        ; timeout or parity error
     jnz .skip
+    test ah,0x20
+    jnz .mouse
     call key_push
+    jmp .skip
+.mouse:
+    call mouse_push
 .skip:
     loop .next
 .done:
@@ -387,6 +442,15 @@ api Poll,0
     call key_pop
 .got:
     sti
+    ret
+
+; Input() is the next pointer event, then the next key typed, or -1.
+api Input,0
+    cli
+    call pointer_pop
+    sti
+    test eax,eax
+    js sl_Devices.TakeKey
     ret
 
 ; Glyph(x,y,ascii). Centered 80x25 terminal, 8x16, 12x24 or 16x32 cells.

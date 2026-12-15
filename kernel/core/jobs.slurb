@@ -321,6 +321,30 @@ int Fair() {
 // ticks. One processor runs them in turn and needs about forty ticks; two
 // run them at once. The elapsed ticks are stored at 35620 and the number
 // of times a process was given to the second processor at 35624.
+// The paint program owns the screen while the ticker computes beside it
+// and reports each round through a channel. Returns the painter's status
+// and keeps the ticker's at 35644: its rounds, once nobody receives them.
+int Paint() {
+    let job = NextJob();
+    let ch = Create();
+    if (ch < 0) { return -100; }
+    let painter = Spawn(23, job);
+    let ticker = Spawn(24, job);
+    if (painter < 0 || ticker < 0) {
+        Finish(painter);
+        Finish(ticker);
+        Unpin(ch);
+        return -100;
+    }
+    Grant(painter, 2, 2, 1, ch);
+    Grant(ticker, 2, 2, 2, ch);
+    Unpin(ch);
+    Run(job, 1);
+    let status = Finish(painter);
+    Set32(35644, Finish(ticker));
+    return status;
+}
+
 int Pair() {
     let job = NextJob();
     let given = Get32(35108);

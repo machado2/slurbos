@@ -34,9 +34,10 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
-            ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800))
+            ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800),
+            ("paint", "Paint.Main", 4, 800), ("ticker", "Ticker.Main", 4, 0))
 CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture")
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker")
 
 
 # A quick check must finish within this many seconds. Longer ones belong

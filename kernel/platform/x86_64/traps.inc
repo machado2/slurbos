@@ -47,9 +47,10 @@ task_descriptor:
     mov [rdi+8],eax
     ret
 
-; Fill the 256 gates at rdi from the ten handlers at rsi: exceptions
+; Fill the 256 gates at rdi from the eleven handlers at rsi: exceptions
 ; without and with an error code, the page fault, the timer, the two
-; interprocessor vectors, the system call, spurious interrupt, IRQ14 and IRQ1.
+; interprocessor vectors, the system call, spurious interrupt, IRQ14, IRQ1
+; and IRQ12.
 install_gates:
     xor ecx,ecx
 .gate:
@@ -73,8 +74,12 @@ install_gates:
     mov rax,[rsi+72]
 .disk:
     cmp ecx,46
-    jne .ipi
+    jne .mouse
     mov rax,[rsi+64]
+.mouse:
+    cmp ecx,44
+    jne .ipi
+    mov rax,[rsi+80]
 .ipi:
     cmp ecx,64
     jne .tick
@@ -109,7 +114,7 @@ install_gates:
 
 section .rdata
 align 8
-handlers: dq fault,fault_code,page_fault,timer_irq,ap_irq,ap_spurious,system_call,ap_spurious,ata_irq,keyboard_irq
+handlers: dq fault,fault_code,page_fault,timer_irq,ap_irq,ap_spurious,system_call,ap_spurious,ata_irq,keyboard_irq,mouse_irq
 section .text
 traps_init:
     call fpu_init
@@ -128,8 +133,9 @@ traps_init:
     ret
 
 timer_init:
-    ; Remap the 8259 pair. PIT channel 0 at ~100 Hz. Only a mounted
-    ; scratch volume uses IRQ14 on the secondary PIC via the cascade.
+    ; Remap the 8259 pair. PIT channel 0 at ~100 Hz. The secondary PIC
+    ; brings the mouse's IRQ12 and, with a mounted scratch volume, IRQ14
+    ; through the cascade.
     mov al,0x11
     out 0x20,al
     out 0xa0,al
@@ -144,17 +150,13 @@ timer_init:
     mov al,1
     out 0x21,al
     out 0xa1,al
-    mov al,0xff
+    mov al,0xef
     cmp byte [disk_mode],1
     jne .mask
-    mov al,0xbf
+    mov al,0xaf
 .mask:
     out 0xa1,al
-    mov al,0xfc
-    cmp byte [disk_mode],1
-    jne .master
     mov al,0xf8
-.master:
     out 0x21,al
     mov al,0x36
     out 0x43,al

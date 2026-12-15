@@ -81,6 +81,7 @@ import Platform.ScreenOpen;
 import Platform.ScreenCopy;
 import Platform.ScreenShow;
 import Platform.ScreenClose;
+import Platform.Input;
 import Breaks.Cancelled;
 import Platform.Dispatch;
 import Platform.Remote;
@@ -115,7 +116,8 @@ import Loader.Programs;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
-//     on a worker, 6 waiting for file I/O, 7 sleeping, 8 console request
+//     on a worker, 6 waiting for file I/O, 7 sleeping, 8 console request,
+//     9 waiting for input or a message (Wait)
 //   4 program, 8 writable limit, 12 next ready slot plus one,
 //   16 exit status, 20 ticks used, 24 channel waited on,
 //   28 tick budget or -1 for none, 32 times scheduled, 36 job, 40 most pages it may hold,
@@ -421,6 +423,7 @@ int Wake(int c, int state) {
             // on the deadline tick wins. A later one cannot consume
             // bytes or capacity on behalf of a timed-out waiter.
             let ch = Queue(channel);
+            if (action == 2) { WakeWaiting(channel); }
             while (true) {
                 let q = First(channel, action);
                 if (q < 0) { break; }
@@ -790,6 +793,8 @@ int TimeOut(int p) {
     if (state == 7) {
         Set32(35156, Get32(35156) % 1000000000 + 1);
         Reply(p, 0);
+    } else if (state == 9) {
+        Reply(p, 0);
     } else {
         Set32(35152, Get32(35152) % 1000000000 + 1);
         Reply(p, -6);
@@ -900,6 +905,107 @@ int Present(int p) {
     return Reply(p, 0);
 }
 
+// Wait(ticks) returns the next input event of the screen's owner, a
+// receive handle whose channel has a message or no sender left, or 0
+// after the ticks pass; -1 waits for ever. Events are 32-bit values:
+//   0x1000_0000 + key, in the console's codes (2 left, 6 right,
+//     8 backspace, 9 tab, 13 enter, 14 down, 16 up, 27 escape, 127 delete)
+//   0x2000_0000 + buttons << 20 + y << 10 + x for the pointer, with
+//     button bits 1 left, 2 right and 4 middle
+//   0x7000_0000 + handle for a channel ready to receive
+// Input comes first, so that typing and pointing stay responsive.
+int Receivable(int c) {
+    let ch = Queue(c);
+    return Get32(ch + 4) > 0 || Get32(ch + 8) == 0 ? 1 : 0;
+}
+int Arrived(int p) {
+    if (Get32(35628) == p + 1) {
+        let event = Input();
+        if (event > 0) { return event; }
+        // A hosted screen without a window reads its input from the
+        // console, one line whenever the owner asks for input.
+        if (event == -2) { return Scripted(p); }
+    }
+    let mut h = 1;
+    while (h < 16) {
+        let c = Lookup(p, h, 2, 1);
+        if (c >= 0 && Receivable(c) == 1) { return 0x70000000 + h; }
+        h += 1;
+    }
+    return 0;
+}
+// "p X Y BUTTONS" moves the pointer and "k CODE" presses a key. Other
+// lines are ignored. At the end of the input the owner stops with -5.
+// The character that ended the last field is kept at 35640.
+int Field() {
+    let mut c = Get32(35640);
+    if (c == 10 || c < 0) { return -1; }
+    c = Read();
+    while (c == 32) { c = Read(); }
+    let mut value = -1;
+    while (c >= 48 && c <= 57) {
+        if (value < 0) { value = 0; }
+        if (value < 100000) { value = value * 10 + c - 48; }
+        c = Read();
+    }
+    if (c == 13) { c = Read(); }
+    Set32(35640, c);
+    return value;
+}
+int Scripted(int p) {
+    while (true) {
+        let kind = Read();
+        if (kind < 0) { Stop(p, -5); return 0; }
+        Set32(35640, 32);
+        let a = Field();
+        let b = Field();
+        let c = Field();
+        let mut end = Get32(35640);
+        while (end >= 0 && end != 10) { end = Read(); }
+        if (kind == 107 && a > 0 && a < 256) { return 0x10000000 + a; }
+        if (kind == 112 && a >= 0 && b >= 0 && c >= 0 && a < 1024 && b < 768 && c < 8) {
+            return 0x20000000 + c * 1048576 + b * 1024 + a;
+        }
+    }
+    return 0;
+}
+int Await(int p) {
+    let ticks = Reg(p, 4);
+    if (ticks < -1 || ticks > 1000) { return Reply(p, -1); }
+    let arrived = Arrived(p);
+    if (State(p) == 4) { return 0; }
+    if (arrived != 0 || ticks == 0) { return Reply(p, arrived); }
+    BeginWait(p, 9, 0, ticks);
+    return Set32(Record(p), 9);
+}
+// Complete a Wait whose condition now holds.
+int Resume(int p) {
+    if (State(p) != 9) { return 0; }
+    let arrived = Arrived(p);
+    if (State(p) == 4 || arrived == 0) { return 0; }
+    EndWait(p);
+    Reply(p, arrived);
+    Set32(Record(p), 1);
+    return Ready(p);
+}
+int WakeWaiting(int c) {
+    let limit = Get32(35120);
+    let mut p = 0;
+    while (p < limit) {
+        if (State(p) == 9 && Holds(p, c) == 1) { Resume(p); }
+        p += 1;
+    }
+    return 0;
+}
+int Holds(int p, int c) {
+    let mut h = 1;
+    while (h < 16) {
+        if (Lookup(p, h, 2, 1) == c) { return 1; }
+        h += 1;
+    }
+    return 0;
+}
+
 int Service(int p) {
     let a = Record(p);
     let number = Reg(p, 0);
@@ -911,6 +1017,7 @@ int Service(int p) {
     }
     if (number == 48) { return ScreenCall(p); }
     if (number == 49) { return Present(p); }
+    if (number == 50) { return Await(p); }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
         if (ConsoleText(p, Reg(p, 2)) != 0) { return Stop(p, -2); }
@@ -1283,6 +1390,7 @@ int Run(int job, int background) {
     let mut stalled = 0;
     while (true) {
         if (Cancelled() == 1) { return Interrupt(job, away, workers, background); }
+        if (Get32(35628) != 0) { Resume(Get32(35628) - 1); }
         while (away > 0 && Reclaim(limit, workers, background, 0) == 1) { away -= 1; }
         if (Get32(35132) != 0) { ProgressFile(); }
         if (TimerHead() >= 0) {
@@ -1299,11 +1407,16 @@ int Run(int job, int background) {
                 if (Info(2) == 3) { WaitTick(); }
                 continue;
             }
+            // The screen's owner waits for input that can still come.
+            if (Get32(35628) != 0 && State(Get32(35628) - 1) == 9) {
+                WaitTick();
+                continue;
+            }
             let mut stuck = 0;
             p = 0;
             while (p < limit) {
                 let state = State(p);
-                if ((state == 2 || state == 3) && Get32(Record(p) + 36) == job) {
+                if ((state == 2 || state == 3 || state == 9) && Get32(Record(p) + 36) == job) {
                     if (stalled + stuck == 0) {
                         TraceWait(p, limit);
                         Set32(35092, p);

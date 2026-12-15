@@ -20,7 +20,7 @@ META
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
     db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10,"-Shell.Main 0",10,"-Upper.Main 0",10
     db "-Spin.Main 0", 10, "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
-    db "-IoCheck.Main 0",10,"-Picture.Main 0",10
+    db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
     db "+User.Exchange 0",10
@@ -50,12 +50,12 @@ META
     db "+User.MapFile 111", 10
     db "+User.MapSharedFile 111",10,"+User.SyncFile 11",10,"+User.FileSize 1",10
     db "+User.Snapshot 11", 10
-    db "+User.Screen 0", 10, "+User.Present 11111", 10
+    db "+User.Screen 0", 10, "+User.Present 11111", 10, "+User.Wait 1", 10
 extern arena, extension, extent, current_slot, trap_entry
 extern preempt_entry, twin_begin, twin_end, twin_text_end
 extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main, sl_LedgerWorker.Main, sl_Shell.Main, sl_Upper.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
-extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main
+extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main, sl_Paint.Main, sl_Ticker.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
 global sl_User.ThreadId, sl_User.CpuId
@@ -70,7 +70,7 @@ global sl_User.ReadKey, sl_User.PutChar, sl_User.TextByte, sl_User.TextLength
 global sl_User.Exchange
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
 global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke
-global sl_User.Screen, sl_User.Present
+global sl_User.Screen, sl_User.Present, sl_User.Wait
 
 section .data
 align 8
@@ -78,7 +78,7 @@ align 8
 ; probes need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,sl_Spin.Main
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -524,6 +524,7 @@ global sl_User.Snapshot
 %define HOST_SCREEN
 %define USE_Screen
 %define USE_Present
+%define USE_Wait
 %include "screencalls.inc"
 sl_User.Grow:                           ; Grow(pages)
     mov esi,[rsp+8]

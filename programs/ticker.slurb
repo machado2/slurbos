@@ -1,0 +1,26 @@
+module Ticker;
+import User.SendFor;
+import User.Set;
+
+// Computes without waiting for anyone, beside the paint program. After
+// each round it offers the count through handle 2 without blocking, and
+// drops it when the queue is full. Once nobody can receive it, it ends
+// with the number of rounds as its status.
+int Main() {
+    let mut rounds = 0;
+    let mut value = 7;
+    while (true) {
+        let mut i = 0;
+        while (i < 1000000) {
+            value = (value * 75 + 74) % 65537;
+            i += 1;
+        }
+        rounds += 1;
+        Set(0, rounds & 255);
+        Set(1, (rounds >> 8) & 255);
+        Set(2, (rounds >> 16) & 255);
+        Set(3, value & 255);
+        if (SendFor(2, 4, 0) == -1) { return rounds; }
+    }
+    return 0;
+}

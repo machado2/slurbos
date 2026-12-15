@@ -217,7 +217,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -555,6 +555,104 @@ def screen_session(folder, send, press, capture):
           f"second run ended {lasted:.1f} s after its picture. Evidence in {folder}")
 
 
+VNC_PORT = 5973
+
+
+def find_cursor(width, height, pixels):
+    """Where the paint program's arrow is in a screenshot, or None."""
+    import paint
+    import screen
+    inner, _ = screen.centred(width, height, pixels)
+    for y in range(paint.TOP, screen.HEIGHT - 12):
+        row = y * screen.WIDTH
+        for x in range(screen.WIDTH - 9):
+            if inner[row + x] == 0 and inner[row + screen.WIDTH + x] == 0 and inner[row + screen.WIDTH + x + 1] == 0:
+                if all(paint.cursor(dx, dy) < 0 or inner[(y + dy) * screen.WIDTH + x + dx] == paint.cursor(dx, dy)
+                       for dy in range(12) for dx in range(9)):
+                    return x, y
+    return None
+
+
+def paint_session(folder, send, press, capture):
+    """Paint with the pointer through VMware's VNC server while the ticker
+    runs beside the paint program. Compare the screenshot with the model,
+    see the ticker's bar move, then quit with a key."""
+    import paint
+    import screen
+    from vnc import Vnc
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def ask(command, expected):
+        before = log.stat().st_size
+        send(command)
+        wait_for(log, b"\n> ", 30, after=before + len(command))
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        if reply != command + "\n" + expected + "> ":
+            raise AssertionError(f"{command}: {reply!r}")
+
+    def shown(name, want, timeout=30):
+        """Seconds until the screenshot shows want below the bar."""
+        started = monotonic()
+        while True:
+            capture(folder / name)
+            width, height, pixels = screen.read_png(folder / name)
+            inner, _ = screen.centred(width, height, pixels)
+            wrong = [i for i in range(paint.TOP * screen.WIDTH, len(inner)) if inner[i] != want[i]]
+            if not wrong:
+                return monotonic() - started, inner
+            if monotonic() - started > timeout:
+                x, y = wrong[0] % screen.WIDTH, wrong[0] // screen.WIDTH
+                raise AssertionError(f"{name}: {len(wrong)} pixels differ, first at {x},{y}: "
+                                     f"{inner[wrong[0]]:06x} for {want[wrong[0]]:06x}")
+            sleep(0.2)
+
+    before = log.stat().st_size
+    send("paint")
+    model = paint.Paint()
+    shown("start.png", model.frame())
+    viewer = Vnc(VNC_PORT)
+    try:
+        # The first position only tells VMware where the pointer is.
+        viewer.pointer(511, 383)
+        sleep(0.3)
+        viewer.pointer(512, 384)
+        sleep(0.3)
+        started = monotonic()
+        for kind, *values in paint.EVENTS:
+            if kind == "p":
+                viewer.pointer(*values)
+                model.pointer(*values)
+            else:
+                viewer.key(values[0])
+                model.key(values[0])
+            sleep(0.15)
+        took, first = shown("painted.png", model.frame())
+        followed = monotonic() - started
+        # The ticker keeps moving the bar while paint waits for input.
+        bars = {tuple(first[:paint.TOP * screen.WIDTH])}
+        for i in range(4):
+            capture(folder / f"bar{i}.png")
+            width, height, pixels = screen.read_png(folder / f"bar{i}.png")
+            bars.add(tuple(screen.centred(width, height, pixels)[0][:paint.TOP * screen.WIDTH]))
+        if len(bars) < 3:
+            raise AssertionError("the ticker's bar did not move")
+        viewer.key(ord("q"))
+    finally:
+        viewer.close()
+    wait_for(log, b"\n> ", 30, after=before)
+    reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+    if reply != "paint\npaint 0, ticker kept running\n> ":
+        raise AssertionError(f"paint: {reply!r}")
+    ask("screen", f"last frame {paint.expected():08x}\n")
+    send("pointer")
+    wait_for(log, b"absolute\n> ", 10)
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware paint passed: {len(paint.EVENTS)} events through VNC shown within "
+          f"{followed:.1f} s while the ticker ran. Evidence in {folder}")
+
+
 def check_swap_disk(folder):
     medium = (folder / "paging-flat.vmdk").read_bytes()
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
@@ -599,6 +697,11 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
     config = re.sub(r'memsize = "[0-9]+"', f'memsize = "{MEMORY}"', vmx.read_text())
+    if extra == "paint":
+        # Pointer input arrives through the built-in VNC server, on this
+        # machine only.
+        config += (f'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "{VNC_PORT}"\n'
+                   'RemoteDisplay.vnc.ip = "127.0.0.1"\n')
     vmx.write_text(config)
     if smp:
         config = config.replace('numvcpus = "1"', f'numvcpus = "{smp}"')
@@ -627,6 +730,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 interrupt_session(folder, send, press, capture, smp)
             elif extra == "screen":
                 screen_session(folder, send, press, capture)
+            elif extra == "paint":
+                paint_session(folder, send, press, capture)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
@@ -686,6 +791,7 @@ if __name__ == "__main__":
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
+    parser.add_argument("--paint", action="store_true", help="paint with the pointer through VNC")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -700,10 +806,10 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
-    if args.screen:
-        if args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
-            parser.error("--screen runs alone, on vmware")
-        args.extra = "screen"
+    if args.screen or args.paint:
+        if args.screen and args.paint or args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
+            parser.error("--screen and --paint run alone, on vmware")
+        args.extra = "screen" if args.screen else "paint"
     if args.repl:
         if args.extra or args.disk or args.swap_only:
             parser.error("--repl runs a separate diskless session")

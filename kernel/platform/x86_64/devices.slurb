@@ -86,6 +86,8 @@ int Decode(int sc) {
         if (sc == 83) { return 127; }
         if (sc == 72) { return 16; }
         if (sc == 80) { return 14; }
+        if (sc == 75) { return 2; }
+        if (sc == 77) { return 6; }
         if (sc == 28) { return 13; }
         return -1;
     }
@@ -95,6 +97,7 @@ int Decode(int sc) {
     if (sc == 170) { Put(4100, 0); return -1; }
     if (sc == 182) { Put(4101, 0); return -1; }
     if (sc == 58) { Put(4102, 1 - Fetch(4102)); return -1; }
+    if (sc == 1) { return 27; }
     if (sc == 14) { return 8; }
     if (sc == 15) { return 9; }
     if (sc == 28) { return 13; }
@@ -134,6 +137,14 @@ int Key() {
     let mut c = -1;
     while (c < 0) { c = Decode(Scan()); }
     return c;
+}
+// The next key typed while a command runs, as an input event for the
+// screen's owner, or -1.
+int TakeKey() {
+    let first = Place(4106);
+    if (first == Place(4108)) { return -1; }
+    SetPlace(4106, (first + 1) % 2048);
+    return 0x10000000 + Fetch(4112 + first);
 }
 // Called between scheduling steps, never waiting. Returns 1 when Ctrl+C
 // was pressed. What was typed before it is discarded, what follows stays.

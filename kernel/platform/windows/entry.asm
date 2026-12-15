@@ -12,6 +12,7 @@ extern WaitForSingleObject, CloseHandle, QueryPerformanceCounter, QueryPerforman
 extern SetProcessDPIAware, RegisterClassExW, LoadCursorW, AdjustWindowRect, CreateWindowExW
 extern GetMessageW, TranslateMessage, DispatchMessageW, DefWindowProcW, BeginPaint, EndPaint
 extern InvalidateRect, PostMessageW, DestroyWindow, PostQuitMessage, SetDIBitsToDevice
+extern SetCapture, ReleaseCapture
 %endif
 
 section .bss
@@ -401,6 +402,10 @@ native_screen_close:
 ; A clock tick while the window is open: wait for the next 10 ms mark of
 ; the performance counter. Sleep rounds up to the system's timer, so a
 ; late tick is followed by early ones until the clock has caught up.
+; The window's thread queues input as it arrives.
+native_input:
+    ret
+
 native_nap:
     push rbx
     sub rsp,32
@@ -523,12 +528,25 @@ window_main:
     pop rbx
     ret
 
+; Pointer messages carry the buttons held after the event and a position
+; that may lie outside the window while a button holds the capture. Keys
+; come as characters, except the arrows and Delete. Ctrl+C in the window
+; is Ctrl+C for the kernel.
 window_procedure:
     push rbx
     sub rsp,96
     mov rbx,rcx
     cmp edx,WM_PAINT
     je .paint
+    cmp edx,0x200                       ; WM_MOUSEMOVE
+    jb .keys
+    cmp edx,0x208                       ; WM_MBUTTONUP
+    jbe .pointer
+.keys:
+    cmp edx,0x102                       ; WM_CHAR
+    je .character
+    cmp edx,0x100                       ; WM_KEYDOWN
+    je .key
     cmp edx,WM_ERASEBKGND
     je .erased
     cmp edx,WM_CLOSE                    ; only the kernel closes it
@@ -560,6 +578,81 @@ window_procedure:
     mov rcx,rbx
     lea rdx,[paint]
     call EndPaint
+    jmp .handled
+.pointer:
+    mov [rsp+80],edx
+    xor eax,eax
+    test r8d,1                          ; MK_LBUTTON
+    jz .no_left
+    or eax,1
+.no_left:
+    test r8d,2                          ; MK_RBUTTON
+    jz .no_right
+    or eax,2
+.no_right:
+    test r8d,0x10                       ; MK_MBUTTON
+    jz .no_middle
+    or eax,4
+.no_middle:
+    mov [pointer_buttons],eax
+    movsx ecx,r9w
+    mov edx,r9d
+    sar edx,16
+    call pointer_push
+    cmp dword [rsp+80],0x200
+    je .handled
+    cmp dword [pointer_buttons],0
+    je .release
+    mov rcx,rbx
+    call SetCapture
+    jmp .handled
+.release:
+    call ReleaseCapture
+    jmp .handled
+.character:
+    mov eax,r8d
+    cmp eax,3
+    je .break
+    cmp eax,1
+    jb .handled
+    cmp eax,126
+    ja .handled
+    or eax,0x10000000
+    call input_push
+    jmp .handled
+.break:
+    mov dword [break_flag],1
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[on_control]
+    xor r9d,r9d                         ; CTRL_C_EVENT
+    mov qword [rsp+32],0
+    mov qword [rsp+40],0
+    call CreateThread
+    test rax,rax
+    jz .handled
+    mov rcx,rax
+    call CloseHandle
+    jmp .handled
+.key:
+    mov eax,2
+    cmp r8d,0x25                        ; VK_LEFT
+    je .special
+    mov eax,16
+    cmp r8d,0x26                        ; VK_UP
+    je .special
+    mov eax,6
+    cmp r8d,0x27                        ; VK_RIGHT
+    je .special
+    mov eax,14
+    cmp r8d,0x28                        ; VK_DOWN
+    je .special
+    mov eax,127
+    cmp r8d,0x2e                        ; VK_DELETE
+    jne .handled
+.special:
+    or eax,0x10000000
+    call input_push
     jmp .handled
 .erased:
     mov eax,1

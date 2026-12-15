@@ -51,6 +51,7 @@ entry_rel: dd 0
 %define USE_Snapshot
 %define USE_Screen
 %define USE_Present
+%define USE_Wait
 %define USE_Channel
 %define USE_Share
 %define USE_Close
@@ -260,6 +261,8 @@ imports:
     dd sl_User.Screen-$$
     db "User.Present,11111",0
     dd sl_User.Present-$$
+    db "User.Wait,1",0
+    dd sl_User.Wait-$$
     db "Console.Print,3",0
     dd sl_Console.Print-$$
     db "User.ReadKey,0",0

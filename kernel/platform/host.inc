@@ -147,8 +147,86 @@ section .bss
 alignb 16
 surface: resb SCREEN_BYTES
 screen_window: resd 1
+; Input events from the window: one producer (the window's thread on
+; Windows, the kernel itself on Linux) and the kernel as the consumer.
+input_head: resd 1
+input_tail: resd 1
+input_events: resd 256
+pointer_buttons: resd 1
 section .text
+; Queue event EAX, or drop it when the ring is full. Clobbers EDX and R8.
+input_push:
+    mov edx,[input_head]
+    sub edx,[input_tail]
+    cmp edx,256
+    jae .full
+    mov edx,[input_head]
+    and edx,255
+    lea r8,[input_events]
+    mov [r8+rdx*4],eax
+    inc dword [input_head]
+.full:
+    ret
+; A pointer event at ECX, EDX with the buttons in pointer_buttons, kept
+; on the screen. Clobbers EAX, ECX, EDX and R8.
+pointer_push:
+    test ecx,ecx
+    jns .left
+    xor ecx,ecx
+.left:
+    cmp ecx,SCREEN_WIDTH - 1
+    jle .right
+    mov ecx,SCREEN_WIDTH - 1
+.right:
+    test edx,edx
+    jns .top
+    xor edx,edx
+.top:
+    cmp edx,SCREEN_HEIGHT - 1
+    jle .bottom
+    mov edx,SCREEN_HEIGHT - 1
+.bottom:
+    mov eax,[pointer_buttons]
+    shl eax,20
+    shl edx,10
+    or eax,edx
+    or eax,ecx
+    or eax,0x20000000
+    jmp input_push
+
+; Pointer(n) reports the guest's mouse; a host has none.
+api Pointer,1
+    xor eax,eax
+    ret
+
+; Input() is the next event from the window, -1 for none, or -2 when the
+; screen has no window and the kernel reads input from the console.
+api Input,0
+    cmp dword [screen_open],0
+    je .none
+    cmp dword [screen_window],0
+    je .script
+    sub rsp,8
+    call native_input
+    add rsp,8
+    mov edx,[input_tail]
+    cmp edx,[input_head]
+    je .none
+    and edx,255
+    lea r8,[input_events]
+    mov eax,[r8+rdx*4]
+    inc dword [input_tail]
+    ret
+.script:
+    mov eax,-2
+    ret
+.none:
+    mov eax,-1
+    ret
 screen_device_open:
+    mov eax,[input_head]
+    mov [input_tail],eax
+    mov dword [pointer_buttons],0
     sub rsp,8
     lea rdi,[surface]
     mov ecx,SCREEN_BYTES / 8
