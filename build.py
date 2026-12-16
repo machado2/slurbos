@@ -36,11 +36,14 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
             ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800),
             ("paint", "Paint.Main", 4, 800), ("ticker", "Ticker.Main", 4, 0),
-            ("form", "Form.Main", 4, 800))
+            ("form", "Form.Main", 4, 800), ("compositor", "Compositor.Main", 4, 1800),
+            ("formwindow", "Form.Window", 4, 400), ("tally", "Tally.Window", 4, 300))
+# Programs that start at another entry of a program's source.
+SOURCES = {"formwindow": "form"}
 # Programs built with the toolkit in programs/toolkit, and its font.
-TOOLKIT = ("form",)
+TOOLKIT = ("form", "compositor", "tally")
 CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form")
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form", "compositor", "tally")
 
 
 # A quick check must finish within this many seconds. Longer ones belong
@@ -280,10 +283,11 @@ def volume(folder):
         binary = folder / (name + ".bin")
         if entry:
             # An image carries the stubs of the calls its module makes.
-            source = (folder / (name + ".asm")).read_text(encoding="ascii")
+            unit = SOURCES.get(name, name)
+            source = (folder / (unit + ".asm")).read_text(encoding="ascii")
             calls = sorted(set(re.findall(r"\b(?:User|Console|Channel)\.(\w+)", source)))
             run("nasm", "-Werror", "-f", "bin", "-I", str(ROOT / "compiler/mvp") + "/",
-                "-I", str(PLATFORM) + "/", "-DTARGET='user-x64'", "-DENTRY=sl_" + entry, f"-DSOURCE='{name}.asm'",
+                "-I", str(PLATFORM) + "/", "-DTARGET='user-x64'", "-DENTRY=sl_" + entry, f"-DSOURCE='{unit}.asm'",
                 *("-DUSE_" + call for call in calls), "-o", binary, native / "user.asm", cwd=folder)
         else:
             run("nasm", "-Werror", "-f", "bin", "-DPROBE=" + name, "-o", binary, native / "probes.asm",
@@ -309,7 +313,7 @@ def system(target):
     # runs that twin as a coroutine, except the machine-code probes, which
     # only a fault can stop.
     programs = {name: module(ROOT / "programs" / (name + ".slurb"), name, target)
-                for name, entry, stack, heap in PROGRAMS if entry}
+                for name, entry, stack, heap in PROGRAMS if entry and name not in SOURCES}
     volume(EFI if guest else OUT)
     # Hosted order: platform, console, the core with its process support,
     # the shell and last the greeting, which link tests replace.

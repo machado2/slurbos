@@ -1,0 +1,414 @@
+module Compositor;
+import User.ReceiveFor;
+import User.SendFor;
+import User.Close;
+import User.Shared;
+import User.Pass;
+
+// The compositor owns the screen and the input and shows the windows of
+// other programs. Each program draws in a surface it shares and says
+// which rows changed; the compositor copies what is visible of every
+// window onto the screen, back to front, inside the rectangle that
+// changed. It draws the frames: a title bar, a close box and a grip at
+// the bottom right corner.
+//
+// A click raises and focuses a window. Dragging the title bar moves it,
+// dragging the grip resizes it, and the close box closes it. A press in
+// a window's content goes to that program, with the moves and the release
+// that follow it. Keys go to the focused window only. A window whose
+// program stops, however it stops, disappears, and the compositor ends
+// when no window is left.
+//
+// Program i talks to it through handles 2 + 2i, its messages, and
+// 3 + 2i, messages to it. Its first message gives the window's largest
+// and current size and its title. The compositor answers with the
+// surface, which it allocates itself, so that no program can hand it less
+// memory than it reads. Messages to a program that cannot take them yet
+// wait in a queue of 32 and go out as soon as it can.
+//
+// The state page holds a record of 64 bytes for each window:
+//   0 open, 4 surface, 8 bytes from one surface row to the next,
+//   12 largest width, 16 largest height, 20 x, 24 y, 28 width,
+//   32 height, 36 title length, 40 first and 44 number of queued
+//   messages,
+// the titles from 512, 64 bytes each, the queues from 1024, 256 bytes
+// each, and from 3072 the number of windows in order, their order back
+// to front, the focus + 1, the drag (1 move, 2 resize, 3 to a program),
+// the dragged window, the drag offset and the buttons held.
+int Apps() => 2;
+int Desk() => 0x2f4f6f;
+int Record(int c, int i) => c + i * 64;
+int Field(int c, int i, int at) => UiLoad(c + i * 64 + at);
+int Open(int c, int i) => Field(c, i, 0);
+int Left(int c, int i) => Field(c, i, 20);
+int Top(int c, int i) => Field(c, i, 24);
+int Wide(int c, int i) => Field(c, i, 28);
+int High(int c, int i) => Field(c, i, 32);
+int Order(int c, int k) => Peek(c + 3076 + k);
+int Count(int c) => UiLoad(c + 3072);
+int Focus(int c) => UiLoad(c + 3100) - 1;
+
+// A message to program i of n bytes: its kind, two numbers of two bytes
+// and one more byte.
+int Queue(int c, int i, int n, int kind, int first, int second, int third) {
+    if (Open(c, i) == 0) { return 0; }
+    let r = Record(c, i);
+    let count = UiLoad(r + 44);
+    if (count >= 32) { return 0; }
+    let slot = c + 1024 + i * 256 + ((UiLoad(r + 40) + count) % 32) * 8;
+    Poke(slot, n);
+    Poke(slot + 1, kind);
+    Poke(slot + 2, first & 255);
+    Poke(slot + 3, first >> 8);
+    Poke(slot + 4, second & 255);
+    Poke(slot + 5, second >> 8);
+    Poke(slot + 6, third);
+    UiStore(r + 44, count + 1);
+    return Deliver(c, i);
+}
+int Deliver(int c, int i) {
+    let r = Record(c, i);
+    while (Open(c, i) != 0 && UiLoad(r + 44) > 0) {
+        let first = UiLoad(r + 40);
+        let slot = c + 1024 + i * 256 + first * 8;
+        let n = Peek(slot);
+        let mut k = 0;
+        while (k < n) {
+            Set(k, Peek(slot + 1 + k));
+            k += 1;
+        }
+        if (SendFor(3 + i * 2, n, 0) == -6) { return 0; }
+        UiStore(r + 40, (first + 1) % 32);
+        UiStore(r + 44, UiLoad(r + 44) - 1);
+    }
+    return 0;
+}
+int Waiting(int c) {
+    let mut i = 0;
+    while (i < Apps()) {
+        if (Open(c, i) != 0 && Field(c, i, 44) > 0) { return 1; }
+        i += 1;
+    }
+    return 0;
+}
+
+// Draw window i, as far as it lies inside the clip.
+int Frame(int s, int c, int i) {
+    let x = Left(c, i);
+    let y = Top(c, i);
+    let w = Wide(c, i);
+    let h = High(c, i);
+    let active = Focus(c) == i;
+    UiBox(s, x, y, w + 2, h + 26, 0x101820);
+    UiFill(s, x + 1, y + 1, w, 24, active ? 0x3060a0 : 0x6a7686);
+    let room = (w - 40) / 8;
+    let n = Field(c, i, 36) < room ? Field(c, i, 36) : room;
+    UiBytes(s, x + 8, y + 5, c + 512 + i * 64, n, active ? 0xffffff : 0xd8dce0);
+    UiFill(s, x + w - 19, y + 5, 16, 16, active ? 0xc04040 : 0x8a8a96);
+    UiText(s, x + w - 14, y + 4, "x", 0xffffff);
+    // The content, a row at a time.
+    let left = x + 1 > UiLoad(s + 528) ? x + 1 : UiLoad(s + 528);
+    let right = x + 1 + w < UiLoad(s + 536) ? x + 1 + w : UiLoad(s + 536);
+    let top = y + 25 > UiLoad(s + 532) ? y + 25 : UiLoad(s + 532);
+    let bottom = y + 25 + h < UiLoad(s + 540) ? y + 25 + h : UiLoad(s + 540);
+    if (left < right && top < bottom) {
+        let stride = Field(c, i, 8);
+        let mut from = Field(c, i, 4) + (top - y - 25) * stride + (left - x - 1) * 4;
+        let mut to = UiLoad(s) + top * 4096 + left * 4;
+        let mut row = top;
+        while (row < bottom) {
+            CopyMemory(to, from, (right - left) * 4);
+            from += stride;
+            to += 4096;
+            row += 1;
+        }
+        UiMark(s, top, bottom);
+    }
+    let mut dy = 0;
+    while (dy < 12) {
+        let mut dx = 0;
+        while (dx < 12) {
+            if (dx + dy == 11 || dx + dy == 15 || dx + dy == 19) {
+                UiPut(s, x + 1 + w - 12 + dx, y + 25 + h - 12 + dy, 0x707884);
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    return 0;
+}
+// Redraw the rectangle from the desk up.
+int Compose(int s, int c, int x, int y, int w, int h) {
+    UiClip(s, x, y, w, h);
+    UiFill(s, x, y, w, h, Desk());
+    let mut k = 0;
+    while (k < Count(c)) {
+        Frame(s, c, Order(c, k));
+        k += 1;
+    }
+    return UiUnclip(s);
+}
+int Whole(int s, int c, int i) => Compose(s, c, Left(c, i), Top(c, i), Wide(c, i) + 2, High(c, i) + 26);
+
+// Window i was at x0, y0 with the size w0 by h0: redraw what covers both.
+int Both(int s, int c, int i, int x0, int y0, int w0, int h0) {
+    let x1 = Left(c, i);
+    let y1 = Top(c, i);
+    let left = x0 < x1 ? x0 : x1;
+    let top = y0 < y1 ? y0 : y1;
+    let right = x0 + w0 > x1 + Wide(c, i) + 2 ? x0 + w0 : x1 + Wide(c, i) + 2;
+    let bottom = y0 + h0 > y1 + High(c, i) + 26 ? y0 + h0 : y1 + High(c, i) + 26;
+    return Compose(s, c, left, top, right - left, bottom - top);
+}
+
+int Raise(int s, int c, int i) {
+    let old = Focus(c);
+    if (old == i && Order(c, Count(c) - 1) == i) { return 0; }
+    let mut k = 0;
+    let mut j = 0;
+    while (k < Count(c)) {
+        if (Order(c, k) != i) {
+            Poke(c + 3076 + j, Order(c, k));
+            j += 1;
+        }
+        k += 1;
+    }
+    Poke(c + 3076 + j, i);
+    UiStore(c + 3100, i + 1);
+    Whole(s, c, i);
+    if (old >= 0 && old != i) { Compose(s, c, Left(c, old), Top(c, old), Wide(c, old) + 2, 25); }
+    return 0;
+}
+
+// Program i has stopped, or its window was closed.
+int Gone(int s, int c, int i) {
+    if (Open(c, i) == 0) { return 0; }
+    let r = Record(c, i);
+    UiStore(r, 0);
+    Close(2 + i * 2);
+    Close(3 + i * 2);
+    let mut k = 0;
+    let mut j = 0;
+    while (k < Count(c)) {
+        if (Order(c, k) != i) {
+            Poke(c + 3076 + j, Order(c, k));
+            j += 1;
+        }
+        k += 1;
+    }
+    UiStore(c + 3072, j);
+    if (UiLoad(c + 3108) == i) { UiStore(c + 3104, 0); }
+    let focus = Focus(c);
+    UiStore(c + 3100, j > 0 ? Order(c, j - 1) + 1 : 0);
+    Whole(s, c, i);
+    if (focus == i && j > 0) { Whole(s, c, Order(c, j - 1)); }
+    return 0;
+}
+
+int Short(int at) => Get(at) + Get(at + 1) * 256;
+// Program i asked for a window it cannot have: its channels end, and it
+// asks for no other.
+int Refuse(int c, int i) {
+    UiStore(Record(c, i) + 28, 1);
+    Close(2 + i * 2);
+    return Close(3 + i * 2);
+}
+// A message from program i of n bytes, which may have brought a handle.
+int Message(int s, int c, int i, int n) {
+    let length = n & 255;
+    let landed = n >> 8;
+    let r = Record(c, i);
+    if (landed > 0) { Close(landed); }
+    if (Get(0) == 1 && Open(c, i) == 0 && Wide(c, i) == 0 && length >= 10) {
+        let most_w = Short(1);
+        let most_h = Short(3);
+        let w = Short(5);
+        let h = Short(7);
+        let title = Get(9) > 40 ? 40 : Get(9);
+        if (most_w > 1024 || most_h > 768 || w < 1 || h < 1 || w > most_w || h > most_h || length < 10 + title) {
+            return Refuse(c, i);
+        }
+        let mut k = 0;
+        while (k < title) {
+            Poke(c + 512 + i * 64 + k, Get(10 + k));
+            k += 1;
+        }
+        let surface = Shared((most_w * most_h * 4 + 4095) / 4096);
+        let base = surface < 0 ? -1 : MapShared(surface);
+        Set(0, 4);
+        if (base < 0 || Pass(3 + i * 2, 1, surface) != 0) {
+            if (surface >= 0) { Close(surface); }
+            return Refuse(c, i);
+        }
+        UiStore(r, 1);
+        UiStore(r + 4, base);
+        UiStore(r + 8, most_w * 4);
+        UiStore(r + 12, most_w);
+        UiStore(r + 16, most_h);
+        UiStore(r + 20, i == 0 ? 80 : 420);
+        UiStore(r + 24, i == 0 ? 80 : 320);
+        UiStore(r + 28, w);
+        UiStore(r + 32, h);
+        UiStore(r + 36, title);
+        Poke(c + 3076 + Count(c), i);
+        UiStore(c + 3072, Count(c) + 1);
+        return Raise(s, c, i);
+    }
+    if (Get(0) == 2 && Open(c, i) != 0 && length >= 5) {
+        let top = Short(1);
+        let bottom = Short(3);
+        if (top < bottom) { return Compose(s, c, Left(c, i) + 1, Top(c, i) + 25 + top, Wide(c, i), bottom - top); }
+    }
+    return 0;
+}
+
+// The open window on top at x, y, or -1.
+int Under(int c, int x, int y) {
+    let mut k = Count(c) - 1;
+    while (k >= 0) {
+        let i = Order(c, k);
+        if (x >= Left(c, i) && y >= Top(c, i) && x < Left(c, i) + Wide(c, i) + 2 && y < Top(c, i) + High(c, i) + 26) {
+            return i;
+        }
+        k -= 1;
+    }
+    return -1;
+}
+
+int Forward(int c, int i, int x, int y, int buttons) {
+    let mut cx = x - Left(c, i) - 1;
+    let mut cy = y - Top(c, i) - 25;
+    if (cx < 0) { cx = 0; }
+    if (cy < 0) { cy = 0; }
+    if (cx > 1023) { cx = 1023; }
+    if (cy > 1023) { cy = 1023; }
+    return Queue(c, i, 6, 2, cx, cy, buttons);
+}
+
+int Pointer(int s, int c, int event) {
+    let x = event & 1023;
+    let y = (event >> 10) & 1023;
+    let buttons = (event >> 20) & 7;
+    let was = UiLoad(c + 3120);
+    UiStore(c + 3120, buttons);
+    UiMove(s, x, y);
+    let drag = UiLoad(c + 3104);
+    let i = UiLoad(c + 3108);
+    if (drag == 1) {
+        let w = Wide(c, i) + 2;
+        let h = High(c, i) + 26;
+        let mut nx = x - UiLoad(c + 3112);
+        let mut ny = y - UiLoad(c + 3116);
+        if (nx < 40 - w) { nx = 40 - w; }
+        if (nx > 984) { nx = 984; }
+        if (ny < 0) { ny = 0; }
+        if (ny > 742) { ny = 742; }
+        let ox = Left(c, i);
+        let oy = Top(c, i);
+        if (nx != ox || ny != oy) {
+            UiStore(Record(c, i) + 20, nx);
+            UiStore(Record(c, i) + 24, ny);
+            Both(s, c, i, ox, oy, w, h);
+        }
+        if ((buttons & 1) == 0) { UiStore(c + 3104, 0); }
+        return 0;
+    }
+    if (drag == 2) {
+        let ow = Wide(c, i);
+        let oh = High(c, i);
+        let mut nw = x + UiLoad(c + 3112) - Left(c, i) - 1;
+        let mut nh = y + UiLoad(c + 3116) - Top(c, i) - 25;
+        if (nw < 160) { nw = 160; }
+        if (nh < 80) { nh = 80; }
+        if (nw > Field(c, i, 12)) { nw = Field(c, i, 12); }
+        if (nh > Field(c, i, 16)) { nh = Field(c, i, 16); }
+        if (nw != ow || nh != oh) {
+            UiStore(Record(c, i) + 28, nw);
+            UiStore(Record(c, i) + 32, nh);
+            Both(s, c, i, Left(c, i), Top(c, i), ow + 2, oh + 26);
+        }
+        if ((buttons & 1) == 0) {
+            UiStore(c + 3104, 0);
+            Queue(c, i, 5, 3, nw, nh, 0);
+        }
+        return 0;
+    }
+    if (drag == 3) {
+        if (Open(c, i) != 0) { Forward(c, i, x, y, buttons); }
+        if (buttons == 0) { UiStore(c + 3104, 0); }
+        return 0;
+    }
+    if ((buttons & 1) == 0 || (was & 1) != 0) { return 0; }
+    let w = Under(c, x, y);
+    if (w < 0) { return 0; }
+    Raise(s, c, w);
+    let left = Left(c, w);
+    let top = Top(c, w);
+    let right = left + 1 + Wide(c, w);
+    let bottom = top + 25 + High(c, w);
+    UiStore(c + 3108, w);
+    if (y < top + 25) {
+        if (x >= right - 20 && x < right - 4 && y >= top + 5 && y < top + 21) { return Gone(s, c, w); }
+        UiStore(c + 3104, 1);
+        UiStore(c + 3112, x - left);
+        UiStore(c + 3116, y - top);
+    } else if (x >= right - 12 && y >= bottom - 12 && x < right && y < bottom) {
+        UiStore(c + 3104, 2);
+        UiStore(c + 3112, right - x);
+        UiStore(c + 3116, bottom - y);
+    } else if (x > left && x < right && y < bottom) {
+        UiStore(c + 3104, 3);
+        Forward(c, w, x, y, buttons);
+    }
+    return 0;
+}
+
+int Living(int c) {
+    let mut i = 0;
+    while (i < Apps()) {
+        if (Open(c, i) != 0) { return 1; }
+        i += 1;
+    }
+    return 0;
+}
+
+int Main() {
+    let s = UiStart();
+    if (s < 0) { return 1; }
+    let c = Grow(1);
+    if (c < 0) { return 2; }
+    UiFill(s, 0, 0, 1024, 768, Desk());
+    UiFlush(s);
+    // Each program's first message, in order, so that the windows always
+    // start the same way.
+    let mut i = 0;
+    while (i < Apps()) {
+        let n = ReceiveFor(2 + i * 2, 1000);
+        if (n >= 0) { Message(s, c, i, n); }
+        i += 1;
+    }
+    UiFlush(s);
+    while (Living(c) != 0) {
+        let event = Wait(Waiting(c) != 0 ? 1 : -1);
+        if (event < 0) { return 3; }
+        let kind = event >> 28;
+        if (kind == 7) {
+            let handle = event & 65535;
+            let app = (handle - 2) / 2;
+            let n = ReceiveFor(handle, 0);
+            if (n == -1) { Gone(s, c, app); }
+            else if (n >= 0) { Message(s, c, app, n); }
+        } else if (kind == 2) {
+            Pointer(s, c, event);
+        } else if (kind == 1 && Focus(c) >= 0) {
+            Queue(c, Focus(c), 2, 1, event & 255, 0, 0);
+        }
+        i = 0;
+        while (i < Apps()) {
+            Deliver(c, i);
+            i += 1;
+        }
+        UiFlush(s);
+    }
+    return UiFlush(s);
+}

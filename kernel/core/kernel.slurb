@@ -34,6 +34,7 @@ import Jobs.Handles;
 import Jobs.Fair;
 import Jobs.Pair;
 import Jobs.Paint;
+import Jobs.Windows;
 import Platform.Pointer;
 import Jobs.Swarm;
 import Jobs.Heap;
@@ -208,7 +209,7 @@ int Request(int p) {
     let cr = Peek(p, 131);
     let first = Peek(p, 132);
     let n = Peek(p, 133);
-    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 62) { return -1; }
+    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 63) { return -1; }
     if (first < 0 || n < 0 || first + n > end) { return -1; }
     if (op == 31 || op == 33 || op == 34 || op == 36 || op == 37 || op == 38 || op == 54 || op == 59) {
         if (Arguments(p, op) < 0) { Print("invalid path or file kind\n"); return cr * 256; }
@@ -571,6 +572,14 @@ int Dispatch(int op, int length) {
         Decimal(Pointer(0));
         Print(" bytes, setup "); Decimal(Pointer(4));
         return Print(Pointer(5) == 1 ? ", absolute\n" : ", relative\n");
+    }
+    if (op == 63) {  // windows
+        let status = Windows();
+        if (status == -100) { return Print("windows failed\n"); }
+        Print("windows "); Signed(status);
+        Print(", form "); Signed(Get32(35644));
+        Print(", tally "); Signed(Get32(35660));
+        return Write(10);
     }
     if (op == 61) {  // paint
         let status = Paint();

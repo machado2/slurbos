@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 import form  # noqa: E402
 import paint  # noqa: E402
 import screen  # noqa: E402
+import windows  # noqa: E402
 
 
 def compare(actual, expected):
@@ -58,6 +59,13 @@ def corpus():
         result, digest = form.expected(events)
         session(b"run form\n" + form.script(events).encode() + b"screen\nhalt\n",
                 BANNER + b"run form\n" + result.encode() + b"> screen\nlast frame %08x\n> halt\nhalted\n" % digest)
+    # Two programs in the compositor's windows: keys reach only the focused
+    # one, windows move and resize, and one that crashes or closes leaves
+    # the other usable. "e" ends a script with the windows still open.
+    for events in windows.SESSIONS.values():
+        result, digest = windows.expected(events)
+        session(b"windows\n" + windows.script(events).encode() + b"screen\nhalt\n",
+                BANNER + b"windows\n" + result.encode() + b"> screen\nlast frame %08x\n> halt\nhalted\n" % digest)
     session(b"ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
             BANNER + b"ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n"
             b"> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n"
@@ -250,7 +258,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -272,7 +280,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +

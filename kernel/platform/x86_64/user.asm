@@ -31,6 +31,7 @@ entry_rel: dd 0
 %define USE_Set
 %define USE_Peek
 %define USE_Poke
+%define USE_CopyMemory
 %define USE_Grow
 %define USE_Reserve
 %define USE_Commit
@@ -255,6 +256,34 @@ sl_User.Poke:                           ; Poke(address, value)
     xor eax,eax
     ret
 %endif
+; Copy length bytes between two ranges of the process's own memory that
+; do not overlap. A range it does not have ends it.
+%ifdef USE_CopyMemory
+sl_User.CopyMemory:                     ; CopyMemory(to, from, length)
+    mov eax,[rsp+40]
+    mov edx,[rsp+24]
+    mov ecx,[rsp+8]
+    test ecx,ecx
+    js sl_Platform.Abort
+    mov r10d,SPACE
+    lea r8,[rax+rcx]
+    cmp r8,r10
+    ja sl_Platform.Abort
+    lea r9,[rdx+rcx]
+    cmp r9,r10
+    ja sl_Platform.Abort
+    cmp rax,r9                          ; to < from + length
+    jae .apart
+    cmp rdx,r8                          ; from < to + length
+    jb sl_Platform.Abort
+.apart:
+    mov rdi,USER_BASE
+    lea rsi,[rdi+rdx]
+    add rdi,rax
+    rep movsb
+    xor eax,eax
+    ret
+%endif
 %ifdef TOOLKIT
 imports:
     db "User.Screen,0",0
@@ -295,6 +324,8 @@ imports:
     dd sl_User.Peek-$$
     db "User.Poke,11",0
     dd sl_User.Poke-$$
+    db "User.CopyMemory,111",0
+    dd sl_User.CopyMemory-$$
     db "User.Reserve,1",0
     dd sl_User.Reserve-$$
     db "User.Commit,11",0

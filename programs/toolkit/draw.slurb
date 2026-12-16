@@ -3,20 +3,34 @@ import User.Present;
 import User.Grow;
 import User.Peek;
 import User.Poke;
+import User.CopyMemory;
 import User.TextLength;
 import User.TextByte;
+import User.Wait;
+import User.MapShared;
+import User.Close;
+import User.Send;
+import User.Receive;
+import User.Get;
+import User.Set;
 
-// The toolkit draws in a canvas the size of the screen, with the pointer's
-// arrow on top, and presents the rows that changed straight from it. A
-// program that uses it is built with these files and the font after its
-// own source. Every name starts with Ui.
+// The toolkit draws in a canvas. UiStart makes it the size of the screen,
+// with the pointer's arrow on top, and presents the rows that change
+// straight from it. UiWindow makes it the surface of a window that the
+// compositor shows: memory shared with the compositor, told which rows
+// changed. A program that uses the toolkit is built with these files and
+// the font after its own source. Every name starts with Ui.
 //
 // The state takes two heap pages. The first holds
 //   0 canvas, 4 pointer x, 8 pointer y, 12 arrow shown,
 //   16 first and 20 last changed row + 1, 24 widgets, 28 focus + 1,
 //   32 pressed button + 1, 36 buttons held, 40 default button + 1,
-//   64 the pixels under the arrow, and widgets from 1024, 64 bytes each.
-// The second holds the widgets' text, 128 bytes each.
+//   64 the pixels under the arrow,
+//   512 width, 516 height, 520 bytes from one row to the next,
+//   524 1 for a window, 528 to 540 the clip: left, top, right, bottom,
+//   544 and 548 the largest width and height of a window,
+// and widgets from 1024, 64 bytes each. The second holds the widgets'
+// text, 128 bytes each.
 int UiStore(int at, int value) {
     Poke(at, value & 255);
     Poke(at + 1, (value >> 8) & 255);
@@ -25,6 +39,15 @@ int UiStore(int at, int value) {
 }
 int UiLoad(int at) => Peek(at) + Peek(at + 1) * 256 + Peek(at + 2) * 65536 + Peek(at + 3) * 16777216;
 
+int UiCanvas(int s, int canvas, int w, int h, int stride) {
+    UiStore(s, canvas);
+    UiStore(s + 16, 4096);
+    UiStore(s + 512, w);
+    UiStore(s + 516, h);
+    UiStore(s + 520, stride);
+    return UiUnclip(s);
+}
+
 // Claim the screen. The result is the state for every other call, or a
 // negative number when the screen or the memory is missing.
 int UiStart() {
@@ -32,40 +55,122 @@ int UiStart() {
     let s = Grow(2);
     let canvas = Grow(768);
     if (s < 0 || canvas < 0) { return -2; }
-    UiStore(s, canvas);
+    UiCanvas(s, canvas, 1024, 768, 4096);
     UiStore(s + 4, 512);
     UiStore(s + 8, 384);
-    UiStore(s + 16, 768);
     return s;
+}
+
+// Open a window of w by h pixels that can grow to most_w by most_h, through
+// the compositor's channels: messages from it on handle 2 and to it on
+// handle 3. The first message says the sizes and the title, and the
+// compositor answers with the surface, memory as large as the window may
+// grow that both map.
+int UiShort(int at, int value) {
+    Set(at, value & 255);
+    return Set(at + 1, (value >> 8) & 255);
+}
+int UiWindow(string title, int w, int h, int most_w, int most_h) {
+    if (w < 1 || h < 1 || w > most_w || h > most_h || most_w > 1024 || most_h > 768) { return -1; }
+    let s = Grow(2);
+    if (s < 0) { return -2; }
+    let n = TextLength(title) > 40 ? 40 : TextLength(title);
+    Set(0, 1);
+    UiShort(1, most_w);
+    UiShort(3, most_h);
+    UiShort(5, w);
+    UiShort(7, h);
+    Set(9, n);
+    let mut i = 0;
+    while (i < n) {
+        Set(10 + i, TextByte(title, i));
+        i += 1;
+    }
+    if (Send(3, 10 + n) != 0) { return -3; }
+    let answer = Receive(2);
+    if (answer < 0) { return -4; }
+    let surface = answer >> 8;
+    if (surface == 0) { return -4; }
+    let base = MapShared(surface);
+    Close(surface);
+    if (base < 0 || Get(0) != 4) { return -5; }
+    UiCanvas(s, base, w, h, most_w * 4);
+    UiStore(s + 524, 1);
+    UiStore(s + 544, most_w);
+    UiStore(s + 548, most_h);
+    return s;
+}
+
+// The next event: on the screen what Wait gives; in a window a key or a
+// pointer event inside it, 0x4000_0000 + height * 1024 + width once the
+// window has a new size, or 0x3000_0000 once the compositor has closed
+// it. Other messages give 0.
+int UiWait(int s) {
+    if (UiLoad(s + 524) == 0) { return Wait(-1); }
+    let n = Receive(2);
+    if (n < 0) { return 0x30000000; }
+    let kind = Get(0);
+    if (kind == 1 && n >= 2 && Get(1) > 0) { return 0x10000000 + Get(1); }
+    if (kind == 2 && n >= 6) {
+        let x = Get(1) + Get(2) * 256;
+        let y = Get(3) + Get(4) * 256;
+        if (x < 1024 && y < 1024 && Get(5) < 8) { return 0x20000000 + Get(5) * 1048576 + y * 1024 + x; }
+    }
+    if (kind == 3 && n >= 5) {
+        let w = Get(1) + Get(2) * 256;
+        let h = Get(3) + Get(4) * 256;
+        if (w >= 1 && h >= 1 && w <= UiLoad(s + 544) && h <= UiLoad(s + 548)) {
+            UiStore(s + 512, w);
+            UiStore(s + 516, h);
+            UiUnclip(s);
+            return 0x40000000 + h * 1024 + w;
+        }
+    }
+    return 0;
 }
 
 int UiPanel() => 0xf0f0f0;
 int UiAccent() => 0x3070d0;
 
+// Drawing stays inside the clip, which starts as the whole canvas.
+int UiClip(int s, int x, int y, int w, int h) {
+    UiStore(s + 528, x < 0 ? 0 : x);
+    UiStore(s + 532, y < 0 ? 0 : y);
+    UiStore(s + 536, x + w > UiLoad(s + 512) ? UiLoad(s + 512) : x + w);
+    return UiStore(s + 540, y + h > UiLoad(s + 516) ? UiLoad(s + 516) : y + h);
+}
+int UiUnclip(int s) {
+    UiStore(s + 528, 0);
+    UiStore(s + 532, 0);
+    UiStore(s + 536, UiLoad(s + 512));
+    return UiStore(s + 540, UiLoad(s + 516));
+}
+
 int UiPut(int s, int x, int y, int colour) {
-    if (x < 0 || y < 0 || x >= 1024 || y >= 768) { return 0; }
-    let at = UiLoad(s) + y * 4096 + x * 4;
+    if (x < UiLoad(s + 528) || y < UiLoad(s + 532) || x >= UiLoad(s + 536) || y >= UiLoad(s + 540)) { return 0; }
+    let at = UiLoad(s) + y * UiLoad(s + 520) + x * 4;
     Poke(at, colour & 255);
     Poke(at + 1, (colour >> 8) & 255);
     return Poke(at + 2, (colour >> 16) & 255);
 }
 int UiGet(int s, int x, int y) {
-    if (x < 0 || y < 0 || x >= 1024 || y >= 768) { return 0; }
-    let at = UiLoad(s) + y * 4096 + x * 4;
+    if (x < 0 || y < 0 || x >= UiLoad(s + 512) || y >= UiLoad(s + 516)) { return 0; }
+    let at = UiLoad(s) + y * UiLoad(s + 520) + x * 4;
     return Peek(at + 2) * 65536 + Peek(at + 1) * 256 + Peek(at);
 }
 
-// Rows top to bottom - 1 need presenting.
+// Rows top to bottom - 1 need showing.
 int UiMark(int s, int top, int bottom) {
     let first = top < 0 ? 0 : top;
-    let last = bottom > 768 ? 768 : bottom;
+    let last = bottom > UiLoad(s + 516) ? UiLoad(s + 516) : bottom;
     if (first >= last) { return 0; }
     if (first < UiLoad(s + 16)) { UiStore(s + 16, first); }
     if (last > UiLoad(s + 20)) { UiStore(s + 20, last); }
     return 0;
 }
 
-// The arrow, nine pixels wide and twelve high, outlined in black.
+// The arrow, nine pixels wide and twelve high, outlined in black. Only the
+// screen has one; the compositor draws it over windows.
 int UiArrow(int dx, int dy) {
     if (dx < 0 || dy < 0 || dy >= 12 || dx > dy || dx >= 9) { return -1; }
     if (dx == 0 || dx == dy || dy == 11 || dx == 8) { return 0x000000; }
@@ -82,7 +187,13 @@ int UiHide(int s) {
     while (dy < 12) {
         let mut dx = 0;
         while (dx <= dy && dx < 9) {
-            UiPut(s, x + dx, y + dy, UiLoad(s + 64 + (dy * 9 + dx) * 4));
+            if (x + dx < 1024 && y + dy < 768) {
+                let at = UiLoad(s) + (y + dy) * 4096 + (x + dx) * 4;
+                let colour = UiLoad(s + 64 + (dy * 9 + dx) * 4);
+                Poke(at, colour & 255);
+                Poke(at + 1, (colour >> 8) & 255);
+                Poke(at + 2, colour >> 16);
+            }
             dx += 1;
         }
         dy += 1;
@@ -90,7 +201,7 @@ int UiHide(int s) {
     return UiMark(s, y, y + 12);
 }
 int UiShow(int s) {
-    if (UiLoad(s + 12) != 0) { return 0; }
+    if (UiLoad(s + 12) != 0 || UiLoad(s + 524) != 0) { return 0; }
     UiStore(s + 12, 1);
     let x = UiLoad(s + 4);
     let y = UiLoad(s + 8);
@@ -98,8 +209,14 @@ int UiShow(int s) {
     while (dy < 12) {
         let mut dx = 0;
         while (dx <= dy && dx < 9) {
-            UiStore(s + 64 + (dy * 9 + dx) * 4, UiGet(s, x + dx, y + dy));
-            UiPut(s, x + dx, y + dy, UiArrow(dx, dy));
+            if (x + dx < 1024 && y + dy < 768) {
+                let at = UiLoad(s) + (y + dy) * 4096 + (x + dx) * 4;
+                UiStore(s + 64 + (dy * 9 + dx) * 4, Peek(at + 2) * 65536 + Peek(at + 1) * 256 + Peek(at));
+                let colour = UiArrow(dx, dy);
+                Poke(at, colour & 255);
+                Poke(at + 1, (colour >> 8) & 255);
+                Poke(at + 2, colour >> 16);
+            }
             dx += 1;
         }
         dy += 1;
@@ -114,39 +231,51 @@ int UiMove(int s, int x, int y) {
     return 0;
 }
 
-// Show the arrow and present every changed row.
+// Show the changed rows: present them with the arrow on the screen, or
+// tell the compositor about them.
 int UiFlush(int s) {
     UiShow(s);
     let top = UiLoad(s + 16);
     let bottom = UiLoad(s + 20);
     if (top >= bottom) { return 0; }
-    UiStore(s + 16, 768);
+    UiStore(s + 16, 4096);
     UiStore(s + 20, 0);
+    if (UiLoad(s + 524) != 0) {
+        Set(0, 2);
+        UiShort(1, top);
+        UiShort(3, bottom);
+        return Send(3, 5);
+    }
     return Present(0, top, 1024, bottom - top, UiLoad(s) + top * 4096);
 }
 
+// Fill one pixel, then double it along the row, then copy the row.
 int UiFill(int s, int x, int y, int w, int h, int colour) {
     UiHide(s);
-    let left = x < 0 ? 0 : x;
-    let top = y < 0 ? 0 : y;
-    let right = x + w > 1024 ? 1024 : x + w;
-    let bottom = y + h > 768 ? 768 : y + h;
+    let left = x < UiLoad(s + 528) ? UiLoad(s + 528) : x;
+    let top = y < UiLoad(s + 532) ? UiLoad(s + 532) : y;
+    let right = x + w > UiLoad(s + 536) ? UiLoad(s + 536) : x + w;
+    let bottom = y + h > UiLoad(s + 540) ? UiLoad(s + 540) : y + h;
     if (left >= right || top >= bottom) { return 0; }
     UiMark(s, top, bottom);
-    let canvas = UiLoad(s);
-    let blue = colour & 255;
-    let green = (colour >> 8) & 255;
-    let red = (colour >> 16) & 255;
-    let mut row = top;
+    let stride = UiLoad(s + 520);
+    let first = UiLoad(s) + top * stride + left * 4;
+    let bytes = (right - left) * 4;
+    Poke(first, colour & 255);
+    Poke(first + 1, (colour >> 8) & 255);
+    Poke(first + 2, (colour >> 16) & 255);
+    Poke(first + 3, 0);
+    let mut done = 4;
+    while (done < bytes) {
+        let n = done < bytes - done ? done : bytes - done;
+        CopyMemory(first + done, first, n);
+        done += n;
+    }
+    let mut row = top + 1;
+    let mut at = first + stride;
     while (row < bottom) {
-        let mut at = canvas + row * 4096 + left * 4;
-        let end = at + (right - left) * 4;
-        while (at < end) {
-            Poke(at, blue);
-            Poke(at + 1, green);
-            Poke(at + 2, red);
-            at += 4;
-        }
+        CopyMemory(at, first, bytes);
+        at += stride;
         row += 1;
     }
     return 0;

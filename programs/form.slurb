@@ -1,10 +1,12 @@
 module Form;
-import User.Wait;
 import User.PutChar;
 
 // A coffee order, built with the toolkit, that works with the pointer and
 // with the keyboard alone. Order prints the order on the console, Cancel
 // or Escape prints "cancelled", and an order without a name asks for one.
+// Main shows the form on its own screen, a panel in the middle; Window
+// shows the panel without its title bar in a window of the compositor,
+// which prints "closed" when the window is closed.
 int Report(int s, int name, int size, int milk) {
     Print("order: ");
     let mut k = 0;
@@ -21,6 +23,54 @@ int Report(int s, int name, int size, int milk) {
     return 0;
 }
 
+// The panel's top left corner is at x, y.
+int Fill(int s, int x, int y) {
+    let name = UiField(s, x + 24, y + 76, 352, 40);
+    UiLabel(s, x + 24, y + 56, 64, "Name", 0x202020);
+    UiLabel(s, x + 24, y + 120, 64, "Size", 0x202020);
+    UiList(s, x + 24, y + 140, 160, "Small\nMedium\nLarge", 1);
+    UiCheck(s, x + 24, y + 224, "Milk", 0);
+    UiLabel(s, x + 24, y + 286, 352, "Tab: next  Enter: order  Esc: cancel", 0x606060);
+    UiButton(s, x + 176, y + 344, 96, "Order");
+    UiButton(s, x + 288, y + 344, 96, "Cancel");
+    UiDefault(s, 6);
+    UiDrawAll(s);
+    UiFocus(s, name);
+    return UiFlush(s);
+}
+
+// Widgets: 0 name, 1 to 2 labels, 3 size, 4 milk, 5 status, 6 order,
+// 7 cancel.
+int Serve(int s) {
+    while (true) {
+        let event = UiWait(s);
+        if (event < 0) { return 2; }
+        if ((event >> 28) == 3) {
+            Print("closed\n");
+            return 0;
+        }
+        if ((event >> 28) == 4) {
+            UiFill(s, 0, 0, 1024, 768, UiPanel());
+            UiDrawAll(s);
+        }
+        let mut chosen = -1;
+        if ((event >> 28) == 1 && (event & 255) == 27) { chosen = 7; }
+        else { chosen = UiHandle(s, event); }
+        if (chosen == 6 && UiLength(s, 0) == 0) {
+            UiSetText(s, 5, "Please enter a name.", 0xc02020);
+            UiFocus(s, 0);
+            chosen = -1;
+        }
+        UiFlush(s);
+        if (chosen == 7) {
+            Print("cancelled\n");
+            return 0;
+        }
+        if (chosen == 6) { return Report(s, 0, 3, 4); }
+    }
+    return 0;
+}
+
 int Main() {
     let s = UiStart();
     if (s < 0) { return 1; }
@@ -29,35 +79,14 @@ int Main() {
     UiFill(s, 312, 184, 400, 400, UiPanel());
     UiFill(s, 312, 184, 400, 32, 0x3060a0);
     UiText(s, 324, 192, "Coffee order", 0xffffff);
-    UiLabel(s, 336, 240, 64, "Name", 0x202020);
-    let name = UiField(s, 336, 260, 352, 40);
-    UiLabel(s, 336, 304, 64, "Size", 0x202020);
-    let size = UiList(s, 336, 324, 160, "Small\nMedium\nLarge", 1);
-    let milk = UiCheck(s, 336, 408, "Milk", 0);
-    let status = UiLabel(s, 336, 470, 352, "Tab: next  Enter: order  Esc: cancel", 0x606060);
-    let order = UiButton(s, 488, 528, 96, "Order");
-    let cancel = UiButton(s, 600, 528, 96, "Cancel");
-    UiDefault(s, order);
-    UiDrawAll(s);
-    UiFocus(s, name);
-    UiFlush(s);
-    while (true) {
-        let event = Wait(-1);
-        if (event < 0) { return 2; }
-        let mut chosen = -1;
-        if ((event >> 28) == 1 && (event & 255) == 27) { chosen = cancel; }
-        else { chosen = UiHandle(s, event); }
-        if (chosen == order && UiLength(s, name) == 0) {
-            UiSetText(s, status, "Please enter a name.", 0xc02020);
-            UiFocus(s, name);
-            chosen = -1;
-        }
-        UiFlush(s);
-        if (chosen == cancel) {
-            Print("cancelled\n");
-            return 0;
-        }
-        if (chosen == order) { return Report(s, name, size, milk); }
-    }
-    return 0;
+    Fill(s, 312, 184);
+    return Serve(s);
+}
+
+int Window() {
+    let s = UiWindow("Coffee order", 400, 368, 640, 480);
+    if (s < 0) { return 1; }
+    UiFill(s, 0, 0, 400, 368, UiPanel());
+    Fill(s, 0, -32);
+    return Serve(s);
 }

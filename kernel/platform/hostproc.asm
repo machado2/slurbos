@@ -20,7 +20,7 @@ META
     db "-Adder.Main 0", 10, "-Wave.Main 0", 10, "-Reader.Main 0", 10
     db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10,"-Shell.Main 0",10,"-Upper.Main 0",10
     db "-Spin.Main 0", 10, "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
-    db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10,"-Form.Main 0",10
+    db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10,"-Form.Main 0",10,"-Compositor.Main 0",10,"-Form.Window 0",10,"-Tally.Window 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
     db "+User.Exchange 0",10
@@ -34,7 +34,7 @@ META
     db "+User.Ticks 0", 10, "+User.ReadFile 1", 10, "+User.Get 1", 10
     db "+User.Set 11", 10, "+User.Grow 1", 10, "+User.Channel 0", 10
     db "+User.Share 11", 10, "+User.Close 1", 10, "+User.Pass 111", 10
-    db "+User.Peek 1", 10, "+User.Poke 11", 10
+    db "+User.Peek 1", 10, "+User.Poke 11", 10, "+User.CopyMemory 111", 10
     db "+User.Reserve 1", 10
     db "+User.Commit 11", 10
     db "+User.Decommit 11", 10
@@ -56,6 +56,7 @@ extern preempt_entry, twin_begin, twin_end, twin_text_end
 extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main, sl_LedgerWorker.Main, sl_Shell.Main, sl_Upper.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main, sl_Paint.Main, sl_Ticker.Main, sl_Form.Main
+extern sl_Compositor.Main, sl_Form.Window, sl_Tally.Window
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
 global sl_User.ThreadId, sl_User.CpuId
@@ -69,7 +70,7 @@ extern sl_IoCheck.Main
 global sl_User.ReadKey, sl_User.PutChar, sl_User.TextByte, sl_User.TextLength
 global sl_User.Exchange
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
-global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke
+global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke, sl_User.CopyMemory
 global sl_User.Screen, sl_User.Present, sl_User.Wait
 
 section .data
@@ -78,7 +79,8 @@ align 8
 ; probes need a real processor boundary and have none.
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,sl_Spin.Main
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
-          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,sl_Form.Main,host_compiler
+          dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,sl_Form.Main
+          dq sl_Compositor.Main,sl_Form.Window,sl_Tally.Window,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -575,6 +577,70 @@ poke:
     jne host_fault
     mov ecx,[rsp+8]
     mov [rdx],cl
+    xor eax,eax
+    ret
+; CopyMemory(to, from, length) between ranges that do not overlap, a page
+; piece at a time. A lookup can suspend the twin for a demand fault and
+; keeps only a few registers, so the loop keeps its state on the stack and
+; looks the source up again once the destination is resident.
+sl_User.CopyMemory:
+    mov eax,[rsp+40]
+    mov edx,[rsp+24]
+    mov ecx,[rsp+8]
+    test ecx,ecx
+    js host_fault
+    mov r10d,SPACE
+    lea r8,[rax+rcx]
+    cmp r8,r10
+    ja host_fault
+    lea r9,[rdx+rcx]
+    cmp r9,r10
+    ja host_fault
+    cmp rax,r9
+    jae .apart
+    cmp rdx,r8
+    jb host_fault
+.apart:
+    sub rsp,32                          ; to, from, remaining, piece
+    mov [rsp],rax
+    mov [rsp+8],rdx
+    mov [rsp+16],rcx
+.next:
+    mov rcx,[rsp+16]
+    test ecx,ecx
+    jz .done
+    mov eax,[rsp]
+    and eax,4095
+    mov r9d,4096
+    sub r9d,eax
+    mov eax,[rsp+8]
+    and eax,4095
+    mov r8d,4096
+    sub r8d,eax
+    cmp r9d,r8d
+    cmova r9d,r8d
+    cmp r9d,ecx
+    cmova r9d,ecx
+    mov [rsp+24],r9
+    mov eax,[rsp+8]
+    call address
+    mov eax,[rsp]
+    call write_address
+    cmp r10d,2
+    jne host_fault
+    push rdx
+    mov eax,[rsp+16]
+    call address
+    mov rsi,rdx
+    pop rdi
+    mov rcx,[rsp+24]
+    add [rsp],rcx
+    add [rsp+8],rcx
+    sub [rsp+16],rcx
+    rep movsb
+    jmp .next
+.done:
+    add rsp,32
     xor eax,eax
     ret
 

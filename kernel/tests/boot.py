@@ -217,7 +217,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -706,6 +706,82 @@ def form_session(folder, send, press, capture):
     print(f"VMware form passed. Evidence in {folder}")
 
 
+def windows_session(folder, send, press, capture):
+    """The form and the tally in the compositor's windows through VMware's
+    VNC server: focus follows clicks and keys reach only the focused
+    window, the tally crashes and the form goes on, and its close box
+    ends it and the compositor. A crash reaches the compositor after the
+    click, so the screenshot is checked before the next keys."""
+    import windows
+    import screen
+    from vnc import Vnc
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def shown(name, want, timeout=30):
+        started = monotonic()
+        while True:
+            capture(folder / name)
+            width, height, pixels = screen.read_png(folder / name)
+            inner, _ = screen.centred(width, height, pixels)
+            wrong = [i for i in range(len(inner)) if inner[i] != want[i]]
+            if not wrong:
+                return monotonic() - started
+            if monotonic() - started > timeout:
+                x, y = wrong[0] % screen.WIDTH, wrong[0] // screen.WIDTH
+                raise AssertionError(f"{name}: {len(wrong)} pixels differ, first at {x},{y}: "
+                                     f"{inner[wrong[0]]:06x} for {want[wrong[0]]:06x}")
+            sleep(0.2)
+
+    focus = [e for e in windows.FOCUS if e[0] != "e"]
+    steps = [focus, windows.click(600, 478), [*windows.keys("Al"), *windows.click(150, 260)]]
+    viewer = Vnc(VNC_PORT)
+    try:
+        before = log.stat().st_size
+        send("windows")
+        model = windows.Compositor()
+        # VMware learns where the pointer is from the first position.
+        viewer.pointer(511, 383)
+        sleep(0.3)
+        viewer.pointer(512, 384)
+        shown("windows-start.png", model.frame())
+        started = monotonic()
+        for n, events in enumerate(steps):
+            for kind, *values in events:
+                if kind == "p":
+                    viewer.pointer(*values)
+                else:
+                    viewer.press(values[0])
+                model.event(kind, *values)
+                sleep(0.15)
+            shown(f"windows-{n + 1}.png", model.frame())
+        followed = monotonic() - started
+        for kind, *values in windows.click(469, 93):
+            viewer.pointer(*values)
+            if model.result is None:
+                model.event(kind, *values)
+            sleep(0.15)
+        wait_for(log, b"\n> ", 30, after=before + 9)
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        # The kernel stops the tally for its fault with a status of its own.
+        crashed = re.fullmatch(r"windows\n" + re.escape(model.printed) + r"windows 0, form 0, tally (-\d+)\n> ", reply)
+        if not crashed:
+            raise AssertionError(f"windows: {reply!r}")
+        before = log.stat().st_size
+        send("screen")
+        wait_for(log, b"\n> ", 30, after=before + 7)
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        if reply != f"screen\nlast frame {windows.frame_hash(model.frame()):08x}\n> ":
+            raise AssertionError(f"screen after windows: {reply!r}")
+        print(f"VMware windows: {sum(map(len, steps))} events shown within {followed:.1f} s, "
+              f"the tally crashed with {crashed.group(1)} and the form went on")
+    finally:
+        viewer.close()
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware windows passed. Evidence in {folder}")
+
+
 def check_swap_disk(folder):
     medium = (folder / "paging-flat.vmdk").read_bytes()
     # Swap slots 1 and 2 receive identical data on the first pass. Identical pages must have distinct ciphertext.
@@ -750,7 +826,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
     config = re.sub(r'memsize = "[0-9]+"', f'memsize = "{MEMORY}"', vmx.read_text())
-    if extra in ("paint", "form"):
+    if extra in ("paint", "form", "windows"):
         # Pointer input arrives through the built-in VNC server, on this
         # machine only.
         config += (f'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "{VNC_PORT}"\n'
@@ -787,6 +863,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 paint_session(folder, send, press, capture)
             elif extra == "form":
                 form_session(folder, send, press, capture)
+            elif extra == "windows":
+                windows_session(folder, send, press, capture)
             elif disk:
                 disk_session(folder, send, capture, i == 1, smp, disk_mib)
             else:
@@ -848,6 +926,7 @@ if __name__ == "__main__":
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
     parser.add_argument("--paint", action="store_true", help="paint with the pointer through VNC")
     parser.add_argument("--form", action="store_true", help="fill in the toolkit's form through VNC")
+    parser.add_argument("--windows", action="store_true", help="two programs in the compositor's windows through VNC")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
     parser.add_argument("--disk", action="store_true", help="two boots with a new disposable IDE disk")
@@ -862,10 +941,12 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
-    if args.screen + args.paint + args.form:
-        if args.screen + args.paint + args.form > 1 or args.extra or args.repl or args.disk or args.swap_only or args.engine != "vmware":
-            parser.error("--screen, --paint and --form run alone, on vmware")
-        args.extra = "screen" if args.screen else "paint" if args.paint else "form"
+    if args.screen + args.paint + args.form + args.windows:
+        if (args.screen + args.paint + args.form + args.windows > 1 or args.extra or args.repl or args.disk
+                or args.swap_only or args.engine != "vmware"):
+            parser.error("--screen, --paint, --form and --windows run alone, on vmware")
+        args.extra = ("screen" if args.screen else "paint" if args.paint else "form" if args.form
+                      else "windows")
     if args.repl:
         if args.extra or args.disk or args.swap_only:
             parser.error("--repl runs a separate diskless session")

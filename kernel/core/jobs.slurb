@@ -345,6 +345,51 @@ int Paint() {
     return status;
 }
 
+// The compositor and two programs in windows, the form and the tally.
+// Program i gets the compositor's messages on handle 2 and sends on
+// handle 3; the compositor gets program i's messages on 2 + 2i and sends
+// to it on 3 + 2i. The form may print its order. The result is the
+// compositor's status, with the form's at 35644 and the tally's at 35660.
+int Windows() {
+    let job = NextJob();
+    let compositor = Spawn(26, job);
+    let form = Spawn(27, job);
+    let tally = Spawn(28, job);
+    if (compositor < 0 || form < 0 || tally < 0) {
+        Finish(compositor);
+        Finish(form);
+        Finish(tally);
+        return -100;
+    }
+    let mut i = 0;
+    while (i < 2) {
+        let app = i == 0 ? form : tally;
+        let up = Create();
+        let down = Create();
+        if (up >= 0 && down >= 0) {
+            Grant(compositor, 2 + i * 2, 2, 1, up);
+            Grant(app, 3, 2, 2, up);
+            Grant(compositor, 3 + i * 2, 2, 2, down);
+            Grant(app, 2, 2, 1, down);
+        }
+        if (up >= 0) { Unpin(up); }
+        if (down >= 0) { Unpin(down); }
+        if (up < 0 || down < 0) {
+            Finish(compositor);
+            Finish(form);
+            Finish(tally);
+            return -100;
+        }
+        i += 1;
+    }
+    Grant(form, 1, 1, 2, 0);
+    Run(job, 1);
+    let status = Finish(compositor);
+    Set32(35644, Finish(form));
+    Set32(35660, Finish(tally));
+    return status;
+}
+
 int Pair() {
     let job = NextJob();
     let given = Get32(35108);

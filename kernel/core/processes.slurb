@@ -252,6 +252,8 @@ int Launch(int kind, int base, int limit, int program, int job) {
     if (p >= Get32(35120)) { Set32(35120, p + 1); }
     Set32(a + 28, -1);  // runs until it ends, faults or Ctrl+C stops it
     Set32(a + 36, job);
+    Set32(Node(p) + 40, 0);
+    Set32(Node(p) + 44, 0);
     return p;
 }
 int Spawn(int program, int job) {
@@ -918,24 +920,71 @@ int Receivable(int c) {
     let ch = Queue(c);
     return Get32(ch + 4) > 0 || Get32(ch + 8) == 0 ? 1 : 0;
 }
-int Arrived(int p) {
-    if (Get32(35628) == p + 1) {
-        let event = Input();
-        if (event > 0) { return event; }
-        // A hosted screen without a window reads its input from the
-        // console, one line whenever the owner asks for input.
-        if (event == -2) { return Scripted(p); }
-    }
-    let mut h = 1;
-    while (h < 16) {
-        let c = Lookup(p, h, 2, 1);
-        if (c >= 0 && Receivable(c) == 1) { return 0x70000000 + h; }
-        h += 1;
+// Whether a process other than p is ready to run after a wait ended:
+// one that a message, a deadline or a reply woke and that has not waited
+// again yet. One that never waits, such as the ticker, does not count.
+int Woken(int p) {
+    let limit = Get32(35120);
+    let mut q = 0;
+    while (q < limit) {
+        let state = State(q);
+        if (q != p && (state == 1 || state == 5) && Get32(Node(q) + 40) != 0) { return 1; }
+        q += 1;
     }
     return 0;
 }
-// "p X Y BUTTONS" moves the pointer and "k CODE" presses a key. Other
-// lines are ignored. At the end of the input the owner stops with -5.
+// Whether the message waiting on channel c answers p, which receives
+// it: the channel has lost its last sender, or a sender has waited since
+// it started, as a program does that waits for p's messages. A program
+// that never waits, such as the ticker, only sends a stream.
+int Answers(int p, int c) {
+    if (Get32(Queue(c) + 8) == 0) { return 1; }
+    let limit = Get32(35120);
+    let mut q = 0;
+    while (q < limit) {
+        let state = State(q);
+        if (q != p && state != 0 && state != 4 && Get32(Node(q) + 44) != 0) {
+            let mut h = 1;
+            while (h < 16) {
+                if (Lookup(q, h, 2, 2) == c) { return 1; }
+                h += 1;
+            }
+        }
+        q += 1;
+    }
+    return 0;
+}
+// Input comes first, then messages. A hosted screen without a window
+// reads its input from the console, one line whenever the owner asks for
+// input, every process woken since the last line has waited again and no
+// message that answers the owner is waiting. So each line takes full
+// effect before the next and every run of a script is the same, while a
+// stream of messages cannot hold the script back.
+int Arrived(int p) {
+    let owner = Get32(35628) == p + 1;
+    let mut event = 0;
+    if (owner) {
+        event = Input();
+        if (event > 0) { return event; }
+    }
+    let mut ready = 0;
+    let mut answer = 0;
+    let mut h = 1;
+    while (h < 16) {
+        let c = Lookup(p, h, 2, 1);
+        if (c >= 0 && Receivable(c) == 1) {
+            if (ready == 0) { ready = h; }
+            if (event == -2 && answer == 0 && Answers(p, c) == 1) { answer = h; }
+        }
+        h += 1;
+    }
+    if (event == -2 && answer == 0 && Woken(p) == 0) { return Scripted(p); }
+    return ready == 0 ? 0 : 0x70000000 + ready;
+}
+// "p X Y BUTTONS" moves the pointer and "k CODE" presses a key. "e" ends
+// the input there, so that the console's next lines go to the shell.
+// Other lines are ignored. At the end of the input the owner stops with
+// -5.
 // The character that ended the last field is kept at 35640.
 int Field() {
     let mut c = Get32(35640);
@@ -963,6 +1012,7 @@ int Scripted(int p) {
         let c = Field();
         let mut end = Get32(35640);
         while (end >= 0 && end != 10) { end = Read(); }
+        if (kind == 101) { Stop(p, -5); return 0; }
         if (kind == 107 && a > 0 && a < 256) { return 0x10000000 + a; }
         if (kind == 112 && a >= 0 && b >= 0 && c >= 0 && a < 1024 && b < 768 && c < 8) {
             return 0x20000000 + c * 1048576 + b * 1024 + a;

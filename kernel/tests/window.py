@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import form  # noqa: E402
 import paint  # noqa: E402
 import screen  # noqa: E402
+import windows  # noqa: E402
 
 TITLE = "SlurbOS screen"
 
@@ -57,8 +58,11 @@ class Windows:
                 raise TimeoutError("no window")
             time.sleep(0.05)
         self.window = window
+        # A window just created may not have its size yet.
         rect = w.RECT()
-        user.GetClientRect(window, c.byref(rect))
+        while user.GetClientRect(window, c.byref(rect)) and (rect.right, rect.bottom) != (screen.WIDTH, screen.HEIGHT):
+            assert time.monotonic() < deadline, (rect.right, rect.bottom)
+            time.sleep(0.05)
         assert (rect.right, rect.bottom) == (screen.WIDTH, screen.HEIGHT), (rect.right, rect.bottom)
         self.buttons = 0
         self.clear_of_pointer()
@@ -228,9 +232,16 @@ class X11:
         self.send(2, keycode, 0, 0, 1 if shift or column else 0)
 
 
-def until(window, want, deadline, rows=range(screen.HEIGHT)):
-    """Capture until the rows match want; the last capture and its errors."""
+def until(window, want, deadline, rows=range(screen.HEIGHT), model=None):
+    """Capture until the rows match want; the last capture and its errors.
+    The window system makes up pointer moves from the real pointer when it
+    is over the window, as when the window appears, so first tell the
+    window again where the model has the pointer: a move to the same place
+    with the same buttons changes nothing."""
     while True:
+        if model is not None:
+            window.pointer(model.x, model.y, model.buttons)
+            time.sleep(0.05)
         pixels = window.capture()
         wrong = [(i % screen.WIDTH, i // screen.WIDTH) for y in rows
                  for i in range(y * screen.WIDTH, (y + 1) * screen.WIDTH) if pixels[i] != want[i]]
@@ -294,7 +305,7 @@ def drive(process):
     # put it where the model has it. Moving the real pointer over the
     # window during the test would disturb it the same way.
     window.pointer(512, 384, 0)
-    pixels, wrong = until(window, model.frame(), time.monotonic() + 8, range(paint.TOP, screen.HEIGHT))
+    pixels, wrong = until(window, model.frame(), time.monotonic() + 8, range(paint.TOP, screen.HEIGHT), model)
     assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
     started = time.monotonic()
     for kind, *values in paint.EVENTS:
@@ -305,7 +316,7 @@ def drive(process):
             window.key(values[0])
             model.key(values[0])
     want = model.frame()
-    pixels, wrong = until(window, want, time.monotonic() + 10, range(paint.TOP, screen.HEIGHT))
+    pixels, wrong = until(window, want, time.monotonic() + 10, range(paint.TOP, screen.HEIGHT), model)
     assert not wrong, describe(pixels, want, wrong)
     followed = time.monotonic() - started
     # The ticker moves the bar while paint waits for input.
@@ -327,7 +338,7 @@ def filling(kernel, session):
             window = driver(time.monotonic() + 8)
             model = form.Form()
             window.pointer(512, 384, 0)
-            pixels, wrong = until(window, model.frame(), time.monotonic() + 8)
+            pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
             assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
             started = time.monotonic()
             # Every event but the last, which ends the form.
@@ -335,7 +346,7 @@ def filling(kernel, session):
                 (window.pointer if kind == "p" else window.key)(*values)
                 model.event(kind, *values)
             want = model.frame()
-            pixels, wrong = until(window, want, time.monotonic() + 10)
+            pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
             assert not wrong, f"{session}: " + describe(pixels, want, wrong)
             followed = time.monotonic() - started
             kind, *values = events[-1]
@@ -350,12 +361,52 @@ def filling(kernel, session):
     print(f"the form followed {len(events)} events by {session} in {followed:.1f} s: {result.strip()}")
 
 
+def windowing(kernel):
+    """The form and the tally in the compositor's windows: focus moves with
+    clicks, keys reach only the focused window, the tally crashes and the
+    form goes on until its close box ends it, and the compositor with it.
+    A crash reaches the compositor after the click, so the frame is checked
+    before the next keys."""
+    focus = [e for e in windows.FOCUS if e[0] != "e"]
+    steps = [focus, windows.click(600, 478), [*windows.keys("Al"), *windows.click(150, 260)]]
+    with start(kernel, b"windows") as process:
+        try:
+            window = driver(time.monotonic() + 8)
+            model = windows.Compositor()
+            window.pointer(512, 384, 0)
+            pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
+            assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
+            started = time.monotonic()
+            for n, events in enumerate(steps):
+                for kind, *values in events:
+                    (window.pointer if kind == "p" else window.key)(*values)
+                    model.event(kind, *values)
+                want = model.frame()
+                pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
+                assert not wrong, f"step {n + 1}: " + describe(pixels, want, wrong)
+            followed = time.monotonic() - started
+            for kind, *values in windows.click(469, 93):
+                window.pointer(*values)
+                if model.result is None:
+                    model.event(kind, *values)
+        except BaseException:
+            process.kill()
+            raise
+        output, _ = process.communicate(b"screen\nhalt\n", timeout=30)
+    text = output.decode()
+    result = model.printed + f"windows {model.result}, form {model.status[0]}, tally {model.status[1]}\n"
+    assert result in text, text
+    assert f"last frame {windows.frame_hash(model.frame()):08x}" in text, text
+    print(f"two windows followed {sum(map(len, steps)) + 3} events in {followed:.1f} s; the tally crashed and the form went on")
+
+
 def main():
     kernel = sys.argv[1]
     picture(kernel)
     painting(kernel)
     filling(kernel, "mouse")
     filling(kernel, "keyboard")
+    windowing(kernel)
 
 
 if __name__ == "__main__":
