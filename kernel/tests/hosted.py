@@ -656,10 +656,11 @@ def terminal():
             os.write(master, b"echo kept\r")
             read_until(b"> echo kept\nkept\n> ")
             # A command that ends by itself leaves what was typed meanwhile.
-            os.write(master, b"selfhost\r")
-            read_until(b"> selfhost\n")
+            # The loop takes a fraction of a second.
+            os.write(master, b"while (k < 100000) { k += 1; }\r")
+            read_until(b"> while (k < 100000) { k += 1; }\n")
             os.write(master, b"echo after\r")
-            read_until(b"> selfhost\ncompiler assembled\n> echo after\nafter\n> ")
+            read_until(b"> while (k < 100000) { k += 1; }\n> echo after\nafter\n> ")
             # At the prompt Ctrl+C is a key: it discards the line.
             os.write(master, b"abc")
             read_until(b"> abc")
@@ -671,7 +672,7 @@ def terminal():
             compare(result, BANNER + b"hellx\b \bo\n" + GREETING + b"> ?\nunknown command\n" +
                     b"> echo text\ntext\n" * 30 + b"> let mut k = 7\n" + stops +
                     b"> k\n7\n> echo kept\nkept\n" +
-                    b"> selfhost\ncompiler assembled\n> echo after\nafter\n> abc^C\n> hello\n" +
+                    b"> while (k < 100000) { k += 1; }\n> echo after\nafter\n> abc^C\n> hello\n" +
                     GREETING + b"> halt\nhalted\n")
             assert child.wait(timeout=5) == 0 and termios.tcgetattr(slave) == original
             (OUT / "terminal.log").write_bytes(result)

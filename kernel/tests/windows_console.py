@@ -122,10 +122,11 @@ with subprocess.Popen([sys.argv[1]], stdin=console_in, stdout=console_out, stder
         type_text("echo kept\r")
         await_screen("> echo kept\nkept\n>")
         # A command that ends by itself leaves what was typed meanwhile.
-        type_text("selfhost\r")
-        await_screen("> selfhost")
+        # The loop takes a fraction of a second.
+        type_text("while (k < 100000) { k += 1; }\r")
+        await_screen("> while (k < 100000) { k += 1; }")
         type_text("echo after\r")
-        await_screen("> selfhost\ncompiler assembled\n> echo after\nafter\n>")
+        await_screen("> while (k < 100000) { k += 1; }\n> echo after\nafter\n>")
         # At the prompt Ctrl+C is a key: it discards the line.
         type_text("abc")
         await_screen("> abc")

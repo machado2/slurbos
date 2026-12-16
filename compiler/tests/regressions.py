@@ -1317,7 +1317,7 @@ PROBES = (provider_swap, deferred_libraries, provider_trace_tables, generic_meta
           returned_places, reborrows, generic_moves, semantics, overloads, runtime,
           expanding_heap, shell_tests, core_tests)
 # Probes that take longer than a quick check may. They run with --full-test.
-SLOW = ("provider_trace_tables",)
+SLOW = ("provider_trace_tables", "semantics", "transfer_contracts")
 
 
 if __name__ == "__main__":
