@@ -66,12 +66,21 @@ bool Entered() {
 void Shortcut(ref Desktop host, ref Vector<Pane> windows, Peer target, int key) {
     Dispatch(ref host, ref windows, Event(target.Handle(), Signal.Key, 0, 0, key), false);
 }
+// These strokes target document pixels at Actual size. Only the surrounding
+// controls and window dimensions use the interface scale.
+Rect ActualPage(in Pane pane) {
+    let box = pane.App.Doc.View.Destination();
+    let page = pane.App.Doc.Page().Bounds();
+    if (box.Right - box.Left != page.Right || box.Bottom - box.Top != page.Bottom) {
+        fail HostError.Read;
+    }
+    return box;
+}
 void Dot(ref Desktop host, ref Vector<Pane> windows, int index, int px) {
     let peer = windows[index].Host.Copy();
-    let r = windows[index].App.Doc.View.Destination();
-    let scale = windows[index].App.Display.Copy();
-    let x = r.Left + scale.Edge(px);
-    let y = r.Top + scale.Edge(120);
+    let r = ActualPage(in windows[index]);
+    let x = r.Left + px;
+    let y = r.Top + 120;
     Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Press, x, y, 1), false);
     Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Release, x, y, 0), false);
 }
@@ -296,16 +305,15 @@ void PressKey(ref Desktop host, ref Vector<Pane> windows, Peer target, int code)
 // Both runs include input dispatch, drawing and the call to the OS.
 // The device may scan out later, so this is not display latency.
 long Replay(ref Desktop host, ref Vector<Pane> windows, Peer target, bool clip) {
-    let box = windows[0].App.Doc.View.Destination();
-    let ratio = windows[0].App.Ratio.Copy();
-    let x = box.Left + ratio.Edge(44);
-    let y = box.Top + ratio.Edge(72);
+    let box = ActualPage(in windows[0]);
+    let x = box.Left + 44;
+    let y = box.Top + 72;
     Dispatch(ref host, ref windows, Event(target.Handle(), Signal.Press, x, y, 1), false);
     let began = Micros();
     let mut i = 0;
     while (i < 48) {
         i += 1;
-        let move = Event(target.Handle(), Signal.Move, x + ratio.Edge(9 * i), y + ratio.Edge(4 * i), 1);
+        let move = Event(target.Handle(), Signal.Move, x + 9 * i, y + 4 * i, 1);
         if (clip) { Dispatch(ref host, ref windows, move, false); }
         else {
             let pane = windows.GetMut(0);
@@ -345,10 +353,9 @@ int Twins(ref Desktop host, ref Vector<Pane> windows, string path) {
     foreach (index in [0, 1]) {
         let i = index.Copy();
         let peer = windows[i].Host.Copy();
-        let box = windows[i].App.Doc.View.Destination();
-        let ratio = windows[i].App.Ratio.Copy();
-        let x = box.Left + ratio.Edge(90 + i * 160);
-        let y = box.Top + ratio.Edge(300);
+        let box = ActualPage(in windows[i]);
+        let x = box.Left + 90 + i * 160;
+        let y = box.Top + 300;
         SendPoint(peer, x, y, true);
         Receive(ref host, ref windows, peer, Signal.Press);
         SendPoint(peer, x, y, false);
@@ -391,11 +398,11 @@ int Main(Vector<string> args) {
     SendResize(first, width, height);
     while (windows[0].Back.View().Width() != width) { Receive(ref host, ref windows, first, Signal.Resize); }
     if (windows[0].Back.View().Height() != height) { return 1; }
-    let box = windows[0].App.Doc.View.Destination();
-    SendPoint(first, box.Left + ratio.Edge(50), box.Top + ratio.Edge(50), true);
+    let box = ActualPage(in windows[0]);
+    SendPoint(first, box.Left + 50, box.Top + 50, true);
     Receive(ref host, ref windows, first, Signal.Press);
     if (!windows[0].App.Doc.Active()) { return 2; }
-    SendPoint(first, box.Left + ratio.Edge(400), box.Top + ratio.Edge(220), false);
+    SendPoint(first, box.Left + 400, box.Top + 220, false);
     Receive(ref host, ref windows, first, Signal.Release);
     if (!windows[0].App.Doc.Dirty() || windows[0].App.Doc.Active()) { return 3; }
     if (windows[0].App.Form.Title() != "* Slurb Draw - Untitled") { return 94; }
@@ -460,9 +467,9 @@ int Main(Vector<string> args) {
     if (windows[1].App.Path != revised || windows[1].App.Name != leaf ||
         windows[1].App.Form.Title() != $"Slurb Draw - {leaf}") { return 78; }
 
-    let r = windows[1].App.Doc.View.Destination();
-    let x = r.Left + ratio.Edge(30);
-    let y = r.Top + ratio.Edge(290);
+    let r = ActualPage(in windows[1]);
+    let x = r.Left + 30;
+    let y = r.Top + 290;
     SendPoint(last, x, y, true);
     Receive(ref host, ref windows, last, Signal.Press);
     SendPoint(last, x, y, false);
