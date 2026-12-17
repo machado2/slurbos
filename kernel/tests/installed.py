@@ -118,14 +118,14 @@ def exercise(folder, send, capture, port, wait_for, mark):
         close("first")
     assert original != enlarged
     assert g.command("pages") == free
-    assert "no session grants" in g.command("permissions")
+    assert "no grants" in g.command("permissions")
     assert "access denied" in g.command("launch read /Apps/Paint secret")
     assert "index cleared" in g.command("apps clear")
     with g.desktop():
         assert toolbar(start("again")) == enlarged
         close("again")
     assert g.command("pages") == free
-    assert "no session grants" in g.command("permissions")
+    assert "no grants" in g.command("permissions")
     assert "private" in g.command("cat secret")
     g.halt()
     print("Shared and private toolkits, installed desktop launch, private settings, access boundaries and page recovery passed in", folder)

@@ -30,7 +30,7 @@ Use `python3` on Linux. Add `--origin Toolkit=system` or `--origin Toolkit=priva
 
 The [class loader](../kernel/core/libraries.slurb) links `SLX3` applications and `SLL2` libraries at launch, checks signatures and nested class layouts, and gives each process its own writable state. The system supplies the protected runtime. The combined image must fit 4 MiB and may contain up to 16 modules. The guest currently installs assets included in the boot image. Loading plug-ins into an already running process remains open.
 
-A compatible update to the **system toolkit** preserves session grants and private preferences. The kernel compares the original app and its other libraries, accounting for the addresses filled in by the loader. Adding a private toolkit or changing an app or private library requires fresh approval. Pending confirmations still cover the exact bytes originally reviewed.
+A compatible update to the **system toolkit** preserves approvals and private preferences within a boot. After a restart with a different toolkit, the affected apps need a fresh approval. The kernel compares the original app and its other libraries, accounting for the addresses filled in by the loader. Adding a private toolkit or changing an app or private library requires fresh approval. Pending confirmations still cover the exact bytes originally reviewed.
 
 ## Try two libraries with the same name
 

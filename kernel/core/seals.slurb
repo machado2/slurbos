@@ -1,0 +1,164 @@
+module Seals;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.HashStart;
+import Platform.HashBlock;
+import Platform.Stretch;
+import Platform.Secret;
+import Platform.Entropy;
+import Platform.Stamp;
+import Storage.Get32;
+import Storage.Set32;
+
+// SHA-256 (FIPS 180-4), HMAC (RFC 2104) and PBKDF2 (RFC 8018), written
+// from those descriptions. The block function is in platform/sha256.inc.
+// This is experimental code with no outside review. The layout up to
+// offset 192 is shared with the adapter. Nothing here is mapped into a
+// process. Messages must not overlap this page.
+int State() => 0x51600000;
+int Block() => State() + 32;
+int Inner() => State() + 96;
+int Outer() => State() + 128;
+int Result() => State() + 160;
+int Total() => State() + 192;
+int Pad() => State() + 256;
+int Digest() => State() + 320;
+int Word() => State() + 352;
+
+int Move(int dest, int source, int n) {
+    let mut i = 0;
+    while (i < n) { Put(dest + i, Fetch(source + i)); i += 1; }
+    return n;
+}
+int Clear(int a, int n) {
+    let mut i = 0;
+    while (i < n) { Put(a + i, 0); i += 1; }
+    return 0;
+}
+// Compare without stopping at the first difference.
+int Equal(int a, int b, int n) {
+    let mut different = 0;
+    let mut i = 0;
+    while (i < n) { different = different | (Fetch(a + i) ^ Fetch(b + i)); i += 1; }
+    return different == 0 ? 1 : 0;
+}
+int Begin() { HashStart(); return Set32(Total(), 0); }
+int Add(int a, int n) {
+    let used = Get32(Total()) % 64;
+    Set32(Total(), Get32(Total()) + n);
+    let mut i = 0;
+    if (used != 0) {
+        while (i < n && used + i < 64) { Put(Block() + used + i, Fetch(a + i)); i += 1; }
+        if (used + i < 64) { return 0; }
+        HashBlock(Block());
+    }
+    while (i + 64 <= n) { HashBlock(a + i); i += 64; }
+    return Move(Block(), a + i, n - i);
+}
+// Write the 32-byte result. No message here exceeds 256 MiB, so its
+// length in bits always fits the last four bytes.
+int End(int dest) {
+    let total = Get32(Total());
+    let mut at = total % 64;
+    Put(Block() + at, 128);
+    at += 1;
+    if (at > 56) {
+        Clear(Block() + at, 64 - at);
+        HashBlock(Block());
+        at = 0;
+    }
+    Clear(Block() + at, 60 - at);
+    Put(Block() + 60, (total >> 21) & 255);
+    Put(Block() + 61, (total >> 13) & 255);
+    Put(Block() + 62, (total >> 5) & 255);
+    Put(Block() + 63, (total << 3) & 255);
+    HashBlock(Block());
+    let mut i = 0;
+    while (i < 32) { Put(dest + i, Fetch(State() + (i ^ 3))); i += 1; }
+    return 0;
+}
+int Hash(int a, int n, int dest) {
+    Begin();
+    Add(a, n);
+    return End(dest);
+}
+// Keep only the two states after the padded key. Keys are at most 64
+// bytes and already in Pad.
+int PadState(int value, int dest) {
+    let mut i = 0;
+    while (i < 64) { Put(Pad() + i, Fetch(Pad() + i) ^ value); i += 1; }
+    Begin();
+    HashBlock(Pad());
+    Move(dest, State(), 32);
+    i = 0;
+    while (i < 64) { Put(Pad() + i, Fetch(Pad() + i) ^ value); i += 1; }
+    return 0;
+}
+int Key(int a, int n) {
+    if (n < 0 || n > 64) { return -1; }
+    Clear(Pad(), 64);
+    Move(Pad(), a, n);
+    PadState(54, Inner());
+    PadState(92, Outer());
+    return Clear(Pad(), 64);
+}
+int Resume(int from) {
+    Move(State(), from, 32);
+    return Set32(Total(), 64);
+}
+int EndKeyed(int dest) {
+    End(Digest());
+    Resume(Outer());
+    Add(Digest(), 32);
+    return End(dest);
+}
+int Forget() => Clear(State(), 512);
+
+// One 32-byte block of PBKDF2 output. The caller supplies the code and
+// clears it. The repeated part runs beside the block function.
+int Derive(int code, int n, int salt, int rounds, int dest) {
+    if (rounds < 1 || rounds > 10000000 || Key(code, n) != 0) { return -1; }
+    Resume(Inner());
+    Add(salt, 16);
+    Set32(Word(), 16777216);
+    Add(Word(), 4);
+    EndKeyed(Result());
+    Move(Block(), Result(), 32);
+    let status = Stretch(rounds - 1);
+    Move(dest, Result(), 32);
+    Forget();
+    return status;
+}
+
+// Records written by this machine carry an HMAC under its own secret.
+// A disk from elsewhere, or one edited elsewhere, fails the check.
+// Returns 1 for a valid seal and -1 if this machine has no secret.
+int HasSecret() => Secret(0) >= 0 ? 1 : 0;
+int Seal(int a, int n, int dest) {
+    if (HasSecret() == 0) { return -1; }
+    let mut i = 0;
+    while (i < 32) { Put(Pad() + 128 + i, Secret(i)); i += 1; }
+    Key(Pad() + 128, 32);
+    Resume(Inner());
+    Add(a, n);
+    EndKeyed(dest);
+    return Forget();
+}
+int Sealed(int a, int n, int tag) {
+    let expected = 0x51600400;
+    if (Seal(a, n, expected) != 0) { return -1; }
+    let same = Equal(expected, tag, 32);
+    Clear(expected, 32);
+    return same;
+}
+// Without a hardware source there is no machine secret either, and the
+// accounts stay in memory, where a guessable salt exposes nothing.
+int Salt(int dest) {
+    let mut i = 0;
+    while (i < 16) {
+        let value = Entropy();
+        Put(dest + i, value < 0 ? Stamp() & 255 : value);
+        i += 1;
+    }
+    return 0;
+}

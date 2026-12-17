@@ -168,7 +168,7 @@ def exercise(folder, send, capture, port, wait_for, mark, second=False):
         frame("quit", empty)
         press(27)
     assert "\nlake.sdraw\nbank.sdraw\ncoast.png\ncoast.sdraw\n" in g.command("ls Drawings")
-    assert "no session grants" in g.command("permissions")
+    assert "no grants" in g.command("permissions")
     assert g.command("pages") == free
     g.halt()
     print(f"Draw picker, save-time snapshot, conflict, Save As, PNG, reopening and reclamation passed in {folder}")

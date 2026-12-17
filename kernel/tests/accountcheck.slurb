@@ -1,0 +1,233 @@
+module Kernel;
+import Platform.Byte;
+import Platform.Fetch;
+import Platform.Put;
+import Storage.Mount;
+import Storage.Resolve;
+import Storage.Record;
+import Storage.Publish;
+import Storage.Stage;
+import Storage.OpenId;
+import Storage.Size;
+import Storage.Window;
+import Storage.Payload;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Install;
+import Storage.Entries;
+import Storage.Area;
+import Storage.Active;
+import Access.Approve;
+import Access.Authorize;
+import Access.Rescind;
+import Access.ReplaceApp;
+import Access.ReadCode;
+import Access.Row;
+import Access.Withdraw;
+import Accounts.Base;
+import Accounts.Control;
+import Accounts.DesktopAccount;
+import Accounts.Mode;
+import Accounts.Sealing;
+import Accounts.Subject;
+import Accounts.Total;
+import Accounts.Entry;
+import Vault.Count;
+import Vault.CommitApprovals;
+import Jobs.InstallNamed;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Poke;
+import Processes.Peek;
+
+// Saved accounts and approvals across simulated restarts. Only the RAM
+// disk and the machine secret carry over. Disk records are then edited
+// the way another system could edit a removed disk.
+int Name(string word) {
+    let mut i = 0;
+    while (Byte(word, i) >= 0) { Put(i, Byte(word, i)); i += 1; }
+    return i;
+}
+int Letters(int p, int at, string word) {
+    let mut i = 0;
+    while (Byte(word, i) >= 0) { Poke(p, at + i, Byte(word, i)); i += 1; }
+    let mut j = i;
+    while (j < 64) { Poke(p, at + j, 0); j += 1; }
+    return i;
+}
+// Run one account operation and report the state it leaves.
+int Ask(int p, int op, string name, string code, string current) {
+    Poke(p, 137, Letters(p, 256, name));
+    Poke(p, 138, Letters(p, 768, code));
+    Poke(p, 139, Letters(p, 896, current));
+    Control(p, op);
+    return Subject();
+}
+int Login(int p, string name, string code) {
+    if (Mode() != 3) { Ask(p, 85, "", "", ""); }
+    return Ask(p, 82, name, code, "");
+}
+// A restart loses all supervisor state except the disk contents.
+int Restart() {
+    let mut i = 0;
+    while (i < 17 * 128) { Put(Base() + i, 0); i += 1; }
+    return Mount();
+}
+int Create(string name, int kind) {
+    let n = Name(name);
+    return Record(0, n, 0, 0, 0, 0, kind) == 0 ? Resolve(0, n) : -1;
+}
+int Find(string name) => Resolve(0, Name(name));
+int Private(int kind) {
+    let mut slot = 0;
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        if (Fetch(a + 12) > 0 && Fetch(a + 15) == kind) { return Get32(a + 8) * Entries() + slot; }
+        slot += 1;
+    }
+    return -1;
+}
+// Flip one byte of a saved record. The filesystem stays consistent.
+int Alter(int kind, int offset, int bits) {
+    let id = Private(kind);
+    let a = OpenId(id);
+    let n = Size(a);
+    if (id < 0 || Window(id, 0, n, Stage()) != n) { return -1; }
+    Put(Stage() + offset, Fetch(Stage() + offset) ^ bits);
+    let mut i = 0;
+    let length = Fetch(a + 12);
+    while (i < length) { Put(i, Fetch(a + 16 + i)); i += 1; }
+    return Publish(0, length, Stage(), n, -1, kind + 5, -1, 0);
+}
+int Contains(int a, int n, string word) {
+    let mut i = 0;
+    while (i < n) {
+        let mut j = 0;
+        while (Byte(word, j) >= 0 && Fetch(a + i + j) == Byte(word, j)) { j += 1; }
+        if (Byte(word, j) < 0) { return 1; }
+        i += 1;
+    }
+    return 0;
+}
+int Accounts(int p) {
+    if (Mode() != 0 || Sealing() != 0 || Private(8) >= 0) { return 1; }
+    if (Ask(p, 80, "op", "operator-code", "") != 1 || Sealing() != 1 || Mode() != 1) { return 2; }
+    Ask(p, 81, "ana", "ana-code", "");
+    Ask(p, 81, "bia", "bia-code", "");
+    Ask(p, 81, "ana", "other-code", "");
+    if (Total() != 3) { return 3; }
+    let id = Private(8);
+    let n = Size(OpenId(id));
+    if (Window(id, 0, n, Stage()) != n || n != 48 + 3 * 96) { return 4; }
+    if (Contains(Stage(), n, "ana") != 1 || Contains(Stage(), n, "-code") != 0 ||
+        Contains(Base(), 2176, "-code") != 0 || Contains(0x51600000, 4096, "-code") != 0) { return 5; }
+    // No ordinary file operation reaches the record.
+    let length = Fetch(OpenId(id) + 12);
+    let mut i = 0;
+    while (i < length) { Put(i, Fetch(OpenId(id) + 16 + i)); i += 1; }
+    if (Record(0, length, 0, 0, 0, 0, 0) != 3 || Record(0, length, 0, 0, 1, 0, 0) != 3) { return 6; }
+    if (Restart() != 0 || Mode() != 3 || Total() != 3 || Sealing() != 1) { return 7; }
+    if (Ask(p, 82, "ana", "bia-code", "") != 0 || Ask(p, 82, "eva", "ana-code", "") != 0 ||
+        Ask(p, 82, "ana", "ana-code", "") != 2) { return 8; }
+    // Setting up a second operator or adding accounts stays refused.
+    if (Ask(p, 80, "eva", "eva-code", "") != 2 || Ask(p, 81, "eva", "eva-code", "") != 2 || Total() != 3) { return 9; }
+    // The desktop selector accepts the same saved code.
+    if (Ask(p, 85, "", "", "") != 0) { return 10; }
+    Poke(p, 0, 3);
+    Poke(p, 1, Letters(p, 768, "ana-code"));
+    if (DesktopAccount(p, -4, 0) != -1 || Peek(p, 768) != 0) { return 11; }
+    Poke(p, 1, Letters(p, 768, "bia-code"));
+    if (DesktopAccount(p, -4, 2) != -1) { return 12; }
+    Poke(p, 1, Letters(p, 768, "bia-code"));
+    return DesktopAccount(p, -4, 0) == 3 && Subject() == 3 ? 0 : 13;
+}
+int Approvals(int p) {
+    let app = Find("Apps/reader");
+    let page = Create("Users/ana/page", 0);
+    let other = Create("Users/ana/other", 0);
+    if (app < 0 || page < 0 || other < 0 || Login(p, "ana", "ana-code") != 2) { return 1; }
+    if (Approve(2, app, page, 3) < 1 || Approve(2, app, other, 1) < 1 || Count() != 2) { return 2; }
+    if (Restart() != 0 || Count() != 2 || Authorize(2, app, page, 1) >= 0) { return 3; }
+    if (Login(p, "bia", "bia-code") != 3 || Authorize(3, app, page, 1) >= 0 || Authorize(2, app, page, 1) >= 0) { return 4; }
+    if (Login(p, "ana", "ana-code") != 2 || Authorize(2, app, page, 3) < 1 || Authorize(2, app, other, 1) < 1 ||
+        Authorize(2, app, other, 3) >= 0) { return 5; }
+    // Moving the program or a document keeps the decision.
+    if (Publish(0, Name("Apps/show"), 0, 0, 0, 6, app, 0) != 0 ||
+        Publish(0, Name("Users/ana/kept"), 0, 0, 0, 6, page, 0) != 0 || CommitApprovals() != 0) { return 6; }
+    // A remount of the unchanged disk keeps the active account.
+    if (Mount() != 0 || Subject() != 2 || Authorize(2, app, page, 3) < 1) { return 7; }
+    // It locks if the disk now holds another code for that account.
+    Put(Entry(2) + 48, Fetch(Entry(2) + 48) ^ 1);
+    if (Mount() != 0 || Subject() != 0 || Mode() != 3) { return 17; }
+    if (Restart() != 0 || Login(p, "ana", "ana-code") != 2 || Authorize(2, app, page, 3) < 1) { return 8; }
+    // Both forms of revocation last.
+    if (Withdraw(2, Authorize(2, app, other, 1)) != 1 || Rescind(2, app, page) != 1 || Count() != 0) { return 9; }
+    if (Restart() != 0 || Login(p, "ana", "ana-code") != 2 || Authorize(2, app, page, 1) >= 0 ||
+        Authorize(2, app, other, 1) >= 0) { return 10; }
+    // Recreating the file under its old name asks again.
+    if (Approve(2, app, other, 1) < 1 || Approve(2, app, page, 1) < 1 ||
+        Record(0, Name("Users/ana/other"), 0, 0, 1, 0, 0) != 0 || Create("Users/ana/other", 0) < 0) { return 11; }
+    if (Restart() != 0 || Login(p, "ana", "ana-code") != 2 || Count() != 1 ||
+        Authorize(2, app, Find("Users/ana/other"), 1) >= 0 || Authorize(2, app, page, 1) < 1) { return 12; }
+    // So does a reinstall of the same bytes over the program.
+    let n = ReadCode(app);
+    if (n < 1 || Install(0, Name("Apps/show"), n) != 0 || Restart() != 0 || Count() != 1 ||
+        Login(p, "ana", "ana-code") != 2 || Count() != 0 || Authorize(2, app, page, 1) >= 0) { return 13; }
+    // An explicit update can carry the operator's own decision forward.
+    if (Login(p, "op", "operator-code") != 1) { return 14; }
+    let next = InstallNamed(0, Name("hello"), 5) == 0 ? Find("hello") : -1;
+    if (next < 0 || Approve(1, app, page, 1) < 1 || ReplaceApp(1, app, next, 1) != 0 ||
+        CommitApprovals() != 0 || Restart() != 0 || Login(p, "op", "operator-code") != 1 ||
+        Authorize(1, app, page, 1) < 1) { return 15; }
+    return ReplaceApp(1, app, Find("Apps/second"), 0) == 0 && Count() == 0 ? 0 : 16;
+}
+int Edited(int p) {
+    let app = Find("Apps/show");
+    let page = Find("Users/ana/kept");
+    if (Login(p, "ana", "ana-code") != 2 || Approve(2, app, page, 1) < 1) { return 1; }
+    // Widening read to edit breaks the seal, so nothing is restored.
+    if (Alter(9, 32, 2) != 0 || Restart() != 0 || Sealing() != 1 || Count() != 0 ||
+        Login(p, "ana", "ana-code") != 2 || Authorize(2, app, page, 1) >= 0) { return 2; }
+    if (Approve(2, app, page, 1) < 1) { return 3; }
+    // An account table from elsewhere admits only its operator. Until
+    // then even a correct code for another account is refused.
+    if (Alter(8, 16 + 96 * 2 + 100, 0) != 0 || Alter(8, 16 + 96 * 3 + 5, 1) != 0 || Mount() != 0 ||
+        Subject() != 0 || Sealing() != 2) { return 4; }
+    if (Restart() != 0 || Sealing() != 2 || Mode() != 3 || Count() != 0 ||
+        Ask(p, 82, "ana", "ana-code", "") != 0 || Ask(p, 82, "op", "ana-code", "") != 0) { return 5; }
+    if (Ask(p, 82, "op", "operator-code", "") != 1 || Sealing() != 1 || Get32(Entry(2) + 80) != 0) { return 6; }
+    if (Restart() != 0 || Sealing() != 1 || Login(p, "ana", "ana-code") != 0 ||
+        Login(p, "op", "operator-code") != 1) { return 7; }
+    Ask(p, 87, "ana", "new-ana", "ana-code");
+    if (Get32(Entry(2) + 80) != 0) { return 8; }
+    Ask(p, 87, "ana", "new-ana", "operator-code");
+    if (Restart() != 0 || Login(p, "ana", "new-ana") != 2 || Count() != 0 || Authorize(2, app, page, 1) >= 0) { return 9; }
+    // Removing an account ends its sign-in and leaves its documents.
+    if (Login(p, "op", "operator-code") != 1) { return 10; }
+    Ask(p, 88, "ana", "", "");
+    if (Total() != 2 || OpenId(page) < 0 || Restart() != 0 || Total() != 2 || Login(p, "ana", "new-ana") != 0) { return 11; }
+    // An unreadable table, or two of them, locks the volume.
+    if (Alter(8, 4, 64) != 0 || Restart() != 0 || Sealing() != 3 || Mode() != 3 ||
+        Login(p, "op", "operator-code") != 0 || Alter(8, 4, 64) != 0 || Restart() != 0 || Sealing() != 1) { return 12; }
+    let id = Private(8);
+    let n = Size(OpenId(id));
+    if (Window(id, 0, n, Stage()) != n || Publish(0, Name("second"), Stage(), n, -1, 13, -1, 0) != 0 ||
+        Restart() != 0 || Sealing() != 3 || Login(p, "op", "operator-code") != 0) { return 13; }
+    return 0;
+}
+int KernelMain() {
+    if (Mount() != 0 || Create("Apps", 3) < 0 || InstallNamed(0, Name("reader"), 6) != 0 ||
+        InstallNamed(0, Name("hello"), 5) != 0) { return 1; }
+    let reader = Find("reader");
+    let hello = Find("hello");
+    if (Publish(0, Name("Apps/reader"), 0, 0, 0, 6, reader, 0) != 0 ||
+        Publish(0, Name("Apps/second"), 0, 0, 0, 6, hello, 0) != 0) { return 3; }
+    let p = Spawn(9, NextJob());
+    if (p < 0) { return 2; }
+    let accounts = Accounts(p);
+    if (accounts != 0) { return 10 + accounts; }
+    let approvals = Approvals(p);
+    if (approvals != 0) { return 30 + approvals; }
+    let edited = Edited(p);
+    return edited == 0 ? 0 : 60 + edited;
+}

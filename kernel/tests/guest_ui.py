@@ -24,7 +24,7 @@ class Guest:
         before = self.log.stat().st_size
         self.send(line)
         if code:
-            self.wait_for(self.log, b"Temporary code: ", 10, after=before)
+            self.wait_for(self.log, b"Code: ", 10, after=before)
             self.send(code)
             if not line.startswith("login "):
                 self.wait_for(self.log, b"Repeat code: ", 10, after=before)

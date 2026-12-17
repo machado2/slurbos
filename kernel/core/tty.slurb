@@ -246,8 +246,8 @@ int Step(int p) {
     if (State(p) != 8 || Get32(Port() + 36) != 0) { return 0; }
     let op = Peek(p, 136);
     if (op == 20) { return Compile(p); }
-    if (op == 80 || op == 81 || op == 82 || op == 85 || op == 86) {
-        Print("Use Apps to lock or sign out. Set up accounts at the console.\n");
+    if (op == 80 || op == 81 || op == 82 || (op >= 85 && op <= 88)) {
+        Print("Use Apps to lock or sign out. Manage accounts at the console.\n");
         return Answer(p, -1);
     }
     return Answer(p, Exchange(p));

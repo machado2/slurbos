@@ -229,7 +229,7 @@ public class ReviewCard {
         let pages = (lines.Count + size - 1) / size;
         let question = folder ? "Allow folder access?" : "Allow file access?";
         header.SetText(pages > 1 ? $"{question}   {page}/{pages}" : question.Copy());
-        status.SetText("Until logout   ·   Revoke anytime");
+        status.SetText("Kept until you revoke it");
         previous.Enable(first > 0);
         next.Enable(!last);
         allow.SetText(editing ? "Allow edit" : "Allow read");

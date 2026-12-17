@@ -56,9 +56,9 @@ The compiler also understands `[Command("name")]` in a regular Slurb module. It 
 
 Use `apps` for the current launcher list and `run APP` for a direct launch. `libraries APP` shows the exact providers an executable or folder would use. The [offline walkthrough](../../desktop/installation.md) covers `install`, `copyapp`, `moveapp`, pins and index rebuilding. Use `components` to list the extra example files in the test image.
 
-## Temporary accounts and approved programs
+## Accounts and approved programs
 
-The development console starts with full access. Use `setowner NAME` once, then `adduser NAME` for each separate home. Supply temporary test codes when prompted. `users` lists the accounts and `whoami` reports the current user. At the prompt `lock` keeps session grants while `logout` clears them. Use `login NAME` to resume. Reboot returns to the development console with no account database.
+The development console starts with full access. Use `setowner NAME` once, then `adduser NAME` for each separate home. Supply test codes when prompted. `users` lists the accounts and `whoami` reports the current user. `lock` keeps running access and `logout` ends it. Neither removes a saved approval. Use `login NAME` to resume. `passwd` changes your own code. The operator can use `passwd NAME` for a forgotten one and `rmuser NAME` to remove an account while keeping its documents. On a disk the accounts survive a restart, which then begins at the locked prompt.
 
 Follow the [permissions example](../../desktop/permissions.md#try-the-current-implementation) for `allow`, `launch`, `permissions`, `revoke`, `replaceapp` and `replacekeep`. Each authorized launch receives just the selected file. The operator can inspect other users' homes. A secondary user starts at the root of their own home.
 

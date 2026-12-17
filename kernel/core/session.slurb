@@ -30,6 +30,7 @@ import Tools.InvokeCompiler;
 import Storage.Path;
 import Accounts.Subject;
 import Accounts.Home;
+import Vault.Permanent;
 import Accounts.Mode;
 import Accounts.Control;
 import Access.Limit;
@@ -244,7 +245,7 @@ int SharedApp(int p, int n, int dest) {
 
 int Exchange(int p) {
     let op = Peek(p, 136);
-    if (op >= 80 && op <= 86) { return ChangeAccount(p, op); }
+    if (op >= 80 && op <= 88) { return ChangeAccount(p, op); }
     if (Subject() == 0) { return -1; }
     let first = Peek(p, 137);
     let second = Peek(p, 138);
@@ -359,11 +360,12 @@ int Permissions(int user) {
             ObjectName(Get32(code + 4));
             Print(Get32(r + 16) == 3 ? " edit " : " read ");
             ObjectName(target);
-            Print(Review(code) == 1 && Resource(target) >= 0 ? " [session]\n" : " [stale]\n");
+            let live = Review(code) == 1 && Resource(target) >= 0;
+            Print(!live ? " [stale]\n" : (Permanent() == 1 ? " [saved]\n" : " [session]\n"));
             seen += 1;
         }
         i += 1;
     }
-    if (seen == 0) { return Print("no session grants\n"); }
+    if (seen == 0) { return Print("no grants\n"); }
     return 0;
 }

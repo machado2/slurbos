@@ -13,7 +13,7 @@ def exercise(folder, send, capture, port, wait_for, mark):
         before = log.stat().st_size
         send(line)
         if code:
-            wait_for(log, b"Temporary code: ", 10, after=before)
+            wait_for(log, b"Code: ", 10, after=before)
             send(code)
             if not line.startswith("login "):
                 wait_for(log, b"Repeat code: ", 10, after=before)
@@ -185,7 +185,7 @@ def exercise(folder, send, capture, port, wait_for, mark):
     assert "access denied" in command("launch read /Apps/reader second")
     assert "salad" in command("launch read /Apps/reader first")
     assert "access revoked" in command("revoke /Apps/reader first")
-    assert "no session grants" in command("permissions")
+    assert "no grants" in command("permissions")
     assert command("pages") == free
     # Review a whole folder with a separate, explicit edit decision.
     command("mkdir art")

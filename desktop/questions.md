@@ -80,7 +80,7 @@ See the [coffee order example](toolkit.md#from-the-current-form-to-a-reusable-li
 
 **D10 · Saving a PNG import, working default.** Import a still PNG as one pixel layer. Save creates a Slurb drawing. Export proposes a separate PNG name. Both operations preserve the source PNG. Replacing the source is an open product decision.
 
-**P1–P3 · Working defaults.** The [local session prototype](permissions.md#try-the-current-implementation) uses opt-in temporary sign-in codes. Lock keeps approvals, logout clears them, and a reboot or volume change forgets them. Revocation stops further access through the revoked handle. A request already accepted by the storage queue may finish. Longer-lived grants and the sign-in process for an installed system are open decisions.
+**P1–P3 · Working defaults.** The [local account prototype](permissions.md#saved-accounts-and-approvals) uses opt-in sign-in codes. Accounts and approvals on a disk survive lock, logout and restart until the user revokes them. Logout only ends running access. A different machine, a changed program or a replaced file needs a new decision. Revocation stops further access through the revoked handle. A request already accepted by the storage queue may finish. Code recovery and the sign-in process for an installed system are open decisions.
 
 **P4 · File and folder permissions.** [Choose Read or Edit](desk/README.md#give-an-installed-application-access) before the final review. Opening a folder is distinct from granting access to it.
 

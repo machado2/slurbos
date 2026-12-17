@@ -430,3 +430,4 @@ api Trap,3
 %endif
 
 %include "swap.inc"
+%include "sha256.inc"

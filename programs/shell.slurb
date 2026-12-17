@@ -98,7 +98,8 @@ int Command(int length) {
         Print("account waits waitchain timers iostat ioaccount bench ipcbench\n");
         Print("ledger balance deposit N [CLIENT REQUEST]\ntasks handles fair ram queues affinity [FILE]\n");
         Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME [DEST] which NAME loader heap fill deep\n");
-        Print("setowner NAME  adduser NAME  users  whoami  lock  login NAME  logout\n");
+        Print("setowner NAME  adduser NAME  rmuser NAME  passwd [NAME]\n");
+        Print("users  whoami  lock  login NAME  logout\n");
         Print("libraries APP  components  apps [refresh|clear]  pin APP  unpin APP\n");
         Print("copyapp APP NEW  moveapp APP NEW\n");
         Print("allow read|edit APP ITEM  launch read|edit APP FILE  permissions\n");

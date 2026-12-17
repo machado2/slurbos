@@ -13,7 +13,7 @@ def exercise(folder, send, capture, port, wait_for, mark):
         before = log.stat().st_size
         send(line)
         if code:
-            wait_for(log, b"Temporary code: ", 10, after=before)
+            wait_for(log, b"Code: ", 10, after=before)
             send(code)
             if not line.startswith("login "):
                 wait_for(log, b"Repeat code: ", 10, after=before)
@@ -96,9 +96,9 @@ def exercise(folder, send, capture, port, wait_for, mark):
         dev.control("w")
         code("3952")
         dev.press(13)
-        after = frame("resume", coffee)
-        # No credential keystrokes or Ctrl+W reached either client.
-        assert before[80*1024:630*1024] == after[80*1024:630*1024]
+        # No credential keystrokes or Ctrl+W reached either client. A
+        # capture can land halfway through the repaint, so wait for it.
+        frame("resume", lambda p: before[80*1024:630*1024] == p[80*1024:630*1024])
         dev.control("w")
         frame("first", lambda p: pixel(p, 85, 83) == 0x3060a0)
         dev.control("w")
@@ -136,7 +136,8 @@ def exercise(folder, send, capture, port, wait_for, mark):
     assert command("pages") == free
     command("logout")
     command("login op", "3952")
-    assert "no session grants" in command("permissions")
+    # The approval outlasts both the lock and the desktop sign-out.
+    assert "Apps/r read secret [session]" in command("permissions")
     assert all(value not in log.read_bytes() for value in (b"3952", b"7168", b"1234"))
     send("halt")
     wait_for(log, b"halted\n", 10)

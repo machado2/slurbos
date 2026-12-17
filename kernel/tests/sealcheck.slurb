@@ -1,0 +1,68 @@
+module Kernel;
+import Platform.Read;
+import Platform.Write;
+import Platform.Fetch;
+import Platform.Put;
+import Seals.Hash;
+import Seals.Key;
+import Seals.Resume;
+import Seals.Inner;
+import Seals.Add;
+import Seals.EndKeyed;
+import Seals.Derive;
+import Seals.Seal;
+import Seals.Sealed;
+import Storage.Stage;
+
+// Apply the kernel's hashing to bytes from the test, which compares the
+// results with another implementation. Each request is an operation and
+// three 24-bit big-endian numbers, then its bytes.
+int Number() {
+    let high = Read();
+    let middle = Read();
+    return high * 65536 + middle * 256 + Read();
+}
+int Take(int dest, int n) {
+    let mut i = 0;
+    while (i < n) { Put(dest + i, Read()); i += 1; }
+    return n;
+}
+int Show(int a) {
+    let mut i = 0;
+    while (i < 32) { Write(Fetch(a + i)); i += 1; }
+    return 0;
+}
+int KernelMain() {
+    let a = Stage();
+    let out = a - 64;
+    while (true) {
+        let op = Read();
+        if (op < 1 || op > 4) { return op < 0 ? 0 : 1; }
+        let n = Number();
+        let m = Number();
+        let rounds = Number();
+        Take(a, n);
+        Take(a + n, m);
+        if (op == 1) { Hash(a, n, out); }
+        if (op == 2) {
+            // Feed the message in uneven pieces.
+            Key(a, n);
+            Resume(Inner());
+            let mut i = 0;
+            while (i < m) {
+                let part = m - i < rounds ? m - i : rounds;
+                Add(a + n + i, part);
+                i += part;
+            }
+            EndKeyed(out);
+        }
+        if (op == 3 && Derive(a, n, a + n, rounds, out) != 0) { return 2; }
+        if (op == 4) {
+            if (Seal(a, n, out) != 0 || Sealed(a, n, out) != 1) { return 3; }
+            Put(a, Fetch(a) ^ 1);
+            if (Sealed(a, n, out) != 0) { return 4; }
+        }
+        Show(out);
+    }
+    return 5;
+}

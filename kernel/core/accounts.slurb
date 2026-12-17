@@ -11,14 +11,51 @@ import Storage.Resolve;
 import Storage.OpenId;
 import Storage.Record;
 import Access.Revoke;
+import Access.Available;
 import Settings.Reset;
+import Storage.Stage;
+import Storage.Entries;
+import Storage.Area;
+import Storage.Active;
+import Storage.Below;
+import Storage.Publish;
+import Seals.Derive;
+import Seals.Salt;
+import Seals.Equal;
+import Seals.Move;
+import Seals.Clear;
+import Seals.HasSecret;
+import Vault.Load;
+import Vault.Store;
+import Vault.Trusted;
+import Vault.Change;
+import Vault.Permanent;
+import Vault.ResetApprovals;
+import Vault.ReloadApprovals;
+import Vault.RestoreApprovals;
+import Vault.CommitApprovals;
+import Vault.DropApprovals;
 
-// Opt-in, single-boot local sessions. The development console is the
-// operator until it enables switching. Store no login data on the
-// volume. A temporary console code has meaning only on this boot.
+// Opt-in local accounts. The development console is the operator until
+// it sets one up. From then on the volume starts locked. Only a salted,
+// slow hash of each code is kept, in memory and in the saved record.
+// The table starts with the number of accounts, the active one, the
+// state of the saved record and the account active before a remount.
+// Entry: name length, home object, name at 8, salt at 32, code hash at
+// 48 and its rounds at 80. Zero rounds mean a new code is needed.
+// SLA1: magic, accounts, two zero words, 96 bytes per entry, then the
+// seal. Entry 17 is scratch for the account active before a remount.
 int Base() => 0x514f2000;
 int Entry(int user) => Base() + user * 128;
 int Total() => Get32(Base());
+// 0 memory only, 1 saved and sealed by this machine, 2 sealed elsewhere,
+// 3 unreadable. The last two only appear on a volume with accounts.
+int Sealing() => Get32(Base() + 8);
+int SetSealing(int state) => Set32(Base() + 8, state);
+int Magic() => 0x31414c53;
+int Rounds() => 600000;
+int Code() => 0x51600500;
+int Found() => 0x51600540;
 int Subject() => Total() == 0 ? 1 : Get32(Base() + 4);
 int Mode() {
     if (Total() == 0) { return 0; }
@@ -80,23 +117,175 @@ int CreateHome(int p, int n) {
 // Forget all associations with home objects before attempting a mount.
 // Retain the console operator so a failed mount cannot unlock a session.
 int Detach() {
+    ResetApprovals();
     if (Total() == 0) { return 0; }
-    if (Subject() != 1) { Set32(Base() + 4, 0); }
-    let mut i = Entry(2);
-    while (i < Entry(17)) { Put(i, 0); i += 1; }
+    let user = Subject();
+    Set32(Base() + 12, user);
+    Move(Entry(17), Entry(user), 128);
+    if (user != 1) { Set32(Base() + 4, 0); }
+    Clear(Entry(2), 15 * 128);
+    SetSealing(0);
     return Set32(Base(), 1);
 }
-int CheckCode(int p, int user, int size) {
-    // Check the complete fixed-size field, including padding. No login
-    // code or failure detail enters the shell history or serial stream.
-    let a = Entry(user > 0 ? user : 1);
-    let mut different = size ^ Fetch(a + 1);
+int ValidName(int a, int n) {
+    if (n < 1 || n > 24) { return 0; }
     let mut i = 0;
-    while (i < 64) {
-        different = different | (Peek(p, 768 + i) ^ Fetch(a + 32 + i));
+    while (i < n) {
+        let c = Fetch(a + i);
+        if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) &&
+            c != 45 && c != 95) { return 0; }
         i += 1;
     }
-    return user > 0 && different == 0 && Home(user) >= 0 ? 1 : 0;
+    return 1;
+}
+int ValidTable(int n) {
+    let a = Stage();
+    let count = Get32(a + 4);
+    if (n < 112 || Get32(a) != Magic() || count < 1 || count > 16 || n != 16 + count * 96) { return 0; }
+    let mut user = 1;
+    while (user <= count) {
+        let e = a + 16 + (user - 1) * 96;
+        let home = Get32(e + 4);
+        if (ValidName(e + 8, Fetch(e)) == 0 || (user == 1 ? home != 0 : home < 1) ||
+            Get32(e + 80) < 0 || Get32(e + 80) > 10000000) { return 0; }
+        user += 1;
+    }
+    return 1;
+}
+// Called after every successful mount. A volume with accounts always
+// comes up locked. The one exception is a remount which finds the active
+// account exactly as it was. An unreadable table admits nobody.
+int Reload() {
+    let prior = Get32(Base() + 12);
+    Set32(Base() + 12, 0);
+    SetSealing(0);
+    let n = Load(8, 16 + 16 * 96);
+    if (n == 0) { return 0; }
+    Set32(Base() + 4, 0);
+    Clear(Entry(1), 16 * 128);
+    if (n < 0 || ValidTable(n) == 0) {
+        Set32(Base(), 1);
+        SetSealing(3);
+        return 0;
+    }
+    let count = Get32(Stage() + 4);
+    let mut user = 1;
+    while (user <= count) {
+        Move(Entry(user), Stage() + 16 + (user - 1) * 96, 96);
+        user += 1;
+    }
+    Set32(Base(), count);
+    SetSealing(Trusted() == 1 ? 1 : 2);
+    if (Sealing() != 1) { return 0; }
+    ReloadApprovals();
+    if (prior > 0 && prior <= count && Equal(Entry(prior), Entry(17), 128) == 1) {
+        Set32(Base() + 4, prior);
+        RestoreApprovals(prior);
+    }
+    return 0;
+}
+// Write the whole table in one transaction. Without a machine secret
+// the accounts stay in memory, as they also do with no IDE disk.
+int Save() {
+    if (HasSecret() == 0) { return 0; }
+    if (Available() == 0) { return -1; }
+    let a = Stage();
+    Clear(a, 16);
+    Set32(a, Magic());
+    Set32(a + 4, Total());
+    let mut user = 1;
+    while (user <= Total()) {
+        Move(a + 16 + (user - 1) * 96, Entry(user), 96);
+        user += 1;
+    }
+    if (Store(8, 97, 16 + Total() * 96) != 0) { return -1; }
+    return SetSealing(1);
+}
+int TakeCode(int p, int at, int n) {
+    Clear(Code(), 64);
+    let mut i = 0;
+    while (i < n && i < 64) { Put(Code() + i, Peek(p, at + i)); i += 1; }
+    return 0;
+}
+// Hash the submitted code even for an unknown name. No code or failure
+// detail enters the shell history or serial stream.
+int CheckCode(int p, int at, int user, int size) {
+    let a = Entry(user > 0 ? user : 1);
+    let rounds = Get32(a + 80);
+    let n = size < 4 || size > 64 ? 0 : size;
+    TakeCode(p, at, n);
+    Derive(Code(), n, a + 32, rounds > 0 ? rounds : Rounds(), Found());
+    let same = Equal(Found(), a + 48, 32);
+    Clear(Code(), 96);
+    return user > 0 && n > 0 && rounds > 0 && same == 1 && Home(user) >= 0 &&
+        (Sealing() < 2 || (Sealing() == 2 && user == 1)) ? 1 : 0;
+}
+int SetCode(int p, int at, int user, int size) {
+    let a = Entry(user);
+    TakeCode(p, at, size);
+    Salt(a + 32);
+    Derive(Code(), size, a + 32, Rounds(), a + 48);
+    Clear(Code(), 64);
+    return Set32(a + 80, Rounds());
+}
+// The operator vouches for a table from another machine. Anyone who
+// could write that disk could also have added a code of their own, so
+// every other account needs a new code, and no approval is carried over.
+int Adopt() {
+    let mut user = 2;
+    while (user <= Total()) { Clear(Entry(user) + 32, 52); user += 1; }
+    if (HasSecret() == 0) { return SetSealing(0); }
+    if (Save() != 0) { return -1; }
+    Change();
+    return CommitApprovals();
+}
+// Every successful sign-in comes through here, at the console or on the
+// desktop. The code was already checked.
+int Enter(int user) {
+    Set32(Base() + 4, user);
+    if (Sealing() == 2) { Adopt(); }
+    return RestoreApprovals(user);
+}
+// A queued transfer owns the staging area which sign-in needs. A failed
+// volume must still let the operator in to inspect it.
+int Ready() => Fetch(13320) != 0 || Available() == 1 ? 1 : 0;
+
+// Private settings, drafts and saved application data are unreadable to
+// anyone else. Remove them with the account. Documents stay in place.
+int ClearPrivate(int home) {
+    let dir = OpenId(home);
+    if (dir < 0) { return 0; }
+    let mut slot = 0;
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        let kind = Fetch(a + 15);
+        if (Fetch(a + 12) > 0 && (kind == 4 || kind == 6 || kind == 7) && Below(a, dir + 16, Fetch(dir + 12)) == 1) {
+            let n = Move(0, a + 16, Fetch(a + 12));
+            if (Publish(0, n, 0, 0, -1, 10, -1, 0) != 0) { return -1; }
+        }
+        slot += 1;
+    }
+    return 0;
+}
+int RemoveUser(int user) {
+    let home = Get32(Entry(user) + 4);
+    let last = Total();
+    Move(Entry(17), Entry(user), 128);
+    if (last != user) { Move(Entry(user), Entry(last), 128); }
+    Set32(Base(), last - 1);
+    if (Save() != 0) {
+        Move(Entry(user), Entry(17), 128);
+        Set32(Base(), last);
+        return -1;
+    }
+    Clear(Entry(last), 128);
+    // The last account takes over the free number. Its live tickets name
+    // the old one. The next sign-in issues them again from the record.
+    Revoke(user, -1, -1);
+    Revoke(last, -1, -1);
+    DropApprovals(home, -1, -1);
+    CommitApprovals();
+    return ClearPrivate(home) == 0 ? 0 : 1;
 }
 // Operations arrive solely through the trusted foreground shell.
 int Control(int p, int op) {
@@ -106,6 +295,7 @@ int Control(int p, int op) {
         while (user <= Total()) {
             Name(user);
             if (user == 1) { Print(" (operator)"); }
+            else if (Get32(Entry(user) + 80) == 0) { Print(" (needs a new code)"); }
             Emit(10);
             user += 1;
         }
@@ -123,10 +313,15 @@ int Control(int p, int op) {
         Set32(Base() + 4, 0);
         return Print(op == 86 ? "signed out\n" : "locked\n");
     }
-    let n = Peek(p, 137);
+    let mut n = Peek(p, 137);
     let size = Peek(p, 138);
-    if (n < 1 || n > 24 || size < 4 || size > 64) { return Print("invalid account or code\n"); }
     let mut i = 0;
+    if (op == 87 && n == 0 && Mode() != 3 && Mode() != 0) {
+        n = Fetch(Entry(Subject()));
+        while (i < n) { Poke(p, 256 + i, Fetch(Entry(Subject()) + 8 + i)); i += 1; }
+        i = 0;
+    }
+    if (n < 1 || n > 24 || (op != 88 && (size < 4 || size > 64))) { return Print("invalid account or code\n"); }
     while (i < n) {
         let c = Peek(p, 256 + i);
         if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) &&
@@ -135,11 +330,32 @@ int Control(int p, int op) {
     }
     let found = Find(p, n);
     if (op == 82) {
-        if (Mode() != 3 || CheckCode(p, found, size) != 1) { return Print("sign-in failed\n"); }
-        Set32(Base() + 4, found);
+        if (Ready() == 0) { return Print("disk busy, try again\n"); }
+        if (Mode() != 3 || CheckCode(p, 768, found, size) != 1) { return Print("sign-in failed\n"); }
+        let moved = Sealing() == 2;
+        Enter(found);
         Print("signed in as ");
         Name(found);
-        return Emit(10);
+        Emit(10);
+        if (moved && Total() > 1) { Print("other accounts need a new code, use passwd NAME\n"); }
+        return 0;
+    }
+    if (op == 87 || op == 88) {
+        if (Mode() == 0 || Mode() == 3 || (Mode() != 1 && (op == 88 || found != Subject()))) { return Print("operator required\n"); }
+        if (found < 0 || (op == 88 && found == 1)) { return Print("no such account\n"); }
+        if (op == 88) {
+            let removed = RemoveUser(found);
+            if (removed < 0) { return Print("cannot save accounts\n"); }
+            return Print(removed == 0 ? "account removed, documents kept\n" : "account removed, some private data remains\n");
+        }
+        if (CheckCode(p, 896, Subject(), Peek(p, 139)) != 1) { return Print("current code not accepted\n"); }
+        Move(Entry(17), Entry(found), 128);
+        SetCode(p, 768, found, size);
+        if (Save() != 0) {
+            Move(Entry(found), Entry(17), 128);
+            return Print("cannot save accounts\n");
+        }
+        return Print("code changed\n");
     }
     if ((op != 80 && op != 81) || (op == 80 && Mode() != 0) ||
         (op == 81 && Mode() != 1) || Total() >= 16 || found >= 0) { return Print("cannot add account\n"); }
@@ -147,22 +363,29 @@ int Control(int p, int op) {
     if (home < 0) { return Print("cannot create a new private home\n"); }
     let user = Total() + 1;
     let a = Entry(user);
+    Clear(a, 128);
     Set32(a + 4, home);
     Put(a, n);
-    Put(a + 1, size);
     i = 0;
     while (i < n) { Put(a + 8 + i, Peek(p, 256 + i)); i += 1; }
-    i = 0;
-    while (i < 64) {
-        Put(a + 32 + i, i < size ? Peek(p, 768 + i) : 0);
-        i += 1;
-    }
+    SetCode(p, 768, user, size);
     if (op == 80) {
         Revoke(1, -1, -1);
         Reset();
         Set32(Base() + 4, 1);
     }
     Set32(Base(), user);
+    if (Save() != 0) {
+        Clear(a, 128);
+        Set32(Base(), user - 1);
+        if (op == 81) {
+            let dir = OpenId(home);
+            let length = Move(0, dir + 16, Fetch(dir + 12));
+            Record(0, length, 0, 0, 1, 0, 0);
+        }
+        return Print("cannot save accounts\n");
+    }
+    if (Permanent() == 1) { return Print(op == 80 ? "operator account saved\n" : "account saved\n"); }
     return Print(op == 80 ? "session operator enabled\n" : "local session account added\n");
 }
 
@@ -184,12 +407,12 @@ int DesktopAccount(int p, int action, int locked) {
     if (action == -4) {
         let n = Peek(p, 1);
         let ok = user == 0 && choice > 0 && choice <= Total() && (locked == 0 || choice == locked) &&
-            n >= 4 && n <= 64 && CheckCode(p, choice, n) == 1;
+            n >= 4 && n <= 64 && Ready() == 1 && CheckCode(p, 768, choice, n) == 1;
         let mut i = 0;
         while (i < 64) { Poke(p, 768 + i, 0); i += 1; }
         Poke(p, 1, 0);
         if (!ok) { return -1; }
-        Set32(Base() + 4, choice);
+        Enter(choice);
         return choice;
     }
     if ((action != -2 && action != -3) || user == 0) { return -1; }

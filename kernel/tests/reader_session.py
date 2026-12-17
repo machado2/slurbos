@@ -32,7 +32,7 @@ def exercise(folder, send, capture, port, wait_for, mark):
         before = log.stat().st_size
         send(line)
         if code:
-            wait_for(log, b"Temporary code: ", 10, after=before)
+            wait_for(log, b"Code: ", 10, after=before)
             send(code)
             if not line.startswith("login "):
                 wait_for(log, b"Repeat code: ", 10, after=before)

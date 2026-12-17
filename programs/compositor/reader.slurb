@@ -77,7 +77,7 @@ int SaySystem(int s, int c, int target) {
         let n = Part(c, 0, UiLoad(c + 3400) == 2 ? "Locked. Account " : "Sign in. Account ");
         let size = UiLoad(c + 3420);
         CopyMemory(c + 1536 + n, c + 3440, size);
-        return Say(s, c, Part(c, n + size, ". Temporary code. Protected field."));
+        return Say(s, c, Part(c, n + size, ". Code. Protected field."));
     }
     if (target == 10) {
         let refusal = UiLoad(c + 3164);

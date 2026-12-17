@@ -73,12 +73,12 @@ def scenario(guest):
     execute("run /A", system)
     add("run /A/local", "missing /A/Libraries/Ink\nload /A/local Ink.Color: missing library\nnot executable")
     add("cd /")
-    add("revoke all", "session grants revoked")
+    add("revoke all", "grants revoked")
     add("install settings")
     add("allow read settings sample", "read access for this session")
     execute("launch read settings sample", "saved preference")
     execute("launch read settings sample", "found preference")
-    add("revoke all", "session grants revoked")
+    add("revoke all", "grants revoked")
     add("halt", "halted")
     transcript = "SlurbOS kernel\n" + "".join("> " + cmd + "\n" + (s + "\n" if s else "")
                                                for cmd, s in steps)
@@ -108,7 +108,7 @@ def lifecycle():
         ("rm Away/keep", ""), ("removeportable Away", "portable copy and its data removed"),
         ("ls Away", "not a directory"),
         ("rollbackapp Applications/book 1", "release restored, grants cleared"),
-        ("permissions", "no session grants"),
+        ("permissions", "no grants"),
         ("rollbackapp Applications/book 2", "release restored, grants cleared"),
         ("run Applications/book", "Hello, world!"),
         ("removeapp Applications/book", "application removed, saved data kept"),

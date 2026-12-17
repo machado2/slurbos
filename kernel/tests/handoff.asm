@@ -1,4 +1,5 @@
-; The real loader's last two calls against ordinary host functions.
+; The real loader's last two calls and its machine secret against
+; ordinary host functions.
 %include "profile.inc"
 META
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync Kernel",10
@@ -12,6 +13,11 @@ fake_table:
     dq get_map
     times 232-64 db 0
     dq exit_boot
+runtime_table:
+    times 72 db 0
+    dq get_variable
+    dq 0
+    dq set_variable
 section .bss
 memory_map: resb MAP_BYTES
 map_length: resq 1
@@ -23,8 +29,17 @@ scenario: resd 1
 maps_taken: resd 1
 exits: resd 1
 failed: resd 1
+; The fake store: 0 empty, 1 full, 2 read error, 3 wrong size, 4 wrong
+; attributes, 5 refuses writes, 6 loses writes.
+store: resd 1
+writes: resd 1
+filled: resd 1
+machine_ready: resd 1
+machine_secret: resb 32
+variable: resb 32
 
 %include "x86_64/handoff.inc"
+%include "x86_64/identity.inc"
 %include "x86_64/keyring.inc"
 
 get_map:
@@ -83,6 +98,105 @@ exit_boot:
     xor eax,eax
 .done:
     ret
+; A fixed pattern stands in for the processor's random source.
+fill_secret:
+    inc dword [filled]
+    lea rdx,[machine_secret]
+    xor eax,eax
+.next:
+    lea ecx,[rax+7]
+    mov [rdx+rax],cl
+    inc eax
+    cmp eax,32
+    jb .next
+    cmp dword [scenario],7              ; no random source
+    je .none
+    stc
+    ret
+.none:
+    clc
+    ret
+; Both calls check the shared name, vendor and stack argument.
+%macro variable_call 0
+    lea rax,[rsp+8]
+    test eax,15
+    jnz wrong
+    lea rax,[secret_name]
+    cmp rcx,rax
+    jne wrong
+    lea rax,[secret_vendor]
+    cmp rdx,rax
+    jne wrong
+%endmacro
+get_variable:
+    variable_call
+    cmp qword [r9],32
+    jne wrong
+    cmp dword [store],2
+    je get_map.failure
+    cmp dword [store],0
+    je .missing
+    cmp dword [store],5
+    jae .missing
+    mov rdx,[rsp+40]
+    lea rcx,[variable]
+    movups xmm0,[rcx]
+    movups xmm1,[rcx+16]
+    movups [rdx],xmm0
+    movups [rdx+16],xmm1
+    mov dword [r8],3
+    cmp dword [store],3
+    jne .attributes
+    mov qword [r9],31
+.attributes:
+    cmp dword [store],4
+    jne .read
+    mov dword [r8],7
+.read:
+    xor eax,eax
+    ret
+.missing:
+    mov rax,0x800000000000000E
+    ret
+set_variable:
+    variable_call
+    cmp r8d,3
+    jne wrong
+    cmp r9,32
+    jne wrong
+    inc dword [writes]
+    cmp dword [store],5
+    je get_map.failure
+    cmp dword [store],6
+    je .lost
+    mov rdx,[rsp+40]
+    lea rcx,[variable]
+    movups xmm0,[rdx]
+    movups xmm1,[rdx+16]
+    movups [rcx],xmm0
+    movups [rcx+16],xmm1
+    mov dword [store],1
+.lost:
+    xor eax,eax
+    ret
+
+; Store state, ready flag, writes and first byte of the secret after
+; the call. A refused secret must not stay in memory.
+%macro secret 4
+    mov dword [store],%1
+    mov dword [writes],0
+    mov dword [machine_ready],9
+    lea rcx,[runtime_table]
+    call machine_key
+    cmp dword [machine_ready],%2
+    jne .failed
+    cmp dword [writes],%3
+    jne .failed
+    cmp byte [machine_secret],%4
+    jne .failed
+    cmp qword [secret_copy+24],0
+    jne .failed
+%endmacro
 wrong:
     mov dword [failed],1
     mov eax,1
@@ -111,6 +225,36 @@ sl_Kernel.KernelMain:
     check 5,1,1,0
     check 6,1,1,0
     check 7,1,1,0
+    ; A missing secret is created once and then read back unchanged.
+    mov dword [scenario],20
+    secret 0,1,1,7
+    mov byte [machine_secret],0
+    mov dword [scenario],21
+    secret 1,1,0,7
+    cmp dword [filled],1
+    jne .failed
+    cmp byte [machine_secret+31],38
+    jne .failed
+    ; An error, another shape or a lost write leaves none behind, and
+    ; never replaces the firmware's value.
+    mov qword [machine_secret],0
+    mov dword [scenario],22
+    secret 2,0,0,0
+    mov dword [scenario],23
+    secret 3,0,0,0
+    mov dword [scenario],24
+    secret 4,0,0,0
+    mov dword [scenario],25
+    secret 5,0,1,0
+    mov dword [scenario],26
+    secret 6,0,1,0
+    mov dword [scenario],27
+    xor ecx,ecx
+    call machine_key
+    cmp dword [machine_ready],0
+    jne .failed
+    mov dword [scenario],7
+    secret 0,0,0,0
     ; Cross the counter boundary, fill the ring, lose a key-up, drain
     ; exactly the original bytes, observe a single reset and reuse it.
     mov dword [scenario],8

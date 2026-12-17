@@ -63,7 +63,7 @@ def application_sessions():
     # All credentials here are disposable test codes on an in-memory
     # boot. Exact output also checks they never reach the transcript.
     steps = [
-        ("permissions", "no session grants"),
+        ("permissions", "no grants"),
         ("mkdir art", ""), ("write art/one salada", ""), ("touch artist", ""),
         ("install reader", ""), ("allow read reader art", "read access for this session"),
         ("launch read reader artist", "access denied"),
@@ -84,16 +84,16 @@ def application_sessions():
         ("rm away", ""), ("touch away", ""),
         ("launch read show away", "access denied"),
         ("permissions", "show read <removed> [stale]"),
-        ("revoke all", "session grants revoked"), ("permissions", "no session grants"),
+        ("revoke all", "grants revoked"), ("permissions", "no grants"),
         ("mkdir Apps", ""), ("mv show Apps/reader", ""),
-        ("setowner op\n7251\n7252", "Temporary code: \nRepeat code: \ncodes differ"),
-        ("setowner op\n7251\n7251", "Temporary code: \nRepeat code: \nsession operator enabled"),
-        ("adduser ana\n1011\n1011", "Temporary code: \nRepeat code: \nlocal session account added"),
-        ("adduser bia\n3421\n3421", "Temporary code: \nRepeat code: \nlocal session account added"),
+        ("setowner op\n7251\n7252", "Code: \nRepeat code: \ncodes differ"),
+        ("setowner op\n7251\n7251", "Code: \nRepeat code: \nsession operator enabled"),
+        ("adduser ana\n1011\n1011", "Code: \nRepeat code: \nlocal session account added"),
+        ("adduser bia\n3421\n3421", "Code: \nRepeat code: \nlocal session account added"),
         ("lock", "locked"), ("whoami", "locked"), ("cat away", "locked, use users or login NAME"),
-        ("login ana\n1212", "Temporary code: \nsign-in failed"),
+        ("login ana\n1212", "Code: \nsign-in failed"),
         ("users", "op (operator)\nana\nbia"),
-        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        ("login ana\n1011", "Code: \nsigned in as ana"),
         ("pwd", "/"), ("write file salada", ""),
         ("allow read /Apps/reader file", "read access for this session"),
         ("launch read /Apps/reader file", "salada"),
@@ -101,23 +101,41 @@ def application_sessions():
         ("cd ..", "invalid path or file kind"), ("cat /Users/bia/file", "not found"),
         ("mkdir drawings", ""), ("cd drawings", ""), ("pwd", "/drawings"),
         ("cat ../file", "salada"), ("lock", "locked"),
-        ("login bia\n3421", "Temporary code: \nsigned in as bia"),
-        ("pwd", "/"), ("permissions", "no session grants"), ("write file ada", ""),
+        ("login bia\n3421", "Code: \nsigned in as bia"),
+        ("pwd", "/"), ("permissions", "no grants"), ("write file ada", ""),
         ("launch read /Apps/reader file", "access denied"),
         ("cat ../ana/file", "invalid path or file kind"), ("cat /Users/ana/file", "not found"),
         ("replaceapp /Apps/reader file", "operator required"), ("logout", "signed out"),
-        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        ("login ana\n1011", "Code: \nsigned in as ana"),
         ("launch read /Apps/reader file", "salada"), ("logout", "signed out"),
-        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        # Signing out ends the live ticket. The saved decision stays.
+        ("login ana\n1011", "Code: \nsigned in as ana"),
+        ("permissions", "Apps/reader read Users/ana/file [session]"),
+        ("launch read /Apps/reader file", "salada"),
+        ("passwd\n1011\n2022\n2022", "Your current code: \nNew code: \nRepeat code: \ncode changed"),
+        ("passwd\n1011\n3033\n3033", "Your current code: \nNew code: \nRepeat code: \ncurrent code not accepted"),
+        ("passwd bia\n2022\n3033\n3033", "Your current code: \nNew code: \nRepeat code: \noperator required"),
+        ("rmuser bia", "operator required"),
+        ("revoke /Apps/reader file", "access revoked"), ("logout", "signed out"),
+        ("login ana\n1011", "Code: \nsign-in failed"),
+        ("login ana\n2022", "Code: \nsigned in as ana"),
         ("launch read /Apps/reader file", "access denied"),
-        ("lock", "locked"), ("login op\n7251", "Temporary code: \nsigned in as op"),
+        ("lock", "locked"), ("login op\n7251", "Code: \nsigned in as op"),
         ("cat Users/ana/file", "salada"), ("cat Users/bia/file", "ada"),
+        ("rmuser op", "no such account"), ("rmuser eva", "no such account"),
+        ("rmuser ana", "account removed, documents kept"), ("users", "op (operator)\nbia"),
+        ("cat Users/ana/file", "salada"),
+        ("adduser ana\n4455\n4455", "Code: \nRepeat code: \ncannot create a new private home"),
+        ("passwd bia\n7251\n8899\n8899", "Your current code: \nNew code: \nRepeat code: \ncode changed"),
+        ("lock", "locked"), ("login bia\n3421", "Code: \nsign-in failed"),
+        ("login bia\n8899", "Code: \nsigned in as bia"), ("cat file", "ada"),
+        ("lock", "locked"), ("login op\n7251", "Code: \nsigned in as op"),
         ("pages", "65520 pages free"),
     ]
     data = "".join(line + "\n" for line, _ in steps) + "halt\n"
     output = "".join(line.split("\n")[0] + "\n" + (result + "\n" if result else "") + "> "
                      for line, result in steps)
-    session(data.encode(), BANNER + output.encode() + b"halt\nhalted\n", timeout=20)
+    session(data.encode(), BANNER + output.encode() + b"halt\nhalted\n", timeout=25)
 
 
 def graphics_sessions():
@@ -652,6 +670,81 @@ def native_tools():
             timeout=60)
 
 
+def core_kernel(name, changes=()):
+    """Link a test module in place of the kernel, with the built core. Each
+    change is a core module, its text and the replacement for this test."""
+    suffix = ".o" if build.HOST == "linux" else ".obj"
+    units = {unit: OUT / (unit + suffix) for unit in build.hosted_order()}
+    units["kernel"] = build.module(HERE / (name + ".slurb"), name, build.HOST)
+    for unit, text, replacement in changes:
+        source = (build.ROOT / "kernel/core" / (unit + ".slurb")).read_text(encoding="ascii")
+        assert source.count(text) == 1, (unit, text)
+        path = OUT / f"{name}-{unit}.slurb"
+        path.write_text(source.replace(text, replacement), encoding="ascii", newline="")
+        units[unit] = build.module(path, path.stem, build.HOST)
+    exe = OUT / (name + build.EXE)
+    build.link(exe, [units[unit] for unit in build.hosted_order()])
+    return exe
+
+
+def firmware():
+    """Run the loader's firmware calls against a fake service table."""
+    suffix = ".o" if build.HOST == "linux" else ".obj"
+    exe = OUT / ("handoff" + build.EXE)
+    build.link(exe, [OUT / ("platform" + suffix), build.assemble(HERE / "handoff.asm", "handoff")])
+    session(b"", b"", exe=exe)
+
+
+def seals():
+    """Compare the kernel's hashing with Python's, over random messages."""
+    import hashlib
+    import hmac
+    import random
+    exe = core_kernel("sealcheck")
+    data, expected = bytearray(), []
+
+    def ask(op, first, second=b"", number=0):
+        data.extend(bytes([op]))
+        for value in (len(first), len(second), number):
+            data.extend(value.to_bytes(3, "big"))
+        data.extend(first + second)
+
+    # Every padding case around one and two blocks, then a long message.
+    for size in (*range(0, 130), 4096, 65537):
+        message = random.randbytes(size)
+        ask(1, message)
+        expected.append(hashlib.sha256(message).digest())
+    for size, step in ((0, 1), (1, 1), (63, 7), (64, 64), (65, 13), (200, 61), (5000, 129)):
+        key, message = random.randbytes(size % 65), random.randbytes(size)
+        ask(2, key, message, step)
+        expected.append(hmac.digest(key, message, "sha256"))
+    for size, rounds in ((4, 1), (5, 2), (17, 3), (63, 100), (64, 1000), (9, 600000)):
+        code, salt = random.randbytes(size), random.randbytes(16)
+        ask(3, code, salt, rounds)
+        expected.append(hashlib.pbkdf2_hmac("sha256", code, salt, rounds))
+    result = subprocess.run([exe], input=bytes(data), capture_output=True, timeout=20)
+    assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr)
+    digests = [result.stdout[i:i + 32] for i in range(0, len(result.stdout), 32)]
+    assert digests == expected, next(i for i, (a, b) in enumerate(zip(digests, expected)) if a != b)
+    # The seal uses a secret of this run. Equal input gives an equal seal
+    # only within one run, and the kernel itself rejects a changed byte.
+    data.clear()
+    ask(4, b"approval")
+    ask(4, b"approval")
+    runs = [subprocess.run([exe], input=bytes(data), capture_output=True, timeout=20) for _ in range(2)]
+    assert all(run.returncode == 0 and len(run.stdout) == 64 and run.stdout[:32] == run.stdout[32:] for run in runs)
+    assert runs[0].stdout != runs[1].stdout
+
+
+def saved_accounts():
+    """Restart on a saved disk, then edit its private records."""
+    # The full hashing cost is measured by the seals check.
+    exe = core_kernel("accountcheck", [("accounts", "int Rounds() => 600000;", "int Rounds() => 1000;")])
+    result = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr, result.stdout[-400:])
+    assert not re.search(rb"-code|new-ana", result.stdout), result.stdout
+
+
 def probe(objects):
     adapter, console, *core, shell, hello = objects
     exe = OUT / ("probe" + build.EXE)
@@ -671,9 +764,7 @@ def probe(objects):
 
     reject([adapter, console, *core, shell], "Hello.Main")
     reject([adapter], "incompatible Slurb ABI", "uefi")
-    handoff = build.assemble(HERE / "handoff.asm", "handoff")
-    build.link(exe, [adapter, handoff])
-    session(b"", b"", exe=exe)
+    firmware()
     caller = build.assemble(build.ROOT / "compiler/tests/frame.asm", "frame")
     recursive = compile_source("""
 module Layout;

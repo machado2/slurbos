@@ -250,7 +250,7 @@ bool Dispatch(ref Browser b) {
         if (result == -6) { b.Message(Problem(result)); return false; }
         b.ShowGrants(result > 0 ? result : 0);
         Reload(ref b);
-        b.Message(result > 0 ? "Access granted until logout" : Problem(result));
+        b.Message(result > 0 ? "Access granted" : Problem(result));
         return false;
     }
     if (action == Action.Open || action == Action.Revoke) {

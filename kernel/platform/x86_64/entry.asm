@@ -40,6 +40,7 @@ alignb 16
 clock_sample: resb 16
 image_handle: resq 1
 services: resq 1
+runtime: resq 1
 gop: resq 1
 frame: resq 1
 stride: resd 1
@@ -73,9 +74,10 @@ efi_main:
     mov [image_handle],rcx
     mov rax,[rdx+96]
     mov [services],rax
+    mov rax,[rdx+88]                    ; RuntimeServices
+    mov [runtime],rax
     ; Read the firmware clock once while the loader still owns the map.
     ; EFI_TIME defines UTC = local time + TimeZone (UEFI 2.10, 8.3.1).
-    mov rax,[rdx+88]                    ; RuntimeServices
     test rax,rax
     jz .clock_done
     mov rax,[rax+24]                    ; GetTime
@@ -120,6 +122,8 @@ efi_main:
     imul eax,eax,100
     mov [wall_ticks],eax
 .clock_done:
+    mov rcx,[runtime]
+    call machine_key
     call serial_init
     lea rsi,[loader]
     call log
@@ -656,6 +660,7 @@ section .rdata
 font:
 %include "font.inc"
 %include "handoff.inc"
+%include "identity.inc"
 
 %include "paging.inc"
 %include "speaker.inc"

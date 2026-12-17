@@ -4,7 +4,7 @@ Use the [UEFI image](../../kernel/tests/README.md#hypervisor-sessions). Run `des
 
 ## Sign in and lock
 
-The development image starts with a trusted console. To try separate users on a fresh volume, enter these commands. Follow the prompts for temporary codes. The codes last for this boot. Never use a real account password here.
+A volume without accounts starts with a trusted console. To try separate users on a fresh volume, enter these commands. Follow the prompts for codes. On a disk the accounts are [saved](../permissions.md#saved-accounts-and-approvals) and the next boot starts locked. On a RAM disk they last for this boot. This is experimental code. Never use a real account password here.
 
 ```text
 setowner op
@@ -41,7 +41,7 @@ The interface scale applies to controls, icons and spacing together. Draw retain
 | **Portuguese clock preview** | **Keyboard at 200%** |
 | [![Clock adjustment in Portuguese](../examples/settings-0-clock.png)](../examples/settings-0-clock.png) | [![The compact layout chooser](../examples/settings-1-keyboard.png)](../examples/settings-1-keyboard.png) |
 
-A signed-in user changes their own desktop. The operator can press **P** to edit the sign-in display and accessibility settings separately. Codes always use physical US keys. Test on a persistent volume to keep saved choices across boots. The prototype's temporary accounts still require setup at boot.
+A signed-in user changes their own desktop. The operator can press **P** to edit the sign-in display and accessibility settings separately. Codes always use physical US keys. Test on a persistent volume to keep accounts and choices across boots.
 
 The [loader](../../kernel/platform/x86_64/entry.asm) samples [UEFI time](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html#time-services) at startup. The clock advances with guest ticks. If the firmware supplies a zone, the desktop applies your offset to UTC. Otherwise Settings labels the adjustment **Clock offset** relative to the firmware clock. The guest has no automatic daylight saving rules or time synchronization.
 
@@ -80,7 +80,7 @@ Press Ctrl+G then I or choose **Installed apps** on the [Apps menu](../examples/
 1. Start **Permissions** with Ctrl+G then P. Choose **Add access** or press Ctrl+N. Select an installed program from your Applications folder, the shared Apps folder or your pins.
 2. Find the file in your home. **Open** enters a folder. **Use folder** selects the whole folder, including future files below it. [Choose **Read** or **Edit**](../examples/access-choices.png). Read is selected at first. Tab enters the group. The arrow keys switch the selection.
 3. Check the full names and scope on the review screen. Use **Next** for long names. Choose **Allow read** or **Allow edit** on the last page. Escape leaves the selection unchanged and gives the program no new access.
-4. Select the entry and use **Revoke** to stop new requests. Approvals last until logout. The regular [Open](#work-with-files) and [Save as](#save-a-drawing) pickers continue to share individual documents.
+4. Select the entry and use **Revoke** to stop new requests. An approval stays until you revoke it, change the program or remove the file. On a RAM disk it ends with the boot. The regular [Open](#work-with-files) and [Save as](#save-a-drawing) pickers continue to share individual documents.
 
 | Read one document | Read and edit a folder |
 | --- | --- |

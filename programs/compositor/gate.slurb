@@ -117,7 +117,7 @@ int GateScreen(int s, int c) {
     GateTile(s, q, 282, top, 460, short ? 350 : 438, 0xf6f9fa);
     Emblem(s, q, 316, short ? 228 : 201);
     ScaledLabel(s, GateX(q, 384), GateY(q, short ? 236 : 196), 2 * q, single ? "Desktop locked" : "Sign in", 0, 0, 0x183449);
-    if (!short) { GateText(s, q, 386, 234, "SlurbOS    /    Local session", 0x465e72); }
+    if (!short) { GateText(s, q, 386, 234, "SlurbOS    /    Local account", 0x465e72); }
     GateFill(s, q, 316, short ? 286 : 271, 392, 1, 0xd1dce4);
     GateText(s, q, 316, field - 24, "Account", 0x3a5167);
     GateTile(s, q, 316, field, 392, 44, 0xe1ebf0);
@@ -130,7 +130,7 @@ int GateScreen(int s, int c) {
     }
     let name = UiLoad(c + 3420);
     ScaledLabel(s, GateX(q, 512 - name * 4), GateY(q, field + 14), q, "", c + 3440, name, 0x102d44);
-    GateText(s, q, 316, code - 24, "Temporary code", 0x3a5167);
+    GateText(s, q, 316, code - 24, "Code", 0x3a5167);
     GateTile(s, q, 316, code, 392, 46, 0x0a756b);
     GateTile(s, q, 318, code + 2, 388, 42, 0xffffff);
     let n = UiLoad(c + 3412);

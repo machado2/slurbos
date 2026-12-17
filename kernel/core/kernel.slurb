@@ -117,7 +117,10 @@ import Session.Permissions;
 import Storage.Resolve;
 import Storage.ResultMessage;
 import Access.Approve;
-import Access.Revoke;
+import Access.Rescind;
+import Accounts.Sealing;
+import Vault.Permanent;
+import Vault.CommitApprovals;
 import Access.ReplaceApp;
 import Jobs.LaunchApproved;
 import Session.Restore;
@@ -312,6 +315,9 @@ int ExplainWait() {
     Print("cycle to process "); Decimal(last);
     return Write(10);
 }
+
+// The live tickets are gone, but the disk still holds the old decision.
+int Unsaved() => Print("access ended for now, but the disk was not updated, try again\n");
 
 int Dispatch(int op, int length) {
     if (op == 0) { return 0; }
@@ -636,14 +642,16 @@ int Dispatch(int op, int length) {
         let user = Subject();
         if (op == 76) { return Permissions(user); }
         if (op == 77) {
-            Revoke(user, -1, -1);
-            return Print("session grants revoked\n");
+            if (Rescind(user, -1, -1) < 0) { return Unsaved(); }
+            return Print("grants revoked\n");
         }
         let app = Entry(Resolve(Arg(0), ArgSize(0)));
         let target = ArgSize(1) == 0 ? -1 : Resolve(Arg(1), ArgSize(1));
         if (app < 0 || (ArgSize(1) != 0 && target < 0)) { return Print("not found\n"); }
         if (op == 75) {
-            if (Revoke(user, app, target) == 0) { return Print("no such grant\n"); }
+            let count = Rescind(user, app, target);
+            if (count < 0) { return Unsaved(); }
+            if (count == 0) { return Print("no such grant\n"); }
             return Print("access revoked\n");
         }
         if (target < 0) { return Print("expected two paths\n"); }
@@ -656,6 +664,7 @@ int Dispatch(int op, int length) {
         let rights = op == 72 || op == 74 ? 3 : 1;
         if (op <= 72) {
             if (Approve(user, app, target, rights) < 0) { return Print("cannot grant access\n"); }
+            if (Permanent() == 1) { return Print(rights == 3 ? "edit access saved\n" : "read access saved\n"); }
             return Print(rights == 3 ? "edit access for this session\n" : "read access for this session\n");
         }
         let outcome = LaunchApproved(user, app, target, rights);
@@ -875,8 +884,13 @@ int KernelMain() {
         return status;
     }
     Print("SlurbOS kernel\n");
+    if (Sealing() == 1) { Print("locked, use users or login NAME\n"); }
+    if (Sealing() == 2) { Print("accounts from another machine, the operator must sign in\n"); }
+    if (Sealing() == 3) { Print("locked, cannot read the accounts on this disk\n"); }
     let mut cr = 0;
     while (true) {
+        // A rename can leave an approval to write once the disk is idle.
+        CommitApprovals();
         let request = ReadCommand(cr);
         if (request < 0) { Print("fatal: shell\n"); return 1; }
         let op = request & 255;

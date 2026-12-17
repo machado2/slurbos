@@ -27,7 +27,7 @@ def exercise(folder, send, wait_for, mark, second, mib):
     def login(command, code, reply):
         pos = log.stat().st_size
         send(command)
-        wait_for(log, b"Temporary code: ", 10, after=pos)
+        wait_for(log, b"Code: ", 10, after=pos)
         send(code)
         if not command.startswith("login "):
             wait_for(log, b"Repeat code: ", 10, after=pos)
@@ -63,7 +63,7 @@ def exercise(folder, send, wait_for, mark, second, mib):
         check("run book", "opened and edited imported notebook")
         check("releases book", "active 4\navailable 1\navailable 2\navailable 3")
         check("rollbackapp book 1", "release restored, grants cleared")
-        check("permissions", "no session grants")
+        check("permissions", "no grants")
         check("run book", "opened original notebook")
         old = check("appdata book", re.compile(
             r"active (/AppData/\d+\.1) release 1 settings 1 saves 2 cache 1 local 1\n"
@@ -79,7 +79,7 @@ def exercise(folder, send, wait_for, mark, second, mib):
         check("run book", "opened original notebook")
         check("allow read book document", "read access for this session")
     else:
-        check("permissions", "no session grants")
+        check("permissions", "no grants")
         check("run book", "opened original notebook")
         check("runportable Pocket", "opened original notebook")
         check("touch Pocket/unrelated")
@@ -103,7 +103,7 @@ def exercise(folder, send, wait_for, mark, second, mib):
         check("allow edit renamed document", "edit access for this session")
         check("removeapp renamed", "application removed, saved data kept")
         check("apps", "no applications")
-        check("permissions", "no session grants")
+        check("permissions", "no grants")
         check("ls Releases")
         check("importdata separate " + retained, "data imported")
         check("forgetdata " + retained, "saved data removed")
@@ -111,9 +111,9 @@ def exercise(folder, send, wait_for, mark, second, mib):
         check("run separate", "opened and edited imported notebook")
         check("mkdir Apps")
         check("install legacy Apps/Notebook")
-        login("setowner owner", "7654", "session operator enabled")
-        login("adduser ana", "7651", "local session account added")
-        login("adduser bia", "7652", "local session account added")
+        login("setowner owner", "7654", "operator account saved")
+        login("adduser ana", "7651", "account saved")
+        login("adduser bia", "7652", "account saved")
         check("lock", "locked")
         login("login ana", "7651", "signed in as ana")
         check("run /Apps/Notebook", "stored original notebook")

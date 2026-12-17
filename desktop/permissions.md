@@ -12,7 +12,7 @@ SlurbOS can run an installed program with access to one selected file. Choose th
 
 ## Try the current implementation
 
-Start with a fresh UEFI test image. The development console has full operator access. To try user switching, enter the following commands. Use throwaway codes of 4 to 64 printable ASCII characters at the separate prompts. Never use a real password. Keep this experiment on a disposable volume.
+Start with a fresh UEFI test image. The development console has full operator access. To try user switching, enter the following commands. Use throwaway codes of 4 to 64 printable ASCII characters at the separate prompts. Never use a real password. Keep this experiment on a disposable volume. On a disk these accounts are [saved](#saved-accounts-and-approvals) and the next boot starts locked.
 
 ```text
 install studio
@@ -36,22 +36,36 @@ Draw, press Ctrl+S, enlarge the interface with Ctrl+Shift+I and close with Ctrl+
 | --- | --- |
 | `allow read APP ITEM` or `allow edit APP ITEM` | Approve reading or reading and writing a file or the files below a directory. Replacing the same approval retires its old ticket. |
 | `launch read APP FILE` or `launch edit APP FILE` | Supply just one ordinary file at handle 2. Read-only Draw can open the page but cannot save to it. |
-| `permissions` | List this user's applications, targets, rights and session or stale status. |
+| `permissions` | List this user's applications, targets, rights and status. `[saved]` survives a restart, `[session]` ends with this boot and `[stale]` needs a new decision. |
 | `revoke APP ITEM`, `revoke APP` or `revoke all` | Retire a particular approval, all approvals for one installation or all current user's approvals, including stale entries. |
 | `replaceapp APP NEW` or `replacekeep APP NEW` | As operator, validate a second installed executable and publish it over the first. The first form clears the operator's grants. The second requires live approvals and issues new tickets for them. Other users must approve the changed release again. |
-| `lock` or `logout` | Both return to a locked prompt. Lock preserves grants for the next login. Logout revokes that user's grants. Neither clears private settings. |
+| `lock` or `logout` | Both return to a locked prompt. Lock keeps running access for the next login. Logout ends it and the next login issues fresh tickets for the saved approvals. Neither removes an approval or private settings. |
+| `passwd` or `passwd NAME` | Change your own code, or any code as operator. Both ask for the current code of the signed-in user. |
+| `rmuser NAME` | As operator, remove an account with its approvals and private application data. Its documents stay under `/Users/NAME`. |
 
 On a host without a guest display, use `install reader`, `write page hello`, `allow read reader page` and `launch read reader page` from the development console. The [hosted checks](../kernel/tests/hosted.py) include `python build.py --check application_sessions` on a built host. The [VMware check](../kernel/tests/boot.py) uses `python kernel/tests/boot.py vmware --permissions`.
 
+### Saved accounts and approvals
+
+`setowner` saves the account table on an attached disk. From then on every boot of that disk starts locked, at the console and on the desktop. On a RAM disk everything ends with the boot.
+
+- **Codes.** The table holds a random 16-byte salt and a PBKDF2-HMAC-SHA256 result with 600,000 rounds for each account, never the code. One sign-in takes roughly half a second. A lost code can be replaced by the operator. A lost operator code cannot be recovered.
+- **This machine.** The loader keeps a random 32-byte secret in UEFI firmware storage, in the variable `SlurbOSMachineKey`. It creates the variable on the first boot of any machine with RDRAND. Only code that runs before the firmware hands over control can read it. Both records carry an HMAC under that secret.
+- **Approvals.** A saved approval names the user's home, the installation and its revision, the target, the rights and the SHA-256 of the complete program image with its libraries. It is checked against the disk at sign-in and only then becomes a live ticket. A changed program, a recreated file or a different system toolkit needs a new decision. File choices made in a picker are never saved.
+- **Another machine.** If the seal does not match, the disk was moved, its records were edited or the firmware storage was reset. Only the operator can sign in. The other accounts stay but need a new code from `passwd NAME`, and all approvals are dropped. An unreadable table admits nobody.
+- **No secret.** Without RDRAND or writable firmware storage, new accounts last for the boot.
+
+The disk is not encrypted. Anyone who can write it from another system can read every file, delete the account record and return the volume to the development console, or put back an older pair of records from the same machine. The [hashing](../kernel/core/seals.slurb) was written for this project from the published standards and has had no outside review.
+
 ### Limits and guarantees of this build
 
-* The operator is trusted and can inspect every home. [Accounts](../kernel/core/accounts.slurb) allow one operator and up to 15 other users. A new account requires a new home under `/Users`. A directory left by a previous boot is never automatically adopted. Secondary users see their own home as `/` and can refer to a shared executable under `/Apps/` when granting or launching. The ordinary shell is still a development environment.
-* Account codes live in supervisor memory for this boot. The shell reads them without echo or command history. There is no persistent authentication database or secure boot. Restarting returns to the trusted development console. Locking the prompt does not hide existing console output or protect physical media.
+* The operator is trusted and can inspect every home. [Accounts](../kernel/core/accounts.slurb) allow one operator and up to 15 other users. A new account requires a new home under `/Users`. A directory left by a removed account is never automatically adopted. Secondary users see their own home as `/` and can refer to a shared executable under `/Apps/` when granting or launching. The ordinary shell is still a development environment.
+* The shell reads codes without echo or command history. There is no secure boot. Locking the prompt does not hide existing console output or protect physical media.
 * [Approval](../kernel/core/access.slurb) binds a local user, an installation's object identity and revision, its exact executable bytes, the selected object and the allowed operations. The launcher compares the same staged image it hands to the loader. A boot image matches only after a full byte comparison. Other installations retain a supervisor copy. Copying, deleting and recreating or reinstalling code cannot revive a ticket.
 * A folder grant authorizes selection of a file below that folder. It gives the program no path lookup, listing, create or delete operation. Each handle lookup checks object identity and current folder membership. Delegation can reduce rights and keeps the original ticket. Revocable handles cannot map file pages. The filesystem has no symbolic links, nested mounts or cross-volume move.
 * A revoked ticket fails new lookups and transfers. Requests already accepted by the kernel queue can finish. No operation can take back bytes already read. The foreground shell waits for the job to end. Live revocation is checked at the [kernel boundary](../kernel/tests/permissions.slurb).
 * [Private data](lifecycle.md#data-contract) lives in versioned records on the selected volume. Installed programs can use handle 15 for their own record. A write requires the current version. Draw stores its interface size in the settings section. Moving the same installation keeps it. Updating the code starts with separate data.
-* Up to 128 grants can be live. Grant identities are never recycled within one boot. Remounting clears approvals. A disk copy includes personal records and executable archives but carries no session grants. The persistent permission design below still needs authenticated identities, protected storage and recovery.
+* Up to 128 approvals can be live or saved, over all users. Ticket numbers are never recycled within one boot. Remounting ends every live ticket. A copy of the disk on another machine carries no usable approval. Recovery, rollback protection and detachable volumes remain from the design below.
 
 ### File choices in the guest
 
@@ -108,7 +122,7 @@ Threads in a process share its protection boundary. A new process receives an ex
 | Insert a disk from another machine | Treat its bytes as data. Ignore foreign permission records, even when usernames and paths match. |
 | Restore a backup or attach a cloned disk | Require proof of current local authority. If freshness or object identity is ambiguous, request a fresh local grant. |
 
-**Proposed verification scheme.** Authenticate each permission record with a secret stored on the local machine and kept off removable media. Include the user, installation, code revision, target, rights and generation in the authenticated data. Verify the actual protected files again when media may have been modified offline. Never trust a key supplied by the same disk as the grant.
+**Verification scheme.** The current build seals its records as described [above](#saved-accounts-and-approvals). Authenticate each permission record with a secret stored on the local machine and kept off removable media. Include the user, installation, code revision, target, rights and generation in the authenticated data. Verify the actual protected files again when media may have been modified offline. Never trust a key supplied by the same disk as the grant.
 
 An authentic old record can still be replayed. An exact disk clone can carry the same volume identity and metadata. Supporting persistent trust across detach, restore and cloning requires local information that cannot be rolled back with that disk. Until that exists, prefer session grants for untrusted media. A filesystem that cannot preserve the required protection can still store applications and personal files.
 

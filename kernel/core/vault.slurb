@@ -1,0 +1,242 @@
+module Vault;
+import Platform.Fetch;
+import Platform.DiskMode;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Stage;
+import Storage.Size;
+import Storage.Window;
+import Storage.OpenId;
+import Storage.Area;
+import Storage.Active;
+import Storage.Entries;
+import Storage.Publish;
+import Seals.Seal;
+import Seals.Sealed;
+import Seals.Move;
+import Seals.Clear;
+import Seals.Equal;
+import Settings.PrivateName;
+import Settings.Owner;
+import Access.Available;
+import Access.Code;
+import Access.DropCode;
+import Access.Existing;
+import Access.Issue;
+import Access.ReadCode;
+import Access.Remember;
+import Access.Resource;
+import Access.Revision;
+import Accounts.Sealing;
+
+// Approvals kept across sign-out and restart. One sealed record holds
+// every user's decisions. It contains no tickets and grants nothing by
+// itself. At sign-in, the access module checks the program bytes and
+// the target again before it issues live tickets for that user.
+// SLG1: magic, entries, two zero words, entries, then the seal.
+// Entry: owner, program, its revision, target, rights, image length and
+// the SHA-256 of the complete image, with eight zero bytes at the end.
+int Limit() => 128;
+int Magic() => 0x31474c53;
+int Table() => 0x51600800;
+int Count() => Get32(Table());
+int Dirty() => Table() + 4;
+int Row(int i) => 0x51601000 + i * 64;
+// One image digest for each code record of the access module.
+int Image(int code) => 0x51603000 + code * 32;
+
+// Find the only record of a private kind. 0 is none, -1 is more than
+// one, which this kernel never writes.
+int Record(int kind) {
+    let mut slot = 0;
+    let mut found = 0;
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        if (Fetch(a + 12) > 0 && Fetch(a + 15) == kind) {
+            if (found != 0) { return -1; }
+            found = Get32(a + 8) * Entries() + slot;
+        }
+        slot += 1;
+    }
+    return found;
+}
+// Seal the staged bytes and publish them as a private record in one
+// transaction. Kind 8 holds accounts, 9 approvals.
+int Store(int kind, int tag, int n) {
+    if (Available() == 0 || Seal(Stage(), n, Stage() + n) != 0) { return -1; }
+    let record = Record(kind);
+    let length = record < 0 ? -1 : PrivateName(1, record, tag);
+    if (length < 1) { return -1; }
+    return Publish(0, length, Stage(), n + 32, -1, kind + 5, -1, 0) == 0 ? 0 : -1;
+}
+// Returns the length without its seal, 0 if there is no record, or -1.
+// Word Table() + 8 tells whether the seal was this machine's.
+int Trusted() => Get32(Table() + 8);
+int Load(int kind, int limit) {
+    Set32(Table() + 8, 0);
+    let record = Record(kind);
+    if (record == 0) { return 0; }
+    let a = OpenId(record);
+    if (a < 0) { return -1; }
+    let n = Size(a) - 32;
+    if (n < 16 || n > limit || Window(record, 0, n + 32, Stage()) != n + 32) { return -1; }
+    if (Sealed(Stage(), n, Stage() + n) == 1) { Set32(Table() + 8, 1); }
+    return n;
+}
+int ResetApprovals() {
+    Clear(Table(), 16);
+    return Clear(Row(0), Limit() * 64);
+}
+// Accept nothing from a record whose seal was made elsewhere.
+int ReloadApprovals() {
+    ResetApprovals();
+    let n = Load(9, 16 + Limit() * 64);
+    if (n < 16 || Trusted() != 1) { return 0; }
+    let count = Get32(Stage() + 4);
+    if (Get32(Stage()) != Magic() || count < 0 || count > Limit() || n != 16 + count * 64) { return 0; }
+    Move(Row(0), Stage() + 16, count * 64);
+    return Set32(Table(), count);
+}
+int Change() => Set32(Dirty(), 1);
+// Write pending changes. A busy disk leaves them pending. Every caller
+// that removes authority must see 0 here before reporting success.
+int CommitApprovals() {
+    if (Get32(Dirty()) == 0) { return 0; }
+    if (Sealing() != 1) { return 0; }
+    if (Available() == 0) { return -6; }
+    let n = Count() * 64;
+    Clear(Stage(), 16);
+    Set32(Stage(), Magic());
+    Set32(Stage() + 4, Count());
+    Move(Stage() + 16, Row(0), n);
+    if (Store(9, 103, n + 16) != 0) { return -4; }
+    return Set32(Dirty(), 0);
+}
+int Locate(int owner, int program, int target) {
+    let mut i = 0;
+    while (i < Count()) {
+        let r = Row(i);
+        if (Get32(r) == owner && Get32(r + 4) == program && Get32(r + 12) == target) { return r; }
+        i += 1;
+    }
+    return -1;
+}
+// Record an approval which was just issued. The image digest belongs to
+// the same retained code record as the live ticket.
+int KeepApproval(int user, int program, int revision, int size, int code, int target, int rights) {
+    if (Sealing() != 1) { return 0; }
+    let owner = Owner(user);
+    if (owner < 1) { return -1; }
+    let mut r = Locate(owner, program, target);
+    if (r < 0) {
+        if (Count() == Limit()) { return -1; }
+        r = Row(Count());
+        Set32(Table(), Count() + 1);
+    }
+    Set32(r, owner);
+    Set32(r + 4, program);
+    Set32(r + 8, revision);
+    Set32(r + 12, target);
+    Set32(r + 16, rights);
+    Set32(r + 20, size);
+    Move(r + 24, Image(code), 32);
+    return Change();
+}
+// Remove every matching approval and close the gaps. Owner, program and
+// target can each be -1 for any.
+int DropApprovals(int owner, int program, int target) {
+    let mut kept = 0;
+    let mut i = 0;
+    let total = Count();
+    while (i < total) {
+        let r = Row(i);
+        if ((owner != -1 && Get32(r) != owner) || (program != -1 && Get32(r + 4) != program) ||
+            (target != -1 && Get32(r + 12) != target)) {
+            if (kept != i) { Move(Row(kept), r, 64); }
+            kept += 1;
+        }
+        i += 1;
+    }
+    if (kept != total) {
+        Clear(Row(kept), (total - kept) * 64);
+        Set32(Table(), kept);
+        Change();
+    }
+    return total - kept;
+}
+// Follow an installation the kernel itself moved to its next revision.
+int FollowMove(int program, int previous, int next) {
+    let mut i = 0;
+    while (i < Count()) {
+        let r = Row(i);
+        if (Get32(r + 4) == program && Get32(r + 8) == previous) {
+            Set32(r + 8, next);
+            Change();
+        }
+        i += 1;
+    }
+    return 0;
+}
+// Follow a replacement image which the access module already accepted
+// for approvals of the old one.
+int RenewApprovals(int owner, int old, int program, int revision, int size, int code) {
+    let mut i = 0;
+    while (i < Count()) {
+        let r = Row(i);
+        if ((owner == -1 || Get32(r) == owner) && Get32(r + 4) == program &&
+            Equal(r + 24, Image(old), 32) == 1) {
+            Set32(r + 8, revision);
+            Set32(r + 20, size);
+            Move(r + 24, Image(code), 32);
+            Change();
+        }
+        i += 1;
+    }
+    return 0;
+}
+// Issue live tickets for the decisions which still hold. Each program is
+// read once and compared with the approved image. A changed program, a
+// missing target or a different system toolkit needs a new decision, so
+// such a row is removed instead of staying behind out of sight.
+int RestoreApprovals(int user) {
+    if (Sealing() != 1 || Count() == 0 || Available() == 0) { return 0; }
+    let owner = Owner(user);
+    if (owner < 1) { return -1; }
+    let mut i = 0;
+    while (i < Count()) {
+        let r = Row(i);
+        let program = Get32(r + 4);
+        let target = Get32(r + 12);
+        if (Get32(r) != owner || Existing(user, program, target) > 0) { i += 1; continue; }
+        let revision = Get32(r + 8);
+        let bytes = Revision(program) == revision ? ReadCode(program) : -1;
+        let c = bytes > 0 && bytes == Get32(r + 20) ? Remember(program, revision, bytes) : 0;
+        // No room for the image. Leave the decision for a later sign-in.
+        if (c < 0) { return -4; }
+        if (c > 0 && Equal(Image((c - Code(0)) / 32), r + 24, 32) == 1) {
+            let mut j = i;
+            while (j < Count()) {
+                let s = Row(j);
+                let item = Get32(s + 12);
+                if (Get32(s) == owner && Get32(s + 4) == program && Get32(s + 8) == revision &&
+                    Equal(s + 20, r + 20, 36) == 1 && Resource(item) >= 0 && Existing(user, program, item) == 0 &&
+                    Issue(user, c, item, Get32(s + 16)) < 0) {
+                    DropCode(c);
+                    return -4;
+                }
+                j += 1;
+            }
+        }
+        if (c > 0) { DropCode(c); }
+        if (Existing(user, program, target) > 0) { i += 1; continue; }
+        let last = Row(Count() - 1);
+        if (last != r) { Move(r, last, 64); }
+        Clear(last, 64);
+        Set32(Table(), Count() - 1);
+        Change();
+    }
+    return CommitApprovals();
+}
+// A sealed record on an IDE disk outlives this boot. The same record on
+// a RAM disk ends with it, and the shell says so.
+int Permanent() => Sealing() == 1 && DiskMode() == 1 ? 1 : 0;

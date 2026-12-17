@@ -63,7 +63,7 @@ The [exporter](../kernel/core/portable.slurb) copies the executable and recogniz
 * During `Import`, parts 4 and 5 contain the selected settings and saves. Read the destination part to get its own current version before each write. Cache and local-only data are unavailable to the importer. Apps without a compatible import entry cannot perform migrations.
 * A portable file starts with `SPT1`, followed by three little-endian 32-bit integers giving total bytes, settings length and save length. Only the two declared payloads follow. It contains no OS-issued login codes, permissions, user IDs or cache. The OS cannot recognize secrets an application itself puts into a shareable field. Part 3 excludes bytes from export but provides no encryption or secure credential vault.
 * [Entry activation](../kernel/core/releases.slurb) writes the release stamp and executable bytes as one checksummed file generation. The archive contains the original unlinked entry. Restoring an entry checks its dependencies again. If a library was independently overwritten, restore a compatible library separately. There is no multi-file power-loss transaction. An interrupted directory transfer or removal can leave a partial tree.
-* The current local accounts are temporary. Rebooting clears logins and grants. A new secondary account cannot take over an old home just by reusing a name. Two-boot continuity is tested with the development console on a disposable disk. The [account limits](permissions.md#limits-and-guarantees-of-this-build) still apply. Back up documents separately.
+* Accounts and approvals on a disk [survive a restart](permissions.md#saved-accounts-and-approvals). The development console's approvals end with the boot. A new secondary account cannot take over an old home just by reusing a name. Removing an account also removes its private application data. The [account limits](permissions.md#limits-and-guarantees-of-this-build) still apply. Back up documents separately.
 
 ## Verification
 
@@ -74,4 +74,4 @@ python build.py --check offline_applications
 python kernel/tests/boot.py vmware --lifecycle --disk
 ```
 
-The [two-boot test](../kernel/tests/lifecycle.py) creates a fresh scratch disk. It checks failed, interrupted and successful imports, rollback and a later edit, the loss of grants across a reboot, portable files, separate accounts, removal and explicit import after uninstall.
+The [two-boot test](../kernel/tests/lifecycle.py) creates a fresh scratch disk. It checks failed, interrupted and successful imports, rollback and a later edit, the loss of the development console's grants across a reboot, portable files, separate accounts, removal and explicit import after uninstall.

@@ -818,8 +818,8 @@ def studio_session(folder, send, capture, permissions=False):
             expect("mv art/copy pad")
             expect("launch read pad art/page", "access denied\n")
             expect("permissions", "<removed> read art/page [stale]\n")
-            expect("revoke all", "session grants revoked\n")
-            expect("permissions", "no session grants\n")
+            expect("revoke all", "grants revoked\n")
+            expect("permissions", "no grants\n")
 
             # The console operator provisions two fresh session users.
             # The same installation and relative name must not share
@@ -827,7 +827,7 @@ def studio_session(folder, send, capture, permissions=False):
             def identify(text, code, outcome):
                 mark = log.stat().st_size
                 send(text)
-                result(mark, b"Temporary code: ")
+                result(mark, b"Code: ")
                 send(code)
                 if not text.startswith("login "):
                     result(mark, b"Repeat code: ")
@@ -882,7 +882,7 @@ def studio_session(folder, send, capture, permissions=False):
             identify("login bia", "3421", "signed in as bia")
             expect("mkdir art")
             expect("touch art/page")
-            expect("permissions", "no session grants\n")
+            expect("permissions", "no grants\n")
             expect("launch edit /Apps/pad art/page", "access denied\n")
             expect("cat ../ana/art/page", "invalid path or file kind\n")
             expect("allow read /Apps/pad art/page", "read access for this session\n")
@@ -904,6 +904,10 @@ def studio_session(folder, send, capture, permissions=False):
             sample("ana-reopened", 556, 380, 0x183242)
             viewer.control("w")
             assert result(before).endswith("studio ready\n> ")
+            expect("logout", "signed out\n")
+            identify("login ana", "1011", "signed in as ana")
+            expect("permissions", "Apps/pad edit Users/ana/art/ [session]\n")
+            expect("revoke all", "grants revoked\n")
             expect("logout", "signed out\n")
             identify("login ana", "1011", "signed in as ana")
             expect("launch edit /Apps/pad art/page", "access denied\n")
@@ -1372,7 +1376,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "paging.vmdk"\n')
     if disk:
         scratch_disk(folder, vmx, disk_mib)
-    for i in range(2 if (disk and not interrupt) or paging else 1):
+    for i in range(3 if extra == "accounts" else 2 if (disk and not interrupt) or paging else 1):
         if paging and i:
             check_swap_disk(folder)
             # Damage only the start-sector complement on our own fresh
@@ -1393,6 +1397,9 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             elif extra == "lifecycle":
                 import lifecycle
                 lifecycle.exercise(folder, send, wait_for, MARK, i == 1, disk_mib)
+            elif extra == "accounts":
+                import accounts_session
+                accounts_session.exercise(folder, send, wait_for, MARK, i)
             elif extra == "screen":
                 screen_session(folder, send, press, capture)
             elif extra == "paint":
@@ -1457,6 +1464,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             run(runner, "-T", "ws", "stop", vmx, "hard")
         if extra == "lifecycle":
             lifecycle.verify_disk(folder, i == 1, disk_mib)
+        if extra == "accounts":
+            accounts_session.between(folder, i)
         if disk and extra == "picker":
             picker.verify_disk(folder, disk_mib)
         if disk or paging:
@@ -1465,7 +1474,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         if sha256(medium.read_bytes()).digest() != before:
             raise AssertionError("modified a disk with an invalid swap extent")
         print(f"VMware paging and invalid extent checks passed in {folder}")
-    if disk and not interrupt and extra not in ("desktop", "modal", "preferences", "picker", "lifecycle"):
+    if disk and not interrupt and extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts"):
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
 
@@ -1511,6 +1520,7 @@ if __name__ == "__main__":
     parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--lifecycle", action="store_true", help="test release state and reboot on a fresh --disk")
+    parser.add_argument("--accounts", action="store_true", help="test saved accounts and approvals over three boots of a fresh --disk")
     parser.add_argument("--offline", action="store_true", help="run offline applications and incompatible library checks")
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
@@ -1561,6 +1571,10 @@ if __name__ == "__main__":
         if args.extra or args.repl or not args.disk or args.swap_only or args.interrupt:
             parser.error("--lifecycle needs a dedicated --disk session")
         args.extra = "lifecycle"
+    if args.accounts:
+        if args.extra or args.repl or not args.disk or args.swap_only or args.interrupt:
+            parser.error("--accounts needs a dedicated --disk session")
+        args.extra = "accounts"
     if args.offline:
         if args.extra or args.disk or args.swap_only or args.repl:
             parser.error("--offline runs a separate diskless session")
@@ -1577,7 +1591,7 @@ if __name__ == "__main__":
         parser.error("--smp requires --disk")
     if args.interrupt and not args.disk:
         parser.error("--interrupt requires --disk")
-    if args.disk and (args.engine != "vmware" or (args.extra and args.extra not in ("desktop", "modal", "preferences", "picker", "lifecycle"))):
+    if args.disk and (args.engine != "vmware" or (args.extra and args.extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts"))):
         parser.error("--disk requires vmware without --extra")
     if not args.iso.is_file():
         parser.error(f"missing ISO {args.iso}")
