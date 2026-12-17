@@ -80,7 +80,7 @@ Build on K06–K09. Provide service startup, status and restart, logs, scheduled
 
 ### U05 · Develop SlurbOS on SlurbOS
 
-Bring the compiler, assembler, linker, build and test tools, debugger, profiler, version control, API documentation and image builder to SlurbOS. Start with the interfaces needed by the compiler and user programs. Linux remains the primary platform for developing and validating the full language.
+Provide the compiler, assembler, linker, build and test tools, debugger, profiler, version control, API documentation and image builder on SlurbOS. Write the tools in Slurb. NASM, GNU binutils and Git stay on the development host and are never ported or bundled. Start with the interfaces needed by the compiler and user programs. Linux remains the primary platform for developing and validating the full language.
 
 **Acceptance.** From a clean SlurbOS account, check out the sources, edit Hello with the U03 editor, build it, set a breakpoint, run its tests and launch it as a separate process. Rebuild the compiler and produce a bootable SlurbOS image inside the guest. Boot that image in a second VM and run the reference session.
 
@@ -88,7 +88,7 @@ Bring the compiler, assembler, linker, build and test tools, debugger, profiler,
 
 Start with the file manager, terminal, graphical editor and settings in D04. Add local document, image and media tools as the format libraries and device services become available. Bring up the browser and communication clients against U04 networking. Basic file management, editing, local media, development and help must remain available offline.
 
-The following is the proposed software inventory for the complete distribution. Each row has a user task that the shipped programs must support.
+The following is the proposed software inventory for the complete distribution. Each row has a user task that the shipped programs must support. The [source rule](#original-work-only) covers every program here, including the browser engine, media codecs and document formats. Support for each format grows with the project's own readers and writers.
 
 | Area | Programs and features to ship | Acceptance task |
 | --- | --- | --- |
@@ -113,9 +113,21 @@ The complete release brings together the kernel, userland, desktop and applicati
 2. **Use the system.** Complete the U01–U05 checks and every application task above. Repeat essential tasks with keyboard-only navigation, display scaling, high contrast and a screen reader. Verify that a second user cannot read the first user's private state.
 3. **Manage software.** Copy, launch, move, manually update and remove applications offline. Verify that copies start without inherited grants, an approved replacement can retain selected grants and each user and release has separate private data. An optional catalog can aid discovery. Direct launch must survive its absence.
 4. **Recover.** Back up personal files, interrupt a system update, boot the previous working release, restore a file and repair the installation from recovery media. Verify the user's documents after each step.
-5. **Qualify the release.** Test the same release on VMware, VirtualBox and the physical machines listed as supported. Publish installation and recovery instructions, hardware and driver coverage, a software inventory, checksums, known limitations and reproducible test results.
+5. **Qualify the release.** Test the same release on VMware, VirtualBox and the physical machines listed as supported. Publish installation and recovery instructions, hardware and driver coverage, an inventory confirming the [source rule](#original-work-only), checksums, known limitations and reproducible test results.
 
 ## Working rules
+
+### Original work only
+
+Everything in this repository and in a release is written for this project and covered by the [MIT License](LICENSE). No file may need another license or a third-party notice.
+
+- Implement published standards from their text. Copy no code, tables, fonts, certificate lists, time-zone data, sample files or test vectors from elsewhere.
+- Add no data derived from the Unicode Character Database or the Common Locale Data Repository.
+- Use libraries and services already installed on the host through their public interfaces. Never bundle them.
+- Test against independent programs installed on the test machine. Generate inputs and expected results while the test runs and keep only the project's own files.
+- When a feature cannot meet these rules, leave it out or reduce its scope. Raise any exception with the project owner before adding a file.
+
+### Development
 
 - Keep the seed small and synchronous. Develop the compiler in Slurb and extend the assembly bootstrap only when the next compiler build requires it.
 - Keep the shell, command parsing, memory policy and kernel logic in Slurb. Limit architecture-specific assembly to bootstrap, entry, context and hardware operations that Slurb cannot express yet.
