@@ -87,8 +87,6 @@ class Windows:
         point, rect = w.POINT(), w.RECT()
         user.GetCursorPos(c.byref(point))
         user.GetWindowRect(self.window, c.byref(rect))
-        if not (rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom):
-            return
         width, height = rect.right - rect.left, rect.bottom - rect.top
         # Stay on the window's monitor, where it can be captured.
         user.MonitorFromWindow.restype = w.HANDLE
@@ -97,15 +95,20 @@ class Windows:
         user.GetMonitorInfoW.argtypes = [w.HANDLE, c.c_void_p]
         assert user.GetMonitorInfoW(user.MonitorFromWindow(self.window, 2), info)
         left, top, right, bottom = info[5:9]  # the work area
-        for x, y in ((point.x - width - 1, rect.top), (point.x + 1, rect.top),
-                     (rect.left, point.y - height - 1), (rect.left, point.y + 1)):
-            if left <= x and x + width <= right and top <= y and y + height <= bottom:
-                user.SetWindowPos(self.window, None, x, y, 0, 0, 0x15)  # NOSIZE NOZORDER NOACTIVATE
-                return
-        # If no full placement fits, keep the largest possible part of
-        # this test window visible. PrintWindow captures its entire client.
-        x = point.x + 8 if point.x - left < right - point.x else point.x - width - 8
-        user.SetWindowPos(self.window, None, x, rect.top, 0, 0, 0x15)
+        # PrintWindow can leave off-screen columns blank. Keep the window
+        # visible even if there is no room beside the pointer. In that case
+        # until() already repeats the model's pointer position.
+        x = max(left, min(rect.left, right - width))
+        y = max(top, min(rect.top, bottom - height))
+        if x <= point.x < x + width and y <= point.y < y + height:
+            for px, py in ((point.x - width - 1, y), (point.x + 1, y),
+                           (x, point.y - height - 1), (x, point.y + 1)):
+                if left <= px and px + width <= right and top <= py and py + height <= bottom:
+                    x, y = px, py
+                    break
+        if (x, y) != (rect.left, rect.top):
+            if not user.SetWindowPos(self.window, None, x, y, 0, 0, 0x15):  # NOSIZE NOZORDER NOACTIVATE
+                raise c.WinError(c.get_last_error())
 
     def capture(self):
         c, user, gdi = self.c, self.user, self.gdi
