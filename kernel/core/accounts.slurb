@@ -63,7 +63,7 @@ int Mode() {
     return current == 0 ? 3 : (current == 1 ? 1 : 2);
 }
 int CanDispatch(int op) {
-    if (Subject() == 1 || op <= 3 || op == 70) { return 1; }
+    if (Subject() == 1 || op <= 5 || op == 70) { return 1; }
     if (Subject() == 0) { return 0; }
     if (op == 11 || op == 12 || op == 16 || op == 17 || op == 19) { return 1; }
     if (op == 31 || (op >= 33 && op <= 38) || op == 54) { return 1; }

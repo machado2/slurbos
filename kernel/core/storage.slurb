@@ -295,6 +295,10 @@ int Scrub() {
     Set32(r + 12, sector);
     return Set32(r + 16, (Size(a) - InlineSize() + 497) / 498);
 }
+// The last mount's damaged entries, or -1 if a sector could not be read,
+// and whether an intact account table was among the others.
+int Census() => 0x50040f40;
+int Damaged() => Get32(Census());
 int Mount() {
     if (ChangePhase() != 0) { return -1; }
     ResetVolume();
@@ -307,6 +311,8 @@ int Mount() {
     clear = 0x50040000;
     while (clear < 0x50050000) { Set32(clear, 0); clear += 4; }
     let mut slot = 0;
+    let mut damaged = 0;
+    Set32(Census(), -1);
     while (slot < Entries()) {
         let block = slot * 2;
         if (ReadBlock(block) != 0 || ReadBlock(block + 1) != 0) { return -1; }
@@ -316,14 +322,20 @@ int Mount() {
             // A fresh sector pair is all zero. Never treat two damaged
             // generations as a free slot.
             let mut i = 0;
-            while (i < 1024) {
-                if (Fetch(Area(block) + i) != 0) { return -1; }
-                i += 1;
+            while (i < 1024 && Fetch(Area(block) + i) == 0) { i += 1; }
+            if (i < 1024) {
+                damaged += 1;
+                Put(Bank(slot), 2);
+                slot += 1;
+                continue;
             }
         }
         Put(Bank(slot), right > left ? 1 : 0);
+        if (Fetch(Area(Active(slot)) + 15) == 8 && Fetch(Area(Active(slot)) + 12) > 0) { Set32(Census() + 4, 1); }
         slot += 1;
     }
+    Set32(Census(), damaged);
+    if (damaged > 0) { return -1; }
     Put(13320, 0);
     slot = 0;
     while (slot < Entries()) {
@@ -336,6 +348,24 @@ int Mount() {
         slot += 1;
     }
     return Reload();
+}
+// Clear the entries which stopped the last mount, then mount again. An
+// interrupted repair leaves them damaged. Refuse without an intact account
+// table, because the damaged entry may be that table.
+int Repair() {
+    if (Fetch(13320) == 0 || Damaged() < 1) { return -1; }
+    if (Get32(Census() + 4) == 0) { return -2; }
+    let mut slot = 0;
+    while (slot < Entries()) {
+        if (Fetch(Bank(slot)) == 2) {
+            let a = Area(slot * 2);
+            let mut i = 0;
+            while (i < 1024) { Put(a + i, 0); i += 1; }
+            if (WriteBlock(slot * 2) != 0 || WriteBlock(slot * 2 + 1) != 0) { return -1; }
+        }
+        slot += 1;
+    }
+    return Flush() == 0 ? Mount() : -1;
 }
 int Find(int first, int length) {
     if (Fetch(13320) != 0) { return -1; }

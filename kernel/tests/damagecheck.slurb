@@ -1,0 +1,141 @@
+module Kernel;
+import Platform.Byte;
+import Platform.Fetch;
+import Platform.Put;
+import Storage.Active;
+import Storage.Area;
+import Storage.Damaged;
+import Storage.Entries;
+import Storage.Get32;
+import Storage.Install;
+import Storage.Link;
+import Storage.Mount;
+import Storage.OpenId;
+import Storage.Record;
+import Storage.Repair;
+import Storage.Resolve;
+import Storage.Size;
+import Storage.Stage;
+import Storage.Window;
+import Storage.WriteBlock;
+import Platform.ReadPart;
+import Platform.WritePart;
+import Accounts.Base;
+import Accounts.Control;
+import Accounts.Mode;
+import Accounts.Sealing;
+import Accounts.Subject;
+import Accounts.Total;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Poke;
+import Startup.Trouble;
+
+// Directory damage across simulated restarts, and what a repair keeps.
+int Name(string word) {
+    let mut i = 0;
+    while (Byte(word, i) >= 0) { Put(i, Byte(word, i)); i += 1; }
+    return i;
+}
+int Letters(int p, int at, string word) {
+    let mut i = 0;
+    while (Byte(word, i) >= 0) { Poke(p, at + i, Byte(word, i)); i += 1; }
+    return i;
+}
+int Ask(int p, int op, string name, string code) {
+    Poke(p, 137, Letters(p, 256, name));
+    Poke(p, 138, Letters(p, 768, code));
+    Poke(p, 139, 0);
+    Control(p, op);
+    return Subject();
+}
+int Restart() {
+    let mut i = 0;
+    while (i < 17 * 128) { Put(Base() + i, 0); i += 1; }
+    return Mount();
+}
+int Find(string name) => Resolve(0, Name(name));
+int Save(string name, int size) {
+    let mut i = 0;
+    while (i < size) { Put(Stage() + i, (i * 7 + size) & 255); i += 1; }
+    let n = Name(name);
+    return Install(0, n, size) == 0 ? Resolve(0, n) : -1;
+}
+int Intact(string name, int size) {
+    let id = Find(name);
+    if (id < 0 || Size(OpenId(id)) != size || Window(id, 0, size, Stage()) != size) { return 0; }
+    let mut i = 0;
+    while (i < size) {
+        if (Fetch(Stage() + i) != ((i * 7 + size) & 255)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Slot(string name) {
+    let id = Find(name);
+    return id < 0 ? -1 : id % Entries();
+}
+int Private(int kind) {
+    let mut slot = 0;
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        if (Fetch(a + 12) > 0 && Fetch(a + 15) == kind) { return slot; }
+        slot += 1;
+    }
+    return -1;
+}
+// Flip a byte of both generations. Doing it twice restores them.
+int Damage(int slot) {
+    let mut block = slot * 2;
+    while (block < slot * 2 + 2) {
+        Put(Area(block) + 40, Fetch(Area(block) + 40) ^ 8);
+        if (slot < 0 || WriteBlock(block) != 0) { return -1; }
+        block += 1;
+    }
+    return 0;
+}
+int Unowned() {
+    let file = Save("plain", 100);
+    if (file < 0 || Save("other", 2000) < 0 || Trouble() != 0) { return 1; }
+    let slot = Slot("plain");
+    if (Damage(slot) != 0 || Restart() != -1 || Damaged() != 1 || Trouble() != 2) { return 2; }
+    // Nobody can tell whether the lost entry held the accounts.
+    if (Repair() != -2 || Restart() != -1 || Damaged() != 1 || Find("other") >= 0) { return 3; }
+    return Damage(slot) == 0 && Restart() == 0 && Intact("plain", 100) == 1 && Intact("other", 2000) == 1 &&
+        Repair() == -1 ? 0 : 4;
+}
+int Owned(int p) {
+    if (Ask(p, 80, "op", "operator-code") != 1 || Ask(p, 81, "ana", "ana-code") != 1 || Total() != 2) { return 1; }
+    if (Save("long", 9000) < 0 || Save("Users/ana/kept", 5000) < 0) { return 2; }
+    // Two lost headers. Everything else survives the repair, locked.
+    if (Damage(Slot("plain")) != 0 || Damage(Slot("other")) != 0 || Restart() != -1 || Damaged() != 2 ||
+        Find("long") >= 0) { return 3; }
+    if (Repair() != 0 || Damaged() != 0 || Trouble() != 0 || Mode() != 3 || Sealing() != 1 || Total() != 2) { return 4; }
+    if (Find("plain") >= 0 || Find("other") >= 0 || Intact("long", 9000) != 1 ||
+        Intact("Users/ana/kept", 5000) != 1) { return 5; }
+    if (Ask(p, 82, "ana", "ana-code") != 2 || Save("plain", 3000) < 0 || Restart() != 0 ||
+        Intact("plain", 3000) != 1) { return 6; }
+    // One bad sector in a file's body. Its other generation is empty.
+    let a = OpenId(Find("long"));
+    let sector = Get32(a + 504);
+    if (sector < 1 || ReadPart(sector - 1) != 0) { return 7; }
+    Put(36352 + 100, Fetch(36352 + 100) ^ 1);
+    if (WritePart(sector - 1) != 0 || Restart() != -1 || Damaged() != 1) { return 8; }
+    if (Repair() != 0 || Find("long") >= 0 || Get32(Link(sector)) != 0 ||
+        Intact("Users/ana/kept", 5000) != 1 || Intact("plain", 3000) != 1) { return 9; }
+    // A lost account table is never repaired away.
+    let table = Private(8);
+    if (Damage(table) != 0 || Damage(Slot("plain")) != 0 || Restart() != -1 || Damaged() != 2) { return 10; }
+    if (Repair() != -2 || Restart() != -1 || Damaged() != 2) { return 11; }
+    if (Damage(table) != 0 || Restart() != -1 || Damaged() != 1 || Repair() != 0 || Mode() != 3 || Total() != 2) { return 12; }
+    return Ask(p, 82, "op", "operator-code") == 1 && Intact("Users/ana/kept", 5000) == 1 ? 0 : 13;
+}
+int KernelMain() {
+    if (Mount() != 0) { return 1; }
+    let p = Spawn(19, NextJob());
+    if (p < 0) { return 2; }
+    let first = Unowned();
+    if (first != 0) { return 10 + first; }
+    let second = Owned(p);
+    return second == 0 ? 0 : 30 + second;
+}

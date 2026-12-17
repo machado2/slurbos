@@ -1,5 +1,5 @@
-; The real loader's last two calls and its machine secret against
-; ordinary host functions.
+; The real loader's firmware calls, its machine secret and its partition
+; table reader against ordinary host functions.
 %include "profile.inc"
 META
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync Kernel",10
@@ -11,8 +11,30 @@ image_handle: dq 12345
 fake_table:
     times 56 db 0
     dq get_map
-    times 232-64 db 0
+    times 152-64 db 0
+    dq handle_protocol
+    times 232-160 db 0
     dq exit_boot
+; The device path of a start from the second partition of a GPT disk: an
+; ACPI node, a PCI node, the hard drive and the end.
+gpt_path: db 2,1,12,0, 0,0,0,0, 0,0,0,0
+    db 1,1,6,0, 1,7
+hard_drive: db 4,1,42,0, 1,0,0,0
+    dq 2048,32768
+    db 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16, 2,2
+    db 0x7f,0xff,4,0
+cd_path: db 2,1,12,0, 0,0,0,0, 0,0,0,0
+    db 4,2,24,0
+    times 20 db 0
+    db 0x7f,0xff,4,0
+broken_path: db 1,1,0,0
+align 8
+loaded_image: dq 0,0,0,777
+path: dq gpt_path
+; Each case: expected result, whether the loader came from a GPT disk,
+; expected first sector and length, then 34 sectors.
+disk_cases: incbin "partitions.bin"
+disk_cases_end:
 runtime_table:
     times 72 db 0
     dq get_variable
@@ -37,10 +59,55 @@ filled: resd 1
 machine_ready: resd 1
 machine_secret: resb 32
 variable: resb 32
+ram_disk: resb 34*512
+case: resq 1
 
 %include "x86_64/handoff.inc"
 %include "x86_64/identity.inc"
 %include "x86_64/keyring.inc"
+%include "x86_64/origin.inc"
+%include "x86_64/partition.inc"
+
+handle_protocol:
+    lea rax,[rsp+8]
+    test eax,15
+    jnz wrong
+    cmp rcx,12345
+    jne .path
+    lea rax,[loaded_image_id]
+    cmp rdx,rax
+    jne wrong
+    lea rax,[loaded_image]
+    mov [r8],rax
+    xor eax,eax
+    ret
+.path:
+    cmp rcx,777
+    jne wrong
+    lea rax,[device_path_id]
+    cmp rdx,rax
+    jne wrong
+    mov rax,[path]
+    test rax,rax
+    jz get_map.failure
+    mov [r8],rax
+    xor eax,eax
+    ret
+; Only reads within the first 34 sectors are valid at this stage.
+ata_sector:
+    test r8d,r8d
+    jnz wrong
+    cmp r9d,34
+    jae wrong
+    mov esi,r9d
+    shl esi,9
+    add rsi,[case]
+    add rsi,16
+    mov ecx,64
+    cld
+    rep movsq
+    xor eax,eax
+    ret
 
 get_map:
     lea rax,[rsp+8]
@@ -255,6 +322,70 @@ sl_Kernel.KernelMain:
     jne .failed
     mov dword [scenario],7
     secret 0,0,0,0
+    ; Only a hard drive node with a GUID signature names a system disk.
+    mov dword [scenario],30
+    call boot_origin
+    cmp dword [boot_media],1
+    jne .failed
+    cmp byte [boot_partition],1
+    jne .failed
+    cmp byte [boot_partition+15],16
+    jne .failed
+    mov dword [scenario],31
+    lea rax,[cd_path]
+    mov [path],rax
+    call boot_origin
+    cmp dword [boot_media],0
+    jne .failed
+    mov dword [scenario],32
+    lea rax,[broken_path]
+    mov [path],rax
+    call boot_origin
+    cmp dword [boot_media],0
+    jne .failed
+    mov dword [scenario],33
+    mov qword [path],0
+    call boot_origin
+    cmp dword [boot_media],0
+    jne .failed
+    mov dword [scenario],34
+    lea rax,[gpt_path]
+    mov [path],rax
+    mov byte [hard_drive+40],1           ; an MBR partition
+    call boot_origin
+    cmp dword [boot_media],0
+    jne .failed
+
+    ; Partition tables written by the image builder, then damaged.
+    mov dword [scenario],40
+    lea rax,[disk_cases]
+    mov [case],rax
+.disk:
+    mov rdx,[case]
+    mov eax,[rdx+4]
+    mov [boot_media],eax
+    mov dword [disk_base],0
+    mov dword [disk_limit],0
+    lea rdi,[ram_disk]
+    xor r8d,r8d
+    xor r9d,r9d
+    call ata_sector
+    call find_volume
+    mov rdx,[case]
+    cmp eax,[rdx]
+    jne .failed
+    mov eax,[disk_base]
+    cmp eax,[rdx+8]
+    jne .failed
+    mov eax,[disk_limit]
+    cmp eax,[rdx+12]
+    jne .failed
+    inc dword [scenario]
+    add rdx,16+34*512
+    mov [case],rdx
+    lea rax,[disk_cases_end]
+    cmp rdx,rax
+    jb .disk
     ; Cross the counter boundary, fill the ring, lose a key-up, drain
     ; exactly the original bytes, observe a single reset and reuse it.
     mov dword [scenario],8

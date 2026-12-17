@@ -7,6 +7,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from threading import Timer
 from time import monotonic, sleep
@@ -14,6 +15,9 @@ from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT))
+from kernel.image import disk as system_disk
+
 ISO = ROOT / "build/uefi/SlurbOS.iso"
 VMX = HERE.parent / "image/SlurbOS.vmx"
 MARK = b"SlurbOS kernel\n"
@@ -99,61 +103,31 @@ def exercise(folder, name, send, capture, extra):
 PAGING_SLOTS = 4096
 
 
-def swap_marker(file, start, slots=256):
-    if not 1 <= slots <= 8192:
-        raise ValueError("invalid swap extent")
-    file.seek(64)
-    file.write(b"SlurbOS swap v1\0")
-    file.write(struct.pack("<IIII", start, slots * 8, start ^ 0xffffffff, (slots * 8) ^ 0xffffffff))
-
-
 def paging_disk(folder):
     """Create a new swap-only primary master. Never open an existing disk."""
     with (folder / "paging-flat.vmdk").open("xb") as file:
         file.write(b"SlurbOS paging disk v1\0")
-        swap_marker(file, 1, PAGING_SLOTS)
+        file.seek(64)
+        file.write(system_disk.swap_marker(1, PAGING_SLOTS))
         sectors = PAGING_SLOTS * 8 + 2048
         file.truncate(sectors * 512)
     with (folder / "paging.vmdk").open("x", encoding="ascii") as file:
-        file.write(f"""# Disk DescriptorFile
-version=1
-CID=12345678
-parentCID=ffffffff
-createType="monolithicFlat"
-RW {sectors} FLAT "paging-flat.vmdk" 0
-ddb.adapterType = "ide"
-ddb.geometry.cylinders = "{sectors // (16 * 63)}"
-ddb.geometry.heads = "16"
-ddb.geometry.sectors = "63"
-""")
+        file.write(system_disk.descriptor("paging-flat.vmdk", sectors))
 
 
 def scratch_disk(folder, vmx, mib=128):
     """Private test media only. Never accept or reuse an existing disk path."""
     sectors = mib * 2048
-    headers = min(4096, mib * 16)
     with (folder / "scratch-flat.vmdk").open("xb") as file:
         if mib == 16:
             file.write(b"SlurbOS scratch disk v3\0")
         else:
-            file.write(b"SlurbOS scratch disk v4\0")
-            file.write(struct.pack("<IIII", sectors, headers, sectors ^ 0xffffffff, headers ^ 0xffffffff))
             # Extra sectors are explicitly assigned to encrypted paging.
-            swap_marker(file, sectors)
-            sectors += 2048
+            first, sectors = system_disk.volume(mib)
+            file.write(first)
         file.truncate(sectors * 512)
     with (folder / "scratch.vmdk").open("x", encoding="ascii") as file:
-        file.write(f"""# Disk DescriptorFile
-version=1
-CID=12345678
-parentCID=ffffffff
-createType="monolithicFlat"
-RW {sectors} FLAT "scratch-flat.vmdk" 0
-ddb.adapterType = "ide"
-ddb.geometry.cylinders = "{sectors // (16 * 63)}"
-ddb.geometry.heads = "16"
-ddb.geometry.sectors = "63"
-""")
+        file.write(system_disk.descriptor("scratch-flat.vmdk", sectors))
     with vmx.open("a", encoding="ascii") as file:
         file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "scratch.vmdk"\n')
 
@@ -220,7 +194,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch studio coffee viewer snapshot keyboard slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch studio coffee viewer snapshot keyboard desk slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -1337,11 +1311,19 @@ def invalid_swap_session(folder, send):
     (folder / "invalid-marker.log").write_bytes(out)
 
 
-def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False, *, experiment=None):
+def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False, *, system=None, experiment=None):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
-    shutil.copyfile(VMX, vmx)
+    if system:
+        # The kernel and the volume share one disk. No optical drive.
+        system_disk.create(folder, system, disk_mib)
+    else:
+        shutil.copyfile(VMX, vmx)
+
+    def running():
+        listing = subprocess.run([runner, "-T", "ws", "list"], check=True, capture_output=True, text=True, timeout=45)
+        return str(vmx).lower() in listing.stdout.lower()
 
     def send(command, enter=True):
         for pos in range(0, len(command), 12):
@@ -1362,6 +1344,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         # machine only.
         config += (f'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "{VNC_PORT}"\n'
                    'RemoteDisplay.vnc.ip = "127.0.0.1"\n')
+    if extra == "startup":
+        import startup_session
     if extra == "speech":
         import speech_session
         pipe, additions = speech_session.configure(folder)
@@ -1374,9 +1358,9 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         paging_disk(folder)
         with vmx.open("a", encoding="ascii") as file:
             file.write('\nide0:0.present = "TRUE"\nide0:0.fileName = "paging.vmdk"\n')
-    if disk:
+    if disk and not system:
         scratch_disk(folder, vmx, disk_mib)
-    for i in range(3 if extra == "accounts" else 2 if (disk and not interrupt) or paging else 1):
+    for i in range(startup_session.BOOTS if extra == "startup" else 3 if extra == "accounts" else 2 if (disk and not interrupt) or paging else 1):
         if paging and i:
             check_swap_disk(folder)
             # Damage only the start-sector complement on our own fresh
@@ -1397,6 +1381,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             elif extra == "lifecycle":
                 import lifecycle
                 lifecycle.exercise(folder, send, wait_for, MARK, i == 1, disk_mib)
+            elif extra == "startup":
+                startup_session.exercise(folder, send, wait_for, MARK, i, running)
             elif extra == "accounts":
                 import accounts_session
                 accounts_session.exercise(folder, send, wait_for, MARK, i)
@@ -1461,7 +1447,11 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             else:
                 exercise(folder, "VMware", send, capture, extra)
         finally:
-            run(runner, "-T", "ws", "stop", vmx, "hard")
+            # A startup session ends with the guest's own poweroff.
+            if extra != "startup" or running():
+                run(runner, "-T", "ws", "stop", vmx, "hard")
+        if extra == "startup":
+            startup_session.between(folder, i)
         if extra == "lifecycle":
             lifecycle.verify_disk(folder, i == 1, disk_mib)
         if extra == "accounts":
@@ -1474,7 +1464,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         if sha256(medium.read_bytes()).digest() != before:
             raise AssertionError("modified a disk with an invalid swap extent")
         print(f"VMware paging and invalid extent checks passed in {folder}")
-    if disk and not interrupt and extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts"):
+    if disk and not interrupt and extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts", "startup"):
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
 
@@ -1521,6 +1511,8 @@ if __name__ == "__main__":
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
     parser.add_argument("--lifecycle", action="store_true", help="test release state and reboot on a fresh --disk")
     parser.add_argument("--accounts", action="store_true", help="test saved accounts and approvals over three boots of a fresh --disk")
+    parser.add_argument("--startup", action="store_true", help="restart, repair and shut down a system disk, with a shell that can fail")
+    parser.add_argument("--system", action="store_true", help="run a --disk session from a system disk without the ISO")
     parser.add_argument("--offline", action="store_true", help="run offline applications and incompatible library checks")
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
@@ -1571,6 +1563,12 @@ if __name__ == "__main__":
         if args.extra or args.repl or not args.disk or args.swap_only or args.interrupt:
             parser.error("--lifecycle needs a dedicated --disk session")
         args.extra = "lifecycle"
+    if args.startup:
+        if args.extra or args.repl or args.disk or args.swap_only or args.interrupt:
+            parser.error("--startup creates its own system disk")
+        args.extra, args.disk, args.system = "startup", True, True
+    if args.system and (not args.disk or args.disk_mib == 16 or args.extra in ("lifecycle", "picker")):
+        parser.error("--system needs a --disk session without --lifecycle, --picker or a legacy volume")
     if args.accounts:
         if args.extra or args.repl or not args.disk or args.swap_only or args.interrupt:
             parser.error("--accounts needs a dedicated --disk session")
@@ -1591,7 +1589,7 @@ if __name__ == "__main__":
         parser.error("--smp requires --disk")
     if args.interrupt and not args.disk:
         parser.error("--interrupt requires --disk")
-    if args.disk and (args.engine != "vmware" or (args.extra and args.extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts"))):
+    if args.disk and (args.engine != "vmware" or (args.extra and args.extra not in ("desktop", "modal", "preferences", "picker", "lifecycle", "accounts", "startup"))):
         parser.error("--disk requires vmware without --extra")
     if not args.iso.is_file():
         parser.error(f"missing ISO {args.iso}")
@@ -1608,10 +1606,19 @@ if __name__ == "__main__":
     output = ROOT / "build"
     output.mkdir(exist_ok=True)
     dest = Path(tempfile.mkdtemp(dir=output, prefix=args.engine + "-"))
-    image = dest / ISO.name
-    shutil.copyfile(args.iso, image)
-    (dest / "iso.sha256").write_text(sha256(image.read_bytes()).hexdigest() + "\n", encoding="ascii")
+    system = None
+    if args.system:
+        if args.startup:
+            import startup_session
+            system = startup_session.fixture()
+        else:
+            system = args.iso.with_name("BOOTX64.EFI").read_bytes()
+        (dest / "kernel.sha256").write_text(sha256(system).hexdigest() + "\n", encoding="ascii")
+    else:
+        image = dest / ISO.name
+        shutil.copyfile(args.iso, image)
+        (dest / "iso.sha256").write_text(sha256(image.read_bytes()).hexdigest() + "\n", encoding="ascii")
     if args.engine == "vmware":
-        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128, args.swap_only, args.interrupt)
+        vmware(dest, args.extra, args.disk, args.smp, args.disk_mib or 128, args.swap_only, args.interrupt, system=system)
     else:
         virtualbox(dest, args.extra, args.interpreter)

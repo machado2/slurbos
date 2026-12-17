@@ -45,7 +45,7 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
 SOURCES = {"formwindow": "form"}
 # Programs built with the toolkit in programs/toolkit, and its font.
 TOOLKIT = ("form", "compositor", "tally", "layers", "wincheck", "sketch")
-CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "components", "libraries", "applications", "access", "seals", "accounts", "vault", "settings", "releases", "portable", "loader", "waits", "queues", "processes", "jobs", "broker", "recovery", "preferences", "tty", "channel", "ledger", "assembler", "tools", "session", "kernel"]
+CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "components", "libraries", "applications", "access", "seals", "accounts", "vault", "settings", "releases", "portable", "loader", "waits", "queues", "processes", "jobs", "broker", "recovery", "preferences", "tty", "channel", "ledger", "assembler", "tools", "session", "startup", "kernel"]
 HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form", "compositor", "tally", "layers", "wincheck", "sketch")
 
 
@@ -54,7 +54,7 @@ HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", 
 QUICK_LIMIT = 30
 # The hosted checks of the quick tier, by function of kernel/tests/hosted.py.
 QUICK_HOSTED = ("graphics_sessions", "system_sessions", "application_sessions", "offline_applications", "window_service", "split_workspace", "desktop_session",
-                "drawing", "interactive_slurb", "native_tools", "terminal", "firmware", "seals", "saved_accounts")
+                "drawing", "interactive_slurb", "native_tools", "terminal", "firmware", "seals", "saved_accounts", "startup", "damaged_volume")
 
 
 def run(*args, **options):

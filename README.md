@@ -33,11 +33,21 @@ read A.bak
 
 The listing contains `B`. The size is 6 bytes including the newline. The last line prints `first`. A bare word in a file command is literal. Braces pass one evaluated value. Both `copy` and `move` refuse to overwrite files. Paths are relative to the current directory, which starts at `/`. Use `disk` to check storage. On `ram`, all files disappear at reboot.
 
-Type `halt` to end the session. The build also accepts `--host-only` to skip the ISO and `--compiler-only` to stop after rebuilding the compiler.
+Type `halt` to end the session. In a virtual machine, `poweroff` turns it off and `reboot` restarts it. The build also accepts `--host-only` to skip the ISO and `--compiler-only` to stop after rebuilding the compiler.
 
 ### Boot the ISO
 
-After a full build, open `build/uefi/SlurbOS.vmx` in VMware Workstation or add `build/uefi/SlurbOS.vbox` in VirtualBox 7.2. Both configurations expect `SlurbOS.iso` in the same directory. Use x64 UEFI with Secure Boot disabled, a PS/2 keyboard and 256 MiB of RAM. The guest needs no virtual hard disk. After `halt` stops the guest CPU, power off the VM.
+After a full build, open `build/uefi/SlurbOS.vmx` in VMware Workstation or add `build/uefi/SlurbOS.vbox` in VirtualBox 7.2. Both configurations expect `SlurbOS.iso` in the same directory. Use x64 UEFI with Secure Boot disabled, a PS/2 keyboard and 256 MiB of RAM. The guest needs no virtual hard disk. Type `poweroff` to turn the VM off.
+
+### Boot from a system disk
+
+To keep files and accounts, let SlurbOS start from its own virtual disk. After a full build, run:
+
+```text
+python kernel/image/disk.py
+```
+
+Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
 
 Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect page counts. To try private file mappings, run `echo original > sample`, `run memcheck sample` and `cat sample`.
 

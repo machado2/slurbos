@@ -50,10 +50,11 @@ On a host without a guest display, use `install reader`, `write page hello`, `al
 `setowner` saves the account table on an attached disk. From then on every boot of that disk starts locked, at the console and on the desktop. On a RAM disk everything ends with the boot.
 
 - **Codes.** The table holds a random 16-byte salt and a PBKDF2-HMAC-SHA256 result with 600,000 rounds for each account, never the code. One sign-in takes roughly half a second. A lost code can be replaced by the operator. A lost operator code cannot be recovered.
-- **This machine.** The loader keeps a random 32-byte secret in UEFI firmware storage, in the variable `SlurbOSMachineKey`. It creates the variable on the first boot of any machine with RDRAND. Only code that runs before the firmware hands over control can read it. Both records carry an HMAC under that secret.
+- **This machine.** The loader keeps a random 32-byte secret in UEFI firmware storage, in the variable `SlurbOSMachine`. It creates the variable on the first boot of any machine with RDRAND. Only code that runs before the firmware hands over control can read it. Both records carry an HMAC under that secret.
 - **Approvals.** A saved approval names the user's home, the installation and its revision, the target, the rights and the SHA-256 of the complete program image with its libraries. It is checked against the disk at sign-in and only then becomes a live ticket. A changed program, a recreated file or a different system toolkit needs a new decision. File choices made in a picker are never saved.
 - **Another machine.** If the seal does not match, the disk was moved, its records were edited or the firmware storage was reset. Only the operator can sign in. The other accounts stay but need a new code from `passwd NAME`, and all approvals are dropped. An unreadable table admits nobody.
 - **No secret.** Without RDRAND or writable firmware storage, new accounts last for the boot.
+- **Recovery console.** A [startup failure](../IMPLEMENTATION.md#starting-from-a-disk) opens a console that anyone at the machine can use. It shows no file names or contents. It refuses a repair that could remove the account table.
 
 The disk is not encrypted. Anyone who can write it from another system can read every file, delete the account record and return the volume to the development console, or put back an older pair of records from the same machine. The [hashing](../kernel/core/seals.slurb) was written for this project from the published standards and has had no outside review.
 

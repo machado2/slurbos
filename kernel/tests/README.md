@@ -38,6 +38,8 @@ python kernel/tests/boot.py vmware --permissions
 python kernel/tests/boot.py vmware --offline
 python kernel/tests/boot.py vmware --lifecycle --disk
 python kernel/tests/boot.py vmware --accounts --disk
+python kernel/tests/boot.py vmware --startup
+python kernel/tests/boot.py vmware --disk --system
 python kernel/tests/boot.py vmware --clients
 python kernel/tests/boot.py vmware --desktop
 python kernel/tests/boot.py vmware --terminal
@@ -95,6 +97,8 @@ Combine `--desktop` with `--disk` to reboot on a new disposable virtual disk. Th
 For [task recovery](recovery.py), build the regular UEFI image on Linux and run `python3 kernel/tests/recovery.py` from that checkout. This creates a separate image in `build/recovery/` that substitutes a stalled client for Coffee. Run `python kernel/tests/boot.py vmware --iso build/recovery/SlurbOS.iso --recovery` from Windows. The test fills all four client slots, checks the ordinary close timeout, cancels a warning and confirms a second one. It then edits and saves in the surviving Text process, reads back `keeping` and compares free pages. The standard ISO never includes the stalled client.
 
 [`--accounts --disk`](accounts_session.py) boots three times on one fresh disk. The first boot sets up two accounts, approves a file and changes a code. The second starts locked, refuses the old code and launches with the saved approval. The runner then deletes the virtual machine's firmware storage. The third boot must treat the disk as foreign, admit only the operator and drop every approval. The raw disk is searched for the codes after each boot. `python build.py --check saved_accounts` runs the same kernel code against simulated restarts and [edited records](accountcheck.slurb). `--check seals` compares SHA-256, HMAC and PBKDF2 with Python. `--check firmware` runs the loader's firmware calls against a [fake service table](handoff.asm).
+
+[`--startup`](startup_session.py) creates a system disk and boots it without an ISO. A separate kernel in `build/startup/` adds one shell command that divides by zero. The session crashes the shell, opens the recovery console, restarts and turns the machine off from inside. Between boots the runner updates the kernel, damages a file entry, the account table and then the volume marker. It compares every byte outside the volume. Add `--smp` or `--memory` to vary the machine. `--system` runs the plain `--disk`, `--accounts`, `--desktop`, `--modal` and `--preferences` sessions from a system disk. On the host, `python build.py --check startup` and `--check damaged_volume` cover the recovery console and [directory damage](damagecheck.slurb). `--check firmware` also feeds the loader 23 valid and altered partition tables.
 
 `--permissions` installs and renames Draw, grants a directory, denies another file, saves through the worker, revokes access, reopens read-only and removes the installation. It then signs two users into a shared installation. It verifies that an identically named drawing and the 200% scale preference stay private, checks the toolbar pixels, logs out, revokes the approval and tries it again. `python build.py --check application_sessions` exercises the console flow on a built host. [Kernel-level tests](permissions.slurb) additionally cover a running handle, changed code with matching header checksums, manual updates and a remount.
 

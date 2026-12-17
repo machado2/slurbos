@@ -80,10 +80,12 @@ int Echo(int end, int output) {
     return 0;
 }
 
-// Operations 0..3 are local and 8..79 and 87..95 select supervisor services.
+// Operations 0..3 are local, 4 and 5 end the session and 8..79 and 87..95 select supervisor services.
 int Command(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
+    if (Matches(length, "poweroff") == 1) { return 4; }
+    if (Matches(length, "reboot") == 1) { return 5; }
     if (IdentityCommand(length) >= 0) { return 0; }
     if (Get(135) == 1 && (Matches(length, "help") == 1 || Matches(length, "help all") == 1)) {
         Print("Terminal   /   Slurb shell\n");
@@ -94,7 +96,7 @@ int Command(int length) {
         return FileHelp();
     }
     if (Matches(length, "help all") == 1) {
-        Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace\n");
+        Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace poweroff reboot\n");
         Print("account waits waitchain timers iostat ioaccount bench ipcbench\n");
         Print("ledger balance deposit N [CLIENT REQUEST]\ntasks handles fair ram queues affinity [FILE]\n");
         Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME [DEST] which NAME loader heap fill deep\n");

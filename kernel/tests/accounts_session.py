@@ -74,7 +74,8 @@ def exercise(folder, send, wait_for, mark, boot):
 def between(folder, boot):
     """No code reaches the disk. The last boot gets firmware without the
     secret, as if the disk had moved to another machine."""
-    disk = (folder / "scratch-flat.vmdk").read_bytes()
+    (medium,) = folder.glob("*-flat.vmdk")
+    disk = medium.read_bytes()
     for code in (b"operator-one", b"first-ana", b"second-ana", b"third-ana"):
         assert code not in disk, code
     assert b"SLA1" in disk and b"SLG1" in disk

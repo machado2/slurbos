@@ -1,0 +1,168 @@
+module Startup;
+import Platform.Byte;
+import Platform.Clock;
+import Platform.DiskField;
+import Platform.Fetch;
+import Platform.Info;
+import Platform.Power;
+import Platform.Put;
+import Platform.Read;
+import Platform.WaitPart;
+import Platform.Write;
+import Accounts.Sealing;
+import Breaks.Restart;
+import Console.Print;
+import Session.ResetHome;
+import Storage.AdvanceModify;
+import Storage.ChangePhase;
+import Storage.Damaged;
+import Storage.Flush;
+import Storage.Get32;
+import Storage.Mount;
+import Storage.Repair;
+import Storage.Set32;
+import Vault.CommitApprovals;
+
+// The recovery console runs inside the kernel, so it needs neither the
+// shell nor a mounted volume. It prints no file names and opens no file:
+// whoever stands at a locked machine can reach it.
+int Return() => 0x5160f000;
+
+// 0 ready, 1 the system disk has no usable volume, 2 unreadable directory.
+int Trouble() => DiskField(7) == 2 ? 1 : (Fetch(13320) != 0 ? 2 : 0);
+
+int Greet() {
+    if (Sealing() == 1) { return Print("locked, use users or login NAME\n"); }
+    if (Sealing() == 2) { return Print("accounts from another machine, the operator must sign in\n"); }
+    if (Sealing() == 3) { return Print("locked, cannot read the accounts on this disk\n"); }
+    return 0;
+}
+
+int Number(int value) {
+    if (value > 9) { Number(value / 10); }
+    return Write(48 + value % 10);
+}
+
+// 1 = stop the kernel. Finish a queued change first. A change which the
+// disk does not complete within five seconds is withdrawn, which leaves
+// the previous contents in place.
+int Shutdown(int mode) {
+    if (mode == 2 && Info(2) != 3) { Print("requires guest\n"); return 0; }
+    if (Fetch(13320) == 0) {
+        let began = Clock();
+        while (ChangePhase() != 0) {
+            AdvanceModify(Clock() - began > 500 ? 1 : 0);
+            WaitPart();
+        }
+        if (CommitApprovals() != 0 || Flush() != 0) {
+            Print("the disk did not confirm the last changes, try again or use halt\n");
+            return 0;
+        }
+    }
+    Print(mode == 1 ? "powering off\n" : "restarting\n");
+    if (Info(2) == 3) {
+        Power(mode);
+        Print("the firmware did not respond, turn the machine off by hand\n");
+    }
+    return 1;
+}
+
+// One line of at most 31 characters at the start of the arena. Returns
+// its length, -1 at the end of input or -2 for a line that is too long.
+int Line() {
+    let mut n = 0;
+    while (true) {
+        let c = Read();
+        if (c < 0) { return -1; }
+        if (c == 10 && Get32(Return()) == 1) { Set32(Return(), 0); continue; }
+        Set32(Return(), c == 13 ? 1 : 0);
+        if (c == 10 || c == 13) { Write(10); return n > 31 ? -2 : n; }
+        if (c == 8 || c == 127) {
+            if (n > 0) {
+                n -= 1;
+                if (n < 31) { Write(8); Write(32); Write(8); }
+            }
+            continue;
+        }
+        if (c < 32 || c > 126) { continue; }
+        if (n < 31) { Put(n, c); Write(c); }
+        if (n < 32) { n += 1; }
+    }
+    return -1;
+}
+int Is(int n, string word) {
+    let mut i = 0;
+    while (i < n && Byte(word, i) == Fetch(i)) { i += 1; }
+    return i == n && Byte(word, n) < 0 ? 1 : 0;
+}
+
+int Explain(int reason) {
+    if (reason == 1) { return Print("the SlurbOS volume on this disk is missing or invalid\n"); }
+    if (reason == 3) { return Print("the shell stopped three times in a row\n"); }
+    let count = Damaged();
+    if (count < 1) { return Print("the disk directory cannot be read\n"); }
+    Number(count);
+    return Print(count == 1 ? " directory entry is damaged\n" : " directory entries are damaged\n");
+}
+int Help(int reason) {
+    Print("status    explain what went wrong\n");
+    if (reason == 1) { Print("ram       continue with an empty temporary volume\n"); }
+    if (reason != 1) { Print("retry     try to start again\n"); }
+    if (reason == 2) { Print("repair    remove the damaged entries and keep the other files\n"); }
+    return Print("reboot    poweroff    halt\n");
+}
+int Mend() {
+    if (Damaged() < 1) { Print("nothing here can be repaired\n"); return 1; }
+    Print("This removes the damaged files for good. Type yes to continue: ");
+    if (Is(Line(), "yes") == 0) { Print("nothing changed\n"); return 1; }
+    let result = Repair();
+    if (result == 0) { Print("damaged entries removed\n"); return 0; }
+    if (result == -2) {
+        // The damaged entry may be the account table. Removing it would
+        // open every home to whoever is at the keyboard.
+        Print("no account table can be read on this disk, nothing changed\n");
+        return 1;
+    }
+    Print("the repair did not succeed\n");
+    return 1;
+}
+
+// Returns 0 to go on to the shell, 1 to stop the kernel and 2 at the end
+// of a hosted kernel's input. A pending line feed is left for the shell.
+int Recover(int problem, int cr) {
+    let reason = problem;
+    Restart();
+    Set32(Return(), cr);
+    Print("SlurbOS recovery\n");
+    Explain(reason);
+    Print("Type help for the recovery commands.\n");
+    while (true) {
+        Print("recovery> ");
+        let n = Line();
+        if (n == -1) { Print("\n"); return 2; }
+        if (n == 0) { continue; }
+        if (Is(n, "help") == 1) { Help(reason); continue; }
+        if (Is(n, "status") == 1) { Explain(reason); continue; }
+        if (Is(n, "halt") == 1) { Print("halted\n"); return 1; }
+        if (Is(n, "poweroff") == 1) { if (Shutdown(1) == 1) { return 1; } continue; }
+        if (Is(n, "reboot") == 1) { if (Shutdown(2) == 1) { return 1; } continue; }
+        if (reason == 1 && Is(n, "ram") == 1) { return 0; }
+        if (reason == 3 && Is(n, "retry") == 1) {
+            // A saved prompt state could be what stops the shell.
+            ResetHome();
+            return 0;
+        }
+        if (reason == 2 && Is(n, "retry") == 1) {
+            if (Mount() == 0) { Greet(); return 0; }
+            Explain(reason);
+            continue;
+        }
+        if (reason == 2 && Is(n, "repair") == 1) {
+            if (Mend() == 0) { Greet(); return 0; }
+            continue;
+        }
+        Print("unknown recovery command\n");
+    }
+    return 1;
+}
+int Feed() => Get32(Return());

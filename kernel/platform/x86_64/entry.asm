@@ -124,6 +124,7 @@ efi_main:
 .clock_done:
     mov rcx,[runtime]
     call machine_key
+    call boot_origin
     call serial_init
     lea rsi,[loader]
     call log
@@ -661,9 +662,12 @@ font:
 %include "font.inc"
 %include "handoff.inc"
 %include "identity.inc"
+%include "origin.inc"
 
 %include "paging.inc"
 %include "speaker.inc"
 %include "traps.inc"
+%include "partition.inc"
 %include "ata.inc"
 %include "smp.inc"
+%include "power.inc"

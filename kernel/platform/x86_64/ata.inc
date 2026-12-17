@@ -24,6 +24,9 @@ disk_init:
     call ata_sector
     test eax,eax
     jnz .absent
+    ; After a start from a system disk only that disk's volume will do.
+    cmp dword [boot_media],0
+    jne .partitions
     lea rdi,[ram_disk]
     lea rsi,[disk_signature]
     mov ecx,signature_len
@@ -39,6 +42,7 @@ disk_init:
     mov ecx,signature_len
     repe cmpsb
     jne .paging
+.declared:
     ; Four little-endian words: sector count, directory sector count
     ; and their complements. Reject inconsistent or oversized fixtures.
     mov eax,[rdi]
@@ -61,6 +65,11 @@ disk_init:
     jb .absent
     cmp ecx,4096
     ja .absent
+    cmp dword [disk_limit],0
+    je .fits
+    cmp eax,[disk_limit]
+    ja .absent
+.fits:
     ; The optional page-aligned swap extent follows the declared filesystem.
     ; Never infer permission to write from spare space alone.
     push rcx
@@ -72,20 +81,49 @@ disk_init:
     mov [data_sectors],eax
 .mounted:
     mov byte [disk_mode],1
-    jmp .absent
+    cmp dword [disk_limit],0
+    je .clear
+    mov dword [volume_state],1
+    jmp .clear
 .paging:
     ; A dedicated device never replaces the RAM filesystem.
     lea rdi,[ram_disk]
     lea rsi,[paging_signature]
     mov ecx,paging_signature_len
     repe cmpsb
-    jne .absent
+    jne .partitions
     mov eax,1
     call swap_marker
+    jmp .clear
+.partitions:
+    call find_volume
+    test eax,eax
+    jz .absent
+    mov dword [volume_state],2
+    cmp eax,1
+    jne .clear
+    xor r9d,r9d
+    xor r8d,r8d
+    lea rdi,[ram_disk]
+    call ata_sector
+    test eax,eax
+    jnz .absent
+    lea rdi,[ram_disk]
+    lea rsi,[geometry_signature]
+    mov ecx,signature_len
+    repe cmpsb
+    je .declared
 .absent:
+    ; The boot medium or a partition promised a volume that is not usable.
+    ; The RAM disk stands in, and the core starts its recovery console.
+    mov eax,[boot_media]
+    or eax,[disk_limit]
+    jz .clear
+    mov dword [volume_state],2
+.clear:
     lea rdi,[ram_disk]
     xor eax,eax
-    mov ecx,64
+    mov ecx,34*64                      ; sector zero and a partition table
     rep stosq
     ret
 
@@ -114,6 +152,12 @@ swap_marker:
     not edx
     cmp [rdi+12],edx
     jne .done
+    cmp dword [disk_limit],0
+    je .inside
+    lea edx,[rax+rcx]
+    cmp edx,[disk_limit]
+    ja .done
+.inside:
     shr ecx,3
     mov [swap_pages],ecx
     mov [swap_start],eax
@@ -151,6 +195,7 @@ ata_sector:
     out dx,al
     inc dx
     mov eax,r9d
+    add eax,[disk_base]
     out dx,al
     inc dx
     shr eax,8

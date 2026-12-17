@@ -24,9 +24,11 @@ disk_irqs: dd 0
 disk_fallbacks: dd 0
 disk_sleeps: dd 0
 disk_timeouts: dd 0
+; 0 whole disk or none, 1 partition of a system disk, 2 that is unusable.
+volume_state: dd 0
 api DiskField,1
     mov ecx,[ARG1]
-    cmp ecx,6
+    cmp ecx,7
     ja invalid
     lea rax,[directory_blocks]
     mov eax,[rax+rcx*4]
@@ -380,6 +382,9 @@ api EndPart,0
     ret
 
 %if TARGET_ID != 3
+; A hosted kernel ends with its process.
+api Power,1
+    jmp invalid
 ; The host model has no privilege levels. Never emulate privileged
 ; instructions here or interpret a SlurbOS page as a host address.
 api Cores,0

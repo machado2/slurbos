@@ -118,7 +118,6 @@ import Storage.Resolve;
 import Storage.ResultMessage;
 import Access.Approve;
 import Access.Rescind;
-import Accounts.Sealing;
 import Vault.Permanent;
 import Vault.CommitApprovals;
 import Access.ReplaceApp;
@@ -129,6 +128,11 @@ import Session.Arg;
 import Session.ArgSize;
 import Session.Arguments;
 import Platform.Write;
+import Startup.Feed;
+import Startup.Greet;
+import Startup.Recover;
+import Startup.Shutdown;
+import Startup.Trouble;
 
 
 // Info exposes version, record size, machine, console flags and capacity.
@@ -255,6 +259,8 @@ int Request(int p) {
     return op + cr * 256 + n * 512;
 }
 
+// A negative reply is a failed shell, -2 if a line feed may still follow
+// the carriage return it consumed.
 int ReadCommand(int cr) {
     Restart();
     // Always launch the original boot image. Installing a file named
@@ -283,7 +289,9 @@ int ReadCommand(int cr) {
             Retire(p, 0);
             return 2;
         }
+        let feed = Peek(p, 131);
         reply = Request(p);
+        if (reply < 0 && feed == 1) { reply = -2; }
         if (reply >= 0 && user != 0 && user == Subject() && role == Mode()) { Remember(p); }
     }
     if (Retire(p, 0) != 0) { return -1; }
@@ -884,20 +892,40 @@ int KernelMain() {
         return status;
     }
     Print("SlurbOS kernel\n");
-    if (Sealing() == 1) { Print("locked, use users or login NAME\n"); }
-    if (Sealing() == 2) { Print("accounts from another machine, the operator must sign in\n"); }
-    if (Sealing() == 3) { Print("locked, cannot read the accounts on this disk\n"); }
     let mut cr = 0;
+    let mut failures = 0;
+    if (Trouble() != 0) {
+        let outcome = Recover(Trouble(), 0);
+        if (outcome != 0) { return outcome - 1; }
+        cr = Feed();
+    } else { Greet(); }
     while (true) {
         // A rename can leave an approval to write once the disk is idle.
         CommitApprovals();
         let request = ReadCommand(cr);
-        if (request < 0) { Print("fatal: shell\n"); return 1; }
+        if (request < 0) {
+            // A fresh shell process starts from the session of the last
+            // completed command. Files and approvals are not involved.
+            failures += 1;
+            cr = request == -2 ? 1 : 0;
+            if (failures < 3) { Print("\nthe shell stopped and was started again\n"); continue; }
+            Write(10);
+            let outcome = Recover(3, cr);
+            if (outcome != 0) { return outcome - 1; }
+            cr = Feed();
+            failures = 0;
+            continue;
+        }
+        failures = 0;
         let op = request & 255;
         cr = (request >> 8) & 1;
         if (op == 1) { Print("halted\n"); return 0; }
         if (op == 2) { continue; }
         if (op == 3) { return 1; }
+        if (op == 4 || op == 5) {
+            if (Shutdown(op - 3) == 1) { return 0; }
+            continue;
+        }
         Dispatch(op, (request >> 9) & 127);
         Scrub();
     }

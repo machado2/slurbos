@@ -687,8 +687,115 @@ def core_kernel(name, changes=()):
     return exe
 
 
+def variant(name, changes):
+    """The hosted system with edits to its merged or original sources."""
+    suffix = ".o" if build.HOST == "linux" else ".obj"
+    units = {unit: OUT / (unit + suffix) for unit in build.hosted_order()}
+    for unit, text, replacement in changes:
+        source = OUT / "shell.slurb" if unit == "shell" else build.ROOT / "kernel/core" / (unit + ".slurb")
+        content = source.read_text(encoding="ascii")
+        assert content.count(text) == 1, (unit, text)
+        path = OUT / f"{name}-{unit}.slurb"
+        path.write_text(content.replace(text, replacement), encoding="ascii", newline="")
+        units[unit] = build.module(path, path.stem, build.HOST)
+    exe = OUT / (name + build.EXE)
+    build.link(exe, [units[unit] for unit in build.hosted_order()])
+    return exe
+
+
+def startup():
+    """Restart a failed shell, then reach every path of the recovery console."""
+    halt = 'if (Matches(length, "halt") == 1) { return 1; }'
+    failing = ("shell", halt, halt + ' if (Matches(length, "crash") == 1) { return 200; }')
+    again = b"\nthe shell stopped and was started again\n"
+    recovery = b"SlurbOS recovery\n"
+    hint = b"Type help for the recovery commands.\nrecovery> "
+    exe = variant("badshell", [failing])
+    session(b"crash\necho one\ncrash\ncrash\ncrash\nwhat\nstatus\nretry\ncrash\necho two\npoweroff\n",
+            b"SlurbOS kernel\n> crash\n" + again + b"> echo one\none\n> crash\n" + again + b"> crash\n" + again +
+            b"> crash\n\n" + recovery + b"the shell stopped three times in a row\n" + hint +
+            b"what\nunknown recovery command\nrecovery> status\nthe shell stopped three times in a row\n"
+            b"recovery> retry\n> crash\n" + again + b"> echo two\ntwo\n> poweroff\npowering off\n", exe=exe)
+    # Carriage returns, an overlong line, editing, then the end of input.
+    session(b"crash\r\ncrash\r\ncrash\r\n" + b"x" * 40 + b"\r\nhalx\bt\r\n",
+            b"SlurbOS kernel\n> crash\n" + again + b"> crash\n" + again + b"> crash\n\n" + recovery +
+            b"the shell stopped three times in a row\n" + hint + b"x" * 31 +
+            b"\nunknown recovery command\nrecovery> halx\b \bt\nhalted\n", exe=exe)
+    session(b"crash\ncrash\ncrash\n",
+            b"SlurbOS kernel\n> crash\n" + again + b"> crash\n" + again + b"> crash\n\n" + recovery +
+            b"the shell stopped three times in a row\n" + hint + b"\n", status=1, exe=exe)
+    # No volume on the disk the system started from.
+    missing = b"the SlurbOS volume on this disk is missing or invalid\n"
+    exe = variant("novolume", [("startup", "DiskField(7) == 2", "DiskField(7) == 0")])
+    session(b"retry\nrepair\nhelp\nram\ndisk\nhalt\n",
+            b"SlurbOS kernel\n" + recovery + missing + hint +
+            b"retry\nunknown recovery command\nrecovery> repair\nunknown recovery command\nrecovery> help\n"
+            b"status    explain what went wrong\nram       continue with an empty temporary volume\n"
+            b"reboot    poweroff    halt\nrecovery> ram\n> disk\nram\n> halt\nhalted\n", exe=exe)
+
+
+def damaged_volume():
+    """Mount a damaged directory and repair it, with and without accounts."""
+    exe = core_kernel("damagecheck", [("accounts", "int Rounds() => 600000;", "int Rounds() => 1000;")])
+    result = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr, result.stdout[-400:])
+
+
+def partition_cases():
+    """The image builder's table, then changes the loader must refuse."""
+    import struct
+    import uuid
+    from zlib import crc32
+    from kernel.image import disk
+
+    boot = uuid.UUID(bytes_le=bytes(range(1, 17)))      # as in handoff.asm
+    system = (disk.ESP_TYPE, boot, 2048, 34815, "boot")
+    volume = (disk.VOLUME_TYPE, uuid.uuid4(), 36864, 301055, "volume")
+    sectors = 303104
+
+    def front(*partitions):
+        return bytearray(disk.table(sectors, partitions, uuid.uuid4())[0])
+
+    def seal(data):
+        struct.pack_into("<I", data, 512 + 88, crc32(data[1024:]))
+        struct.pack_into("<I", data, 512 + 16, 0)
+        struct.pack_into("<I", data, 512 + 16, crc32(data[512:512 + 92]))
+        return data
+
+    def edit(offset, value, sealed=True):
+        data = front(system, volume)
+        data[offset:offset + len(value)] = value
+        return seal(data) if sealed else data
+
+    found, good = (1, 36864, 264192), front(system, volume)
+    other = (disk.ESP_TYPE, uuid.uuid4(), 2048, 34815, "other")
+    none, unusable = (0, 0, 0), (2, 0, 0)
+    cases = [(found, 0, good), (found, 1, good), (found, 1, front(volume, system)),
+             (unusable, 1, front(other, volume)), (found, 0, front(other, volume)),
+             (none, 1, front(system)), (unusable, 0, front(system, volume, volume)),
+             (none, 0, bytearray(len(good))),
+             (none, 0, edit(510, b"\0")), (none, 0, edit(450, b"\x07")),
+             (none, 0, edit(512, b"X")), (none, 0, edit(512 + 24, b"\2")),
+             (none, 0, edit(512 + 72, b"\3")), (none, 0, edit(512 + 80, b"\x7f")),
+             (none, 0, edit(512 + 84, b"\0\1")), (none, 0, edit(512 + 56, b"\xaa", False)),
+             (none, 0, edit(1024 + 60 * 128, b"\1", False)),
+             # First sector in the table, last before first, beyond the
+             # usable range, beyond 8 GiB and with a high address word.
+             (unusable, 0, edit(1024 + 160, struct.pack("<Q", 33))),
+             (unusable, 0, edit(1024 + 168, struct.pack("<Q", 36863))),
+             (unusable, 0, edit(1024 + 168, struct.pack("<Q", sectors))),
+             (unusable, 0, seal(edit(1024 + 168, struct.pack("<Q", 1 << 24)))),
+             (unusable, 0, edit(1024 + 164, b"\1"))]
+    big = edit(1024 + 168, struct.pack("<Q", 1 << 24))
+    struct.pack_into("<Q", big, 512 + 48, 1 << 30)
+    cases.append((unusable, 0, seal(big)))
+    return b"".join(struct.pack("<IIII", result, media, base, limit) + data
+                    for (result, base, limit), media, data in cases)
+
+
 def firmware():
     """Run the loader's firmware calls against a fake service table."""
+    (OUT / "partitions.bin").write_bytes(partition_cases())
     suffix = ".o" if build.HOST == "linux" else ".obj"
     exe = OUT / ("handoff" + build.EXE)
     build.link(exe, [OUT / ("platform" + suffix), build.assemble(HERE / "handoff.asm", "handoff")])

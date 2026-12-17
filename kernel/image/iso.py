@@ -36,10 +36,11 @@ def check_efi(data):
             raise ValueError("EFI image has imports")
 
 
-def esp(executable):
+def esp(executable, hidden=0):
+    """A FAT16 volume. A partition records the sectors that precede it."""
     disk = bytearray(ESP_SECTORS * 512)
     pack_into("<3s8sHBHBHHBHHHII", disk, 0, b"\xeb\x3c\x90", b"SLURBOS ",
-              512, 1, 1, 2, 512, ESP_SECTORS, 0xf8, FAT_SECTORS, 32, 64, 0, 0)
+              512, 1, 1, 2, 512, ESP_SECTORS, 0xf8, FAT_SECTORS, 32, 64, hidden, 0)
     pack_into("<BBBI11s8s", disk, 36, 0x80, 0, 0x29, 0x534c5552, b"SLURBOS    ", b"FAT16   ")
     disk[510:512] = b"\x55\xaa"
     root = (1 + 2 * FAT_SECTORS) * 512

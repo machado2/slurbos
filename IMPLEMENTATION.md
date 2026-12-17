@@ -167,6 +167,26 @@ Use `help` for file commands, `help slurb` for interactive programming and `help
 | `test SRC` | In the guest, build a temporary executable and run it with the console. A zero exit status passes. |
 | `selfhost` | Rebuild the compiler from the embedded source. In the guest, run the result and compare its entire assembly output with the first pass. |
 
+### Starting from a disk
+
+The [image tool](kernel/image/disk.py) creates a system disk for VMware with a GUID partition table. The first partition is a 16 MiB FAT16 EFI system partition with the kernel and its boot programs. The second holds an ordinary v4 SlurbOS volume and its paging extent. `--mib` selects a volume of 64, 128 or 256 MiB. Running the tool on an existing system disk replaces just the first partition.
+
+The [loader](kernel/platform/x86_64/origin.inc) asks the firmware which partition it came from. The [disk adapter](kernel/platform/x86_64/partition.inc) checks both checksums of the partition table, requires that boot partition on the primary IDE disk and then opens the only SlurbOS volume there. Every sector number is relative to that partition, and its length bounds the filesystem and paging extent. The kernel never writes outside it. A system disk must be the primary IDE master and the volume must end within the first 8 GiB. The backup partition table is not used. When started from the ISO, the kernel also opens the volume of an attached system disk.
+
+The [startup code](kernel/core/startup.slurb) mounts the volume, loads the accounts and starts the shell as the first user process. A shell that stops costs one command. The kernel starts a new one with the session of the last completed command. The recovery console opens after three failures in a row, when the volume is missing or when its directory is damaged.
+
+| Recovery command | Behavior |
+| --- | --- |
+| `status` | Explain the failure. No file names are shown. |
+| `retry` | Mount the volume again or start the shell with a fresh session. |
+| `repair` | After confirmation, remove directory entries without a valid generation and keep all other files. Refused unless an intact account table remains, because the damaged entry could be that table. A disk without accounts cannot be repaired this way. |
+| `ram` | With no usable system volume, continue with an empty temporary one. The disk is left alone. |
+| `reboot`, `poweroff`, `halt` | Leave the console. |
+
+`poweroff` and `reboot` work at the shell prompt, locked or not. They finish a queued file change, save pending approvals and flush the disk before they call the firmware's [reset service](kernel/platform/x86_64/power.inc). If the disk does not confirm the flush, the command reports it and the session continues. `halt` stops the processor and leaves the screen visible.
+
+The kernel is replaced from the host. The guest cannot install or update itself yet. There is no list of services to start. Background services remain part of [U04](ROADMAP.md#u04--devices-networking-and-administration). Physical disks are untested.
+
 ### Building programs in SlurbOS
 
 ```text
