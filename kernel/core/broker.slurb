@@ -91,7 +91,9 @@ import Tty.ResetTerminal;
 // use the same immutable image, each in its own process. The display
 // channel alone conveys neither a role nor a right to inspect files.
 // 1024 rows before the clipboard. Offsets hold subject, picker client,
-// active picker, queued ticket (or cancellation), operation and busy flag.
+// active picker, queued ticket (or cancellation), signed revision and busy flag.
+// A negative revision denotes Save As. The revision belongs to the inbox
+// only. A file handle has its own independent recovery claim.
 int StateAt(int p) => 0x515b5000 + p * 32;
 int Clear(int p) {
     let i = StateAt(p);
@@ -367,6 +369,11 @@ int Offer(int picker, int client, int id, int rights, int saving) {
         (Get32(state + 8) != 0 && Get32(state + 8) != picker + 1)) { return -1; }
     let ticket = Selection(Subject(), client, role, id, rights);
     if (ticket < 1) { return -4; }
+    if (role == 14 && saving == 1 && Role(picker) == 12) {
+        // Only the Save As picker creates a fresh target. Mark it before
+        // waking Draw so a failed first save can release the empty file.
+        Set32(Locate(ticket) + 28, -1);
+    }
     let prior = Get32(StateAt(picker) + 4) - 1;
     if (prior >= 0 && prior != client && Get32(StateAt(prior) + 8) == picker + 1) {
         Set32(StateAt(prior) + 8, 0);
@@ -375,8 +382,9 @@ int Offer(int picker, int client, int id, int rights, int saving) {
     }
     Set32(StateAt(picker) + 4, 0);
     Set32(state + 8, 0);
+    let revision = Get32(a + 4);
+    Set32(state + 16, saving == 1 ? -revision : revision);
     Set32(state + 12, ticket);
-    Set32(state + 16, saving);
     Resume(client);
     if (Role(picker) == 5) { Bring(client); }
     return 0;
@@ -420,6 +428,8 @@ int Receive(int p) {
     let state = StateAt(p);
     let ticket = Get32(state + 12);
     if (ticket == 0) { return 0; }
+    let expected = Get32(state + 16);
+    Set32(state + 16, 0);
     Set32(state + 12, 0);
     if (ticket < 0) { return ticket; }
     let r = Locate(ticket);
@@ -430,13 +440,12 @@ int Receive(int p) {
     let handle = Spare(p);
     // A second writer may have replaced even an empty file before the
     // scheduled client gets its turn. Never silently accept a new version.
-    let expected = Get32(r + 28);
     if (Inside(a) != 1 || Get32(a + 4) != (expected < 0 ? -expected : expected) ||
         handle < 1 || GrantFile(p, handle, rights, id, ticket) != 0) {
         ReleaseLocal(ticket, p);
         return -10;
     }
-    Output(p, 4, Get32(state + 16));
+    Output(p, 4, expected < 0 ? 1 : 0);
     Output(p, 12, rights);
     Output(p, 20, Get32(a + 4));
     Describe(p, 24, a, Leaf(a));
@@ -917,12 +926,6 @@ int DesktopRequest(int p, int op) {
             if (id < 0) { return id; }
             let offered = Offer(p, client, id, 3, 1);
             if (offered != 0) { DiscardFresh(id); }
-            else if (Role(client) == 14) {
-                // A drawing or PNG is never a valid empty document. Only
-                // this fresh creation can be undone on a failed first save.
-                let r = Locate(Get32(StateAt(client) + 12));
-                Set32(r + 28, -Get32(r + 28));
-            }
             return offered;
         }
     }

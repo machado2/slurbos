@@ -37,8 +37,8 @@ import Loader.Twin;
 // console session and ends before the virtual-memory records. Nothing
 // here is reconstructed from a path, a program header or removable media.
 // Row: ticket, local subject, code reference, object, maximum rights,
-// optional attached process plus one, role and selected revision.
-// Only a new, provisional Draw target carries a negative revision.
+// optional attached process plus one, role and recovery record.
+// Zero means no claim. Only a provisional Draw target uses -1.
 // A retired ticket is kept negative. Never reuse its value, even after
 // remount. An ancient handle cannot become live on slot or object reuse.
 int Limit() => 128;
@@ -502,7 +502,7 @@ int Selection(int user, int p, int role, int file, int rights) {
     Set32(r + 16, rights);
     Set32(r + 20, p + 1);
     Set32(r + 24, role);
-    Set32(r + 28, Get32(a + 4));
+    Set32(r + 28, 0);
     let ticket = Next(r);
     Set32(r, ticket);
     return ticket;
