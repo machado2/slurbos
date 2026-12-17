@@ -1,0 +1,20 @@
+module Graphics;
+
+// The matrix maps source pixel edges to destination pixel edges. As in
+// a path fill, use inverse-mapped pixel centers for the paint sample.
+// Only borrow the source for the duration of this draw.
+public void DrawTransformed(ref Canvas target, in Image source, Affine local, Sampling filter) {
+    let matrix = local.Then(target.Transform());
+    let inverse = matrix.Inverse();
+    let bounds = target.ClipBounds();
+    if (bounds.Empty()) { return; }
+    let w = (double)source.Width();
+    let h = (double)source.Height();
+    let a = Knot(0.0, 0.0).Map(matrix);
+    let b = Knot(w, 0.0).Map(matrix);
+    let c = Knot(w, h).Map(matrix);
+    let d = Knot(0.0, h).Map(matrix);
+    let mut edges = Edges(bounds);
+    edges.Add(a, b); edges.Add(b, c); edges.Add(c, d); edges.Add(d, a);
+    edges.Texture(ref target, in source, inverse, filter, FillRule.NonZero);
+}

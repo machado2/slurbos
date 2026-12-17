@@ -6,18 +6,27 @@ bits 64
 default rel
 %ifdef WINDOWS
     %define system call os_call
+    %define RECOMMIT
 section .slmeta rdata align=1
     db "SLM1 windows-app-x64 stack16 i32 b32 str64 sync Platform",10
     db "+Platform.Abort 0",10
     db "SLM1 windows-app-x64 stack16 i32 b32 str64 sync Console",10
     db "+Console.Print 3",10
 %else
-    %define system syscall
+    %ifdef SLURBOS
+        extern guest_system
+        %define system call guest_system
+        %define RECOMMIT
+        %define SYSTEM_NAME "slurbos-app-x64"
+    %else
+        %define system syscall
+        %define SYSTEM_NAME "linux-app-x64"
+    %endif
 section .note.GNU-stack noalloc noexec nowrite progbits
 section .slmeta progbits alloc noexec nowrite align=1
-    db "SLM1 linux-app-x64 stack16 i32 b32 str64 sync Platform",10
+    db "SLM1 ", SYSTEM_NAME, " stack16 i32 b32 str64 sync Platform",10
     db "+Platform.Abort 0",10
-    db "SLM1 linux-app-x64 stack16 i32 b32 str64 sync Console",10
+    db "SLM1 ", SYSTEM_NAME, " stack16 i32 b32 str64 sync Console",10
     db "+Console.Print 3",10
 section sltrace progbits alloc noexec nowrite align=8
 %endif
@@ -540,7 +549,7 @@ heap_map:
 ; A large block owns its mapping. Keep the first page (region, block
 ; header and free-list link), and give the remaining pages back to the
 ; OS while idle. Poison mode deliberately keeps the overwritten bytes.
-; RAX payload, RDX class, EDI 4 for discard or 0 for Windows recommit.
+; RAX payload, RDX class, EDI 4 for discard or 0 for explicit recommit.
 heap_pages:
     push rax
     push rcx
@@ -608,13 +617,19 @@ sl_allocate:
     push qword [rax]
     pop qword [rdi]
     mov dword [heap_lock],0
-%ifdef WINDOWS
+%ifdef RECOMMIT
     cmp edx,LARGE_CLASS
     jb .committed
     cmp byte [poison],0
     jne .committed
     xor edi,edi
     call heap_pages
+%ifdef SLURBOS
+    ; A successful SlurbOS Commit accepts only uncommitted pages.
+    ; Their first fault supplies zeros. Clear just the payload that
+    ; shared the retained page with the 32 + 16 byte headers.
+    mov ecx,4096-48
+%endif
 .committed:
 %endif
     lock inc qword [live]

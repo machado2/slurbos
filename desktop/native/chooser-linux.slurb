@@ -1,0 +1,210 @@
+module Port;
+
+// Portal file results are local file URIs. Decode percent escapes before
+// UTF-8, without treating plus signs as spaces or evaluating shell text.
+bool PathSeparator(int code) => code == 47;
+int HexDigit(int c) {
+    if (c >= 48 && c <= 57) { return c - 48; }
+    if (c >= 65 && c <= 70) { return c - 55; }
+    if (c >= 97 && c <= 102) { return c - 87; }
+    fail HostError.Invalid;
+}
+string HexWindow(long id) {
+    if (id <= 0) { return ""; }
+    let mut value = id;
+    let mut text = "";
+    while (value != 0) {
+        let n = (int)(value & 15);
+        let c = (char)(n < 10 ? n + 48 : n + 87);
+        text = $"{c}{text}";
+        value = value >> 4;
+    }
+    return $"x11:{text}";
+}
+
+bool UriPrefix(long address, string name) {
+    unsafe {
+        let p = (byte*)address;
+        let mut n = 0;
+        foreach (ch in name.Utf8Bytes()) {
+            if (*(p + n) != ch) { return false; }
+            n += 1;
+        }
+    }
+    return true;
+}
+string PathFromUri(long address) {
+    if (address == 0) { fail HostError.Invalid; }
+    let mut i = 7;
+    if (UriPrefix(address, "file://localhost/")) { i = 16; }
+    else if (!UriPrefix(address, "file:///")) { fail HostError.Invalid; }
+    let values = Buffer(4096 * 4);
+    let mut length = 0;
+    let mut bytes = 0;
+    let mut code = 0;
+    let mut left = 0;
+    let mut minimum = 0;
+    unsafe {
+        let chars = (byte*)address;
+        let points = (int*)values.Data;
+        while (*(chars + i) != (byte)0) {
+            bytes += 1;
+            if (bytes >= 4096) { fail HostError.Invalid; }
+            let mut b = (int)(*(chars + i));
+            i += 1;
+            if (b == 35 || b == 63) { fail HostError.Invalid; }
+            if (b == 37) {
+                let first = HexDigit((int)(*(chars + i)));
+                b = first * 16 + HexDigit((int)(*(chars + i + 1)));
+                i += 2;
+            }
+            if (left > 0) {
+                if (b < 128 || b >= 192) { fail HostError.Invalid; }
+                code = code * 64 + (b & 63);
+                left -= 1;
+            } else if (b < 128) { code = b; minimum = 0; }
+            else if (b >= 194 && b < 224) { code = b & 31; left = 1; minimum = 128; }
+            else if (b >= 224 && b < 240) { code = b & 15; left = 2; minimum = 2048; }
+            else if (b >= 240 && b < 245) { code = b & 7; left = 3; minimum = 65536; }
+            else { fail HostError.Invalid; }
+            if (left == 0) {
+                if (code < minimum || !Printable(code)) { fail HostError.Invalid; }
+                *(points + length) = code;
+                length += 1;
+            }
+        }
+    }
+    if (left != 0 || length < 2) { fail HostError.Invalid; }
+    return WideRun(values.Data, 0, length);
+}
+
+// The picker uses a private connection, independent of AT-SPI. Subscribe
+// before invoking the method so an immediate Response cannot be missed.
+string PortalService() => "org.freedesktop.portal.Desktop";
+string PortalRequest() => "org.freedesktop.portal.Request";
+string DialogToken() => "SlurbFile"; // one request per unique bus connection
+
+void PortalString(in BusWriter options, string key, string value) {
+    options.Entry(); options.Text(key); options.Variant("s");
+    options.Text(value);
+    options.End(); options.End();
+}
+void PortalOptions(in BusWriter options, in FileDialog request) {
+    options.Array("{sv}");
+    PortalString(in options, "handle_token", DialogToken());
+    PortalString(in options, "accept_label", "Choose");
+    if (request.Mode == FileMode.Save && request.Suggested != "") {
+        PortalString(in options, "current_name", request.Suggested.Copy());
+    }
+    let folder = request.Folder.Utf8Bytes();
+    if (folder.Count > 0 && folder[0] == (byte)47) {
+        options.Entry(); options.Text("current_folder"); options.Variant("ay");
+        options.Array("y");
+        foreach (b in folder) { options.Basic(121, (long)b); }
+        options.Basic(121, 0);
+        options.End(); options.End(); options.End();
+    }
+    if (request.Extensions.Count > 0) {
+        options.Entry(); options.Text("filters"); options.Variant("a(sa(us))");
+        options.Array("(sa(us))");
+        options.Struct(); options.Text(request.Description.Copy()); options.Array("(us)");
+        foreach (ext in request.Extensions) {
+            let suffix = ext.Copy();
+            options.Struct(); options.Unsigned(0); options.Text($"*.{suffix}"); options.End();
+        }
+        options.End(); options.End();
+        options.Struct(); options.Text("All files"); options.Array("(us)");
+        options.Struct(); options.Unsigned(0); options.Text("*"); options.End();
+        options.End(); options.End();
+        options.End(); options.End(); options.End();
+    }
+    options.End();
+}
+
+string PortalResult(in BusMessage message) {
+    if (!message.Matches("ua{sv}")) { fail HostError.Invalid; }
+    let reply = BusReader(in message);
+    let status = reply.CoordinateType();
+    if (status == 1) { return ""; }
+    if (status != 0 || !reply.Next()) { fail HostError.Read; }
+    let entries = BusReader(in reply, 97);
+    let mut selected = "";
+    while (entries.CurrentKind() == 101) {
+        let entry = BusReader(in entries, 101);
+        if (entry.Name() == "uris") {
+            if (selected != "" || !entry.Next()) { fail HostError.Invalid; }
+            let value = BusReader(in entry, 118);
+            let urls = BusReader(in value, 97);
+            selected = PathFromUri(urls.Read(115));
+            if (urls.Next()) { fail HostError.Invalid; }
+        }
+        if (!entries.Next()) { break; }
+    }
+    if (selected == "") { fail HostError.Read; }
+    return selected;
+}
+void Listen(long channel, string rule) {
+    let text = Utf8(rule);
+    unsafe {
+        let add = (native fn(long, long, long) -> void)DBus("bus_add_match");
+        add(channel, text.Data, 0);
+    }
+}
+string PortalResponse(long channel, string sender, string path) {
+    if (sender == "" || path == "") { fail HostError.Read; }
+    unsafe {
+        let pollBus = (native fn(long, int) -> int)DBus("connection_read_write");
+        let pop = (native fn(long) -> long)DBus("connection_pop_message");
+        while (true) {
+            let ready = try Cancellation.Check();
+            if (match ready { Ok() => false, Err(_) => true }) {
+                let close = BusCall(sender.Copy(), path.Copy(), PortalRequest(), "Close");
+                if (close.Send(channel)) {
+                    let flush = (native fn(long) -> void)DBus("connection_flush");
+                    flush(channel);
+                }
+                return "";
+            }
+            let notice = BusMessage(pop(channel));
+            if (notice.Handle == 0) {
+                if (pollBus(channel, 125) == 0) { fail HostError.Read; }
+            } else if (notice.Kind() == 4) {
+                let origin = notice.Field("sender");
+                let member = notice.Field("member");
+                if (origin == sender && member == "Response" && notice.Field("interface") == PortalRequest() &&
+                    notice.Field("path") == path) { return PortalResult(in notice); }
+                if (origin == "org.freedesktop.DBus" && member == "NameOwnerChanged" && notice.Matches("sss")) {
+                    let fields = BusReader(in notice);
+                    if (fields.Name() == PortalService() && fields.Next() && fields.Name() == sender) {
+                        fail HostError.Read;
+                    }
+                }
+            }
+        }
+    }
+    fail HostError.Read;
+}
+string SelectPath(long owner, FileDialog request) {
+    if (Environment("DBUS_SESSION_BUS_ADDRESS") == 0) { fail HostError.Create; }
+    {
+        let mut library = busLibrary.Lock();
+        if (!library.Load("libdbus-1.so.3")) { fail HostError.Create; }
+    }
+    unsafe {
+        let session = (native fn(int, long) -> long)DBus("bus_get_private");
+        let channel = PrivateBus(session(0, 0));
+        if (channel.Handle == 0) { fail HostError.Create; }
+        Listen(channel.Handle, "type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Request',member='Response'");
+        Listen(channel.Handle, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'");
+        let method = request.Mode == FileMode.Open ? "OpenFile" : "SaveFile";
+        let message = BusCall(PortalService(), "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", method);
+        let params = BusWriter(in message);
+        params.Text(HexWindow(owner)); params.Text(request.Title.Copy());
+        PortalOptions(in params, in request);
+        let call = (native fn(long, long, int, long) -> long)DBus("connection_send_with_reply_and_block");
+        let reply = BusMessage(call(channel.Handle, message.Handle, 5000, 0));
+        if (reply.Handle == 0 || reply.Kind() != 2 || !reply.Matches("o")) { fail HostError.Read; }
+        let result = BusReader(in reply);
+        return PortalResponse(channel.Handle, reply.Field("sender"), HostName(result.Read(111)));
+    }
+}

@@ -1,0 +1,75 @@
+module Vulkan;
+import Graphics.SoftwareDevice;
+import Graphics.Fragment;
+import Graphics.RenderPass;
+import Graphics.DepthBuffer;
+import Graphics.Renderer;
+import Graphics.DeviceStatus;
+import Graphics.Canvas;
+import Graphics.RenderBatch;
+
+Vector<string> QueryNames() {
+    let mut session = Session();
+    session.Connect();
+    let cards = session.Discover(false);
+    let mut names = Vector<string>();
+    foreach (card in cards) { names.Add(card.Name.Copy()); }
+    return names;
+}
+
+public Vector<string> Adapters() =>
+    match try QueryNames() { Ok(names) => names, Err(_) => Vector<string>() };
+
+public enum Preference { Automatic, Manual, Software }
+
+public class Acceleration {
+    Renderer<Card> active;
+    Preference mode;
+    int ordinal;
+    string device;
+    bool lastOnCard;
+    public Acceleration() {
+        active = Renderer<Card>(Card());
+        mode = Preference.Software;
+        ordinal = -1;
+        device = "";
+        lastOnCard = false;
+    }
+    public string Name() => device.Copy();
+    public Preference Mode() => mode;
+    public int Ordinal() => ordinal;
+    public DeviceStatus Status() => active.Status();
+    public bool UsedCard() => lastOnCard;
+    public void Trim() { active.Device().Trim(); }
+    public FrameCosts Costs() => lastOnCard ? active.Device().Costs() : FrameCosts();
+
+    // Preserve the host's device order. Only automatic mode may try the
+    // next card when opening a device fails or a reference frame differs.
+    public mut void Select(Preference choice, int index, in Vector<string> names) {
+        mode = choice; ordinal = index; device = "";
+        lastOnCard = false;
+        active.Retry(Card());
+        if (choice == Preference.Software) { return; }
+        let mut i = choice == Preference.Manual ? index : 0;
+        while (i >= 0 && i < names.Count) {
+            let gpu = match try Card(false, i) { Ok(candidate) => candidate, Err(_) => Card() };
+            if (gpu.Available() && gpu.Name() == names[i]) {
+                device = gpu.Name();
+                active.Retry(gpu);
+                if (active.Status() == DeviceStatus.Ready) { ordinal = i; return; }
+            }
+            if (choice == Preference.Manual) { return; }
+            i += 1;
+        }
+    }
+    public mut void Retry(in Vector<string> names) {
+        if (mode == Preference.Manual) { Select(Preference.Manual, ordinal, in names); }
+        else { Select(Preference.Automatic, 0, Adapters()); }
+    }
+    public mut Canvas? TryRender(in RenderBatch batch) {
+        let previous = active.Accelerated();
+        let reply = active.TryAccelerate(in batch);
+        lastOnCard = active.Accelerated() != previous;
+        return reply;
+    }
+}

@@ -1,0 +1,275 @@
+module Portable;
+import Platform.Info;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Stage;
+import Storage.PathLimit;
+import Storage.Path;
+import Storage.Record;
+import Storage.Release;
+import Storage.ResultMessage;
+import Applications.Plan;
+import Applications.Inventory;
+import Applications.MoveOrCopy;
+import Applications.Undo;
+import Applications.Order;
+import Applications.Before;
+import Applications.RemoveKnown;
+import Applications.DropPins;
+import Components.Entry;
+import Components.Copy;
+import Components.Same;
+import Components.Number;
+import Components.Text;
+import Components.Show;
+import Components.Revision;
+import Components.Prepare;
+import Accounts.Subject;
+import Settings.Identify;
+import Settings.Load;
+import Settings.Trial;
+import Settings.Key;
+import Settings.Encode;
+import Settings.ImportSource;
+import Settings.PortableSession;
+import Releases.RetireArchives;
+import Releases.Numeric;
+import Access.ForgetCode;
+import Loader.Twin;
+import Processes.Launch;
+import Processes.Grant;
+import Processes.Collect;
+import Processes.Run;
+import Processes.NextJob;
+import Jobs.WindowJob;
+
+// Private foreground scratch, separate from the ordered application
+// inventory. Reserve one row for each directory and file we create
+// outside the normal copy. Never undo an object we did not create.
+int Buffer() => 0x515af000;
+int PathAt(int i) => Buffer() + 512 + i * 144;
+int Add(int path, int n, int size, int i) {
+    if (n <= 0 || n > PathLimit() || Resolve(path, n) >= 0) { return 3; }
+    Copy(0, path, n);
+    let status = size < 0 ? Record(0, n, 0, 0, 0, 0, 3) : Record(0, n, Stage(), size, 0, 0, 0);
+    if (status != 0) { return status; }
+    let a = PathAt(i);
+    Set32(a, Resolve(path, n));
+    Set32(a + 4, n);
+    Copy(a + 8, path, n);
+    return 0;
+}
+int Abort(int created, int before, int copied, int result) {
+    let mut i = created;
+    // State and Data are created after Program. Remove them before
+    // rolling back the program copy and the outer directories.
+    while (i > 0) {
+        i -= 1;
+        if (i == before - 1 && Undo(copied, 0) != 0) { return Print("incomplete portable copy\n"); }
+        let path = PathAt(i);
+        if (RemoveKnown(path + 8, Get32(path + 4), Get32(path)) != 0) {
+            return Print("incomplete portable copy\n");
+        }
+    }
+    return ResultMessage(result);
+}
+int Is(int path, int n, string name, int m) {
+    if (n != m) { return 0; }
+    let temp = Buffer() + 320;
+    Text(temp, name, m);
+    return Same(path, temp, m);
+}
+int Begins(int path, int n, string name, int m) {
+    return n >= m && (n == m || Fetch(path + m) == 47) ? Is(path, m, name, m) : 0;
+}
+// Keep the app removal command narrow. It never removes an unrelated
+// file at the top level, a home, a system root or the current directory.
+int Reserved(int a, int cwd, int length) {
+    let path = a + 16;
+    let n = Fetch(a + 12);
+    if (length >= n && (length == n || Fetch(cwd + n) == 47) && Same(path, cwd, n) == 1) { return 1; }
+    if (Is(path, n, "Users", 5) == 1 || Is(path, n, "Shared", 6) == 1 ||
+        Is(path, n, "System", 6) == 1 || Is(path, n, "Releases", 8) == 1 ||
+        Is(path, n, "Apps", 4) == 1) { return 1; }
+    let mut i = n;
+    while (i > 0 && Fetch(path + i - 1) != 47) { i -= 1; }
+    if (Is(path + i, n - i, "AppData", 7) == 1 || Is(path + i, n - i, "Applications", 12) == 1 ||
+        (i == 6 && Begins(path, n, "Users", 5) == 1)) { return 1; }
+    return 0;
+}
+int Known(int top, int program, int count) {
+    let n = Fetch(top + 12);
+    let mut i = 1;
+    while (i < count - 1) {
+        let row = Get32(Order(i));
+        let path = Before(row) + n + 1;
+        let m = Get32(row + 8) - n - 1;
+        if (Begins(path, m, "Resources", 9) == 0 && Begins(path, m, "Libraries", 9) == 0 &&
+            Begins(path, m, "Plugins", 7) == 0 && Is(path, m, "App.toml", 8) == 0) { return -1; }
+        i += 1;
+    }
+    return count > 0 && Get32(Get32(Order(count - 1))) == program ? 0 : -1;
+}
+int Export(int source, int dest, int m) {
+    let id = Entry(source);
+    let top = OpenId(source);
+    let user = Subject();
+    if (top < 0 || Revision(id) < 1 || Prepare(id, id, 0) < 1 || Identify(user, id) != 0 ||
+        Load(Trial(), Key()) != 0) { return Print("cannot open application data\n"); }
+    let n = Fetch(top + 12);
+    if (m <= 0 || m > PathLimit() - 13 || Path(dest, m) != 1 ||
+        (m > n && Fetch(dest + n) == 47 && Same(dest, top + 16, n) == 1)) { return ResultMessage(3); }
+    if (Resolve(dest, m) >= 0) { return ResultMessage(7); }
+    Print("portable settings and saves are readable by anyone with this copy\n");
+    let path = Buffer();
+    Copy(path, dest, m);
+    let mut status = Add(path, m, -1, 0);
+    if (status != 0) { return ResultMessage(status); }
+    let mut parents = 1;
+    let mut size = m + Text(path + m, "/Program", 8);
+    if (id == source) {
+        status = Add(path, size, -1, 1);
+        if (status != 0) { return Abort(1, 1, 0, status); }
+        parents += 1;
+        size += Text(path + size, "/Run", 4);
+    }
+    let count = Plan(source, id, path, size);
+    if (count <= 0 || Known(top, id, count) != 0) { return Abort(parents, parents, 0, 3); }
+    let mut i = 0;
+    while (i < count) {
+        status = MoveOrCopy(Get32(Order(i)), 0);
+        if (status != 0) { return Abort(parents, parents, i, status); }
+        i += 1;
+    }
+    let app = Entry(Resolve(path, m + 8));
+    if (app < 0 || app != Get32(Get32(Order(count - 1)) + 16) || Prepare(app, app, 0) < 1) {
+        return Abort(parents, parents, count, 3);
+    }
+    size = m + Text(path + m, "/Data", 5);
+    status = Add(path, size, -1, parents);
+    if (status != 0) { return Abort(parents, parents, count, status); }
+    Put(path + size, 47);
+    size += 1;
+    size += Number(path + size, Release(OpenId(app)));
+    status = Add(path, size, -1, parents + 1);
+    if (status != 0) { return Abort(parents + 1, parents, count, status); }
+    size += Text(path + size, "/State", 6);
+    let bytes = Encode(Stage(), Trial());
+    status = bytes < 16 ? 3 : Add(path, size, bytes, parents + 2);
+    if (status != 0) { return Abort(parents + 2, parents, count, status); }
+    Print("portable data /"); Show(path, size); Write(10);
+    return 0;
+}
+int Program(int folder) {
+    let a = OpenId(folder);
+    if (a < 0 || Fetch(a + 15) != 3) { return -1; }
+    let n = Copy(Buffer(), a + 16, Fetch(a + 12));
+    Text(Buffer() + n, "/Program", 8);
+    let dir = Resolve(Buffer(), n + 8);
+    let file = OpenId(dir);
+    return file < 0 || Fetch(file + 15) != 3 ? -1 : dir;
+}
+int StateFile(int folder, int app) {
+    let a = OpenId(folder);
+    let file = OpenId(app);
+    if (a < 0 || file < 0 || Revision(app) < 1) { return -1; }
+    let mut n = Copy(Buffer(), a + 16, Fetch(a + 12));
+    n += Text(Buffer() + n, "/Data/", 6);
+    n += Number(Buffer() + n, Release(file));
+    n += Text(Buffer() + n, "/State", 6);
+    let state = Resolve(Buffer(), n);
+    let record = OpenId(state);
+    return record >= 0 && Fetch(record + 15) == 0 ? state : -1;
+}
+int StartCopy(int folder) {
+    let app = Entry(Program(folder));
+    let data = StateFile(folder, app);
+    if (data < 0) { return Print("no portable data for this release\n"); }
+    let size = Prepare(app, app, 1);
+    if (size <= 0) { return Print("cannot load application\n"); }
+    let job = NextJob();
+    let program = Twin(1, Stage());
+    let p = Launch(1, Stage(), size, program, job);
+    if (p < 0) { return Print(p == -3 ? "cannot run here\n" : "launch failed\n"); }
+    let ticket = PortableSession(p, Subject(), app, data);
+    if (ticket < 1 || Grant(p, 15, 6, 3, ticket) != 0) {
+        Collect(p);
+        return Print("invalid portable data\n");
+    }
+    if (Info(2) == 3 && program >= 32 && program <= 34) {
+        if (WindowJob(program - 26, -1, -1, -1, job, p, 0, 3) != 0 || Get32(35644) != 0) {
+            return Print("application stopped\n");
+        }
+        return 0;
+    }
+    Grant(p, 1, 1, 2, 0);
+    Run(job, 1);
+    if (Collect(p) != 0) { return Print("application stopped\n"); }
+    return 0;
+}
+// A disposable portable copy may have several Data/RELEASE/State
+// envelopes. Nothing else in that part of the tree is ours to erase.
+int Envelope(int path, int n, int id, int kind) {
+    if (Is(path, n, "Data", 4) == 1) { return kind == 3 ? 1 : 0; }
+    if (n < 6 || Begins(path, n, "Data", 4) == 0) { return 0; }
+    let mut i = 5;
+    while (i < n && Fetch(path + i) != 47) { i += 1; }
+    if (Numeric(path + 5, i - 5) < 1) { return 0; }
+    if (i == n) { return kind == 3 ? 1 : 0; }
+    return kind == 0 && Is(path + i, n - i, "/State", 6) == 1 && ImportSource(Subject(), id) == 0 ? 1 : 0;
+}
+int KnownCopy(int top, int dir, int count) {
+    let n = Fetch(top + 12);
+    let mut i = 1;
+    let mut records = 0;
+    while (i < count - 1) {
+        let row = Get32(Order(i));
+        let id = Get32(row);
+        let path = Before(row) + n + 1;
+        let m = Get32(row + 8) - n - 1;
+        let kind = Get32(row + 4);
+        if (id != dir) {
+            if (Begins(path, m, "Program", 7) == 1) {
+                if (m <= 8 || (Begins(path + 8, m - 8, "Resources", 9) == 0 &&
+                    Begins(path + 8, m - 8, "Libraries", 9) == 0 && Begins(path + 8, m - 8, "Plugins", 7) == 0 &&
+                    Is(path + 8, m - 8, "App.toml", 8) == 0)) { return -1; }
+            } else {
+                if (Envelope(path, m, id, kind) != 1) { return -1; }
+                if (kind == 0) { records += 1; }
+            }
+        }
+        i += 1;
+    }
+    return records > 0 ? 0 : -1;
+}
+int Remove(int source, int portable, int cwd, int length) {
+    let top = OpenId(source);
+    let dir = portable == 1 ? Program(source) : source;
+    let app = Entry(dir);
+    if (top < 0 || Revision(app) < 1) { return Print("not installed\n"); }
+    if (Reserved(top, cwd, length) == 1) { return Print("protected directory\n"); }
+    let count = Inventory(source, app, top + 16, Fetch(top + 12));
+    if (count < 1 || (portable == 1 ? KnownCopy(top, dir, count) : Known(top, app, count)) != 0) {
+        return Print("check unrelated files before removal\n");
+    }
+    // Delete the entry first, then other files, then folders from
+    // leaves to root. Every deletion rechecks the exact identity.
+    let mut i = count;
+    while (i > 0) {
+        i -= 1;
+        let row = Get32(Order(i));
+        let id = Get32(row);
+        if (RemoveKnown(Before(row), Get32(row + 8), id) != 0) { return Print("removal incomplete\n"); }
+        if (Get32(row + 4) == 2) {
+            DropPins(id);
+            ForgetCode(id);
+            if (RetireArchives(id) != 0) { return Print("removal incomplete\n"); }
+        }
+    }
+    return Print(portable == 1 ? "portable copy and its data removed\n" : "application removed, saved data kept\n");
+}

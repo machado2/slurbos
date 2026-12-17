@@ -1,0 +1,227 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Paragraph;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Image;
+
+// A hard line break consumes one editing position. TextLine supplies the
+// cluster map for both the ends of a selection and the rendered text.
+int Clamp(int x, int low, int high) => x < low ? low : (x > high ? high : x);
+void SetWrapping(Control handle, bool wrap) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, handle);
+    let item = all.GetMut(i);
+    item.Details.WrapLines(wrap);
+}
+int WrapWidth(in Node node) {
+    if (!node.Details.Wrap) { return 0; }
+    if (node.Details.Available > 0) { return node.Details.Available; }
+    let width = node.Bounds.Right - node.Bounds.Left - 16;
+    return width > 0 ? width : 1;
+}
+
+[ThreadBound]
+public class TextArea : Copy {
+    long key;
+    public TextArea(Panel panel, string label) { key = Create(panel.Root(), Role.Multiline, label); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Focus() { FocusControl(Resolve(key)); }
+    public void SetWrap(bool enabled) { SetWrapping(Resolve(key), enabled); }
+    public void SetReadOnly(bool value) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        if (value) { item.Editor.Cancel(); }
+        item.Details.ReadOnly = value;
+    }
+    public bool IsReadOnly() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Details.ReadOnly;
+    }
+    public int Anchor() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Editor.Anchor();
+    }
+    public int Cursor() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Editor.Cursor();
+    }
+    public string Text() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Editor.Text();
+    }
+    public void SetText(string value) {
+        if (value.Contains("\r")) { fail GuiError.BadSelection; }
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Editor = TextEdit(value);
+        item.Details.Follow();
+    }
+    public void Select(int first, int end) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Editor.Select(first, end);
+        item.Details.Follow();
+    }
+    public string Selected() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Editor.Selected();
+    }
+    public int FirstLine() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Details.First;
+    }
+    public void Scroll(int rows) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        let lines = Paragraph(item.Editor.Text(), item.Details.Pixels, WrapWidth(in item));
+        let count = lines.Count();
+        let first = item.Details.First + Clamp(rows, 0 - count, count);
+        let last = count > item.Details.Page ? count - item.Details.Page : 0;
+        item.Details.Scroll(Clamp(first, 0, last), item.Details.Left, false);
+    }
+}
+bool EditKey(ref Node node, int code) {
+    let multiline = node.Kind == Role.Multiline;
+    if (code == 27 && node.Editor.Composing()) { node.Editor.Cancel(); return true; }
+    if (code == 8 || code == 127 || (code == 13 && multiline)) {
+        if (node.Details.ReadOnly) { return true; }
+        if (code == 8) { node.Editor.Backspace(); }
+        else if (code == 127) { node.Editor.Delete(); }
+        else { node.Editor.Insert("\n"); }
+        node.Details.Follow();
+        return true;
+    }
+    if (code == 321) {
+        let end = TextLine(node.Editor.Text(), 20).Count();
+        node.Editor.Select(0, end);
+        node.Details.Follow();
+        return true;
+    }
+    let extend = code >= 128 && code < 256;
+    let action = extend ? code - 128 : code;
+    if (action == 2 || action == 6) {
+        node.Editor.Move(action == 2 ? -1 : 1, extend);
+        node.Details.Follow();
+        return true;
+    }
+    if (action == 1 || action == 5 || (multiline && (action == 14 || action == 16))) {
+        let lines = Paragraph(node.Editor.Text(), node.Details.Pixels, WrapWidth(in node));
+        let old = node.Editor.Cursor();
+        let row = lines.Index(old, node.Details.Trailing);
+        let mut to = row;
+        let mut next = lines.Start(row);
+        let mut column = -1;
+        if (action == 5) { next = lines.End(row); }
+        if (action == 14 || action == 16) {
+            column = node.Details.Column;
+            if (column < 0) { column = lines.Caret(row, old); }
+            to = Clamp(row + (action == 14 ? 1 : -1), 0, lines.Count() - 1);
+            next = lines.Hit(to, column);
+        }
+        let a = extend ? node.Editor.Anchor() : next;
+        node.Editor.Select(a, next);
+        node.Details.MoveTo(next == lines.End(to) && lines.Soft(to), column);
+        return true;
+    }
+    return false;
+}
+void EditPoint(ref Node item, Scale scale, int x, int y, bool extend) {
+    let box = scale.Pixels(item.Bounds.Copy());
+    let offset = x - box.Left - scale.Edge(8);
+    let height = scale.Edge(item.Details.TextSize);
+    if (item.Kind == Role.Field) {
+        item.Editor.Point(offset, height, extend);
+    } else {
+        let space = box.Right - box.Left - 2 * scale.Edge(8);
+        let width = item.Details.Wrap ? (space > 1 ? space - 1 : 1) : 0;
+        let lines = Paragraph(item.Editor.Text(), height, width);
+        let dy = y - box.Top - scale.Edge(6);
+        let step = height + scale.Edge(4);
+        let row = Clamp(item.Details.First + (dy < 0 ? -1 : dy / step), 0, lines.Count() - 1);
+        let next = lines.Hit(row, offset + item.Details.Left);
+        let a = extend ? item.Editor.Anchor() : next;
+        item.Editor.Select(a, next);
+        item.Details.MoveTo(next == lines.End(row) && lines.Soft(row), -1);
+    }
+}
+
+void DrawLines(ref Node node, ref Canvas c, ref Font font, Scale scale, Theme theme, Rect box, bool focused) {
+    node.Details.Locate(Rect(0, 0, 0, 0));
+    let h = font.Height();
+    let step = h + scale.Edge(4);
+    let inner = Rect(box.Left + scale.Edge(8), box.Top + scale.Edge(6),
+                     box.Right - scale.Edge(8), box.Bottom - scale.Edge(6));
+    if (inner.Empty()) { return; }
+    let width = inner.Right - inner.Left;
+    let text = Paragraph(node.Editor.Display(), h, node.Details.Wrap ? (width > 1 ? width - 1 : 1) : 0);
+    let capacity = (inner.Bottom - inner.Top + step - h) / step;
+    let page = Clamp(capacity, 1, text.Count());
+    let measure = width > 1 ? width - 1 : 1;
+    node.Details.Measure(measure, h, capacity > 0 ? capacity : 1);
+    let stop = node.Editor.DisplayCursor();
+    let row = text.Index(stop, node.Details.Trailing);
+    let x = text.Caret(row, stop);
+    let mut first = Clamp(node.Details.First, 0, text.Count() - page);
+    let mut left = node.Details.Left;
+    if (node.Details.Reveal) {
+        first = Clamp(first, row - page + 1, row);
+        left = Clamp(left, x - width + 1, x);
+        if (left < 0) { left = 0; }
+    }
+    if (node.Details.Wrap) { left = 0; }
+    node.Details.Scroll(first, left, false);
+    let a = node.Editor.Anchor();
+    let low = a < stop ? a : stop;
+    let high = a > stop ? a : stop;
+    let origin = inner.Left - left;
+    let mut i = first;
+    c.Save(); c.Clip(inner);
+    while (i < first + page) {
+        let y = inner.Top + (i - first) * step;
+        let l = origin + text.Caret(i, low);
+        let r = origin + text.Caret(i, high);
+        let through = high > text.End(i) && low <= text.End(i) && !text.Soft(i);
+        if (!node.Editor.Composing() && (r > l || through)) {
+            c.Fill(Rect(l, y, through ? r + scale.Edge(4) : r, y + h), theme.Selected);
+        }
+        text.DrawRow(ref c, ref font, i, origin, y, theme.Ink);
+        if (focused && i == row) {
+            let caret = Rect(origin + x, y, origin + x + 1, y + h).Intersect(inner);
+            node.Details.Locate(caret);
+            c.Fill(caret, theme.Ink);
+            if (node.Editor.Composing()) { c.Fill(Rect(l, y + h - 1, r, y + h), theme.Ink); }
+        }
+        i += 1;
+    }
+    c.Restore();
+    if (page < text.Count()) {
+        let span = inner.Bottom - inner.Top;
+        let y1 = inner.Top + (int)((long)first * span / text.Count());
+        let y2 = inner.Top + (int)((long)(first + page) * span / text.Count());
+        c.Fill(Rect(inner.Right + 1, y1, inner.Right + scale.Edge(4), y2 > y1 ? y2 : y1 + 1), theme.Dim);
+    }
+}

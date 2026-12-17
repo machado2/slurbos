@@ -1,0 +1,78 @@
+module Specimen;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Rgba;
+import Graphics.WritePpm;
+import Graphics.WritePng;
+
+void Cell(ref Canvas c, ref Font font, int index, char ch) {
+    let y = 14 + index / 24 * 56;
+    let x = 16 + index % 24 * 50;
+    let ink = Rgba(23, 40, 64, 255);
+    let line = TextLine($"{ch}", font.Height());
+    if (line.Missing(0)) { c.Fill(Rect(x, y, x + 50, y + 48), Rgba(255, 214, 212, 255)); }
+    font.DrawLine(ref c, x + (50 - line.Width()) / 2, y, line, ink);
+}
+
+// Show each drawing in isolation so collisions and clipped accents are visible.
+void Alphabet() {
+    let mut c = Canvas(Image(1232, 1260, 1240));
+    c.Clear(Rgba(252, 253, 255, 255));
+    let mut font = Font(46);
+    let mut index = 0;
+    let mut n = 33;
+    while (n <= 383) {
+        if ((n <= 126 || n >= 161) && n != 173) {
+            Cell(ref c, ref font, index, (char)n);
+            index += 1;
+        }
+        n += 1;
+    }
+    let more = "ȘșȚțẀẁẂẃẄẅỲỳẞ€₿₹₽₩‘’‚“”„‐‑–—…•‰‹›†‡′″™←↑→↓↔−≤≥≠≈∞√∑✓✕★♥○□△ˇ˘˙˛˝₢₺₴№ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρςστυφχψωΆΈΉΊΌΎΏάέήίόύώΪΫϊϋΐΰАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюяҐґЄєІіЇїЎў";
+    foreach (ch in more.Scalars()) {
+        Cell(ref c, ref font, index, ch);
+        index += 1;
+    }
+    WritePng("alphabet.png", c.View());
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Alphabet();
+    let mut c = Canvas(Image(1180, 748, 1184));
+    let ink = Rgba(22, 40, 59, 255);
+    let muted = Rgba(74, 99, 116, 255);
+    let accent = Rgba(1, 103, 99, 255);
+    let line = Rgba(201, 217, 220, 255);
+    c.Clear(Rgba(250, 251, 252, 255));
+    let mut display = Font(84);
+    let mut lead = Font(41);
+    let mut text = Font(32);
+    let mut body = Font(22);
+    let mut small = Font(16);
+    display.Draw(ref c, 42, 24, "Slurb Sans", ink);
+    body.Draw(ref c, 976, 65, "SlurbOS   /   02", muted);
+    c.Fill(Rect(46, 128, 1134, 129), line);
+    lead.Draw(ref c, 44, 152, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", ink);
+    lead.Draw(ref c, 44, 204, "abcdefghijklmnopqrstuvwxyz     0123456789", ink);
+    text.Draw(ref c, 44, 269, "À Á Â Ã Ä Å Æ Ç É Ê Í Ñ Ó Ô Õ Ö Ø Œ Ú Ü Ý ß   º ª   ¼ ½ ¾", accent);
+    text.Draw(ref c, 44, 316, "Łódź     Dvořák     İstanbul     Reykjavík     São Luís     Zürich", ink);
+    text.Draw(ref c, 44, 363, "“Ação”    ‘João’    «été»    ¿Qué tal?    ¡Sí!    20 °C     85%    € 19,90", ink);
+    text.Draw(ref c, 44, 410, "$ £ ¥ € ₹ ₩ ₽     ± × ÷ ≈ ≠ ≤ ≥ √ ∑ π ∞     ← ↑ → ↓     ✓ ✕     © ® ™", ink);
+    c.Fill(Rect(46, 484, 1134, 485), line);
+    body.Draw(ref c, 44, 520, "22 px", muted);
+    body.Draw(ref c, 168, 520, "Pencil     Line     Eraser     Pan     Undo     Redo     125%     Save drawing…", ink);
+    small.Draw(ref c, 44, 574, "16 px", muted);
+    small.Draw(ref c, 168, 574, "The quick brown fox jumps over the lazy dog.    0123456789    Desenho à mão    640 × 480", ink);
+    c.Fill(Rect(46, 632, 1134, 633), line);
+    body.Draw(ref c, 44, 666, "é   =   e\u0301", accent);
+    body.Draw(ref c, 168, 666, "Café     Cafe\u0301     1ª edição     João     Joa\u0303o     ação     ac\u0327a\u0303o", ink);
+    WritePpm("specimen.ppm", c.View());
+    WritePng("specimen.png", c.View());
+    return 0;
+}

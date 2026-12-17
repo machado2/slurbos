@@ -1,0 +1,88 @@
+module Documents;
+import Graphics.Image;
+import Graphics.PixelLayer;
+import Graphics.Rect;
+import Graphics.Rgba;
+import User.FileSize;
+import User.ReadAt;
+import User.Get;
+import User.FileVersion;
+import Grant.CommitBytes;
+
+// The labels in the UI name the granted handles. This process has no
+// directory access and does not perform a path lookup.
+public bool FilePicker() => false;
+public Image LoadPage(string path, ref SaveState state) {
+    if (path != "Drawing.sdraw") { fail FileError.Extent; }
+    let exportVersion = FileVersion(4);
+    if (exportVersion > 0 && FileSize(4) == 0) { state.ExportRevision = exportVersion; }
+    let alternate = FileVersion(5);
+    if (alternate > 0 && FileSize(5) == 0) { state.CopyRevision = alternate; }
+    return LoadGranted(2, ref state);
+}
+
+// The trusted picker supplies a scoped handle. The editor never
+// resolves the displayed name, and cannot enumerate its siblings.
+public Image LoadGranted(int handle, ref SaveState state) {
+    state.FileRevision = FileVersion(handle);
+    let n = FileSize(handle);
+    if (state.FileRevision <= 0 || n < 0 || n > 1048576) { fail FileError.Extent; }
+    if (n == 0) {
+        let mut page = Image(640, 432, 640);
+        page.Paint(page.Bounds(), Rgba(255, 255, 255, 255), true);
+        return page;
+    }
+    let mut reader = PageReader(n, 349525);
+    let mut offset = 0;
+    while (offset < n) {
+        let count = n - offset > 4096 ? 4096 : n - offset;
+        if (ReadAt(handle, offset, count) != count) { fail FileError.File; }
+        let mut i = 0;
+        while (i < count) { reader.Put((byte)Get(i)); i += 1; }
+        offset += count;
+    }
+    if (FileVersion(handle) != state.FileRevision) { fail FileError.Stale; }
+    let result = reader.Finish(ref state);
+    Print("studio opened drawing\n");
+    return result;
+}
+
+// One version-checked commit per complete document or PNG. A scratch
+// pane never acquires a file grant by opening a second window.
+public int Destination(string path, bool replace, bool png, in SaveState state) {
+    if (replace && !png && state.PngSource) { return -1; }
+    let useCopy = (!png && !replace) || state.UsingCopy;
+    let name = png ? "Drawing.png" : (useCopy ? "Copy.sdraw" : "Drawing.sdraw");
+    if (path != name) { return -1; }
+    return png ? 4 : (useCopy ? 5 : 2);
+}
+public int ExpectedRevision(bool replace, bool png, in SaveState state) =>
+    png ? state.ExportRevision : (replace ? state.FileRevision : state.CopyRevision);
+public void Published(bool replace, bool png, ref SaveState state) {
+    if (png) {
+        state.ExportRevision += 1;
+        Print("studio exported png\n");
+    } else if (!replace) {
+        // Subsequent Save operations follow the copy. An unsuccessful
+        // switch must leave the current handle and saved revision intact.
+        state.FileRevision = state.CopyRevision + 1;
+        state.Portable = false;
+        state.CopyRevision = 0;
+        state.UsingCopy = true;
+        Print("studio saved copy\n");
+    } else {
+        state.FileRevision += 1;
+        Print("studio saved drawing\n");
+    }
+}
+
+public bool Publish(string path, in Vector<byte> data, bool replace, bool png, ref SaveState state) {
+    let handle = Destination(path, replace, png, in state);
+    let revision = ExpectedRevision(replace, png, in state);
+    if (handle < 0 || revision < 1) { return false; }
+    let result = CommitBytes(handle, in data, revision);
+    state.Conflict = result == -8;
+    if (result != data.Count) { return false; }
+    Published(replace, png, ref state);
+    return true;
+}

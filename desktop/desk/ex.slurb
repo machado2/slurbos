@@ -1,0 +1,118 @@
+module Modal;
+import Documents.JoinRuns;
+import Documents.TextLimit;
+import Graphics.TextLine;
+
+// Literal substitutions. A non-alphanumeric delimiter can be escaped.
+// Build and size-check the entire result before changing the document.
+void Substitute(ref Commands c, ref Buffer b, in Index line, bool all) {
+    let at = all ? 2 : 1;
+    let delimiter = line.Code(at);
+    if (delimiter <= 32 || Kind(delimiter) == 1 || delimiter == 92) {
+        c.Status = "Use :s/old/new/ or :%s/old/new/g"; return;
+    }
+    let mut part = 0;
+    let mut quoted = false;
+    let mut pattern = "";
+    let mut replacement = "";
+    let mut global = false;
+    let mut i = at + 1;
+    while (i < line.Count()) {
+        let code = line.Code(i);
+        if (part == 2) {
+            if (code != 103 || global) { c.Status = "Unknown substitution flag"; return; }
+            global = true;
+        } else if (!quoted && code == delimiter) { part += 1; }
+        else if (!quoted && code == 92) { quoted = true; }
+        else {
+            let value = line.Text.Slice(i, i + 1);
+            if (part == 0) { pattern = $"{pattern}{value}"; }
+            else { replacement = $"{replacement}{value}"; }
+            quoted = false;
+        }
+        i += 1;
+    }
+    if (part == 0 || quoted) { c.Status = "Incomplete substitution"; return; }
+    if (pattern == "") { pattern = c.Pattern.Copy(); }
+    if (pattern == "") { c.Status = "No previous search"; return; }
+    c.Pattern = pattern.Copy();
+    c.Direction = 1;
+    let first = all ? 0 : b.Body.Start(b.Row());
+    let end = all ? b.Body.Count() : b.Body.End(b.Row());
+    let source = Index(pattern.Copy());
+    let mut blocks = Vector<string>();
+    let mut block = "";
+    let mut stored = 0;
+    let mut size = b.Source.Content.Utf8Bytes().Count;
+    let delta = replacement.Utf8Bytes().Count - pattern.Utf8Bytes().Count;
+    let mut allow = true;
+    let mut count = 0;
+    let mut initial = first;
+    i = first;
+    while (i < end) {
+        if (allow && b.Body.Code(i) == source.Code(0) && b.Body.Matches(i, in source)) {
+            if (count == 0) { initial = i; }
+            size += delta;
+            if (size > TextLimit()) { c.Status = "Document limit is 64 KiB"; return; }
+            count += 1;
+            i += source.Count();
+            allow = global;
+            if (stored > 0) { blocks.Add(block); block = ""; stored = 0; }
+            if (replacement != "") { blocks.Add(replacement.Copy()); }
+        } else {
+            if (b.Body.Code(i) == 10) { allow = true; }
+            let mut j = b.Body.Text.ScalarOffset(i);
+            let right = b.Body.Text.ScalarOffset(i + 1);
+            while (j < right) {
+                let ch = b.Body.Raw[j].Copy();
+                block = $"{block}{(char)ch}";
+                stored += 1; j += 1;
+            }
+            if (stored >= 32) { blocks.Add(block); block = ""; stored = 0; }
+            i += 1;
+        }
+    }
+    if (count == 0) { c.Status = "No match"; return; }
+    if (stored > 0) { blocks.Add(block); }
+    let n = blocks.Count;
+    let result = JoinRuns(in blocks, 0, n);
+    if (Change(ref c, ref b, first, end, result)) {
+        b.Position(initial, false);
+        c.Status = count == 1 ? "1 replacement" : $"{count} replacements";
+    }
+}
+
+
+void Ex(ref Commands c, ref Buffer b, string value) {
+    c.Argument = "";
+    if (value == "q" || value == "quit") { c.Pending = EditAction.Quit; }
+    else if (value == "q!" || value == "quit!") { c.Pending = EditAction.Discard; }
+    else if (value == "qa!") { c.Pending = EditAction.QuitAll; }
+    else if (value == "w" || value == "write") { c.Pending = EditAction.Write; }
+    else if (value == "wq" || value == "x") { c.Pending = EditAction.WriteQuit; }
+    else if (value == "bn" || value == "bnext") { c.Pending = EditAction.Next; }
+    else if (value == "bp" || value == "bprevious") { c.Pending = EditAction.Previous; }
+    else if (value == "sp" || value == "split") { c.Pending = EditAction.Split; }
+    else if (value == "only") { c.Pending = EditAction.Only; }
+    else if (value == "u" || value == "undo" || value == "redo") {
+        if (!b.Undo(value == "redo")) { c.Status = "No further changes"; }
+    } else {
+        let line = Index(value);
+        if ((line.Code(0) == 115 && Kind(line.Code(1)) == 2) ||
+            (line.Code(0) == 37 && line.Code(1) == 115)) {
+            Substitute(ref c, ref b, in line, line.Code(0) == 37); return;
+        }
+        let mut i = 0;
+        while (i < line.Count() && line.Code(i) != 32) { i += 1; }
+        let name = line.Text.Slice(0, i);
+        while (line.Code(i) == 32) { i += 1; }
+        if (i == line.Count()) { c.Status = "Unknown command"; return; }
+        c.Argument = line.Text.Slice(i, line.Count());
+        if (name == "e" || name == "edit") { c.Pending = EditAction.Open; }
+        else if (name == "view") { c.Pending = EditAction.View; }
+        else if (name == "split" || name == "sp") { c.Pending = EditAction.Split; }
+        else if (name == "w" || name == "write") { c.Pending = EditAction.NewName; }
+        else if (name == "b" || name == "buffer") { c.Pending = EditAction.Switch; }
+        else { c.Status = "Unknown command"; }
+    }
+}

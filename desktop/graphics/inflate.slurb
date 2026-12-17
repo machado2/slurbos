@@ -1,0 +1,278 @@
+module Graphics;
+
+// RFC 1950 and 1951. Consecutive IDAT chunks feed one packed bitstream.
+// Limit all reads by the true length, excluding any final word padding.
+// A lookup may look ahead into the checksum but consumes only its code.
+class DeflateBits : Copy {
+    public int Position;
+    public int Limit;
+    public DeflateBits(int bytes) { Position = 0; Limit = bytes * 8; }
+    public int Peek(in Vector<ulong> data, int count) {
+        if (count > Limit - Position) { fail GraphicsError.BadImage; }
+        let i = Position >> 6;
+        let offset = Position & 63;
+        let mut word = data[i].Copy() >> (ulong)offset;
+        if (offset + count > 64) { word = word | (data[i + 1].Copy() << (ulong)(64 - offset)); }
+        return (int)(word & (ulong)((1 << count) - 1));
+    }
+    public mut int Take(in Vector<ulong> data, int count) {
+        let n = Peek(in data, count);
+        Position += count;
+        return n;
+    }
+    public mut void Align() { Position = (Position + 7) & -8; }
+}
+
+// Canonical codes are transmitted high bit first. Short codes fill all
+// matching slots in a low-bit table. Longer codes share binary tails.
+// Zero denotes an unused prefix. A negative entry names two children.
+class DeflateTree {
+    Vector<int> table;
+    int width;
+    public DeflateTree(in Vector<int> sizes, int first, int count, int prefix, bool alphabet, bool distance) {
+        table = Vector<int>();
+        width = 0;
+        let mut lengths = Vector<int>();
+        while (lengths.Count < 16) { lengths.Add(0); }
+        let mut i = 0;
+        while (i < count) {
+            let n = sizes[first + i].Copy();
+            if (n > 0) {
+                lengths.Set(n, lengths[n].Copy() + 1);
+                width = Max(width, n);
+            }
+            i += 1;
+        }
+        // A length alphabet must be complete. A one-bit code may
+        // stand alone, and literal-only blocks need no distance tree.
+        let mut next = Vector<int>();
+        next.Add(0);
+        let mut code = 0;
+        i = 1;
+        while (i <= width) {
+            code = (code + lengths[i - 1].Copy()) * 2;
+            next.Add(code);
+            if (code + lengths[i].Copy() > (1 << i)) { fail GraphicsError.BadImage; }
+            i += 1;
+        }
+        if (code + lengths[width].Copy() != (1 << width) &&
+            (alphabet || width > 1 || (width == 0 && !distance))) { fail GraphicsError.BadImage; }
+        width = Min(prefix, width);
+        let slots = 1 << width;
+        table.Reserve(slots + 2 * count);
+        while (table.Count < slots) { table.Add(0); }
+        i = 0;
+        while (i < count) {
+            let n = sizes[first + i].Copy();
+            if (n > 0) {
+                let current = next[n].Copy();
+                next.Set(n, current + 1);
+                let leaf = (n << 9) | i;
+                let bits = ReverseCode(current, n);
+                if (n <= width) {
+                    let mut slot = bits;
+                    while (slot < slots) { table.Set(slot, leaf); slot += 1 << n; }
+                } else {
+                    let mut parent = bits & (slots - 1);
+                    let mut depth = width;
+                    while (depth < n) {
+                        let mut child = -table[parent].Copy();
+                        if (child == 0) {
+                            child = table.Count;
+                            table.Set(parent, -child);
+                            table.Add(0); table.Add(0);
+                        }
+                        parent = child + ((bits >> depth) & 1);
+                        depth += 1;
+                    }
+                    table.Set(parent, leaf);
+                }
+            }
+            i += 1;
+        }
+    }
+    public int Read(in Vector<ulong> data, ref DeflateBits bits) {
+        if (width == 0) { fail GraphicsError.BadImage; }
+        let mut entry = table[bits.Peek(in data, width)].Copy();
+        if (entry < 0) {
+            bits.Position += width;
+            while (entry < 0) { entry = table[bits.Take(in data, 1) - entry].Copy(); }
+        } else { bits.Position += entry >> 9; }
+        if (entry == 0) { fail GraphicsError.BadImage; }
+        return entry & 511;
+    }
+}
+
+class DeflateCodes {
+    public DeflateTree Literal;
+    public DeflateTree Distance;
+
+    public DeflateCodes() {
+        let mut standard = Vector<int>();
+        while (standard.Count < 288) {
+            let n = standard.Count;
+            standard.Add(n < 144 ? 8 : (n < 256 ? 9 : (n < 280 ? 7 : 8)));
+        }
+        while (standard.Count < 320) { standard.Add(5); }
+        Literal = DeflateTree(in standard, 0, 288, 9, false, false);
+        Distance = DeflateTree(in standard, 288, 32, 5, false, true);
+    }
+    public DeflateCodes(in Vector<ulong> data, ref DeflateBits bits) {
+        let literals = bits.Take(in data, 5) + 257;
+        let distances = bits.Take(in data, 5) + 1;
+        let count = bits.Take(in data, 4) + 4;
+        if (literals > 286) { fail GraphicsError.BadImage; }
+        let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+        let mut lengths = Vector<int>();
+        while (lengths.Count < 19) { lengths.Add(0); }
+        let mut i = 0;
+        while (i < count) {
+            lengths.Set(order[i].Copy(), bits.Take(in data, 3));
+            i += 1;
+        }
+        let alphabet = DeflateTree(in lengths, 0, 19, 7, true, false);
+        let total = literals + distances;
+        let mut sizes = Vector<int>();
+        sizes.Reserve(total);
+        while (sizes.Count < total) {
+            let code = alphabet.Read(in data, ref bits);
+            if (code <= 15) { sizes.Add(code); }
+            else {
+                let mut length = 0;
+                let mut copies = 0;
+                if (code == 16) {
+                    if (sizes.Count == 0) { fail GraphicsError.BadImage; }
+                    length = sizes[sizes.Count - 1].Copy();
+                    copies = bits.Take(in data, 2) + 3;
+                } else if (code == 17) { copies = bits.Take(in data, 3) + 3; }
+                else { copies = bits.Take(in data, 7) + 11; }
+                if (copies > total - sizes.Count) { fail GraphicsError.BadImage; }
+                while (copies > 0) { sizes.Add(length); copies -= 1; }
+            }
+        }
+        if (sizes[256] == 0) { fail GraphicsError.BadImage; }
+        Literal = DeflateTree(in sizes, 0, literals, 9, false, false);
+        Distance = DeflateTree(in sizes, literals, distances, 6, false, true);
+    }
+}
+
+int MatchLength(int code, in Vector<ulong> data, ref DeflateBits bits) {
+    if (code < 265) { return code - 254; }
+    if (code == 285) { return 258; }
+    if (code > 285) { fail GraphicsError.BadImage; }
+    let extra = (code - 261) >> 2;
+    return 3 + ((4 + ((code - 265) & 3)) << extra) + bits.Take(in data, extra);
+}
+int MatchDistance(int code, in Vector<ulong> data, ref DeflateBits bits) {
+    if (code < 4) { return code + 1; }
+    if (code > 29) { fail GraphicsError.BadImage; }
+    let extra = (code >> 1) - 1;
+    return 1 + ((2 + (code & 1)) << extra) + bits.Take(in data, extra);
+}
+
+// Pull one filtered byte at a time. Only the negotiated sliding window
+// is retained. The image reader requests its exact scanline budget,
+// followed by Finish, even for an extremely small compressed input.
+class Inflater {
+    DeflateBits bits;
+    int window;
+    Vector<byte> history;
+    int cursor;
+    Vector<DeflateCodes> codes;
+    int kind;
+    bool finalBlock;
+    int stored;
+    int distance;
+    int remaining;
+    int a;
+    int b;
+
+    public Inflater(in Vector<ulong> data, int length) {
+        if (length < 8 || length > DrawingByteLimit()) { fail GraphicsError.BadImage; }
+        bits = DeflateBits(length);
+        let method = bits.Take(in data, 8);
+        let flags = bits.Take(in data, 8);
+        if ((method & 15) != 8 || method > 120 || (flags & 32) != 0 ||
+            (method * 256 + flags) % 31 != 0) { fail GraphicsError.BadImage; }
+        window = 256 << (method >> 4);
+        history = Vector<byte>();
+        history.Reserve(window);
+        cursor = 0;
+        codes = Vector<DeflateCodes>();
+        kind = -1; finalBlock = false; stored = 0;
+        distance = 0; remaining = 0;
+        a = 1; b = 0;
+    }
+
+    mut void Block(in Vector<ulong> data) {
+        finalBlock = bits.Take(in data, 1) == 1;
+        kind = bits.Take(in data, 2);
+        if (kind == 3) { fail GraphicsError.BadImage; }
+        if (kind == 0) {
+            bits.Align();
+            stored = bits.Take(in data, 16);
+            if (stored + bits.Take(in data, 16) != 65535) { fail GraphicsError.BadImage; }
+        } else {
+            if (codes.Count == 0) { codes.Add(DeflateCodes()); }
+            if (kind == 2) {
+                let mut at = bits;
+                let tree = DeflateCodes(in data, ref at);
+                bits = at;
+                if (codes.Count == 1) { codes.Add(tree); }
+                else { codes.Set(1, tree); }
+            }
+        }
+    }
+    mut int Decode(in Vector<ulong> data) {
+        while (true) {
+            // Read overlapping matches from the same ring we append to.
+            if (remaining > 0) {
+                remaining -= 1;
+                return (int)history[(cursor - distance) & (window - 1)].Copy();
+            }
+            if (kind < 0) {
+                if (finalBlock) { return -1; }
+                Block(in data);
+            }
+            if (kind == 0) {
+                if (stored > 0) { stored -= 1; return bits.Take(in data, 8); }
+                kind = -1;
+            } else {
+                let tree = codes[kind - 1];
+                let mut at = bits;
+                let n = tree.Literal.Read(in data, ref at);
+                bits = at;
+                if (n < 256) { return n; }
+                if (n == 256) { kind = -1; }
+                else {
+                    remaining = MatchLength(n, in data, ref at);
+                    let d = tree.Distance.Read(in data, ref at);
+                    distance = MatchDistance(d, in data, ref at);
+                    bits = at;
+                    if (distance > history.Count) { fail GraphicsError.BadImage; }
+                }
+            }
+        }
+        fail GraphicsError.BadImage;
+    }
+    public mut int Next(in Vector<ulong> data) {
+        let value = Decode(in data);
+        if (value < 0) { fail GraphicsError.BadImage; }
+        if (history.Count < window) { history.Add((byte)value); }
+        else { history.Set(cursor, (byte)value); }
+        cursor = (cursor + 1) & (window - 1);
+        a += value;
+        if (a >= 65521) { a -= 65521; }
+        b += a;
+        if (b >= 65521) { b -= 65521; }
+        return value;
+    }
+    public mut void Finish(in Vector<ulong> data) {
+        if (Decode(in data) != -1) { fail GraphicsError.BadImage; }
+        bits.Align();
+        if (bits.Limit - bits.Position != 32) { fail GraphicsError.BadImage; }
+        let high = bits.Take(in data, 8) * 256 + bits.Take(in data, 8);
+        let low = bits.Take(in data, 8) * 256 + bits.Take(in data, 8);
+        if (high != b || low != a) { fail GraphicsError.BadImage; }
+    }
+}

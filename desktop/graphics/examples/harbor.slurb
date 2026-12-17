@@ -1,0 +1,226 @@
+module Harbor;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Rect;
+import Graphics.Rgba;
+import Graphics.Affine;
+import Graphics.Brush;
+import Graphics.Spread;
+import Graphics.LinearGradient;
+import Graphics.RadialGradient;
+import Graphics.Knot;
+import Graphics.Path;
+import Graphics.CoverageMask;
+import Graphics.Sampling;
+import Graphics.Pen;
+import Graphics.LineCap;
+import Graphics.LineJoin;
+import Graphics.FillRule;
+import Graphics.WritePpm;
+import Graphics.WritePng;
+
+uint Color(int r, int g, int b) => Rgba(r, g, b, 255);
+void Paint(ref Canvas c, in Path p, uint color) {
+    let ink = Brush(color);
+    p.Fill(ref c, in ink, Affine(), FillRule.NonZero);
+}
+void Backdrop(ref Canvas c) {
+    let mut sky = Path();
+    sky.Box(0.0, 0.0, 960.0, 321.0);
+    let mut light = LinearGradient(0.0, 0.0, 0.0, 315.0, Color(37, 103, 139), Color(255, 171, 101));
+    light.Stop(0.48, Color(136, 189, 192));
+    light.Stop(0.79, Color(255, 218, 149));
+    sky.Fill(ref c, in light, Affine(), FillRule.NonZero);
+    let glow = RadialGradient(372.0, 216.0, 306.0, Color(255, 193, 95), Rgba(254, 180, 96, 0));
+    sky.Fill(ref c, in glow, Affine(), FillRule.NonZero);
+
+    let mut cloud = Path();
+    cloud.MoveTo(-4.0, 88.0);
+    cloud.CubicTo(61.0, 81.5, 160.0, 92.0, 201.0, 103.0);
+    cloud.QuadraticTo(281.0, 107.0, 340.0, 119.0);
+    cloud.QuadraticTo(224.0, 114.0, 141.0, 114.0);
+    cloud.QuadraticTo(252.0, 130.0, 263.0, 133.0);
+    cloud.LineTo(-4.0, 123.0); cloud.Close();
+    let milk = Brush(Rgba(252, 236, 200, 97));
+    cloud.Fill(ref c, in milk, Affine(), FillRule.NonZero);
+    cloud.Fill(ref c, in milk, Affine().Stretch(-1.18, 0.89).Shift(960.0, -21.0), FillRule.NonZero);
+    let mut wisp = Path();
+    wisp.MoveTo(154.0, 147.0);
+    wisp.CubicTo(421.0, 138.0, 557.0, 127.0, 746.0, 140.0);
+    wisp.QuadraticTo(662.0, 141.5, 538.0, 141.0);
+    wisp.LineTo(608.0, 145.0);
+    wisp.QuadraticTo(383.0, 141.0, 154.0, 147.0); wisp.Close();
+    wisp.Fill(ref c, in milk, Affine(), FillRule.NonZero);
+
+    let mut disk = Path();
+    disk.Ellipse(372.0, 216.0, 77.0, 77.0);
+    let sun = LinearGradient(0.0, 139.0, 0.0, 280.0, Color(255, 254, 223), Color(255, 216, 107));
+    disk.Fill(ref c, in sun, Affine(), FillRule.NonZero);
+
+    let mut ridge = Path();
+    ridge.MoveTo(-1.0, 176.0);
+    ridge.QuadraticTo(70.0, 193.0, 100.0, 183.0);
+    ridge.CubicTo(145.0, 159.0, 192.0, 227.0, 258.0, 231.0);
+    ridge.CubicTo(341.0, 228.0, 372.0, 274.0, 446.0, 245.0);
+    ridge.CubicTo(502.0, 218.0, 527.0, 216.0, 576.0, 207.0);
+    ridge.CubicTo(641.0, 196.0, 652.0, 155.0, 722.0, 160.0);
+    ridge.CubicTo(806.0, 165.0, 898.0, 123.0, 964.0, 112.0);
+    ridge.LineTo(964.0, 319.0); ridge.LineTo(-1.0, 319.0); ridge.Close();
+    let mist = LinearGradient(460.0, 139.0, 442.0, 290.0, Color(91, 124, 147), Color(233, 156, 123));
+    ridge.Fill(ref c, in mist, Affine(), FillRule.NonZero);
+    let mut coast = Path();
+    coast.MoveTo(-1.0, 156.0);
+    coast.CubicTo(77.0, 163.0, 90.0, 219.0, 193.0, 237.0);
+    coast.QuadraticTo(257.0, 238.0, 312.0, 269.0);
+    coast.LineTo(417.0, 310.0); coast.LineTo(-1.0, 318.0); coast.Close();
+    coast.MoveTo(428.0, 309.0);
+    coast.CubicTo(529.0, 292.0, 509.0, 265.0, 593.0, 255.0);
+    coast.CubicTo(676.0, 244.0, 773.0, 187.0, 822.0, 203.0);
+    coast.CubicTo(861.0, 211.0, 906.0, 152.0, 963.0, 148.0);
+    coast.LineTo(963.0, 315.0); coast.Close();
+    let dusk = LinearGradient(0.0, 165.0, 0.0, 317.0, Color(30, 86, 118), Color(136, 128, 143));
+    coast.Fill(ref c, in dusk, Affine(), FillRule.NonZero);
+    let mut near = Path();
+    near.MoveTo(-1.0, 211.0);
+    near.QuadraticTo(44.0, 218.0, 76.0, 241.0);
+    near.LineTo(110.0, 251.0);
+    near.QuadraticTo(148.0, 285.0, 225.0, 288.0);
+    near.LineTo(304.0, 311.0); near.LineTo(-1.0, 314.0); near.Close();
+    near.MoveTo(571.0, 313.0);
+    near.CubicTo(671.0, 288.0, 749.0, 290.0, 812.0, 249.0);
+    near.QuadraticTo(893.0, 238.0, 962.0, 198.0);
+    near.LineTo(962.0, 315.0); near.Close();
+    Paint(ref c, in near, Color(36, 84, 104));
+}
+
+void Water(ref Canvas c) {
+    let mut sea = Path();
+    sea.Box(0.0, 309.0, 960.0, 540.0);
+    let mut water = LinearGradient(0.0, 309.0, 0.0, 540.0, Color(255, 199, 123), Color(6, 58, 85));
+    water.Stop(0.21, Color(76, 162, 168));
+    water.Stop(0.56, Color(18, 120, 141));
+    sea.Fill(ref c, in water, Affine(), FillRule.NonZero);
+    let path = RadialGradient(372.0, 290.0, 201.0, Color(255, 213, 119), Rgba(255, 169, 90, 0));
+    sea.Fill(ref c, in path, Affine(), FillRule.NonZero);
+
+    // Wavelets widen towards the foreground. Start each with an offset
+    // derived only from its ordinal so both hosts reproduce the print.
+    let mut light = Path();
+    let mut dark = Path();
+    let mut sun = Path();
+    let mut i = 0;
+    while (i < 142) {
+        let t = (double)((i * 57) % 143) / 143.0;
+        let y = 310.5 + t * t * 222.0;
+        let x = (double)((i * 353) % 977);
+        let r = (double)(5 + (i * 173) % 81) * (t + 0.35);
+        let h = 0.4 + t * 1.8;
+        if (i % 3 == 0) { light.Ellipse(x, y, r, h); }
+        else { dark.Ellipse(x, y, r, h); }
+        if (i < 57) {
+            let j = (double)i;
+            let u = 372.0 + (double)((i * 83) % 131 - 65) * (0.47 + j / 62.0);
+            sun.Ellipse(u, 311.0 + j * (0.69 + j / 25.0), 7.0 + (double)((i * 79) % 49), 0.5 + j / 44.0);
+        }
+        i += 1;
+    }
+    Paint(ref c, in dark, Rgba(7, 62, 92, 59));
+    Paint(ref c, in light, Rgba(168, 233, 219, 102));
+    let shine = LinearGradient(0.0, 310.0, 0.0, 496.0, Color(255, 250, 195), Rgba(255, 211, 145, 60));
+    sun.Fill(ref c, in shine, Affine(), FillRule.NonZero);
+}
+
+void Sail(ref Canvas c) {
+    let ink = Color(10, 45, 74);
+    let navy = Brush(ink);
+    let mut wake = Path();
+    wake.Ellipse(644.0, 407.0, 117.0, 3.2);
+    wake.Ellipse(661.0, 413.0, 94.0, 1.6);
+    wake.Ellipse(589.0, 426.0, 54.0, 1.3);
+    wake.Ellipse(640.0, 421.0, 57.0, 2.1);
+    wake.Ellipse(681.0, 432.0, 45.0, 1.6);
+    wake.Ellipse(655.0, 447.0, 39.0, 1.3);
+    Paint(ref c, in wake, Rgba(3, 43, 65, 135));
+    let mut glints = Path();
+    glints.Ellipse(613.0, 415.0, 38.0, 1.1);
+    glints.Ellipse(663.0, 427.0, 38.0, 1.5);
+    glints.Ellipse(631.0, 438.0, 32.0, 1.2);
+    glints.Ellipse(653.0, 457.0, 18.0, 1.1);
+    Paint(ref c, in glints, Rgba(255, 216, 157, 156));
+
+    let mut ropes = Path();
+    ropes.MoveTo(532.0, 389.0); ropes.LineTo(651.0, 176.0); ropes.LineTo(754.0, 387.0);
+    ropes.Stroke(ref c, in navy, Affine(), 1.35);
+    let mut mast = Path();
+    mast.MoveTo(648.0, 168.0); mast.LineTo(651.0, 168.0);
+    mast.LineTo(656.0, 391.0); mast.LineTo(650.0, 391.0); mast.Close();
+    mast.MoveTo(655.0, 356.0); mast.LineTo(757.0, 373.0); mast.LineTo(757.0, 376.5);
+    mast.LineTo(654.0, 361.0); mast.Close();
+    Paint(ref c, in mast, ink);
+    let mut flag = Path();
+    flag.MoveTo(652.0, 170.0);
+    flag.QuadraticTo(668.0, 161.0, 687.0, 169.0);
+    flag.QuadraticTo(670.0, 168.0, 652.0, 181.0); flag.Close();
+    Paint(ref c, in flag, Color(249, 88, 52));
+
+    let mut jib = Path();
+    jib.MoveTo(645.0, 191.0);
+    jib.CubicTo(627.0, 234.0, 586.0, 305.0, 542.0, 369.0);
+    jib.QuadraticTo(586.0, 352.0, 647.0, 357.0);
+    jib.QuadraticTo(617.0, 295.0, 645.0, 191.0); jib.Close();
+    let cloth = LinearGradient(551.0, 292.0, 645.0, 316.0, Color(255, 252, 207), Color(255, 169, 99));
+    jib.Fill(ref c, in cloth, Affine(), FillRule.NonZero);
+    let mut main = Path();
+    main.MoveTo(656.0, 187.0);
+    main.CubicTo(693.0, 226.0, 732.0, 291.0, 755.0, 369.0);
+    main.LineTo(659.0, 353.0);
+    main.QuadraticTo(678.0, 268.0, 656.0, 187.0); main.Close();
+    let mut canvas = LinearGradient(660.0, 320.0, 755.0, 312.0, Color(253, 205, 143), Color(239, 223, 196));
+    canvas.Stop(0.45, Color(255, 253, 219));
+    main.Fill(ref c, in canvas, Affine(), FillRule.NonZero);
+    let mut stripe = Path();
+    stripe.MoveTo(666.5, 285.0); stripe.QuadraticTo(697.0, 271.0, 717.0, 279.0);
+    stripe.QuadraticTo(722.0, 288.0, 726.4, 298.0);
+    stripe.QuadraticTo(699.0, 291.0, 665.5, 306.0); stripe.Close();
+    Paint(ref c, in stripe, Color(244, 103, 58));
+    let mut hull = Path();
+    hull.MoveTo(520.0, 378.0);
+    hull.QuadraticTo(603.0, 394.0, 768.0, 382.0);
+    hull.LineTo(752.0, 398.5); hull.LineTo(724.0, 406.0);
+    hull.LineTo(563.0, 406.0); hull.QuadraticTo(538.0, 401.0, 520.0, 378.0); hull.Close();
+    hull.MoveTo(595.0, 389.0); hull.LineTo(610.0, 372.0); hull.LineTo(675.0, 372.0);
+    hull.LineTo(701.0, 390.0); hull.Close();
+    Paint(ref c, in hull, ink);
+    let mut trim = Path();
+    trim.Box(614.0, 376.0, 633.0, 382.0); trim.Box(639.0, 376.0, 649.0, 382.0);
+    trim.Box(658.0, 376.0, 672.0, 382.0);
+    Paint(ref c, in trim, Color(255, 211, 135));
+    let mut rail = Path();
+    rail.MoveTo(536.0, 389.0); rail.QuadraticTo(611.0, 398.0, 753.0, 389.0);
+    let red = Brush(Color(245, 98, 51));
+    rail.Stroke(ref c, in red, Affine(), 3.25);
+}
+
+void Birds(ref Canvas c) {
+    let mut p = Path();
+    p.MoveTo(-18.0, -7.0);
+    p.QuadraticTo(-6.0, -7.0, 0.0, 0.0);
+    p.QuadraticTo(7.0, -10.0, 19.0, -9.0);
+    let ink = Brush(Color(28, 61, 83));
+    p.Stroke(ref c, in ink, Affine().Rotate(-0.1).Shift(493.0, 110.0), 2.8);
+    p.Stroke(ref c, in ink, Affine().Stretch(0.7, 0.7).Rotate(0.28).Shift(541.0, 81.0), 3.0);
+    p.Stroke(ref c, in ink, Affine().Stretch(0.56, 0.56).Rotate(0.19).Shift(541.0, 133.0), 3.0);
+    p.Stroke(ref c, in ink, Affine().Stretch(0.4, 0.4).Rotate(0.08).Shift(588.0, 105.0), 3.0);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut c = Canvas(Image(960, 540, 968));
+    Backdrop(ref c);
+    Water(ref c);
+    Sail(ref c);
+    Birds(ref c);
+    WritePpm("harbor.ppm", c.View());
+    WritePng("harbor.png", c.View());
+    return 0;
+}

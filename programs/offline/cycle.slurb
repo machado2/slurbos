@@ -1,0 +1,3 @@
+module Tone;
+import Ink.Color;
+int Level(int index) => Color(index);

@@ -1,0 +1,53 @@
+module Documents;
+import Graphics.Image;
+import Graphics.PixelLayer;
+import Graphics.Rect;
+import Port.StagedFile;
+import Port.ReadRevision;
+
+public bool FilePicker() => true;
+public Image LoadPage(string path, ref SaveState state) {
+    let mut words = Vector<long>();
+    let size = ReadRevision(path, MaxPageBytes(), ref words);
+    let mut reader = PageReader(size, 4194304);
+    let mut i = 0;
+    while (i < size) {
+        let word = words[i / 8].Copy();
+        reader.Put((byte)((word >> ((i % 8) * 8)) & 255));
+        i += 1;
+    }
+    let image = reader.Finish(ref state);
+    if (!state.PngSource) {
+        state.ExpectedBytes = size;
+        state.Expected = words;
+    }
+    state.Conflict = false;
+    return image;
+}
+
+bool Matches(string path, in SaveState state) {
+    if (state.ExpectedBytes <= 0) { return false; }
+    let mut current = Vector<long>();
+    let size = ReadRevision(path, state.ExpectedBytes, ref current);
+    return size == state.ExpectedBytes && current == state.Expected;
+}
+
+public bool Publish(string path, in Vector<byte> data, bool replace, bool png, ref SaveState state) {
+    let mut stage = StagedFile(path.Copy());
+    if (png) { return stage.Write(in data) && stage.Commit(false); }
+    let mut words = Vector<long>();
+    if (!stage.WriteRevision(in data, ref words) || !stage.Seal()) { return false; }
+    if (replace) {
+        if (!stage.Guard()) { state.Conflict = true; return false; }
+        let result = try Matches(path, in state);
+        if (!(result catch (e) => false)) {
+            state.Conflict = true;
+            return false;
+        }
+    }
+    if (!stage.Commit(replace)) { return false; }
+    state.ExpectedBytes = data.Count;
+    state.Expected = words;
+    state.Conflict = false;
+    return true;
+}

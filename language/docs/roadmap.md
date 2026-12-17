@@ -128,6 +128,10 @@ The [edition tests](../../compiler/tests/edition.py) compare output, exit status
 
 **Work packages.** Deliver a Linux desktop profile with event-loop integration, clipboard, settings, accessibility, printing, 2D graphics, image/audio codecs and device discovery. Document the display, audio, print and accessibility services needed for the smoke tests. Expose explicit thread affinity at the native boundary. Package these modules separately so a console tool can deploy without loading desktop components.
 
+The [first shared libraries and apps](../../desktop/README.md) provide software paths and gradients, a programmable triangle renderer, a project-authored font, control classes, prioritized constraints, [Slurb drawings and PNG export](../../desktop/drawing.md) and a native X11 adapter. The [static guest port](../../desktop/guest/README.md) links the same classes into SlurbOS applications. Current checks exercise window and document behavior and in-process semantic nodes. The host accessibility and input-method bridges remain to be built.
+
+Use the [D00 graphics architecture](../../desktop/graphics.md) for the native Linux window adapter. Slurb draws the controls inside each application. Coordinate image and lifetime contracts with the [public 2D and 3D interfaces](../../desktop/rendering.md). Keep the M14 Linux release checks independent of 3D hardware availability and the separate [SlurbOS and Windows qualifications](../../desktop/roadmap.md#native-application-checks).
+
 **Acceptance.** An accessible document viewer opens a standard image/document, exposes a verified accessibility tree, plays audio and prints to a reference output. Run headless golden rendering and codec vectors, plus a smoke run in a Linux graphical session that checks device discovery and accessibility through the native services. Repeatedly opening and closing the viewer releases its descriptors and display resources. A console-only build passes a dependency inspection proving it does not load the desktop profile.
 
 ## M15 · Standard distribution 1.0

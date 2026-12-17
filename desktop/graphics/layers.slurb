@@ -1,0 +1,182 @@
+module Graphics;
+
+// Editable SLDR v2. Samples stay premultiplied ARGB, including partial
+// alpha. Layer opacity is applied only when composing the visible page.
+public class PixelLayer : Clone {
+    public int Id;
+    public string Name;
+    public bool Visible;
+    public int Opacity;
+    public Image Pixels;
+    public PixelLayer(int id, string name, bool visible, int opacity, Image pixels) {
+        if (id < 1 || !ValidLayerName(name.Copy()) || opacity < 0 || opacity > 100) {
+            fail GraphicsError.BadImage;
+        }
+        Id = id; Name = name; Visible = visible; Opacity = opacity; Pixels = pixels;
+    }
+}
+
+bool NameScalar(uint value) {
+    return value >= 32 && (value < 127 || value >= 160) && value != 8232 && value != 8233 &&
+           (value < 55296 || value > 57343) && value <= 1114111;
+}
+int NameLength(string name) {
+    let mut n = 0;
+    foreach (ch in name.Scalars()) {
+        if (!NameScalar((uint)(int)ch) || n == 64) { return 0; }
+        n += 1;
+    }
+    return n;
+}
+public bool ValidLayerName(string name) => NameLength(name.Copy()) > 0 && name.Trim() != "";
+
+public int DrawingByteLimit() => 33629232;
+public int DrawingLayerLimit(int pixels) {
+    if (pixels < 1 || pixels > 4194304) { return 0; }
+    return Min(32, 8388608 / pixels);
+}
+
+void CheckLayers(in Vector<PixelLayer> layers) {
+    if (layers.Count == 0) { fail GraphicsError.BadImage; }
+    let bounds = layers[0].Pixels.Bounds();
+    if (layers.Count > DrawingLayerLimit(bounds.Right * bounds.Bottom)) { fail GraphicsError.Limit; }
+    let mut index = 0;
+    foreach (layer in layers) {
+        if (layer.Pixels.Bounds() != bounds || layer.Id <= 0 || !ValidLayerName(layer.Name.Copy()) ||
+            layer.Opacity < 0 || layer.Opacity > 100) { fail GraphicsError.BadImage; }
+        let mut old = 0;
+        while (old < index) {
+            if (layers[old].Id == layer.Id) { fail GraphicsError.BadImage; }
+            old += 1;
+        }
+        index += 1;
+    }
+}
+
+public Image FlattenLayers(in Vector<PixelLayer> layers) {
+    CheckLayers(in layers);
+    let bounds = layers[0].Pixels.Bounds();
+    let mut result = Image(bounds.Right, bounds.Bottom, bounds.Right);
+    foreach (layer in layers) {
+        if (layer.Visible) { result.CompositeLayer(layer.Pixels, bounds, layer.Opacity); }
+    }
+    return result;
+}
+
+void EncodeLayer(ref Vector<byte> file, in PixelLayer layer, ref Crc32 crc) {
+    let begin = Chunk(ref file, (uint)0x4c415952);
+    let runs = UseRuns(layer.Pixels, 4);
+    Big(ref file, (uint)layer.Id);
+    Big(ref file, (uint)(runs ? 4 : 3));
+    Big(ref file, (uint)(layer.Visible ? 1 : 0));
+    Big(ref file, (uint)layer.Opacity);
+    Big(ref file, (uint)NameLength(layer.Name.Copy()));
+    foreach (ch in layer.Name.Scalars()) { Big(ref file, (uint)(int)ch); }
+    let mut y = 0;
+    while (y < layer.Pixels.Height()) {
+        let mut x = 0;
+        while (x < layer.Pixels.Width()) {
+            let color = layer.Pixels.Pixel(x, y);
+            let n = runs ? Run(layer.Pixels, x, y, color) : 1;
+            if (runs) { file.Add((byte)n); }
+            Big(ref file, color);
+            x += n;
+        }
+        y += 1;
+    }
+    Seal(ref file, begin, ref crc);
+}
+
+public Vector<byte> SdrawLayers(in Vector<PixelLayer> layers, in DrawingInfo info) {
+    CheckLayers(in layers);
+    let mut file = Vector<byte>();
+    let mut crc = Crc32();
+    Big(ref file, (uint)0x534c4452);
+    Big(ref file, (uint)0x0d0a1a0a);
+    let header = Chunk(ref file, (uint)0x48454144);
+    Big(ref file, (uint)2);
+    Big(ref file, (uint)layers[0].Pixels.Width());
+    Big(ref file, (uint)layers[0].Pixels.Height());
+    Big(ref file, (uint)layers.Count);
+    Seal(ref file, header, ref crc);
+    foreach (layer in layers) { EncodeLayer(ref file, in layer, ref crc); }
+    foreach (b in info.Encoded()) { file.Add(b); }
+    let end = Chunk(ref file, (uint)0x444f4e45);
+    Seal(ref file, end, ref crc);
+    return file;
+}
+
+// The name is a bounded sequence of big-endian scalar values. Reject
+// malformed records before allocating their output. Runs end at a row.
+public class LayerReader {
+    int id;
+    int encoding;
+    bool visible;
+    int opacity;
+    string name;
+    int begin;
+    int pixel;
+    int run;
+    Vector<Image> output;
+    public LayerReader() {
+        id = 0; encoding = 0; visible = false; opacity = 0; name = "";
+        begin = 0; pixel = 0; run = 1; output = Vector<Image>();
+    }
+    public mut void Feed(int offset, uint word, int size, int w, int h) {
+        if (offset < 20) {
+            if (offset % 4 != 3) { return; }
+            if (offset == 3) {
+                if (word == (uint)0 || word > (uint)2147483647) { fail GraphicsError.BadImage; }
+                id = (int)word;
+            } else if (offset == 7) {
+                if (word != 3 && word != 4) { fail GraphicsError.BadImage; }
+                encoding = (int)word;
+            } else if (offset == 11) {
+                if (word > 1) { fail GraphicsError.BadImage; }
+                visible = word == 1;
+            } else if (offset == 15) {
+                if (word > 100) { fail GraphicsError.BadImage; }
+                opacity = (int)word;
+            } else {
+                if (word == 0 || word > 64) { fail GraphicsError.BadImage; }
+                begin = 20 + (int)word * 4;
+                let n = size - begin;
+                if (n <= 0 || n > w * h * 4 || (encoding == 3 ? n != w * h * 4 : n % 5 != 0)) {
+                    fail GraphicsError.BadImage;
+                }
+            }
+            return;
+        }
+        if (offset < begin) {
+            if (offset % 4 == 3) {
+                if (!NameScalar(word)) { fail GraphicsError.BadImage; }
+                let value = (char)(int)word;
+                name = $"{name}{value}";
+                if (offset + 1 == begin) {
+                    if (name.Trim() == "") { fail GraphicsError.BadImage; }
+                    output.Add(Image(w, h, w));
+                }
+            }
+            return;
+        }
+        let at = offset - begin;
+        if (encoding == 4) {
+            if (at % 5 == 0) {
+                run = Component(word, 0);
+                if (run == 0 || run > w - pixel % w) { fail GraphicsError.BadImage; }
+            }
+            if (at % 5 != 4) { return; }
+        } else if (at % 4 != 3) { return; }
+        if (pixel + run > w * h) { fail GraphicsError.BadImage; }
+        let image = output.GetMut(0);
+        let end = pixel + run;
+        while (pixel < end) {
+            image.Store(pixel % w, pixel / w, word);
+            pixel += 1;
+        }
+    }
+    public mut PixelLayer Finish(int count) {
+        if (pixel != count || output.Count != 1) { fail GraphicsError.BadImage; }
+        return PixelLayer(id, name.Copy(), visible, opacity, output.RemoveAt(0));
+    }
+}

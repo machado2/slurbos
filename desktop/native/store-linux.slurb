@@ -1,0 +1,84 @@
+module Port;
+extern "native" int getpid();
+extern "native" int open(long path, int flags, int mode);
+extern "native" long write(int fd, long data, ulong size);
+extern "native" int fsync(int fd);
+extern "native" int close(int fd);
+extern "native" int renameat2(int fromDir, long source, int toDir, long target, int flags);
+extern "native" int link(long source, long target);
+extern "native" int unlink(long path);
+extern "native" int flock(int fd, int operation);
+extern "native" int fstat(int fd, long info);
+extern "native" int lstat(long path, long info);
+
+extern "native" long read(int fd, long data, ulong size);
+long OpenRead(string path) {
+    let file = Utf8(path);
+    // O_RDONLY | O_NONBLOCK | O_CLOEXEC
+    unsafe { return (long)open(file.Data, 0x80800, 0); }
+}
+int ReadBlock(long stream, long data, int count) {
+    unsafe { return (int)read((int)stream, data, (ulong)count); }
+}
+
+int Process() { unsafe { return getpid(); } }
+long Exclusive(string path) {
+    let file = Utf8(path);
+    // O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode 0600
+    unsafe { return (long)open(file.Data, 0x800c1, 384); }
+}
+// Lock the existing file without waiting. An earlier writer could have
+// renamed its staged file between open and flock. Check the directory
+// entry still names our regular file before comparing any bytes.
+long LockRevision(string path) {
+    let file = Utf8(path);
+    // Linux x86-64 struct stat begins with dev_t, ino_t and nlink_t
+    // (eight bytes each), then mode_t. No directory or symlink writes.
+    let held = Buffer(144);
+    let current = Buffer(144);
+    unsafe {
+        let fd = open(file.Data, 0xa0800, 0);  // O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
+        if (fd < 0) { return -1; }
+        let a = (long*)held.Data;
+        let b = (long*)current.Data;
+        if (flock(fd, 6) == 0 && fstat(fd, held.Data) == 0 && lstat(file.Data, current.Data) == 0 &&
+            (*((int*)(held.Data + 24)) & 0xf000) == 0x8000 && *a == *b && *(a + 1) == *(b + 1)) {
+            return (long)fd;
+        }
+        close(fd);
+        return -1;
+    }
+}
+bool AppendBlock(long stream, long data, int count) {
+    unsafe {
+        let mut pos = 0;
+        while (pos < count) {
+            let n = write((int)stream, data + pos, (ulong)(count - pos));
+            if (n <= 0) { return false; }
+            pos += (int)n;
+        }
+        return true;
+    }
+}
+bool Finish(long stream, bool flush) {
+    unsafe {
+        let ok = !flush || fsync((int)stream) == 0;
+        return close((int)stream) == 0 && ok;
+    }
+}
+bool Publish(string source, string target, bool replace) {
+    let from = Utf8(source);
+    let to = Utf8(target);
+    unsafe {
+        if (renameat2(-100, from.Data, -100, to.Data, replace ? 0 : 1) == 0) { return true; }
+        // Some mounted filesystems reject RENAME_NOREPLACE. A hard
+        // link creates the destination only if that name is still free.
+        if (replace || link(from.Data, to.Data) != 0) { return false; }
+        unlink(from.Data);
+        return true;
+    }
+}
+void Abandon(string source) {
+    let file = Utf8(source);
+    unsafe { unlink(file.Data); }
+}

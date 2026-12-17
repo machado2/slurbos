@@ -1,0 +1,154 @@
+module Viewer;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.Expose;
+import Port.Assist;
+
+// Only the 3D result is kept. A change to focus, controls or the
+// picker can repaint without recording the model or waking the GPU.
+class SceneFrame {
+    Vector<Canvas> pixels;
+    long revision;
+    Rect extent;
+    public long Renders;
+    public long Repaints;
+    public SceneFrame() {
+        revision = 0;
+        extent = Rect(0, 0, 0, 0);
+        pixels = Vector<Canvas>();
+        Renders = 0; Repaints = 0;
+    }
+    public bool Ready(long model, Rect bounds) =>
+        pixels.Count > 0 && revision == model && extent == bounds;
+    public mut void Clear() {
+        if (pixels.Count > 0) { let old = pixels.RemoveAt(0); }
+    }
+    public mut void Begin() {
+        Clear();
+        Renders += 1;
+    }
+    public mut void Store(Canvas image, long model, Rect bounds) {
+        revision = model;
+        extent = bounds;
+        pixels.Add(image);
+    }
+    public in Image ImageAt() => pixels[0].View();
+    public Rect Bounds() => extent;
+    public mut void Composed(bool cached) {
+        if (cached) { Repaints += 1; }
+        // On a very large display keep just the composed front image.
+        if (pixels[0].View().Width() * pixels[0].View().Height() > 4194304) { Clear(); }
+    }
+}
+
+// Keep the same rendering state when the data source changes. The host
+// and guest both send ordinary input to this viewport.
+[ThreadBound]
+class Viewport {
+    public Peer Target;
+    public Scale Ratio;
+    public Canvas Frame;
+    public FrameRequests Frames;
+    public SceneFrame Scene;
+    public bool Hidden;
+    public Rect Changed;
+    public Rect Presented;
+    public Viewport(in Desktop desktop, Peer target) {
+        Target = target;
+        Ratio = Scale(desktop.ScalePercent(Target));
+        let opening = Scale(desktop.InitialPercent(Target));
+        Frame = Canvas(Image(opening.Edge(708), opening.Edge(504), opening.Edge(708)));
+        Frames = FrameRequests();
+        Scene = SceneFrame();
+        Hidden = false;
+        Changed = Rect(0, 0, 0, 0); Presented = Changed;
+    }
+    public mut void Compose(bool cached) {
+        // The scene is already opaque and at the final resolution.
+        // Overlay covers the bottom strip. Clear a possible extra column
+        // left by fractional scaling when the view is narrower.
+        let area = Scene.Bounds();
+        if (area.Right < Frame.View().Width()) {
+            Frame.Fill(Rect(area.Right, 0, Frame.View().Width(), area.Bottom), Rgba(255, 255, 255, 255));
+        }
+        Frame.CopyImage(Scene.ImageAt(), area.Left, area.Top);
+        Scene.Composed(cached);
+    }
+    public mut void Refresh() {
+        Changed = Rect(0, 0, 0, 0);
+        Frames.Request(true);
+    }
+    public mut void Repaint(Rect box) {
+        // An empty invalidation means the whole image. A full redraw
+        // already pending cannot be narrowed by a later navigation key.
+        if (box.Empty()) { Refresh(); return; }
+        if (!Frames.Pending()) { Changed = box; }
+        else if (!Changed.Empty()) { Changed = Changed.Union(box); }
+        Frames.Request(true);
+    }
+    public mut void Handle(ref ViewerWindow app, Event e) {
+        if (e.Kind == Signal.Idle || e.Kind == Signal.Ignore || (e.Kind == Signal.Move && e.Code == 0)) { return; }
+        if (e.Kind == Signal.Visibility) {
+            if (Hidden == (e.Code == 0)) { return; }
+            Hidden = e.Code == 0;
+            if (Hidden) { CancelInput(app.Form); }
+            Refresh();
+            return;
+        }
+        Changed = Rect(0, 0, 0, 0);
+        Frames.Request(e.Kind != Signal.Move && e.Kind != Signal.Paint);
+        if (e.Kind == Signal.Close) { app.Form.RequestClose(); return; }
+        if (e.Kind == Signal.Blur || e.Kind == Signal.Resize || e.Kind == Signal.Scale) {
+            CancelInput(app.Form);
+        }
+        if (e.Kind == Signal.Scale) { Ratio = Scale(e.Code); }
+        if (e.Kind == Signal.Appearance && e.Code != 0) { app.Contrast = e.Code == 2; }
+        if (e.Kind == Signal.Key && e.Code == 456) { app.Contrast = !app.Contrast; return; }
+        if (e.Kind == Signal.Resize && e.X > 0 && e.Y > 0 && e.X <= 16384 && e.Y <= 16384 &&
+            (long)e.X * e.Y <= 16777216) {
+            Frame = Canvas(Image(e.X, e.Y, e.X));
+        }
+        if (e.Kind == Signal.Assist) { Assist(Target, app.Form, Ratio, e); }
+        if (e.Kind == Signal.Key) { app.Press(e.Code); }
+        if (e.Kind == Signal.Text && e.Code == 32) { app.Press(32); }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Move || e.Kind == Signal.Release) {
+            Pointer(app.Form, Ratio, e.X, e.Y, e.Kind != Signal.Release);
+        }
+        // Keep down, motion, up, key and cancellation ordering even when
+        // several positions contribute to just one displayed frame.
+        app.Drain(Ratio);
+        if (e.Kind == Signal.Resize || e.Kind == Signal.Scale) {
+            Layout(ref app, Frame.View().Bounds(), Ratio);
+        }
+    }
+}
+
+int Pump(ref Viewport view, ref Desktop desktop, ref ViewerWindow app) {
+    let mut read = 0;
+    while (read < 64 && app.Form.IsOpen()) {
+        let next = desktop.Poll();
+        if (next.Kind == Signal.Idle) { return read; }
+        view.Handle(ref app, next);
+        read += 1;
+    }
+    return read;
+}
+
+void Present(ref Viewport view, in Desktop desktop, ref ViewerWindow app) {
+    if (!view.Frames.Pending()) { return; }
+    view.Frames.Begin();
+    let scale = view.Ratio;
+    Draw(ref app, ref view.Frame, scale);
+    desktop.Present(view.Target, view.Frame.View());
+    Expose(view.Target, app.Form, scale);
+    view.Frames.Finish();
+}

@@ -1,0 +1,89 @@
+module Vulkan;
+import Graphics.RenderBatch;
+import Graphics.ImageSpec;
+
+// Per card, one completed set at most. Include the CPU copy used for
+// comparison in the budget. Large frames can render without retaining it.
+long BufferBudget() => 67108864;
+class Surfaces : Drop {
+    int width;
+    int height;
+    public long Color;
+    public long Frame;
+    public Vector<Section> Parts;
+    public Vector<Mapping> Maps;
+    public Block Mirror;
+    public bool Compare;
+    public long Cost;
+    Vector<Resources> storage;
+
+    public Surfaces(ImageSpec target, long color, long frame, Vector<Section> parts,
+                    Resources owner, Vector<Mapping> maps, Block mirror) {
+        width = target.Width(); height = target.Height();
+        Color = color; Frame = frame; Parts = parts;
+        Cost = owner.Bytes + mirror.Capacity();
+        Compare = mirror.Capacity() > 1;
+        Mirror = mirror;
+        storage = Vector<Resources>();
+        storage.Add(owner);
+        Maps = maps;
+    }
+    public bool Fits(in RenderBatch batch) {
+        let target = batch.Target();
+        if (target.Width() != width || target.Height() != height || batch.Count() != Parts.Count) { return false; }
+        let mut i = 0;
+        while (i < Parts.Count) {
+            if (!Parts[i].Suits(batch.At(i))) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+    mut void Drop() {
+        // Buffer mappings end before their backing allocations. Context
+        // also releases these surfaces before the shared render pass.
+        while (Maps.Count > 0) { let mapping = Maps.RemoveAt(Maps.Count - 1); }
+        if (storage.Count > 0) { let owner = storage.RemoveAt(0); }
+    }
+}
+
+Surfaces Reserve(in Session gpu, in Programs programs, in RenderBatch batch) {
+    let mut keep = Resources(gpu.Device);
+    let spec = batch.Target();
+    let w = spec.Width();
+    let h = spec.Height();
+    let color = Attachment(in gpu, ref keep, w, h, 17, false);
+    let depth = Attachment(in gpu, ref keep, w, h, 32, true);
+    let frame = Framebuffer(in gpu, ref keep, programs.Pass, spec, color.View, depth.View);
+    let mut parts = Vector<Section>();
+    let mut views = Vector<long>();
+    let mut bytes = 0;
+    let mut i = 0;
+    while (i < batch.Count()) {
+        let item = batch.At(i);
+        let mut part = Section(bytes, item);
+        if (part.End > batch.InputBytes() || part.End <= bytes) { fail Fault.Invalid; }
+        bytes = part.End;
+        let texture = Attachment(in gpu, ref keep, part.Width, part.Height, 6, false);
+        part.Texture = texture.Handle;
+        views.Add(texture.View);
+        parts.Add(part);
+        i += 1;
+    }
+    // Release descriptor sets before the image views they refer to.
+    if (parts.Count > 0) {
+        let pool = Pool(in gpu, ref keep, parts.Count);
+        i = 0;
+        while (i < parts.Count) {
+            let part = parts.GetMut(i);
+            let sampler = part.Linear ? programs.Linear : programs.Nearest;
+            part.Set = DescribeTexture(in gpu, pool, programs.Binding, sampler, views[i].Copy());
+            i += 1;
+        }
+    }
+    let mut maps = Vector<Mapping>();
+    maps.Add(Mapping(in gpu, ref keep, bytes > 0 ? bytes : 4, 193));
+    maps.Add(Mapping(in gpu, ref keep, w * h * 4, 2));
+    let compare = bytes > 0 && bytes <= 16777216 && keep.Bytes <= BufferBudget() - bytes;
+    let mirror = Block(compare ? bytes : 1);
+    return Surfaces(spec, color.Handle, frame, parts, keep, maps, mirror);
+}

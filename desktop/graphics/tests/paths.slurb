@@ -1,0 +1,430 @@
+module Paths;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Rect;
+import Graphics.Rgba;
+import Graphics.Affine;
+import Graphics.DrawTransformed;
+import Graphics.Sampling;
+import Graphics.Brush;
+import Graphics.Spread;
+import Graphics.LinearGradient;
+import Graphics.RadialGradient;
+import Graphics.Knot;
+import Graphics.Path;
+import Graphics.Pen;
+import Graphics.LineCap;
+import Graphics.LineJoin;
+import Graphics.FillRule;
+import Graphics.CoverageMask;
+import Graphics.GraphicsError;
+
+bool Near(double a, double b) => a - b < 0.00000001 && a - b > -0.00000001;
+int Transforms() {
+    let rotate = Affine().Rotate(1.5707963267948966);
+    if (!Near(rotate.X(1.0, 2.0), -2.0) || !Near(rotate.Y(1.0, 2.0), 1.0)) { return 1; }
+    let m = Affine().Stretch(2.0, 3.0).Then(rotate).Shift(8.0, 6.0);
+    if (!Near(m.X(1.0, 2.0), 2.0) || !Near(m.Y(1.0, 2.0), 8.0)) { return 2; }
+    let a = m.Shear(0.25, -0.8).Rotate(-7.25);
+    let inv = a.Inverse();
+    let x = a.X(-12.0, 7.0);
+    let y = a.Y(-12.0, 7.0);
+    if (!Near(inv.X(x, y), -12.0) || !Near(inv.Y(x, y), 7.0)) { return 3; }
+    let zero = try Affine().Stretch(0.0, 1.0).Inverse();
+    if (match zero { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 4; }
+    return 0;
+}
+int Gradients() {
+    let red = Rgba(255, 0, 0, 255);
+    let blue = Rgba(0, 0, 255, 255);
+    let purple = Rgba(128, 0, 128, 255);
+    let mut paint = LinearGradient(0.0, 1.0, 8.0, 1.0, red, blue);
+    if (paint.Sample(-1.0, 2.0) != red || paint.Sample(15.0, -1.0) != blue ||
+        paint.Sample(4.0, 3.5) != purple) { return 5; }
+    paint.Stop(0.25, blue);
+    paint.Stop(0.5, (uint)0);
+    paint.Stop(0.75, red);
+    if (paint.Sample(1.0, 1.0) != purple || paint.Sample(2.0, 1.0) != blue ||
+        paint.Sample(3.0, 1.0) != Rgba(0, 0, 255, 128) || paint.Sample(4.0, 1.0) != (uint)0 ||
+        paint.Sample(5.0, 1.0) != Rgba(255, 0, 0, 128) || paint.Sample(7.0, 1.0) != purple) { return 6; }
+    let outOfOrder = try paint.Stop(0.7, red);
+    if (match outOfOrder { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 7; }
+    paint.SetSpread(Spread.Repeat);
+    if (paint.Sample(8.0, 2.0) != red || paint.Sample(-6.0, 2.0) != blue ||
+        paint.Sample(11.0, 2.0) != Rgba(0, 0, 255, 128) ||
+        paint.Sample(24000000002.0, 2.0) != blue) { return 59; }
+    paint.SetSpread(Spread.Reflect);
+    if (paint.Sample(8.0, 2.0) != blue || paint.Sample(-6.0, 2.0) != red ||
+        paint.Sample(-2.0, 2.0) != blue || paint.Sample(11.0, 2.0) != Rgba(255, 0, 0, 128) ||
+        paint.Sample(-16.0, 2.0) != red || paint.Sample(-24.0, 2.0) != blue) { return 60; }
+    paint.SetSpread(Spread.Pad);
+    if (paint.Sample(-2.0, 2.0) != red || paint.Sample(11.0, 2.0) != blue) { return 61; }
+    let mut radial = RadialGradient(1.0, 2.0, 10.0, red, blue);
+    if (radial.Sample(1.0, 2.0) != red || radial.Sample(4.0, 6.0) != purple ||
+        radial.Sample(1.0, -8.0) != blue) { return 8; }
+    radial.SetSpread(Spread.Repeat);
+    if (radial.Sample(1.0, 12.0) != red || radial.Sample(16.0, 2.0) != purple) { return 62; }
+    radial.SetSpread(Spread.Reflect);
+    if (radial.Sample(1.0, 12.0) != blue || radial.Sample(21.0, 2.0) != red) { return 63; }
+    let bad = try LinearGradient(0.0, 1.0, 0.0, 1.0, red, blue);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 9; }
+    return 0;
+}
+int Coverage() {
+    let mut c = Canvas(Image(8, 8, 10));
+    let mut p = Path();
+    p.Box(1.5, 1.25, 6.0, 5.5);
+    let red = Rgba(255, 0, 0, 255);
+    let solid = Brush(red);
+    let m = Affine();
+    p.Fill(ref c, in solid, m, FillRule.NonZero);
+    if (c.Damage() != Rect(1, 1, 6, 6) || c.View().Pixel(2, 2) != red ||
+        c.View().Pixel(1, 1) != Rgba(255, 0, 0, 96) || c.View().Pixel(1, 2) != Rgba(255, 0, 0, 128) ||
+        c.View().Pixel(2, 5) != Rgba(255, 0, 0, 128) || c.View().Pixel(1, 5) != Rgba(255, 0, 0, 64)) { return 10; }
+    p.Box(2.0, 2.0, 4.0, 4.0);
+    c.Clear((uint)0);
+    p.Fill(ref c, in solid, m, FillRule.EvenOdd);
+    if (c.View().Pixel(2, 2) != (uint)0 || c.View().Pixel(4, 4) != red) { return 11; }
+    p.Fill(ref c, in solid, m, FillRule.NonZero);
+    if (c.View().Pixel(2, 2) != red) { return 12; }
+    c.Clear((uint)0);
+    let mut reverse = Path();
+    reverse.Box(0.0, 0.0, 8.0, 8.0);
+    reverse.MoveTo(1.0, 1.0); reverse.LineTo(1.0, 7.0);
+    reverse.LineTo(7.0, 7.0); reverse.LineTo(7.0, 1.0);
+    reverse.Fill(ref c, in solid, m, FillRule.NonZero);
+    if (c.View().Pixel(1, 1) != (uint)0 || c.View().Pixel(0, 7) != red) { return 13; }
+    let mut halves = Path();
+    halves.Box(0.0, 0.0, 2.25, 8.0);
+    halves.Box(2.25, 0.0, 8.0, 8.0);
+    let fade = LinearGradient(0.0, 0.0, 1.0, 0.0, red, (uint)0);
+    c.Clear((uint)0);
+    halves.Fill(ref c, in fade, Affine().Stretch(3.0, 0.5).Shift(1.0, 2.0), FillRule.NonZero);
+    if (c.View().Pixel(2, 3) != Rgba(255, 0, 0, 128) || c.View().Pixel(2, 6) != (uint)0) { return 14; }
+    c.Clear((uint)0);
+    halves.Fill(ref c, in solid, m, FillRule.EvenOdd);
+    if (c.View().Pixel(2, 2) != red || c.View().Pixel(7, 7) != red) { return 15; }
+    return 0;
+}
+int Curves() {
+    let mut p = Path();
+    p.MoveTo(-5.0, 8.0);
+    p.QuadraticTo(6.0, -12.0, 14.0, 3.0);
+    p.CubicTo(35.0, 5.0, -5.0, 21.0, 19.0, 8.0);
+    p.Ellipse(12.0, 10.0, 7.0, 3.0);
+    let m = Affine().Rotate(0.15).Shear(0.25, 0.0);
+    let paint = RadialGradient(10.0, 9.0, 11.0, Rgba(35, 67, 121, 255), Rgba(0, 20, 70, 100));
+    let solid = Brush(Rgba(255, 170, 55, 123));
+    let mut full = Canvas(Image(23, 21, 28));
+    let mut part = Canvas(Image(23, 21, 25));
+    let clip = Rect(5, 3, 18, 14);
+    part.Clip(clip);
+    p.Fill(ref full, in paint, m, FillRule.EvenOdd);
+    p.Fill(ref part, in paint, m, FillRule.EvenOdd);
+    p.Stroke(ref full, in solid, m, 1.75);
+    p.Stroke(ref part, in solid, m, 1.75);
+    let mut rows = 0;
+    let mut changed = 0;
+    while (rows < 21) {
+        let mut x = 0;
+        while (x < 23) {
+            let expected = clip.Contains(x, rows) ? full.View().Pixel(x, rows) : (uint)0;
+            if (part.View().Pixel(x, rows) != expected) { return 16; }
+            if (expected != (uint)0) { changed += 1; }
+            x += 1;
+        }
+        rows += 1;
+    }
+    if (changed < 70) { return 17; }
+    let mut cross = Path();
+    cross.MoveTo(1.5, 6.5); cross.LineTo(13.5, 6.5);
+    cross.LineTo(1.5, 6.5);
+    cross.MoveTo(6.5, 1.5); cross.LineTo(6.5, 13.5);
+    full.Clear((uint)0);
+    cross.Stroke(ref full, in solid, Affine(), 3.0);
+    let ink = Rgba(255, 170, 55, 123);
+    if (full.View().Pixel(6, 6) != ink || full.View().Pixel(1, 6) != ink ||
+        full.View().Pixel(6, 3) != ink || full.View().Pixel(8, 8) != (uint)0) { return 18; }
+    let mut many = Path();
+    let mut i = 0;
+    while (i < 40) {
+        many.Box(0.0, 0.0, (double)(40 - i), 10.0);
+        i += 1;
+    }
+    full.Clear((uint)0);
+    many.Fill(ref full, in solid, Affine(), FillRule.EvenOdd);
+    i = 0;
+    while (i < 23) {
+        if (full.View().Pixel(i, 0) != (i % 2 == 0 ? (uint)0 : ink)) { return 19; }
+        i += 1;
+    }
+    full.Acknowledge();
+    let partial = try p.Stroke(ref full, in solid, Affine().Stretch(100000.0, 1.0), 0.5);
+    if (match partial { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 20; }
+    let mut empty = Path();
+    let bad = try empty.LineTo(1.0, 1.0);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 21; }
+    let singular = try p.Fill(ref full, in solid, Affine().Shear(1.0, 1.0), FillRule.NonZero);
+    if (match singular { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 22; }
+    if (!full.Damage().Empty()) { return 23; }
+    return 0;
+}
+
+int Raster() {
+    let mut source = Image(2, 2, 7);
+    let red = Rgba(255, 0, 0, 255);
+    let blue = Rgba(0, 0, 255, 255);
+    let green = Rgba(0, 255, 0, 255);
+    source.Store(0, 0, red);
+    source.Store(0, 1, blue);
+    source.Store(1, 1, green);
+    let mut c = Canvas(Image(7, 7, 9));
+    let turn = Affine().Rotate(1.5707963267948966).Shift(4.0, 1.0);
+    DrawTransformed(ref c, in source, turn, Sampling.Nearest);
+    if (c.View().Pixel(3, 1) != red || c.View().Pixel(2, 1) != blue ||
+        c.View().Pixel(2, 2) != green || c.View().Pixel(3, 2) != (uint)0) { return 24; }
+    c.Clear((uint)0);
+    let m = Affine().Stretch(1.5, 1.5);
+    DrawTransformed(ref c, in source, m, Sampling.Bilinear);
+    if (c.View().Pixel(0, 0) != red || c.View().Pixel(2, 0) != (uint)0 ||
+        c.View().Pixel(1, 1) != Rgba(85, 85, 85, 191) || c.View().Pixel(2, 2) != green) { return 25; }
+    c.Clear((uint)0);
+    DrawTransformed(ref c, in source, m, Sampling.Nearest);
+    if (c.View().Pixel(1, 1) != green) { return 26; }
+    let mirror = Affine().Stretch(-1.0, 1.0).Shift(2.5, 1.0);
+    c.Clear((uint)0);
+    DrawTransformed(ref c, in source, mirror, Sampling.Bilinear);
+    if (c.View().Pixel(2, 1) != Rgba(255, 0, 0, 128)) { return 27; }
+    c.Clear((uint)0);
+    let shear = Affine().Stretch(3.0, 2.0).Shear(-0.5, 0.3).Shift(0.75, -1.25);
+    DrawTransformed(ref c, in source, shear, Sampling.Bilinear);
+    let mut part = Canvas(Image(7, 7, 10));
+    let r = Rect(1, 1, 5, 3);
+    part.Clip(r);
+    DrawTransformed(ref part, in source, shear, Sampling.Bilinear);
+    let mut y = 0;
+    while (y < 7) {
+        let mut x = 0;
+        while (x < 7) {
+            let pixel = r.Contains(x, y) ? c.View().Pixel(x, y) : (uint)0;
+            if (part.View().Pixel(x, y) != pixel) { return 28; }
+            x += 1;
+        }
+        y += 1;
+    }
+    return 0;
+}
+
+int Frames() {
+    let mut c = Canvas(Image(20, 15, 24));
+    let ink = Rgba(110, 24, 55, 255);
+    let brush = Brush(ink);
+    let mut box = Path();
+    box.Box(0.0, 0.0, 2.0, 2.0);
+    c.SetTransform(Affine().Shift(3.0, 2.0));
+    c.Save();
+    c.Clip(Rect(7, 3, 9, 9));
+    c.Concat(Affine().Stretch(2.0, 3.0));
+    // Local translate, then scale in the group, then place on the page.
+    // The transformed box [5,9) × [2,8) is clipped in device coordinates.
+    box.Fill(ref c, in brush, Affine().Shift(1.0, 0.0), FillRule.NonZero);
+    if (c.Damage() != Rect(7, 3, 9, 8) || c.View().Pixel(7, 7) != ink) { return 29; }
+    c.Save();
+    c.SetTransform(Affine());
+    c.Clip(Rect(0, 0, 1, 1));
+    c.Restore();
+    let failed = try c.Concat(Affine().Stretch(0.0, 0.0));
+    if (match failed { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 30; }
+    if (!Near(c.Transform().X(2.0, 0.0), 7.0) || c.ClipBounds() != Rect(7, 3, 9, 9)) { return 31; }
+    c.Restore();
+    c.Acknowledge();
+    let mut tile = Image(1, 1, 2);
+    tile.Store(0, 0, ink);
+    DrawTransformed(ref c, in tile, Affine().Stretch(3.0, 2.0), Sampling.Nearest);
+    if (c.Damage() != Rect(3, 2, 6, 4) || c.View().Pixel(3, 3) != ink) { return 32; }
+    let extra = try c.Restore();
+    if (match extra { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 33; }
+    // The pixel interface remains literal even inside a transformed group.
+    c.Plot(0, 0, ink);
+    if (c.View().Pixel(0, 0) != ink || !Near(c.Transform().Y(1.0, 1.0), 3.0)) { return 34; }
+    return 0;
+}
+
+int Textured() {
+    let mut source = Image(2, 2, 7);
+    let red = Rgba(255, 50, 17, 173);
+    source.Store(0, 0, red);
+    source.Store(1, 0, Rgba(20, 65, 233, 255));
+    source.Store(1, 1, Rgba(0, 251, 18, 90));
+    let mut whole = Path();
+    whole.Box(0.0, 0.0, 2.0, 2.0);
+    let mut cut = Path();
+    cut.RoundedBox(0.25, 0.5, 16.0, 12.0, 3.5);
+    cut.Ellipse(9.0, 6.0, 3.0, 3.0);
+    let local = Affine().Stretch(1.25, 1.75).Shift(0.25, 0.5);
+    let mask = cut.FillMask(21, 23, local, FillRule.EvenOdd);
+    let image = Affine().Stretch(5.0, 4.0).Shift(3.5, 2.0);
+    let offset = Affine().Shift(-2.0, 2.0);
+    let tilt = Affine().Stretch(5.25, 5.0).Rotate(0.5).Shift(5.0, 2.0);
+    foreach (filter in [Sampling.Nearest, Sampling.Bilinear]) {
+        let mut a = Canvas(Image(20, 26, 24));
+        let mut b = Canvas(Image(20, 26, 24));
+        DrawTransformed(ref a, in source, tilt, filter);
+        whole.FillImage(ref b, in source, tilt, FillRule.NonZero, Affine(), filter);
+        if (a.View().Words() != b.View().Words() || a.Damage() != b.Damage()) { return 108; }
+        a.Clear((uint)0); b.Clear((uint)0);
+        a.Acknowledge(); b.Acknowledge();
+        let clip = Rect(0, 4, 17, 25);
+        a.Clip(clip); b.Clip(clip);
+        a.SetTransform(offset);
+        cut.FillImage(ref a, in source, local, FillRule.EvenOdd, image, filter);
+        mask.PaintImage(ref b, -2, 2, in source, image, filter);
+        if (a.View().Words() != b.View().Words() || a.Damage() != b.Damage()) { return 109; }
+        if (a.View().Pixel(1, 7) != red || a.View().Pixel(9, 13) != (uint)0 ||
+            a.View().Pixel(17, 9) != (uint)0) { return 110; }
+        let before = a.View().Clone();
+        a.Acknowledge();
+        let failed = try cut.FillImage(ref a, in source, local, FillRule.NonZero,
+                                       Affine().Stretch(1.0, 0.0), filter);
+        if (match failed { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 111; }
+        mask.PaintImage(ref a, -2147483647, 9, in source, image, filter);
+        if (a.View().Words() != before.Words() || !a.Damage().Empty()) { return 112; }
+    }
+    return 0;
+}
+
+int Flattened() {
+    let mut curve = Path();
+    curve.MoveTo(1.0, 2.0);
+    curve.QuadraticTo(10.0, 30.0, 20.0, 4.0);
+    curve.CubicTo(20.0, -5.0, 8.0, 23.0, 2.0, 18.0);
+    curve.Close();
+    curve.MoveTo(14.0, 18.0); curve.Close();
+    curve.MoveTo(4.0, 1.0);
+    curve.CubicTo(2.0, 19.0, 34.0, -5.0, 16.0, 20.0);
+    let ink = LinearGradient(0.0, 0.0, 14.0, 4.0, Rgba(23, 111, 79, 147), Rgba(16, 34, 167, 200));
+    let pen = Pen(2.25, LineCap.Square, LineJoin.Bevel, 2.0);
+    let linear = Affine().Stretch(2.75, 1.25).Shear(-0.1, 0.07);
+    let mut flat = curve.Flatten(linear);
+    let again = flat.Flatten(Affine());
+    foreach (offset in [3, 13]) {
+        let map = linear.Shift((double)offset, 4.0);
+        let mut direct = Canvas(Image(80, 48, 81));
+        let mut saved = Canvas(Image(80, 48, 81));
+        curve.Fill(ref direct, in ink, map, FillRule.EvenOdd);
+        flat.Fill(ref saved, in ink, map, FillRule.EvenOdd);
+        if (direct.View().Words() != saved.View().Words()) { return 104; }
+        curve.StrokeDashed(ref direct, in ink, map, pen, [2.0, 0.75], -0.5);
+        again.StrokeDashed(ref saved, in ink, map, pen, [2.0, 0.75], -0.5);
+        if (direct.View().Words() != saved.View().Words() || direct.Damage() != saved.Damage()) { return 105; }
+    }
+    // Each snapshot retains its own open contour and point data.
+    curve.Close();
+    flat.LineTo(34.0, 22.0);
+    let original = again.FillMask(40, 28, Affine(), FillRule.NonZero);
+    let modified = flat.FillMask(40, 28, Affine(), FillRule.NonZero);
+    if (original.Weight(26, 20) != 0 || modified.Weight(26, 20) == 0) { return 106; }
+    let bad = try flat.Flatten(Affine().Stretch(1.0, 0.0));
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 107; }
+    return 0;
+}
+
+int Masks() {
+    let mut path = Path();
+    path.RoundedBox(0.5, 0.5, 25.5, 17.5, 4.75);
+    path.Ellipse(13.0, 9.0, 6.0, 5.0);
+    let m = Affine().Stretch(1.25, 1.25).Shift(3.0, 3.0);
+    let fill = path.FillMask(40, 30, m, FillRule.EvenOdd);
+    if (fill.Width() != 40 || fill.Height() != 30 || fill.Weight(9, 12) != 4096 ||
+        fill.Weight(19, 14) != 0 || fill.Weight(5, -1) != 0 || fill.Weight(40, 10) != 0) { return 90; }
+    let pen = Pen(2.0, LineCap.Round, LineJoin.Round, 4.0);
+    let stroke = path.StrokeMask(40, 30, m, pen);
+    let dashed = path.StrokeMask(40, 30, m, pen, [3.25, 2.75], 0.5);
+    let mut direct = Canvas(Image(59, 47, 64));
+    let mut cached = direct.Clone();
+    let a = Rgba(23, 114, 209, 143);
+    let b = Rgba(132, 17, 183, 239);
+    let ink = Brush(a);
+    let gradient = LinearGradient(2.0, 6.0, 18.0, 6.0, a, b);
+    foreach (x in [-9, 3, 37]) {
+        let dx = x.Copy();
+        let map = m.Shift((double)dx, 9.0);
+        direct.Save(); cached.Save();
+        direct.Clip(Rect(2, 5, 55, 36));
+        cached.Clip(Rect(2, 5, 55, 36));
+        path.Fill(ref direct, in gradient, map, FillRule.EvenOdd);
+        fill.Paint(ref cached, dx, 9, in gradient);
+        if (cached.View().Words() != direct.View().Words() || cached.Damage() != direct.Damage()) { return 91; }
+        path.StrokeWith(ref direct, in ink, map, pen);
+        stroke.Paint(ref cached, dx, 9, in ink);
+        if (cached.View().Words() != direct.View().Words()) { return 92; }
+        path.StrokeDashed(ref direct, in ink, map, pen, [3.25, 2.75], 0.5);
+        dashed.Paint(ref cached, dx, 9, in ink);
+        if (cached.View().Words() != direct.View().Words()) { return 93; }
+        direct.Restore(); cached.Restore();
+    }
+    path.Box(0.0, 0.0, 40.0, 30.0);
+    if (fill.Weight(19, 14) != 0) { return 94; }
+    cached.Acknowledge();
+    fill.Paint(ref cached, -2147483647, 0, in gradient);
+    fill.Paint(ref cached, 2147483647, 1, in gradient);
+    if (!cached.Damage().Empty()) { return 95; }
+    // At each sample the diagonal crosses exactly halfway between
+    // two adjacent x coordinates. Translating by whole pixels must not
+    // alter the total, even when the decimal endpoints round differently.
+    let mut diagonal = Path();
+    diagonal.MoveTo(0.0, 0.1); diagonal.LineTo(2.101953125, 0.1);
+    diagonal.LineTo(5.101953125, 3.1); diagonal.LineTo(0.0, 3.1);
+    diagonal.Close();
+    let local = diagonal.FillMask(6, 4, Affine(), FillRule.NonZero);
+    let far = diagonal.FillMask(7, 304, Affine().Shift(1.0, 300.0), FillRule.NonZero);
+    if (local.Weight(3, 1) != 2064 || far.Weight(4, 301) != 2064) { return 99; }
+    let tooBig = try path.FillMask(16384, 257, m, FillRule.NonZero);
+    if (match tooBig { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 96; }
+    let invalid = try CoverageMask(1, 1, m, [(ushort)4097]);
+    if (match invalid { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 97; }
+    let missing = try CoverageMask(2, 1, m, [(ushort)1]);
+    if (match missing { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 98; }
+    let padding = try CoverageMask(2, 1, m, [(long)1 << 32]);
+    if (match padding { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 100; }
+    let lane = try CoverageMask(4, 1, m, [(long)4097 << 48]);
+    if (match lane { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 101; }
+    let explicit = CoverageMask(3, 2, m, [(ushort)1, (ushort)2, (ushort)3, (ushort)4, (ushort)5, (ushort)4096]);
+    if (explicit.Weight(0, 1) != 4 || explicit.Weight(1, 1) != 5 || explicit.Weight(2, 1) != 4096) { return 102; }
+    // A row boundary may lie in any of the four lanes. The final
+    // partial word must not lose pixels or introduce phantom samples.
+    let mut width = 1;
+    while (width <= 13) {
+        let mut step = Path();
+        step.Box(0.25, 0.0, (double)width - 0.25, 3.5);
+        let mask = step.FillMask(width, 5, Affine(), FillRule.NonZero);
+        let mut y = 0;
+        while (y < 5) {
+            let mut x = 0;
+            while (x < width) {
+                let w = 4 - (x == 0 ? 1 : 0) - (x == width - 1 ? 1 : 0);
+                let h = y < 3 ? 2 : (y == 3 ? 1 : 0);
+                if (mask.Weight(x, y) != w * h * 512) { return 103; }
+                x += 1;
+            }
+            y += 1;
+        }
+        width += 1;
+    }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = Transforms(); if (a != 0) { return a; }
+    let b = Gradients(); if (b != 0) { return b; }
+    let c = Coverage(); if (c != 0) { return c; }
+    let d = Curves(); if (d != 0) { return d; }
+    let e = Raster(); if (e != 0) { return e; }
+    let f = Frames(); if (f != 0) { return f; }
+    let g = Strokes(); if (g != 0) { return g; }
+    let h = Dashes(); if (h != 0) { return h; }
+    let j = Flattened(); if (j != 0) { return j; }
+    let k = Textured(); if (k != 0) { return k; }
+    return Masks();
+}

@@ -1,0 +1,237 @@
+module Graphics;
+
+// Filter 0 and stored DEFLATE blocks keep the encoder small and give a
+// fixed output bound. Block boundaries can split rows and RGB triples.
+class DeflateStore {
+    int left;
+    int block;
+    int a;
+    int b;
+    public DeflateStore(int n) { left = n; block = 0; a = 1; b = 0; }
+    public mut void Put(ref Vector<byte> bytes, int value) {
+        if (block == 0) {
+            block = Min(left, 65535);
+            bytes.Add((byte)(left == block ? 1 : 0));
+            bytes.Add((byte)(block & 255));
+            bytes.Add((byte)(block >> 8));
+            let check = 65535 - block;
+            bytes.Add((byte)(check & 255));
+            bytes.Add((byte)(check >> 8));
+            left -= block;
+        }
+        bytes.Add((byte)value);
+        block -= 1;
+        a += value;
+        if (a >= 65521) { a -= 65521; }
+        b += a;
+        if (b >= 65521) { b -= 65521; }
+    }
+    public uint Adler32() {
+        if (left != 0 || block != 0) { fail GraphicsError.BadImage; }
+        return ((uint)b << 16) | (uint)a;
+    }
+}
+
+int Straight(uint color, int shift, int alpha) =>
+    alpha == 0 ? 0 : (Component(color, shift) * 255 + alpha / 2) / alpha;
+
+// A fixed Huffman block can reuse a whole RGB or RGBA pixel at a
+// distance of three or four bytes. Each run starts with literal samples,
+// so a match can never refer to padding, a row filter or a previous row.
+int Repeated(in Image source, int x, int y, int channels, uint pixel) {
+    let end = Min(source.Width(), x + 1 + 258 / channels);
+    let mut next = x + 1;
+    while (next < end && source.Pixel(next, y) == pixel) { next += 1; }
+    return next - x;
+}
+
+// Charge the worst possible literal or length code before choosing the
+// encoder. Bound the result by the stored stream even on noisy images.
+bool Shorter(in Image source, int channels) {
+    let budget = (source.Width() * channels + 1) * source.Height() * 8;
+    if (budget < 2048) { return false; }
+    let mut cost = 3 + 7 + 8 * source.Height();
+    let mut y = 0;
+    while (y < source.Height()) {
+        let mut x = 0;
+        while (x < source.Width()) {
+            let n = Repeated(in source, x, y, channels, source.Pixel(x, y));
+            cost += channels * 9 + (n > 1 ? 18 : 0);
+            if (cost >= budget) { return false; }
+            x += n;
+        }
+        y += 1;
+    }
+    return true;
+}
+
+int ReverseCode(int code, int count) {
+    let mut reversed = 0;
+    let mut i = 0;
+    while (i < count) {
+        reversed = (reversed << 1) | ((code >> i) & 1);
+        i += 1;
+    }
+    return reversed;
+}
+
+class DeflateRuns {
+    Vector<int> literal;
+    int bits;
+    int pending;
+    int a;
+    int b;
+    public DeflateRuns() {
+        literal = Vector<int>();
+        let mut i = 0;
+        while (i < 256) {
+            literal.Add(i < 144 ? ReverseCode(i + 48, 8) : ReverseCode(i + 256, 9));
+            i += 1;
+        }
+        bits = 3; pending = 3; // BFINAL and fixed Huffman codes
+        a = 1; b = 0;
+    }
+    mut void Write(ref Vector<byte> data, int value, int count) {
+        bits = bits | (value << pending);
+        pending += count;
+        while (pending >= 8) {
+            data.Add((byte)(bits & 255));
+            bits = bits >> 8;
+            pending -= 8;
+        }
+    }
+    mut void ByteValue(ref Vector<byte> data, int n) {
+        let code = literal[n].Copy();
+        Write(ref data, code, n < 144 ? 8 : 9);
+    }
+    mut void Repeat(ref Vector<byte> data, int length, int channels) {
+        let mut code = 257 + length - 3;
+        let mut extra = 0;
+        let mut tail = 0;
+        if (length == 258) { code = 285; }
+        else if (length > 10) {
+            let mut rest = length - 11;
+            code = 265;
+            extra = 1;
+            while (rest >= (4 << extra)) {
+                rest -= 4 << extra;
+                extra += 1;
+                code += 4;
+            }
+            code += rest >> extra;
+            tail = rest & ((1 << extra) - 1);
+        }
+        if (code <= 279) { Write(ref data, ReverseCode(code - 256, 7), 7); }
+        else { Write(ref data, ReverseCode(192 + code - 280, 8), 8); }
+        if (extra > 0) { Write(ref data, tail, extra); }
+        Write(ref data, channels == 3 ? 8 : 24, 5);
+    }
+    public mut void Row(ref Vector<byte> data) {
+        ByteValue(ref data, 0);
+        b = (b + a) % 65521;
+    }
+    public mut void Pixels(ref Vector<byte> data, int count, int r, int g, int blue, int alpha) {
+        let channels = alpha < 0 ? 3 : 4;
+        ByteValue(ref data, r); ByteValue(ref data, g); ByteValue(ref data, blue);
+        let mut sum = r + g + blue;
+        let mut weight = r * 3 + g * 2 + blue;
+        if (alpha >= 0) {
+            ByteValue(ref data, alpha);
+            sum += alpha;
+            weight += sum;
+        }
+        if (count > 1) { Repeat(ref data, (count - 1) * channels, channels); }
+        // Fold the arithmetic progression for repeated samples into
+        // Adler-32. A run contains at most 87 pixels.
+        b = (b + count * (a * channels + weight) + count * (count - 1) / 2 * channels * sum) % 65521;
+        a = (a + count * sum) % 65521;
+    }
+    public mut uint Finish(ref Vector<byte> data) {
+        Write(ref data, 0, 7); // end of block
+        if (pending > 0) { data.Add((byte)bits); }
+        return ((uint)b << 16) | (uint)a;
+    }
+}
+
+uint EmitRuns(ref Vector<byte> data, in Image source, bool alpha, uint paper) {
+    let mut stream = DeflateRuns();
+    let mut y = 0;
+    while (y < source.Height()) {
+        stream.Row(ref data);
+        let mut x = 0;
+        while (x < source.Width()) {
+            let pixel = source.Pixel(x, y);
+            let count = Repeated(in source, x, y, alpha ? 4 : 3, pixel);
+            if (alpha) {
+                let a = Component(pixel, 24);
+                stream.Pixels(ref data, count, Straight(pixel, 16, a), Straight(pixel, 8, a), Straight(pixel, 0, a), a);
+            } else {
+                let rgb = Over(pixel, paper);
+                stream.Pixels(ref data, count, Component(rgb, 16), Component(rgb, 8), Component(rgb, 0), -1);
+            }
+            x += count;
+        }
+        y += 1;
+    }
+    return stream.Finish(ref data);
+}
+
+uint EmitStored(ref Vector<byte> data, in Image source, bool alpha, uint paper) {
+    let pitch = 1 + source.Width() * (alpha ? 4 : 3);
+    let mut stream = DeflateStore(pitch * source.Height());
+    let mut y = 0;
+    while (y < source.Height()) {
+        stream.Put(ref data, 0);
+        let mut x = 0;
+        while (x < source.Width()) {
+            let pixel = source.Pixel(x, y);
+            if (alpha) {
+                let a = Component(pixel, 24);
+                stream.Put(ref data, Straight(pixel, 16, a));
+                stream.Put(ref data, Straight(pixel, 8, a));
+                stream.Put(ref data, Straight(pixel, 0, a));
+                stream.Put(ref data, a);
+            } else {
+                let rgb = Over(pixel, paper);
+                stream.Put(ref data, Component(rgb, 16));
+                stream.Put(ref data, Component(rgb, 8));
+                stream.Put(ref data, Component(rgb, 0));
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    return stream.Adler32();
+}
+
+Vector<byte> EncodePng(in Image source, bool alpha, uint paper) {
+    let mut data = Vector<byte>();
+    let mut crc = Crc32();
+    Big(ref data, (uint)0x89504e47);
+    Big(ref data, (uint)0x0d0a1a0a);
+    let header = Chunk(ref data, (uint)0x49484452);
+    Big(ref data, (uint)source.Width());
+    Big(ref data, (uint)source.Height());
+    data.Add((byte)8); data.Add((byte)(alpha ? 6 : 2));
+    data.Add((byte)0); data.Add((byte)0); data.Add((byte)0);
+    Seal(ref data, header, ref crc);
+    let payload = Chunk(ref data, (uint)0x49444154);
+    data.Add((byte)120); data.Add((byte)1);
+    let sum = Shorter(in source, alpha ? 4 : 3) ? EmitRuns(ref data, in source, alpha, paper)
+                                                : EmitStored(ref data, in source, alpha, paper);
+    Big(ref data, sum);
+    Seal(ref data, payload, ref crc);
+    let end = Chunk(ref data, (uint)0x49454e44);
+    Seal(ref data, end, ref crc);
+    return data;
+}
+
+public Vector<byte> Png(in Image source, uint paper) {
+    if (Component(paper, 24) != 255) { fail GraphicsError.BadColor; }
+    return EncodePng(in source, false, paper);
+}
+public Vector<byte> PngAlpha(in Image source) => EncodePng(in source, true, (uint)0);
+public void WritePng(string path, in Image source) {
+    let data = PngAlpha(in source);
+    File.WriteBytes(path, data);
+}

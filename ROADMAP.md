@@ -6,14 +6,14 @@ The distribution will include the kernel, drivers, system services, a command-li
 
 ## Where we are
 
-**15 December 2026.** The original K04 session was demonstrated on both hosts and in VMware and VirtualBox. The current [development profile](IMPLEMENTATION.md) extends the compiler and kernel beyond that baseline and includes an experimental [Slurb shell](programs/shell/README.md). See the [archived test results](kernel/tests/evidence/native/README.md) for the earlier machines and images exercised.
+**16 December 2026.** The original K04 session was demonstrated on both hosts and in VMware and VirtualBox. The current [development profile](IMPLEMENTATION.md) extends the compiler and kernel beyond that baseline and includes an experimental [Slurb shell](programs/shell/README.md). See the [archived test results](kernel/tests/evidence/native/README.md) for the earlier machines and images exercised.
 
 | Area | Working in the development profile | Still ahead |
 | --- | --- | --- |
 | Slurb | Reproducible bootstrap, application commands on Linux and Windows, classes, generics, moves, loans, typed error handling with selectable handlers, storage that is counted, released and reused, local children, OS threads, executors, mutexes and checked shared libraries with optional loading on first use on both systems. SlurbOS can compile and link freestanding programs and rebuild its compiler | The standard libraries beyond the edition's foundation and a complete SlurbOS development environment |
 | Boot and devices | Checked UEFI handoff, kernel page tables, a 2 GiB user address space, copy-on-write and file mappings, shared memory, compression, encrypted swap, timer and keyboard interrupts and interrupt-driven IDE commands on marked scratch media | Broader device support, fully asynchronous paging and physical-machine testing |
 | Shell and programs | Hierarchical volumes, queued file I/O with cancellation and atomic replacement, user-mode programs from a boot volume and files, timer scheduling on up to eight CPUs, handle rights, channels, service recovery with persistent receipts and per-program resource accounting | Login sessions, parallel kernel policy and general-purpose storage drivers |
-| Desktop and distribution | Keyboard and framebuffer console | Application framework, graphical desktop, installation, updates and recovery |
+| Desktop and distribution | [Multi-window compositor](IMPLEMENTATION.md#windows) and [shared Slurb apps](desktop/README.md) on SlurbOS, Linux and Windows. Smooth software 2D, programmable 3D, original glyphs, control classes, prioritized layout, Slurb drawings and PNG export | General guest package support, host integration, accessibility, desktop session, installation, updates and recovery |
 
 ## Delivery order
 
@@ -28,9 +28,9 @@ The [language plan](language/docs/roadmap.md) covers the compiler and libraries 
 | K06–K08 · Time, storage and processes | Tested on virtual hardware | Timer, PS/2 and IDE interrupts, persistent volumes, guarded system calls, isolated faults, preemption with floating-point state, stack and heap growth, and cancellable reads, writes, truncations and file replacement. The [driver limits](IMPLEMENTATION.md#file-requests) describe the remaining synchronous paths. |
 | K09–K12 · Services and scaling | Implemented for the VM test profile | Isolated service failure and recovery, bounded traces and wait chains, per-program CPU, memory and I/O accounting, durable retry across reboot and per-CPU work queues. `affinity FILE` verifies 256 resumes and 64 file requests across 16 workers. The boot processor serializes system calls and kernel policy. |
 | M09–M16 · Slurb libraries | Planned | Release the standard libraries for Linux. Port the required interfaces to SlurbOS and test each against native SlurbOS services. |
-| [U01–U03 · Command-line system](#command-line-userland) | U02 prototype | Run a program, use Slurb at the prompt, filter directory and text data, define commands and save scripts. Login sessions, general job control and the full-screen editor remain open. |
+| [U01–U03 · Command-line system](#command-line-userland) | U01–U03 prototypes | Run a program, use Slurb at the prompt, filter directory and text data, define commands and save scripts. [Temporary login sessions](desktop/permissions.md#try-the-current-implementation) work on a test volume. Persistent accounts, general job control and the full-screen editor remain open. |
 | [U04–U05 · Services and development](#system-services-and-development-tools) | Partial | [Build and test single-module programs](IMPLEMENTATION.md#building-programs-in-slurbos) and verify compiler self-hosting in the guest. Device services, networking, debugging and image creation remain open. |
-| [D00–D05 · Graphical desktop](desktop/roadmap.md) | Planned | Build the display and input services, application lifecycle, windows, file manager and accessible desktop session. |
+| [D00–D05 · Graphical desktop](desktop/roadmap.md) | D04 underway | Extend the [software renderer](desktop/rendering.md) and qualify [Slurb-drawn controls](desktop/toolkit.md) in [independent panels](desktop/presentation.md), native windows and the SlurbOS workspace. Exercise [file grants and task recovery](desktop/desk/README.md) alongside the [application lifecycle](desktop/lifecycle.md). Extend [Terminal](desktop/desk/README.md#use-terminal), settings and accessible navigation. |
 | [Everyday applications](#everyday-applications) | Planned | Complete the workflows below with the software supplied by the distribution. |
 | [Complete distribution](#distribution-release-criteria) | Planned | Install, use, update, repair and rebuild the system on a clean target. |
 
@@ -46,7 +46,7 @@ Define the SlurbOS executable format, process entry and system call interface. S
 
 ### U02 · Shell and base utilities
 
-The [prototype](programs/shell/README.md) runs in user space on the boot console. It uses the Slurb compiler for expressions, statements and typed command declarations. File commands accept literal names and explicit braced values. The current session supports a working directory, history, completion, directory patterns, structured results, buffered text pipelines and saving checked scripts. The [shared transcript](kernel/tests/repl.out) exercises both command and language input.
+The [prototype](programs/shell/README.md) runs in user space on the boot console and inside [Terminal](desktop/desk/README.md#use-terminal). It uses the Slurb compiler for expressions, statements and typed command declarations. File commands accept literal names and explicit braced values. The current session supports a working directory, history, completion, directory patterns, structured results, buffered text pipelines and saving checked scripts. The [shared transcript](kernel/tests/repl.out) exercises both command and language input.
 
 Integrate the shell with U01. Extend the interactive runtime, provide general streams between programs, propagate exit status and cancellation, and add foreground and background job control. Keep the session's working directory and grants consistent across launches. Decide which remaining utilities need separate programs as their Slurb library interfaces become available.
 
@@ -65,6 +65,8 @@ Document the command syntax and exit codes for each utility. Include built-in he
 ### U03 · Vim-style terminal editor
 
 Build a keyboard-driven editor in Slurb that works on the text console before the graphical desktop exists. Start with full-screen redraw, cursor movement, scrolling, UTF-8 text, line endings and safe file replacement. Add Normal, Insert, Visual and command-line modes, motions and counts, delete, change, yank, paste, undo, redo, search, substitution, multiple buffers, split views and Slurb syntax highlighting.
+
+**In the guest.** Try [edit and view](desktop/desk/README.md#edit-in-the-console-or-terminal) at the console and in Terminal. [The disk test](kernel/tests/modal.py) compares both results after reboot and exercises an external change while Text is open.
 
 **Acceptance.** Open a source file, enter Insert mode with `i`, edit a line, press Escape, search with `/`, repeat a change, undo it and save with `:wq`. Reopen the file after reboot. Exercise `:q!`, a read-only file, a full disk and recovery of unsaved changes after a crash. Repeat the same editing script in the graphical terminal once D04 is available.
 

@@ -1,0 +1,87 @@
+module Modal;
+import Documents.Journal;
+
+public class Workspace {
+    public Vector<Buffer> Files;
+    public Commands Input;
+    public int Current;
+    public int Other;
+    Vector<int> closed;
+    public Workspace() {
+        Files = Vector<Buffer>(); Input = Commands();
+        Current = -1; Other = -1; closed = Vector<int>();
+    }
+    public bool Active() => Current >= 0;
+    public bool Split() => Other >= 0 && Other != Current;
+    public int Count() => Files.Count;
+    public bool Dirty() {
+        foreach (file in Files) { if (file.Dirty()) { return true; } }
+        return false;
+    }
+    public mut void Message(string text) { Input.Status = text; }
+    public mut bool Open(Buffer page, bool split) {
+        if (Count() >= 4) { Message("Four buffers open. Close one with :q"); return false; }
+        if (split && Active()) { Other = Current; }
+        Files.Add(page);
+        Current = Count() - 1;
+        Message(Files[Current].ReadOnly ? "Read only" : "");
+        return true;
+    }
+    public mut void Select(int index) {
+        if (index < 0 || index >= Count()) { Message("Buffer not found"); return; }
+        if (index == Other) { Other = Current; }
+        Current = index;
+    }
+    public mut void Close(bool discard) {
+        if (!Active()) { return; }
+        if (!discard && Files[Current].Dirty()) {
+            Message("Unsaved changes. Use :wq to save or :q! to discard"); return;
+        }
+        let handle = Files[Current].Handle;
+        if (handle >= 0) { closed.Add(handle); }
+        Files.RemoveAt(Current);
+        if (Other >= 0) { Current = Other > Current ? Other - 1 : Other; Other = -1; }
+        else { Current = Low(Current, Count() - 1); }
+    }
+    public mut int Released() => closed.Count == 0 ? -1 : closed.RemoveAt(0);
+    public mut void Published(int handle, int version, string name) {
+        let page = Files.GetMut(Current);
+        if (page.Handle >= 0 && page.Handle != handle) { closed.Add(page.Handle); }
+        if (page.Handle != handle) { page.Draft = Journal(false); }
+        page.Handle = handle; page.Name = name; page.ReadOnly = false;
+        page.Published(version);
+        Input.Status = "Saved";
+    }
+    public mut EditAction Action() {
+        let choice = Input.Take();
+        if (!Active()) { return EditAction.None; }
+        if (choice == EditAction.Quit || choice == EditAction.Discard) { Close(choice == EditAction.Discard); }
+        else if (choice == EditAction.QuitAll) { while (Active()) { Close(true); } }
+        else if (choice == EditAction.Previous) { Select((Current + Count() - 1) % Count()); }
+        else if (choice == EditAction.Next) { Select((Current + 1) % Count()); }
+        else if (choice == EditAction.Only) { Other = -1; }
+        else if (choice == EditAction.Split && Input.Argument == "") {
+            if (Count() < 2) { Message("Use :split FILE to open a second buffer"); }
+            else { Other = (Current + Count() - 1) % Count(); }
+        } else if (choice == EditAction.Switch) {
+            let mut index = 0;
+            foreach (file in Files) {
+                if (Input.Argument == $"{index + 1}" || file.Name == Input.Argument) { break; }
+                index += 1;
+            }
+            Select(index);
+        } else if ((choice == EditAction.Write || choice == EditAction.WriteQuit) && Files[Current].ReadOnly) {
+            Message("Read only. Use :w NAME to save a copy");
+        } else { return choice; }
+        return EditAction.None;
+    }
+}
+
+void SendKey(ref Commands controls, ref Vector<Buffer> files, int index, int key) {
+    let page = files.GetMut(index);
+    Press(ref controls, ref page, key);
+}
+public void Key(ref Workspace desk, int key) {
+    let at = desk.Current;
+    if (at >= 0) { SendKey(ref desk.Input, ref desk.Files, at, key); }
+}

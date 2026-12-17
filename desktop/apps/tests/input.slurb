@@ -1,0 +1,98 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+// A close request after the synthetic input is a fence in this window's
+// queue. An ignored or duplicate text event must fail the test too.
+bool ExpectInput(ref Desktop desktop, Peer owner, string expected) {
+    desktop.RequestClose(owner);
+    let mut commits = 0;
+    while (true) {
+        let event = desktop.Wait();
+        if (event.Kind == Signal.Text) {
+            if (!owner.Matches(event) || event.Text != expected) { return false; }
+            commits += 1;
+        }
+        if (event.Kind == Signal.Close) {
+            if (!owner.Matches(event)) { return false; }
+            return commits == (expected == "" ? 0 : 1);
+        }
+    }
+    return false;
+}
+
+bool ValidScale(Event value, Peer peer, int monitor, int size) {
+    return value.Kind == Signal.Scale && peer.Matches(value) && value.X == monitor &&
+           value.Y == size && value.Code == InterfacePercent(monitor, size);
+}
+
+bool CheckScale(ref Desktop desktop, Peer first, Peer other) {
+    let nativeSize = desktop.DisplayPercent(first);
+    let original = desktop.Enlargement();
+    let second = desktop.DisplayPercent(other);
+    let selected = second == 175 ? 125 : 175;
+    let low = try desktop.SetDisplayPercent(other, 49);
+    let high = try desktop.SetDisplayPercent(first, 401);
+    if (match low { Ok() => true, Err(_) => false }) { return false; }
+    if (match high { Ok() => true, Err(_) => false }) { return false; }
+    // Only the last pending override matters. No change to the first peer.
+    desktop.SetDisplayPercent(other, 300);
+    desktop.SetDisplayPercent(other, selected);
+    if (!ValidScale(desktop.Poll(), other, selected, original)) { return false; }
+    if (desktop.DisplayPercent(other) != selected || desktop.DisplayPercent(first) != nativeSize) { return false; }
+    desktop.SetDisplayPercent(first, 250);
+    desktop.SetDisplayPercent(first, 0);
+    if (desktop.Poll().Kind == Signal.Scale) { return false; }
+    if (desktop.ScalePercent(first) != InterfacePercent(nativeSize, original)) { return false; }
+    let invalid = try desktop.SetEnlargement(201);
+    if (match invalid { Ok() => true, Err(_) => false }) { return false; }
+    if (desktop.Enlargement() != original || InterfacePercent(125, 150) != 188 ||
+        InterfacePercent(400, 125) != 400) { return false; }
+    let next = original >= 200 ? 100 : (original / 25 + 1) * 25;
+    if (!ScaleShortcut(first)) { return false; }
+    let mut seen = 0;
+    while (seen < 3) {
+        let value = desktop.Wait();
+        if (value.Kind == Signal.Text || value.Kind == Signal.Key) { return false; }
+        if (value.Kind == Signal.Scale) {
+            let bit = first.Matches(value) ? 1 : (other.Matches(value) ? 2 : 0);
+            if (bit == 0 || (seen & bit) != 0) { return false; }
+            if (bit == 1 && !ValidScale(value, first, nativeSize, next)) { return false; }
+            if (bit == 2 && !ValidScale(value, other, selected, next)) { return false; }
+            seen = seen | bit;
+        }
+    }
+    if (desktop.DisplayPercent(other) != selected || desktop.Enlargement() != next) { return false; }
+    desktop.SetDisplayPercent(other, 0);
+    if (!ValidScale(desktop.Poll(), other, second, next)) { return false; }
+    // Closing the first window before dispatch must leave exactly one
+    // correctly addressed notification in the queue.
+    desktop.SetEnlargement(original);
+    desktop.Close(first);
+    let remaining = desktop.Wait();
+    let stale = try desktop.SetDisplayPercent(first, 250);
+    if (match stale { Ok() => true, Err(_) => false }) { return false; }
+    return ValidScale(remaining, other, second, original);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (!CheckText()) { return 1; }
+    let mut desktop = Desktop();
+    let first = desktop.Open("Slurb input A", 180, 80, false);
+    let other = desktop.Open("Slurb input B", 180, 80, false);
+    let scale = desktop.ScalePercent(first);
+    if (scale < 50 || scale > 400 || desktop.ScalePercent(other) != InterfacePercent(desktop.DisplayPercent(other), desktop.Enlargement())) { return 12; }
+    Print($"Interface scale {scale}%\n");
+    if (desktop.PositionInput(first, Rect(1, 2, 1, 20)) ||
+        desktop.PositionInput(other, Rect(-1, 5, 0, 24)) ||
+        desktop.PositionInput(first, Rect(0, 8, 1, 16385))) { return 16; }
+    let code = NativeKeys(ref desktop, first, other);
+    if (code != 0) { return code; }
+    if (!CheckScale(ref desktop, first, other)) { return 13; }
+    let saved = SendText(other);
+    if (!ExpectInput(ref desktop, other, saved)) { return 2; }
+    desktop.Close(other);
+    Print("Native text input, mixed scales and focus isolation passed.\n");
+    return 0;
+}

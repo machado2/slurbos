@@ -1,0 +1,22 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+import Keymaps.Translate;
+import Keymaps.LayoutCount;
+
+// Receive a physical token and the modifier/layout snapshot that belongs
+// to this key. Control shortcuts use the physical position even when the
+// printable alphabet is different.
+Event PhysicalInput(long peer, int key, int layout, int modifiers) {
+    if (layout < 0 || layout >= LayoutCount()) { return Event(peer, Signal.Ignore, 0, 0, 0); }
+    if (key == 147 || key == 148) { return Event(peer, Signal.Key, 0, 0, key == 147 ? 1 : 5); }
+    if (key >= 1 && key <= 26 && (modifiers & 4) != 0) {
+        return Event(peer, Signal.Key, 0, 0, 320 + key + ((modifiers & 1) == 1 ? 128 : 0));
+    }
+    if (key < 32 || (key >= 127 && key <= 137)) {
+        return Event(peer, Signal.Key, 0, 0, key == 10 ? 13 : key);
+    }
+    let value = Translate(layout, key, modifiers);
+    if (value < 0) { return Event(peer, Signal.Dead, layout == 1 ? 2 : 1, 0, 0 - value); }
+    return Character(peer, value);
+}

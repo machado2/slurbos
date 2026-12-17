@@ -1,0 +1,609 @@
+module Components;
+import Libraries.BindClasses;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Platform.Image;
+import Platform.Byte;
+import Platform.VirtualPages;
+import Loader.Locate;
+import Loader.Length;
+import Loader.Programs;
+import Loader.Word;
+import Loader.Half;
+import Loader.Check;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.ReadFile;
+import Storage.Stage;
+import Storage.Resolve;
+import Storage.Path;
+import Storage.OpenId;
+import Storage.PathLimit;
+
+// The launcher and desktop approval checks use this scratch space
+// only while the file queue is idle. 0x50500000..0x508fffff holds
+// the complete checked image. Reads into Stage cannot overwrite it.
+// Each of the 16 nodes stores the object, sequence, header, text and
+// dependency mask. The entry module is always node zero.
+int Work() => 0x50070000;
+int Root() => 0x50500000;
+int Node(int index) => Work() + 32 + index * 32;
+int Buffer() => Work() + 768;
+int Count() => Get32(Work());
+int Level() => Get32(Work() + 4);
+int End() => Get32(Work() + 8);
+int Max() => Root() + 4194304;
+int Copy(int to, int from, int n) {
+    let mut i = 0;
+    while (i < n) { Put(to + i, Fetch(from + i)); i += 1; }
+    return n;
+}
+int Same(int a, int b, int n) {
+    let mut i = 0;
+    while (i < n) {
+        if (Fetch(a + i) != Fetch(b + i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Matches(int first, string word, int n) {
+    let mut i = 0;
+    while (i < n) {
+        if (Fetch(first + i) != Byte(word, i)) { return 0; }
+        i += 1;
+    }
+    return Fetch(first + n) == 0 ? 1 : 0;
+}
+int Text(int first, string word, int n) {
+    let mut i = 0;
+    while (i < n) { Put(first + i, Byte(word, i)); i += 1; }
+    return n;
+}
+int Show(int a, int n) {
+    let mut i = 0;
+    while (i < n && Fetch(a + i) != 0) { Write(Fetch(a + i)); i += 1; }
+    return 0;
+}
+int ShowPath(int id) {
+    if (id == -2) { return Print("SlurbOS/Console"); }
+    if (id == -3) { return Print("SlurbOS/User"); }
+    if (id == -5) { return Print("SlurbOS/Runtime"); }
+    if (id == -6) { return Print("SlurbOS/Toolkit"); }
+    let a = OpenId(id);
+    if (a < 0) { return Print("<unavailable>"); }
+    Write(47);
+    return Show(a + 16, Fetch(a + 12));
+}
+int Error(int id, int record, string reason) {
+    if (Level() > 0) {
+        Print("load ");
+        ShowPath(id);
+        if (record != 0) {
+            Write(32);
+            Show(record, 32);
+            Write(46);
+            Show(record + 32, 32);
+        }
+        Print(": ");
+        Print(reason);
+        Write(10);
+    }
+    return -1;
+}
+
+// The immutable example archive and the system calls follow the
+// compiler in the boot volume. Library data is never a boot program.
+int Archive() {
+    let last = Programs() - 1;
+    if (last < 0) { return -1; }
+    let at = Locate(last) + Length(last);
+    if (Word(0, at, 0) != 0x50434c53 || Word(0, at, 4) < 1 || Word(0, at, 4) > 64) { return -1; }
+    return at;
+}
+int ListComponents() {
+    let at = Archive();
+    if (at < 0) { return Print("no components\n"); }
+    let mut index = 0;
+    let mut shown = 0;
+    while (index < Word(0, at, 4)) {
+        let entry = at + 8 + index * 24;
+        let mut j = 0;
+        while (j < 16 && Image(entry + j) > 0) {
+            Put(Buffer() + j, Image(entry + j)); j += 1;
+        }
+        Put(Buffer() + j, 0);
+        if (System(Buffer()) == 0 && Matches(Buffer(), "Runtime", 7) == 0) {
+            if (shown > 0) { Write(32); }
+            Show(Buffer(), j);
+            shown += 1;
+        }
+        index += 1;
+    }
+    return Write(10);
+}
+int Asset(int first, int n) {
+    let at = Archive();
+    if (at < 0 || n < 1 || n > 15) { return -1; }
+    let mut index = 0;
+    while (index < Word(0, at, 4)) {
+        let entry = at + 8 + index * 24;
+        let mut i = 0;
+        while (i < n && Image(entry + i) == Fetch(first + i)) { i += 1; }
+        if (i == n && Image(entry + n) == 0) { return entry; }
+        index += 1;
+    }
+    return -1;
+}
+int ReadAsset(int first, int n) {
+    let entry = Asset(first, n);
+    if (entry < 0) { return -1; }
+    let pos = Word(0, entry, 16);
+    let size = Word(0, entry, 20);
+    if (size < 80 || size > 4194304 || pos < 0 || pos > 67108864) { return -1; }
+    let source = Archive() + pos;
+    let mut i = 0;
+    while (i < size) {
+        let b = Image(source + i);
+        if (b < 0) { return -1; }
+        Put(Stage() + i, b);
+        i += 1;
+    }
+    return size;
+}
+
+// Installation folders use a same-named executable or an entry
+// named Run. A directory containing both has no implicit selection.
+int Entry(int id) {
+    let file = OpenId(id);
+    if (file < 0) { return -1; }
+    if (Fetch(file + 15) >= 4) { return -1; }
+    if (Fetch(file + 15) != 3) { return id; }
+    let n = Fetch(file + 12);
+    let mut j = n;
+    while (j > 0 && Fetch(file + 15 + j) != 47) { j -= 1; }
+    let path = Buffer();
+    Copy(path, file + 16, n);
+    Put(path + n, 47);
+    Copy(path + n + 1, file + 16 + j, n - j);
+    let named = Resolve(path, n + 1 + n - j);
+    Text(path + n + 1, "Run", 3);
+    let other = Resolve(path, n + 4);
+    if (named >= 0 && other >= 0 && named != other) { return -1; }
+    let chosen = named >= 0 ? named : other;
+    let a = OpenId(chosen);
+    return a >= 0 && Fetch(a + 15) == 2 ? chosen : -1;
+}
+int Revision(int id) {
+    let a = OpenId(id);
+    return a < 0 || Fetch(a + 15) != 2 ? -1 : Get32(a + 4);
+}
+
+int Name(int a) {
+    let mut n = 0;
+    while (n < 32 && Fetch(a + n) != 0) {
+        let c = Fetch(a + n);
+        if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && c != 95 &&
+            !(n > 0 && c >= 48 && c <= 57)) { return -1; }
+        n += 1;
+    }
+    if (n < 1 || n == 32) { return -1; }
+    let mut i = n;
+    while (i < 32) { if (Fetch(a + i) != 0) { return -1; } i += 1; }
+    return n;
+}
+int Signature(int a) {
+    let mut n = 0;
+    if (Fetch(a) == 48) { n = 1; }
+    else {
+        while (n < 8 && Fetch(a + n) >= 49 && Fetch(a + n) <= 51) { n += 1; }
+    }
+    if (n == 0) { return 0; }
+    if (Fetch(a + n) == 62) {
+        let result = Fetch(a + n + 1);
+        if (result != 50 && result != 51 && result != 53) { return 0; }
+        n += 2;
+    }
+    while (n < 16) { if (Fetch(a + n) != 0) { return 0; } n += 1; }
+    return 1;
+}
+int System(int a) {
+    if (Matches(a, "Console", 7) == 1) { return -2; }
+    if (Matches(a, "User", 4) == 1) { return -3; }
+    if (Matches(a, "Platform", 8) == 1 || Matches(a, "Channel", 7) == 1) { return -4; }
+    return 0;
+}
+int Record(int a, int k) => a + 80 + k * 96;
+int Code(int a) => Record(a, Get32(a + 64) + Get32(a + 68));
+int Sums(int a, int n, int extended) {
+    let mut low = 1;
+    let mut high = 0;
+    let mut i = 4;
+    while (i < n) {
+        if (i == 24) { i = extended == 1 ? 28 : 32; }
+        low = (low + Fetch(a + i)) % 65521;
+        high = (high + low) % 65521;
+        i += 1;
+    }
+    if (extended == 1) {
+        return low == Half(1, a, 24) && high == Half(1, a, 26) ? 1 : 0;
+    }
+    Put(a + 24, low & 255);
+    Put(a + 25, low >> 8);
+    Put(a + 26, high & 255);
+    Put(a + 27, high >> 8);
+    return 1;
+}
+// Verify counts before deriving a single address from the records.
+// Every export names local code, every import one distinct, zeroed
+// rel32 trampoline. Only the linker writes its four-byte displacement.
+int Valid(int a, int bytes, int main, int system) {
+    if (bytes < 81 || bytes > 4194304 || Get32(a) != (main == 1 ? 0x32584c53 : 0x314c4c53) ||
+        Get32(a + 4) != bytes || Get32(a + 28) != 0x31343653 || Get32(a + 76) != 0 ||
+        Name(a + 32) < 1 || System(a + 32) != system) { return 0; }
+    let exports = Get32(a + 64);
+    let imports = Get32(a + 68);
+    let size = Get32(a + 72);
+    if (exports < 1 || exports > 384 || imports < 0 || imports > 384 - exports ||
+        size < 1 || size != bytes - 80 - 96 * (exports + imports)) { return 0; }
+    let entry = Get32(a + 8);
+    let init = Get32(a + 12);
+    let stack = Get32(a + 16);
+    let heap = Get32(a + 20);
+    if (main == 1) {
+        if (entry < 0 || entry >= size || stack < 1 || stack > 16 ||
+            heap < 0 || heap > VirtualPages() - 1088) { return 0; }
+    } else if (entry != -1 || stack != 0 || heap != 0) { return 0; }
+    if (init < -1 || init >= size || Sums(a, bytes, 1) != 1) { return 0; }
+    let mut found = 0;
+    let mut started = 0;
+    let mut i = 0;
+    while (i < exports + imports) {
+        let r = Record(a, i);
+        let effect = Get32(r + 80);
+        let hint = Get32(r + 84);
+        let release = Get32(r + 88);
+        let offset = Get32(r + 92);
+        if (Name(r) < 1 || Name(r + 32) < 1 || Signature(r + 64) == 0 ||
+            effect < 0 || effect > 1 || hint < 0 || hint > 3 || offset < 0 || offset >= size ||
+            (hint == 3 ? release < 1 : release != 0)) { return 0; }
+        let mut j = i < exports ? 0 : exports;
+        while (j < i) {
+            let prior = Record(a, j);
+            if (Same(prior, r, 64) == 1) { return 0; }
+            let distance = Get32(prior + 92) - offset;
+            if (i >= exports && distance > -5 && distance < 5) { return 0; }
+            j += 1;
+        }
+        if (i < exports) {
+            if (hint != 0 || Same(a + 32, r, 32) != 1) { return 0; }
+            if (effect == 0 && Fetch(r + 64) == 48 && Fetch(r + 65) == 0) {
+                if (entry == offset && Matches(r + 32, "Main", 4) == 1) { found = 1; }
+                if (init == offset && Matches(r + 32, "Init", 4) == 1) { started = 1; }
+            }
+        } else {
+            let at = Code(a) + offset;
+            if (offset > size - 5 || Fetch(at) != 233 || Get32(at + 1) != 0) { return 0; }
+        }
+        i += 1;
+    }
+    return (main == 0 || found == 1) && (init == -1 || started == 1) ? 1 : 0;
+}
+
+// Resolve only relative to the installation, a fixed system root or
+// the requested shared release. A private file with bad contents is
+// still a candidate. Never hide its diagnostic with a second search.
+int Number(int dest, int value) {
+    let mut n = 0;
+    if (value >= 10) { n = Number(dest, value / 10); }
+    Put(dest + n, 48 + value % 10);
+    return n + 1;
+}
+// This marker comes from the resolver branch actually taken. A file
+// called Toolkit in an application directory is always private.
+int SystemChoice() => Work() + 20;
+int SystemKit() => Get32(Work() + 16);
+int Provider(int home, int r) {
+    Set32(SystemChoice(), 0);
+    let hint = Get32(r + 84);
+    let os = System(r);
+    if (os != 0) { return hint == 2 ? os : -4; }
+    let path = Buffer();
+    let lengthOfName = Name(r);
+    let mut length = 0;
+    if (hint == 3) {
+        length = Text(path, "Shared/", 7);
+        length += Copy(path + length, r, lengthOfName);
+        Put(path + length, 47);
+        length += 1;
+        length += Number(path + length, Get32(r + 88));
+        Put(path + length, 47);
+        length += 1;
+    } else {
+        if (hint != 2) {
+            let a = OpenId(home);
+            if (a < 0) { return -4; }
+            length = Fetch(a + 12);
+            while (length > 0 && Fetch(a + 15 + length) != 47) { length -= 1; }
+            Copy(path, a + 16, length);
+            length += Text(path + length, "Libraries/", 10);
+            let parent = OpenId(Resolve(path, length - 1));
+            if (parent >= 0 && Fetch(parent + 15) != 3) { return -4; }
+            Copy(path + length, r, lengthOfName);
+            Put(path + length + lengthOfName, 0);
+            let id = length + lengthOfName > PathLimit() ? -1 : Resolve(path, length + lengthOfName);
+            if (id >= 0 || hint == 1) { return id; }
+        }
+        Set32(SystemChoice(), 1);
+        length = Text(path, "System/Libraries/", 17);
+    }
+    Copy(path + length, r, lengthOfName);
+    Put(path + length + lengthOfName, 0);
+    return length + lengthOfName > PathLimit() ? -1 : Resolve(path, length + lengthOfName);
+}
+// Only explicit rollback can validate an archived entry. A private
+// library, a direct launch and a prospective grant still require code.
+int ImageRevision(int id, int root) {
+    if (Level() != -2 || root == 0) { return Revision(id); }
+    let file = OpenId(id);
+    return file < 0 || Fetch(file + 15) != 5 ? -1 : Get32(file + 4);
+}
+int Capture(int id, int record, int loaded) {
+    let n = Count();
+    if (n >= 16) { return Error(id, record, "too many modules"); }
+    let os = id == -2 || id == -3 ? id : 0;
+    let revision = os != 0 ? 0 : ImageRevision(id, n == 0 ? 1 : 0);
+    if (os == 0 && revision < 1) { return Error(id, record, "expected installed code"); }
+    let bytes = loaded > 0 ? loaded : (os == 0 ? ReadFile(id) : ReadAsset(record, Name(record)));
+    if (os == 0 && revision != ImageRevision(id, n == 0 ? 1 : 0)) { return Error(id, record, "file changed"); }
+    if (bytes < 1 || bytes > Max() - End()) { return Error(id, record, "read failed or image too large"); }
+    if (Valid(Stage(), bytes, n == 0 ? 1 : 0, os) != 1) { return Error(id, record, "invalid module"); }
+    let a = End();
+    Copy(a, Stage(), bytes);
+    let mut pos = a + bytes;
+    while (pos % 16 != 0) { Put(pos, 0); pos += 1; }
+    Set32(Work() + 8, pos);
+    let node = Node(n);
+    Set32(node, id);
+    Set32(node + 4, revision);
+    Set32(node + 8, a);
+    Set32(node + 12, Code(a));
+    Set32(node + 16, 0);
+    // The identity of the entry itself belongs to its installation.
+    // Provider identities travel with the checked image. The supervisor
+    // checks revisions separately so a same-object move stays valid.
+    if (n > 0) {
+        Set32(Root() + 320 + n * 8, id);
+
+    }
+    Set32(Work(), n + 1);
+    if (Level() >= 2) {
+        Show(a + 32, 32);
+        Print(" -> ");
+        ShowPath(id);
+        Write(10);
+    }
+    return n;
+}
+int Bind(int home, int owner, int r) {
+    let id = Provider(home, r);
+    if (id == -1 || id == -4) {
+        if (Level() > 0 && id == -1) {
+            Print("missing /");
+            let mut i = 0;
+            while (i < PathLimit() && Fetch(Buffer() + i) != 0) { i += 1; }
+            Show(Buffer(), i);
+            Write(10);
+        }
+        return Error(Get32(owner), r, id == -1 ? "missing library" : "invalid origin");
+    }
+    let mut index = 0;
+    while (index < Count()) {
+        let other = Node(index);
+        if (id == Get32(other)) { break; }
+        if (Same(Get32(other + 8) + 32, r, 32) == 1) {
+            return Error(id, r, "conflicting origins");
+        }
+        index += 1;
+    }
+    if (index == Count() && Capture(id, r, 0) < 0) { return -1; }
+    let source = Node(index);
+    let a = Get32(source + 8);
+    if (Same(a + 32, r, 32) == 0) { return Error(id, r, "wrong module"); }
+    let mut symbol = 0;
+    while (symbol < Get32(a + 64)) {
+        let e = Record(a, symbol);
+        if (Same(e + 32, r + 32, 32) == 1) {
+            if (Same(e + 64, r + 64, 16) != 1) { return Error(id, r, "incompatible signature"); }
+            if (Get32(e + 80) != Get32(r + 80)) { return Error(id, r, "incompatible suspension effect"); }
+            if (Get32(e + 80) != 0) { return Error(id, r, "requires a suspending runtime"); }
+            let at = Get32(owner + 12) + Get32(r + 92);
+            let target = Get32(source + 12) + Get32(e + 92);
+            Set32(at + 1, target - (at + 5));
+            Set32(owner + 16, Get32(owner + 16) | (1 << index));
+            return 0;
+        }
+        symbol += 1;
+    }
+    return Error(id, r, "missing symbol");
+}
+
+// Only after checking every edge, generate a position-independent
+// startup sequence. Call each initializer once in dependency order.
+// A nonzero return jumps directly to exit without entering Main.
+int Call(int pc, int target) {
+    Put(pc, 232);
+    Set32(pc + 1, target - (pc + 5));
+    return pc + 5;
+}
+int StartOffset(int root) {
+    if (Level() != -1) { return Get32(root + 8); }
+    let mut i = 0;
+    while (i < Get32(root + 64)) {
+        let r = Record(root, i);
+        if (Matches(r + 32, "Import", 6) == 1 && Fetch(r + 64) == 48 && Fetch(r + 65) == 0 &&
+            Get32(r + 80) == 0) { return Get32(r + 92); }
+        i += 1;
+    }
+    return -1;
+}
+int Startup() {
+    let mut done = 0;
+    let mut pc = Root() + 32;
+    let stop = Root() + 288;
+    while (done != (1 << Count()) - 1) {
+        let mut i = 0;
+        while (i < Count()) {
+            let needs = Get32(Node(i) + 16);
+            if ((done & (1 << i)) == 0 && (needs & done) == needs) { break; }
+            i += 1;
+        }
+        if (i == Count()) { return Error(Get32(Node(0)), 0, "dependency cycle"); }
+        let node = Node(i);
+        let init = Get32(Get32(node + 8) + 12);
+        if (init >= 0) {
+            pc = Call(pc, Get32(node + 12) + init);
+            // test eax,eax / jne exit
+            Put(pc, 133); Put(pc + 1, 192);
+            Put(pc + 2, 15); Put(pc + 3, 133);
+            Set32(pc + 4, stop - (pc + 8));
+            pc += 8;
+        }
+        done = done | (1 << i);
+    }
+    let root = Node(0);
+    let offset = StartOffset(Get32(root + 8));
+    if (offset < 0) { return -1; }
+    pc = Call(pc, Get32(root + 12) + offset);
+    Put(pc, 233);
+    Set32(pc + 1, stop - (pc + 5));
+    // mov edi,eax / xor eax,eax / int 80h / ud2
+    Put(stop, 137); Put(stop + 1, 199);
+    Put(stop + 2, 49); Put(stop + 3, 192);
+    Put(stop + 4, 205); Put(stop + 5, 128);
+    Put(stop + 6, 15); Put(stop + 7, 11);
+    return 0;
+}
+int Link(int program, int home, int bytes) {
+    let mut i = 0;
+    while (i < 544) { Set32(Root() + i, 0); i += 4; }
+    Set32(Work() + 8, Root() + 544);
+    if (Capture(program, 0, bytes) != 0) { return -1; }
+    i = 0;
+    while (i < Count()) {
+        let owner = Node(i);
+        let a = Get32(owner + 8);
+        let mut r = Record(a, Get32(a + 64));
+        while (r < Get32(owner + 12)) {
+            if (Bind(home, owner, r) < 0) { return -1; }
+            r += 96;
+        }
+        i += 1;
+    }
+    if (Startup() != 0) { return -1; }
+    let root = Get32(Node(0) + 8);
+    let total = End() - Root();
+    Set32(Root(), 0x31584c53);
+    Set32(Root() + 4, total);
+    Set32(Root() + 12, total - 32);
+    Set32(Root() + 16, Get32(root + 16));
+    Set32(Root() + 20, Get32(root + 20));
+    Sums(Root(), total, 0);
+    Copy(Stage(), Root(), total);
+    return total;
+}
+
+// A single opening operation for standalone and component programs.
+// home may differ from program when verifying a proposed replacement.
+// In both cases the returned bytes are exactly those given to Launch.
+int Prepare(int program, int home, int detail) {
+    Set32(Work(), 0);
+    Set32(Work() + 4, detail);
+    Set32(Work() + 16, 0);
+    let a = OpenId(program);
+    if (a < 0 || detail < -2 || (detail == -2 ? Fetch(a + 15) != 5 : Fetch(a + 15) >= 4)) { return -1; }
+    let version = Get32(a + 4);
+    let bytes = ReadFile(program);
+    // Installed code always shadows a boot name, even if a read,
+    // checksum or transitive import fails after replacing Stage.
+    let bad = Fetch(a + 15) == 2 ? -14 : -1;
+    if (bytes < 33 || Word(1, Stage(), 4) != bytes || Get32(a + 4) != version) { return bad; }
+    if (Get32(Stage()) == 0x33584c53) {
+        let bound = BindClasses(program, home, bytes);
+        return bound > 0 ? bound : -14;
+    }
+    if (Get32(Stage()) == 0x32584c53) {
+        let linked = Link(program, home, bytes);
+        return linked > 0 ? linked : -14;
+    }
+    if (detail == -1 || Check(1, Stage(), bytes) != 0) { return bad; }
+    if (detail >= 2) { ShowPath(program); Print(" (standalone)\n"); }
+    return bytes;
+}
+
+// Each approved graph has a fixed array of object/revision pairs.
+// Reserved supervisor memory follows the service generation counter.
+// The live checks need no file reads, linking or allocation.
+int Saved(int index) => 0x515a6000 + index * 128;
+// At most 15 providers use 120 bytes. Retain the verified system
+// toolkit's node separately. Private files still pin exact revisions.
+int Snapshot(int index) {
+    Set32(Saved(index) + 120, SystemKit());
+    return StoreDependencies(Saved(index));
+}
+int StoreDependencies(int dest) {
+    let mut count = 0;
+    let mut i = 1;
+    while (i < Count()) {
+        let node = Node(i);
+        if (Get32(node) >= 0 && i != SystemKit()) {
+            Set32(dest + count * 8, Get32(node));
+            Set32(dest + count * 8 + 4, Get32(node + 4));
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+int MoveDependency(int index, int count, int id, int prior, int next) {
+    let mut i = 0;
+    while (i < count) {
+        let row = Saved(index) + i * 8;
+        if (Get32(row) == id && Get32(row + 4) == prior) { Set32(row + 4, next); }
+        i += 1;
+    }
+    return 0;
+}
+int Unchanged(int index, int count) {
+    let mut dest = Saved(index);
+    let mut i = 0;
+    while (i < count) {
+        if (Revision(Get32(dest)) != Get32(dest + 4)) { return 0; }
+        dest += 8;
+        i += 1;
+    }
+    return 1;
+}
+// Manual updates install the original entry, never the flattened
+// result. Its own records and jump placeholders remain unmodified
+// in the source file. Verify a fresh read against the checked image,
+// skipping only the displacements patched by Bind.
+int Raw(int program, int expected) {
+    if (Count() == 0) { return expected; }
+    let node = Node(0);
+    if (Get32(node) != program || ImageRevision(program, 1) != Get32(node + 4)) { return -1; }
+    let at = Get32(node + 8);
+    let n = ReadFile(program);
+    if (Get32(at) == 0x33584c53) {
+        // Only the output image was relocated. The source bytes at
+        // Root are the exact package checked before the update.
+        return n == Get32(at + 4) && Same(Stage(), at, n) == 1 ? n : -1;
+    }
+    if (n != Get32(at + 4) || Valid(Stage(), n, 1, 0) != 1) { return -1; }
+    let mut pos = Record(at, Get32(at + 64));
+    while (pos < Code(at)) {
+        Set32(Code(at) + Get32(pos + 92) + 1, 0);
+        pos += 96;
+    }
+    return Same(Stage(), at, n) == 1 ? n : -1;
+}

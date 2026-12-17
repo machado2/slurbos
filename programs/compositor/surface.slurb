@@ -1,0 +1,158 @@
+// One shared staging allocation and one private, never exported image
+// per window. Neither application pixels nor geometry determine copy
+// addresses until the full request has been checked.
+int Refuse(int a) {
+    Set(0, 3);
+    Set(1, 255);
+    return Reply(a, 2, 0);
+}
+int CopyTitle(int c, int i, int offset, int length) {
+    let mut k = 0;
+    while (k < length) {
+        Poke(Title(c, i) + k, Get(offset + k));
+        k += 1;
+    }
+    return length;
+}
+int RenameWindow(int s, int c, int i) {
+    let length = CopyTitle(c, i, 7, Get(6));
+    UiStore(Record(c, i) + 36, length);
+    if (Workspace(c)) { return Compose(s, c, 0, PanelTop(c), 1024, 768 - PanelTop(c)); }
+    if (Session(c)) { RefreshBar(s, c); }
+    if (Field(c, i, 40) != 0) { return 0; }
+    return Compose(s, c, Left(c, i), Top(c, i), Wide(c, i) + 2, ClientTop(c));
+}
+int CreateWindow(int s, int c, int p, int n) {
+    let a = Client(c, p);
+    if (Workspace(c) && !Session(c) && !Room(c, p)) { return Refuse(a); }
+    let mut i = 0;
+    while (i < Windows() && Open(c, i) != 0) { i += 1; }
+    let extended = UiLoad(a + 24) >= 1;
+    if (n < 10 || i == Windows() || Get(9) > 40 || n != (extended ? 12 : 10) + Get(9)) { return Refuse(a); }
+    let mw = UiReadShort(1);
+    let mh = UiReadShort(3);
+    let w = UiReadShort(5);
+    let h = UiReadShort(7);
+    let length = Get(9);
+    let minimum = extended ? UiReadShort(10 + length) : (w < 400 ? w : 400);
+    if (mw > 1024 || mh > 768 || w < 1 || h < 1 || w > mw || h > mh ||
+        minimum < 1 || minimum > w) { return Refuse(a); }
+    let generation = UiLoad(c + 3128) + 1;
+    if (generation <= 0) { return Refuse(a); }
+    let pages = (mw * mh * 4 + 4095) / 4096;
+    let front = UiImage(mw, mh, mw * 4);
+    if (front < 0) { return Refuse(a); }
+    let surface = Shared(pages);
+    let base = surface < 0 ? -1 : MapShared(surface);
+    if (base < 0) {
+        if (surface > 0) { Close(surface); }
+        UiDropImage(front);
+        return Refuse(a);
+    }
+    CopyTitle(c, i, 10, length);
+    Set(1, i);
+    UiWord(2, generation);
+    UiWord(6, 1);
+    if (Reply(a, 10, surface) != 0) {
+        Unmap(base, pages);
+        UiDropImage(front);
+        return -1;
+    }
+    UiStore(c + 3128, generation);
+    let r = Record(c, i);
+    let mut k = 0;
+    while (k < 112) { UiStore(r + k, 0); k += 4; }
+    UiStore(r, 1);
+    UiStore(r + 4, base);
+    UiStore(r + 8, mw * 4);
+    UiStore(r + 12, mw);
+    UiStore(r + 16, mh);
+    // Keep the initial title and resize corner reachable on large windows.
+    let x = i == 0 ? 80 : (i == 1 ? 420 : 128 + 44 * i);
+    let y = i == 0 ? 80 : (i == 1 ? 320 : 72 + 36 * i);
+    UiStore(r + 20, 1024 + (x + w <= 1022 ? x : (w < 1022 ? (1022 - w) / 2 : 0)));
+    let room = ClientLimit(c);
+    UiStore(r + 24, y + h <= room ? y : (h < room ? (room - h) / 2 : 0));
+    UiStore(r + 28, w);
+    UiStore(r + 32, h);
+    UiStore(r + 36, length);
+    UiStore(r + 48, p);
+    UiStore(r + 52, generation);
+    UiStore(r + 56, front);
+    UiStore(r + 64, 1);
+    UiStore(r + 68, w);
+    UiStore(r + 72, h);
+    UiStore(r + 108, w);
+    UiStore(HeightSlot(c, i), h);
+    UiStore(c + 3360 + i * 4, minimum);
+    if (Session(c)) {
+        if (Workspace(c)) { Floating(s, c); }
+        if (GuestMenu(c) && h > room) { FitFrame(c, i); Configure(c, i); }
+        Raise(s, c, i);
+        return Opened(s, c, i);
+    }
+    if (Workspace(c)) { return JoinSpace(s, c, i); }
+    return Raise(s, c, i);
+}
+
+int Release(int a, int sequence, int status) {
+    UiWord(6, sequence);
+    Set(10, status);
+    return Reply(a, 11, 0);
+}
+int Submit(int s, int c, int i) {
+    let r = Record(c, i);
+    let a = Peer(c, i);
+    let config = UiReadWord(6);
+    let seq = UiReadWord(10);
+    let top = UiReadShort(14);
+    let bottom = UiReadShort(16);
+    if (seq <= 0 || seq != UiLoad(r + 60) + 1) { return Release(a, seq, 3); }
+    UiStore(r + 60, seq);
+    if (config != UiLoad(r + 64)) { return Release(a, seq, 2); }
+    let w = UiLoad(r + 68);
+    let h = UiLoad(r + 72);
+    let extended = UiLoad(a + 24) >= 1;
+    let left = extended ? UiReadShort(18) : 0;
+    let right = extended ? UiReadShort(20) : w;
+    if (top >= bottom || bottom > h || left >= right || right > w ||
+        (config != UiLoad(r + 76) && (top != 0 || bottom != h || left != 0 || right != w))) {
+        return Release(a, seq, 1);
+    }
+    let stride = UiLoad(r + 8);
+    let front = UiLoad(r + 56);
+    let mut from = UiLoad(r + 4) + top * stride + left * 4;
+    let mut to = UiLoad(front) + top * stride + left * 4;
+    let mut row = top;
+    while (row < bottom) {
+        CopyMemory(to, from, (right - left) * 4);
+        from += stride;
+        to += stride;
+        row += 1;
+    }
+    UiStore(r + 76, config);
+    UiStore(r + 80, w);
+    UiStore(r + 84, h);
+    Release(a, seq, 0);
+    if (UiLoad(r + 40) != 0 || (Workspace(c) && !Shown(c, i))) { return 0; }
+    // While resizing, the last accepted image can be larger than the
+    // current presentation. Never repaint a neighbour for that excess.
+    let x = Left(c, i) + (Workspace(c) ? 0 : 1);
+    let y = Top(c, i) + (Workspace(c) ? 0 : ClientTop(c));
+    let endX = right < Wide(c, i) ? right : Wide(c, i);
+    let endY = bottom < High(c, i) ? bottom : High(c, i);
+    if (left >= endX || top >= endY) { return 0; }
+    return Compose(s, c, x + left, y + top, endX - left, endY - top);
+}
+
+// During a drag the frame follows the pointer. Once the operation ends
+// assign a fresh serial, even if the same size was requested earlier.
+int Configure(int c, int i) {
+    let r = Record(c, i);
+    let serial = UiLoad(r + 64) + 1;
+    if (serial <= 0) { return Disconnect(Peer(c, i)); }
+    UiStore(r + 64, serial);
+    UiStore(r + 68, Wide(c, i));
+    UiStore(r + 72, High(c, i));
+    return Queue(c, i, 18, Wide(c, i), High(c, i), 0);
+}

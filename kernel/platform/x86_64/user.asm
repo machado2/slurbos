@@ -11,6 +11,7 @@ default rel
 %define BUFFER (USER_BASE + 0x20000)
 %include "limits.inc"
 section .text
+%ifndef CALLS_ONLY
 %ifdef TOOLKIT
     ; Supply the same process ABI to the guest's linker.
     db 0xe8
@@ -52,6 +53,7 @@ entry_rel: dd 0
 %define USE_Snapshot
 %define USE_Screen
 %define USE_Present
+%define USE_PresentRows
 %define USE_Wait
 %define USE_Channel
 %define USE_Share
@@ -69,6 +71,15 @@ entry_rel: dd 0
 %define USE_WaitFile
 %define USE_CancelFile
 %define USE_Pass
+%define USE_TryPass
+%define USE_ReplaceFile
+%define USE_FileVersion
+%define USE_OpenApp
+%define USE_DesktopRequest
+%define USE_ReadSettings
+%define USE_WriteSettings
+%define USE_ReadPrivate
+%define USE_WritePrivate
 %define USE_Send
 %define USE_Receive
 %else
@@ -78,6 +89,7 @@ entry_rel: dd 0
     xor eax,eax
     int 0x80
     ud2
+%endif
 
 ; System calls: eax number, ebx handle, rdi address, esi length, edx.
 %ifdef USE_Print
@@ -290,6 +302,8 @@ imports:
     dd sl_User.Screen-$$
     db "User.Present,11111",0
     dd sl_User.Present-$$
+    db "User.PresentRows,111111",0
+    dd sl_User.PresentRows-$$
     db "User.Wait,1",0
     dd sl_User.Wait-$$
     db "Console.Print,3",0
@@ -394,12 +408,30 @@ imports:
     dd sl_User.ReadFile-$$
     db "User.Pass,111",0
     dd sl_User.Pass-$$
+    db "User.ReplaceFile,1111",0
+    dd sl_User.ReplaceFile-$$
+    db "User.FileVersion,1",0
+    dd sl_User.FileVersion-$$
+    db "User.ReadSettings,1",0
+    dd sl_User.ReadSettings-$$
+    db "User.WriteSettings,11",0
+    dd sl_User.WriteSettings-$$
+    db "User.ReadPrivate,11",0
+    dd sl_User.ReadPrivate-$$
+    db "User.WritePrivate,111",0
+    dd sl_User.WritePrivate-$$
+    db "User.DesktopRequest,1",0
+    dd sl_User.DesktopRequest-$$
+    db "User.OpenApp,1",0
+    dd sl_User.OpenApp-$$
+    db "User.TryPass,111",0
+    dd sl_User.TryPass-$$
     db "User.Send,11",0
     dd sl_User.Send-$$
     db "User.Receive,1",0
     dd sl_User.Receive-$$
     db 0
     dd imports-$$, entry_rel-$$
-%else
+%elifndef CALLS_ONLY
 %include SOURCE
 %endif

@@ -1,0 +1,62 @@
+module Viewer;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Vertex;
+import Graphics.Mesh;
+import Graphics.Pipeline;
+import Graphics.RenderPass;
+import Graphics.Fragment;
+import Graphics.DepthBuffer;
+import Graphics.SoftwareDevice;
+import Scene.World;
+import Scene.Camera;
+import Scene.Perspective;
+import Scene.Transform;
+import Scene.Model;
+import Scene.Material;
+import Graphics.Scale;
+import Graphics.ReadRaster;
+import Graphics.WriteRaster;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Control;
+import Gui.DrawingArea;
+import Gui.CheckBox;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.CancelInput;
+import Gui.Position;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 2 || (args.Count == 1 && args[0] == "--help")) {
+        Print("Usage  viewer [texture.sdraw|texture.png|texture.ppm|--sample [preview.png|preview.ppm]]\n");
+        return args.Count == 1 ? 0 : 64;
+    }
+    let page = args.Count == 0 || args[0] == "--sample" ? Pattern() : ReadRaster(args[0].Copy());
+    let mut app = ViewerWindow(page);
+    if (args.Count == 2) {
+        let mut frame = Canvas(Image(708, 504, 712));
+        Draw(ref app, ref frame, Scale(100));
+        WriteRaster(args[1].Copy(), frame.View());
+        app.Form.Close();
+        return 0;
+    }
+    let mut desktop = Desktop();
+    let peer = desktop.Open(app.Form.Title(), 708, 504, true);
+    let mut view = Viewport(desktop, peer);
+    RunViewer(ref view, ref desktop, ref app);
+    desktop.Close(peer);
+    return 0;
+}

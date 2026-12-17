@@ -1,0 +1,4 @@
+module RunForms;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => PresentForms();

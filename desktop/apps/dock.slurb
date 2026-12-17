@@ -1,0 +1,325 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Slider;
+import Gui.Command;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.Theme;
+import Gui.Position;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.Rgba;
+import Graphics.ValidLayerName;
+
+// Row controls carry their own references. A label, shortcut or pointer
+// event never needs the numeric position of a GUI control.
+[ThreadBound]
+class LayerRow {
+    public Button Eye;
+    public Button Pick;
+    public LayerRow(Panel panel) {
+        let owner = panel.Root();
+        let eye = Button(panel, "Show layer");
+        eye.CustomPaint(true);
+        eye.OnClick(() => { FromLayer(owner, eye.View(), Action.ToggleEye); });
+        let pick = Button(panel, "Select layer");
+        pick.CustomPaint(true);
+        pick.OnClick(() => { FromLayer(owner, pick.View(), Action.ChooseLayer); });
+        Eye = eye; Pick = pick;
+    }
+    public void Show(bool show) { Eye.Show(show); Pick.Show(show); }
+    public void Place(Rect area, in LayerEntry layer, bool selected) {
+        let label = layer.Name.Copy();
+        Eye.SetText(layer.Visible ? $"Hide {label}" : $"Show {label}");
+        Eye.Place(Rect(area.Left, area.Top, area.Left + 36, area.Bottom));
+        Eye.Mark(layer.Visible);
+        let opacity = layer.Opacity;
+        Pick.SetText($"Select {label}, {opacity}%");
+        Pick.Place(Rect(area.Left + 38, area.Top, area.Right, area.Bottom));
+        Pick.Mark(selected);
+    }
+}
+
+void EyeIcon(ref Canvas c, Scale s, int x, int y, uint color, bool visible) {
+    let pen = Limit(s.Edge(2), 1, 8);
+    let mut dx = -10;
+    while (dx <= 10) {
+        let h = 1 + (100 - dx * dx) / 19;
+        let left = s.Edge(x + dx);
+        let right = s.Edge(x + dx + 1);
+        let top = s.Edge(y - h);
+        let bottom = s.Edge(y + h + 1);
+        c.Fill(Rect(left, top, right, top + pen), color);
+        c.Fill(Rect(left, bottom - pen, right, bottom), color);
+        if (!visible) {
+            let cut = s.Edge(y - dx);
+            c.Fill(Rect(left, cut, right, cut + pen), color);
+        }
+        dx += 1;
+    }
+    if (visible) {
+        c.Rounded(s.Pixels(Rect(x - 2, y - 2, x + 3, y + 3)), s.Edge(2), color);
+    }
+}
+
+void LayerSample(ref Canvas c, Scale s, Theme theme, in Image sheet, Rect box) {
+    let w = Limit(sheet.Width() * 26 / sheet.Height(), 1, 40);
+    let h = Limit(sheet.Height() * 40 / sheet.Width(), 1, 26);
+    let x = box.Left + (40 - w) / 2;
+    let y = (box.Top + box.Bottom - h) / 2;
+    let frame = s.Pixels(Rect(x, y, x + w, y + h));
+    Checker(ref c, frame);
+    c.DrawImage(in sheet, frame);
+    c.Outline(s.Pixels(Rect(x - 1, y - 1, x + w + 1, y + h + 1)), theme.Line);
+}
+
+void PaintLayer(ref Canvas c, ref Font face, Scale s, Theme theme, in LayerRow row, in LayerBook book, int index) {
+    let eye = Position(row.Eye.View());
+    let r = Position(row.Pick.View());
+    let selected = index == book.Plan().Selected;
+    let item = book.Plan().Items[index];
+    if (selected || row.Pick.Pressed()) {
+        c.Rounded(s.Pixels(Rect(eye.Left, r.Top, r.Right, r.Bottom)), s.Edge(6), theme.Selected);
+    }
+    let color = selected ? theme.Accent : theme.Ink;
+    EyeIcon(ref c, s, eye.Left + 17, (eye.Top + eye.Bottom) / 2, item.Visible ? color : theme.Dim, item.Visible);
+    LayerSample(ref c, s, theme, book.Sheet(index).View(), r);
+    let text = s.Pixels(Rect(r.Left + 52, r.Top, r.Right - 6, r.Bottom));
+    let title = face.Elide(item.Name.Copy(), text.Right - text.Left);
+    Caption(ref c, ref face, text, title, item.Visible ? color : theme.Dim, false);
+}
+
+int LayerWidth(Theme theme) => theme.TextSize > 20 ? 304 : 274;
+
+[ThreadBound]
+class LayerDock {
+    public bool Open;
+    public Button Toggle;
+    public Button Add;
+    public Button Delete;
+    public Button Up;
+    public Button Down;
+    public Button Rename;
+    public Button Less;
+    public Button More;
+    public Button Amount;
+    public Slider Opacity;
+    public Button Prior;
+    public Button Next;
+    public Vector<LayerRow> Rows;
+
+    public LayerDock(Panel panel) {
+        Open = false;
+        Toggle = Bind(panel, "Layers", Action.Layers, 460, false);
+        Add = Bind(panel, "Add", Action.AddLayer, 0, false);
+        Delete = Bind(panel, "Delete", Action.DeleteLayer, 0, false);
+        Up = Bind(panel, "Up", Action.RaiseLayer, 0, false);
+        Down = Bind(panel, "Down", Action.LowerLayer, 0, false);
+        Rename = Bind(panel, "Rename", Action.RenameLayer, 0, false);
+        Less = Bind(panel, "Reduce opacity", Action.LessOpacity, 0, true);
+        More = Bind(panel, "Increase opacity", Action.MoreOpacity, 0, true);
+        Amount = Bind(panel, "100%", Action.SetOpacity, 0, false);
+        let track = Slider(panel, "Layer opacity percent", 0, 100, 1);
+        let owner = panel.Root();
+        track.SetValue(100);
+        track.OnChange(() => { SlideOpacity(owner, track.Stage(), track.Value()); });
+        Opacity = track;
+        Prior = Bind(panel, "<", Action.PreviousLayer, 0, false);
+        Next = Bind(panel, ">", Action.NextLayer, 0, false);
+        Rows = Vector<LayerRow>();
+        let mut i = 0;
+        while (i < 8) { Rows.Add(LayerRow(panel)); i += 1; }
+    }
+    public void Show(bool show) {
+        Add.Show(show); Delete.Show(show); Up.Show(show); Down.Show(show); Rename.Show(show);
+        Less.Show(show); Amount.Show(show); More.Show(show); Opacity.Show(show);
+        if (!show) {
+            Prior.Show(false); Next.Show(false);
+            foreach (row in Rows) { row.Show(false); }
+        }
+        Toggle.Mark(show);
+    }
+    public int Inset(Rect bounds, Theme theme) {
+        if (!Open || bounds.Right - LayerWidth(theme) < Sidebar(theme) + 260) { return 0; }
+        return LayerWidth(theme);
+    }
+    public Rect Bounds(Rect bounds, Theme theme, DrawingArea area) {
+        if (StripLayout(theme, bounds)) {
+            let h = theme.MinimumHeight();
+            return Rect(0, h + 12, bounds.Right, bounds.Bottom - h - 10);
+        }
+        let surface = Position(area.View());
+        return Rect(bounds.Right - LayerWidth(theme), surface.Top, bounds.Right, surface.Bottom);
+    }
+    // Keep two rows at 200% in a half-screen editor. Fall back to a
+    // shorter track beside the exact amount when height is limited.
+    int ExtraRow(Rect box, Theme theme) {
+        let h = theme.MinimumHeight();
+        return box.Bottom - box.Top >= 4 * h + 156 ? h + 4 : 0;
+    }
+    int Count(Rect box, Theme theme) {
+        return Limit((box.Bottom - box.Top - theme.MinimumHeight() * 3 - 48 - ExtraRow(box, theme)) / 52, 1, Rows.Count);
+    }
+    int Topmost(in LayerPlan plan, int rows) {
+        let last = plan.Items.Count - 1;
+        return last - (last - plan.Selected) / rows * rows;
+    }
+    public void Sync(Rect box, Theme theme, in LayerBook book) {
+        Show(Open);
+        if (!Open) { return; }
+        let plan = book.Plan();
+        let count = plan.Items.Count;
+        let at = plan.Selected;
+        if (!Opacity.Captured()) { Opacity.SetValue(plan.Items[at].Opacity); }
+        let value = Opacity.Value();
+        let slim = box.Right - box.Left < LayerWidth(theme);
+        let left = box.Left + (slim ? 6 : 12);
+        let right = box.Right - (slim ? 6 : 12);
+        let h = theme.MinimumHeight();
+        let y = box.Top + 10;
+        let n = Count(box, theme);
+        let top = Topmost(in plan, n);
+        let paged = count > n;
+        Prior.Show(paged); Next.Show(paged);
+        if (paged) {
+            Prior.Place(Rect(left, y, left + 34, y + h));
+            Next.Place(Rect(left + 40, y, left + 74, y + h));
+            Prior.Enable(at < count - 1); Next.Enable(at > 0);
+        }
+        Add.Place(Rect(right - (slim ? 138 : 152), y, right - 88, y + h));
+        Add.Enable(count < book.LimitCount());
+        Delete.Place(Rect(right - 80, y, right, y + h));
+        Delete.Enable(count > 1);
+        let mut i = 0;
+        foreach (row in Rows) {
+            let show = i < n && i <= top;
+            row.Show(show);
+            if (show) {
+                let py = y + h + 12 + i * 52;
+                row.Place(Rect(left, py, right, py + 46), plan.Items[top - i], top - i == at);
+            }
+            i += 1;
+        }
+        let bottom = box.Bottom - 10;
+        let extra = ExtraRow(box, theme);
+        let line = bottom - h * 2 - 8 - extra;
+        if (extra != 0) { Opacity.Place(Rect(left, line + h + 8, right, bottom - h - 4)); }
+        else { Opacity.Place(Rect(left, bottom - h, right - 154, bottom)); }
+        Up.Place(Rect(left, line, left + (slim ? 44 : 58), line + h));
+        Down.Place(Rect(left + (slim ? 50 : 66), line, left + (slim ? 112 : 138), line + h));
+        Rename.Place(Rect(left + (slim ? 118 : 146), line, right, line + h));
+        Up.Enable(at < count - 1); Down.Enable(at > 0);
+        Less.Place(Rect(right - 150, bottom - h, right - 116, bottom));
+        Amount.Place(Rect(right - 110, bottom - h, right - 40, bottom));
+        More.Place(Rect(right - 34, bottom - h, right, bottom));
+        Less.Enable(value > 0); More.Enable(value < 100);
+        Amount.SetText($"{value}%");
+    }
+    public void Draw(ref Canvas c, ref Font face, Scale s, Theme theme, Rect box, in LayerBook book) {
+        if (!Open) { return; }
+        let n = Count(box, theme);
+        let top = Topmost(book.Plan(), n);
+        let left = box.Left + 12;
+        let right = box.Right - 12;
+        c.Fill(s.Pixels(box), theme.Paper);
+        c.Fill(s.Pixels(Rect(box.Left, box.Top, box.Left + 1, box.Bottom)), theme.Line);
+        let label = Position(Add.View());
+        if (book.Plan().Items.Count <= n) {
+            Caption(ref c, ref face, s.Pixels(Rect(left, label.Top, label.Left - 4, label.Bottom)), "Layers", theme.Ink, false);
+        }
+        let divide = label.Bottom + 6;
+        c.Fill(s.Pixels(Rect(left, divide, right, divide + 1)), theme.Line);
+        let mut i = 0;
+        foreach (row in Rows) {
+            if (i >= n || i > top) { break; }
+            PaintLayer(ref c, ref face, s, theme, in row, in book, top - i);
+            i += 1;
+        }
+        let base = Position(Up.View()).Top - 9;
+        c.Fill(s.Pixels(Rect(left, base, right, base + 1)), theme.Line);
+        let less = Position(Less.View());
+        if (ExtraRow(box, theme) != 0) {
+            let title = Rect(left, less.Top, less.Left - 3, less.Bottom);
+            Caption(ref c, ref face, s.Pixels(title), "Opacity", theme.Dim, false);
+        }
+        Stepper(ref c, s, theme, Less, false);
+        Stepper(ref c, s, theme, More, true);
+    }
+    public void Edit(ref Picture doc, Rect box, Theme theme, in Intent task) {
+        if (!Open) { return; }
+        let action = task.Kind;
+        let selected = doc.Book.Plan().Selected;
+        let total = doc.Book.Plan().Items.Count;
+        let current = doc.Book.Plan().Items[selected].Opacity;
+        if (action == Action.SlideOpacity) {
+            if (task.Stage == Phase.Cancel) { doc.Cancel(); }
+            else if (task.Stage == Phase.End) { doc.ChangeLayer(LayerAction.Opacity, task.Number, ""); }
+            else { doc.PreviewOpacity(task.Number); }
+            return;
+        }
+        if (action == Action.AddLayer) {
+            let number = total + 1;
+            doc.ChangeLayer(LayerAction.Add, 0, $"Layer {number}");
+        }
+        if (action == Action.DeleteLayer) { doc.ChangeLayer(LayerAction.Remove, 0, ""); }
+        if (action == Action.RaiseLayer) { doc.ChangeLayer(LayerAction.Move, selected + 1, ""); }
+        if (action == Action.LowerLayer) { doc.ChangeLayer(LayerAction.Move, selected - 1, ""); }
+        if (action == Action.PreviousLayer) { doc.ChangeLayer(LayerAction.Select, selected + 1, ""); }
+        if (action == Action.NextLayer) { doc.ChangeLayer(LayerAction.Select, selected - 1, ""); }
+        if (action == Action.LessOpacity) { doc.ChangeLayer(LayerAction.Opacity, Limit(current - 5, 0, 100), ""); }
+        if (action == Action.MoreOpacity) { doc.ChangeLayer(LayerAction.Opacity, Limit(current + 5, 0, 100), ""); }
+        if (action == Action.ChooseLayer || action == Action.ToggleEye) {
+            let n = Count(box, theme);
+            let top = Topmost(doc.Book.Plan(), n);
+            let mut i = 0;
+            foreach (row in Rows) {
+                if (i >= n || i > top) { break; }
+                if (row.Pick.View() == task.Sender || row.Eye.View() == task.Sender) {
+                    let index = top - i;
+                    doc.ChangeLayer(LayerAction.Select, index, "");
+                    if (action == Action.ToggleEye) {
+                        let visible = doc.Book.Plan().Items[index].Visible;
+                        doc.ChangeLayer(LayerAction.Visibility, visible ? 0 : 1, "");
+                    }
+                    return;
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+int ParseOpacity(string text) {
+    let mut value = 0;
+    if (text == "" || text.Count > 3) { return -1; }
+    foreach (ch in text.Scalars()) {
+        let n = (int)ch - 48;
+        if (n < 0 || n > 9) { return -1; }
+        value = value * 10 + n;
+    }
+    return value <= 100 ? value : -1;
+}
+
+bool LayerField(Action kind) => kind == Action.RenameLayer || kind == Action.SetOpacity;
+
+bool ApplyField(ref Picture doc, ref Prompt prompt) {
+    let text = prompt.FileName.Text().Trim();
+    if (prompt.Purpose == Action.RenameLayer) {
+        if (!ValidLayerName(text.Copy())) { prompt.Message = "Use 1 to 64 printable characters."; return false; }
+        doc.ChangeLayer(LayerAction.Rename, 0, text);
+    } else {
+        let value = ParseOpacity(text);
+        if (value < 0) { prompt.Message = "Enter a number from 0 to 100."; return false; }
+        doc.ChangeLayer(LayerAction.Opacity, value, "");
+    }
+    return true;
+}

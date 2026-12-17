@@ -1,0 +1,223 @@
+module Keymaps;
+
+// Stable preference IDs. Keep the first three entries as US, US International
+// and Brazilian ABNT2. Physical order follows a US keyboard, starting at
+// the grave key. The last two positions are the ISO and ABNT extra keys.
+public int LayoutCount() => 30;
+
+public string LayoutCode(int index) {
+    if (index == 0) { return "US"; }
+    if (index == 1) { return "US Intl"; }
+    if (index == 2) { return "ABNT2"; }
+    if (index == 3) { return "UK"; }
+    if (index == 4) { return "PT"; }
+    if (index == 5) { return "ES"; }
+    if (index == 6) { return "ES LA"; }
+    if (index == 7) { return "FR"; }
+    if (index == 8) { return "BE"; }
+    if (index == 9) { return "CA FR"; }
+    if (index == 10) { return "DE"; }
+    if (index == 11) { return "CH DE"; }
+    if (index == 12) { return "CH FR"; }
+    if (index == 13) { return "IT"; }
+    if (index == 14) { return "SE FI"; }
+    if (index == 15) { return "DA"; }
+    if (index == 16) { return "NO"; }
+    if (index == 17) { return "IS"; }
+    if (index == 18) { return "PL"; }
+    if (index == 19) { return "CZ"; }
+    if (index == 20) { return "SK"; }
+    if (index == 21) { return "HU"; }
+    if (index == 22) { return "RO"; }
+    if (index == 23) { return "HR SI"; }
+    if (index == 24) { return "TR Q"; }
+    if (index == 25) { return "DV"; }
+    if (index == 26) { return "CM"; }
+    if (index == 27) { return "RU"; }
+    if (index == 28) { return "UA"; }
+    if (index == 29) { return "EL"; }
+    return "";
+}
+
+public string LayoutName(int index) {
+    if (index == 0) { return "English (US)"; }
+    if (index == 1) { return "English (US International)"; }
+    if (index == 2) { return "Portuguese (Brazil ABNT2)"; }
+    if (index == 3) { return "English (United Kingdom)"; }
+    if (index == 4) { return "Portuguese (Portugal)"; }
+    if (index == 5) { return "Spanish (Spain)"; }
+    if (index == 6) { return "Spanish (Latin America)"; }
+    if (index == 7) { return "French (France)"; }
+    if (index == 8) { return "French (Belgium)"; }
+    if (index == 9) { return "French (Canada)"; }
+    if (index == 10) { return "German (Germany)"; }
+    if (index == 11) { return "German (Switzerland)"; }
+    if (index == 12) { return "French (Switzerland)"; }
+    if (index == 13) { return "Italian"; }
+    if (index == 14) { return "Swedish and Finnish"; }
+    if (index == 15) { return "Danish"; }
+    if (index == 16) { return "Norwegian"; }
+    if (index == 17) { return "Icelandic"; }
+    if (index == 18) { return "Polish (programmers)"; }
+    if (index == 19) { return "Czech"; }
+    if (index == 20) { return "Slovak"; }
+    if (index == 21) { return "Hungarian"; }
+    if (index == 22) { return "Romanian (standard)"; }
+    if (index == 23) { return "Croatian and Slovenian"; }
+    if (index == 24) { return "Turkish (Q)"; }
+    if (index == 25) { return "English (US Dvorak)"; }
+    if (index == 26) { return "English (US Colemak)"; }
+    if (index == 27) { return "Russian"; }
+    if (index == 28) { return "Ukrainian"; }
+    if (index == 29) { return "Greek"; }
+    return "";
+}
+
+public string LayoutHint(int index) {
+    if (index == 0) { return "QWERTY • Straight quotes and punctuation"; }
+    if (index == 1) { return "QWERTY • ' then e makes é • ~ then a makes ã"; }
+    if (index == 2) { return "QWERTY • Ç key • Right Alt + Q for /"; }
+    if (index == 3) { return "QWERTY • £ on Shift + 3"; }
+    if (index == 4) { return "QWERTY • Ç and º keys"; }
+    if (index == 5) { return "QWERTY • Ñ key • AltGr + 2 for @"; }
+    if (index == 6) { return "QWERTY • Ñ key • AltGr + Q for @"; }
+    if (index == 7) { return "AZERTY • Hold Shift for digits"; }
+    if (index == 8) { return "AZERTY • Hold Shift for digits"; }
+    if (index == 9) { return "QWERTY • É beside the right Shift key"; }
+    if (index == 10) { return "QWERTZ • Ä Ö Ü ß • AltGr + Q for @"; }
+    if (index == 11) { return "QWERTZ • Swiss German"; }
+    if (index == 12) { return "QWERTZ • Swiss French"; }
+    if (index == 13) { return "QWERTY • È Ò À Ù"; }
+    if (index == 14) { return "QWERTY • Å Ä Ö"; }
+    if (index == 15) { return "QWERTY • Å Æ Ø"; }
+    if (index == 16) { return "QWERTY • Å Ø Æ"; }
+    if (index == 17) { return "QWERTY • Þ Æ Ö Ð"; }
+    if (index == 18) { return "QWERTY • AltGr + A for ą, X for ź"; }
+    if (index == 19) { return "QWERTZ • Hold Shift for digits"; }
+    if (index == 20) { return "QWERTZ • Hold Shift for digits"; }
+    if (index == 21) { return "QWERTZ • Long vowels Ő and Ű"; }
+    if (index == 22) { return "QWERTY • Comma below Ș and Ț"; }
+    if (index == 23) { return "QWERTZ • Š Đ Č Ć Ž"; }
+    if (index == 24) { return "QWERTY • Dotted İ and dotless ı"; }
+    if (index == 25) { return "Dvorak • Home row A O E U I"; }
+    if (index == 26) { return "Colemak • Home row A R S T D"; }
+    if (index == 27) { return "Russian • Cyrillic"; }
+    if (index == 28) { return "Ukrainian • Cyrillic"; }
+    if (index == 29) { return "Greek • Accent before a vowel"; }
+    return "";
+}
+
+// These rows use spacing accent marks as dead-key labels. The regular
+// ASCII apostrophe, tilde, circumflex and grave are literal punctuation.
+string Face(int index) {
+    if (index == 0) { return "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./\\/"; }
+    if (index == 1) { return "ˋ1234567890-=qwertyuiop[]\\asdfghjkl;´zxcvbnm,./\\/"; }
+    if (index == 2) { return "'1234567890-=qwertyuiop´[]asdfghjklç˜zxcvbnm,.;\\/"; }
+    if (index == 3) { return "`1234567890-=qwertyuiop[]#asdfghjkl;'zxcvbnm,./\\/"; }
+    if (index == 4) { return "\\1234567890'«qwertyuiop+´˜asdfghjklçºzxcvbnm,./</"; }
+    if (index == 5) { return "º1234567890'¡qwertyuiopˋ+çasdfghjklñ´zxcvbnm,./</"; }
+    if (index == 6) { return "|1234567890'¿qwertyuiop´+}asdfghjklñ{zxcvbnm,.-</"; }
+    if (index == 7) { return "²&é\"'(-è_çà)=azertyuiopˆ$*qsdfghjklmùwxcvbn,;:!</"; }
+    if (index == 8) { return "²&é\"'(§è!çà)-azertyuiopˆ$µqsdfghjklmùwxcvbn,;:=</"; }
+    if (index == 9) { return "#1234567890-=qwertyuiopˆ¸<asdfghjkl;ˋzxcvbnm,.é«/"; }
+    if (index == 10) { return "ˆ1234567890ß´qwertzuiopü+#asdfghjklöäyxcvbnm,.-</"; }
+    if (index == 11) { return "§1234567890'ˆqwertzuiopü¨$asdfghjklöäyxcvbnm,.-</"; }
+    if (index == 12) { return "§1234567890'ˆqwertzuiopè¨$asdfghjkléàyxcvbnm,.-</"; }
+    if (index == 13) { return "\\1234567890'ìqwertyuiopè+ùasdfghjklòàzxcvbnm,.-</"; }
+    if (index == 14) { return "§1234567890+´qwertyuiopå¨'asdfghjklöäzxcvbnm,.-</"; }
+    if (index == 15) { return "½1234567890+´qwertyuiopå¨'asdfghjklæøzxcvbnm,.-</"; }
+    if (index == 16) { return "|1234567890+\\qwertyuiopå¨'asdfghjkløæzxcvbnm,.-</"; }
+    if (index == 17) { return "°1234567890ö-qwertyuiopð'+asdfghjklæ´zxcvbnm,.þ</"; }
+    if (index == 18) { return "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./\\/"; }
+    if (index == 19) { return ";+ěščřžýáíé=´qwertzuiopú)¨asdfghjklů§yxcvbnm,.-\\/"; }
+    if (index == 20) { return ";+ľščťžýáíé=´qwertzuiopúäňasdfghjklô§yxcvbnm,.-&/"; }
+    if (index == 21) { return "0123456789öüóqwertzuiopőúűasdfghjkléáyxcvbnm,.-í/"; }
+    if (index == 22) { return "`1234567890-=qwertyuiopăîâasdfghjklșțzxcvbnm,./\\/"; }
+    if (index == 23) { return "¸1234567890'+qwertzuiopšđžasdfghjklčćyxcvbnm,.-</"; }
+    if (index == 24) { return "\"1234567890*-qwertyuıopğü,asdfghjklşizxcvbnmöç.</"; }
+    if (index == 25) { return "`1234567890[]',.pyfgcrl/=\\aoeuidhtns-;qjkxbmwvz\\/"; }
+    if (index == 26) { return "`1234567890-=qwfpgjluy;[]\\arstdhneio'zxcvbkm,./\\/"; }
+    if (index == 27) { return "ё1234567890-=йцукенгшщзхъ\\фывапролджэячсмитьбю.\\/"; }
+    if (index == 28) { return "'1234567890-=йцукенгшщзхї\\фівапролджєячсмитьбю.ґ/"; }
+    if (index == 29) { return "`1234567890-=;ςερτυθιοπ[]\\ασδφγηξκλ´'ζχψωβνμ,./</"; }
+    return "";
+}
+
+string Shifted(int index) {
+    if (index == 0) { return "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?|?"; }
+    if (index == 1) { return "˜!@#$%ˆ&*()_+QWERTYUIOP{}|ASDFGHJKL:¨ZXCVBNM<>?|?"; }
+    if (index == 2) { return "\"!@#$%¨&*()_+QWERTYUIOPˋ{}ASDFGHJKLÇˆZXCVBNM<>:|?"; }
+    if (index == 3) { return "¬!\"£$%^&*()_+QWERTYUIOP{}~ASDFGHJKL:@ZXCVBNM<>?|?"; }
+    if (index == 4) { return "|!\"#$%&/()=?»QWERTYUIOP*ˋˆASDFGHJKLÇªZXCVBNM;:_>?"; }
+    if (index == 5) { return "ª!\"·$%&/()=?¿QWERTYUIOPˆ*ÇASDFGHJKLÑ¨ZXCVBNM;:_>?"; }
+    if (index == 6) { return "°!\"#$%&/()=?¡QWERTYUIOP¨*]ASDFGHJKLÑ[ZXCVBNM;:_>?"; }
+    if (index == 7) { return "²1234567890°+AZERTYUIOP¨£µQSDFGHJKLM%WXCVBN?./§>?"; }
+    if (index == 8) { return "³1234567890°_AZERTYUIOP¨*£QSDFGHJKLM%WXCVBN?./+>?"; }
+    if (index == 9) { return "|!\"/$%?&*()_+QWERTYUIOPˆ¨>ASDFGHJKL:ˋZXCVBNM'.É»?"; }
+    if (index == 10) { return "°!\"§$%&/()=?ˋQWERTZUIOPÜ*'ASDFGHJKLÖÄYXCVBNM;:_>?"; }
+    if (index == 11) { return "°+\"*ç%&/()=?ˋQWERTZUIOPè!£ASDFGHJKLéàYXCVBNM;:_>?"; }
+    if (index == 12) { return "°+\"*ç%&/()=?ˋQWERTZUIOPü!£ASDFGHJKLöäYXCVBNM;:_>?"; }
+    if (index == 13) { return "|!\"£$%&/()=?^QWERTYUIOPé*§ASDFGHJKLç°ZXCVBNM;:_>?"; }
+    if (index == 14) { return "½!\"#¤%&/()=?ˋQWERTYUIOPÅˆ*ASDFGHJKLÖÄZXCVBNM;:_>?"; }
+    if (index == 15) { return "§!\"#¤%&/()=?ˋQWERTYUIOPÅˆ*ASDFGHJKLÆØZXCVBNM;:_>?"; }
+    if (index == 16) { return "§!\"#¤%&/()=?ˋQWERTYUIOPÅˆ*ASDFGHJKLØÆZXCVBNM;:_>?"; }
+    if (index == 17) { return "¨!\"#$%&/()=Ö_QWERTYUIOPÐ?*ASDFGHJKLÆ'ZXCVBNM;:Þ>?"; }
+    if (index == 18) { return "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?|?"; }
+    if (index == 19) { return "°1234567890%ˇQWERTZUIOP/('ASDFGHJKL\"!YXCVBNM?:_|?"; }
+    if (index == 20) { return "°1234567890%ˇQWERTZUIOP'()ASDFGHJKL\"!YXCVBNM?:_*?"; }
+    if (index == 21) { return "§'\"+!%/=()ÖÜÓQWERTZUIOPŐÚŰASDFGHJKLÉÁYXCVBNM?:_Í?"; }
+    if (index == 22) { return "~!@#$%^&*()_+QWERTYUIOPĂÎÂASDFGHJKLȘȚZXCVBNM;:?|?"; }
+    if (index == 23) { return "¨!\"#$%&/()=?*QWERTZUIOPŠĐŽASDFGHJKLČĆYXCVBNM;:_>?"; }
+    if (index == 24) { return "é!'ˆ+%&/()=?_QWERTYUIOPĞÜ;ASDFGHJKLŞİZXCVBNMÖÇ:>?"; }
+    if (index == 25) { return "~!@#$%^&*(){}\"<>PYFGCRL?+|AOEUIDHTNS_:QJKXBMWVZ|?"; }
+    if (index == 26) { return "~!@#$%^&*()_+QWFPGJLUY:{}|ARSTDHNEIO\"ZXCVBKM<>?|?"; }
+    if (index == 27) { return "Ё!\"№;%:?*()_+ЙЦУКЕНГШЩЗХЪ/ФЫВАПРОЛДЖЭЯЧСМИТЬБЮ,/?"; }
+    if (index == 28) { return "₴!\"№;%:?*()_+ЙЦУКЕНГШЩЗХЇ/ФІВАПРОЛДЖЄЯЧСМИТЬБЮ,Ґ?"; }
+    if (index == 29) { return "~!@#$%^&*()_+:ΣΕΡΤΥΘΙΟΠ{}|ΑΣΔΦΓΗΞΚΛ¨\"ΖΧΨΩΒΝΜ<>?>?"; }
+    return "";
+}
+
+// A blank or missing position on the AltGr layer is unassigned.
+string Third(int index) {
+    if (index == 0) { return "               €                            ç"; }
+    if (index == 1) { return " ¡  ¤€¼½¾‘’¥×äåé®þüúíóö«»¬áßð     ø¶´æ ©  ñµç ¿"; }
+    if (index == 2) { return " ¹²³£¢¬     §/?°        ªº             ₢        °"; }
+    if (index == 3) { return "¦   €          é   úíó    á"; }
+    if (index == 4) { return "  @£§€ {[]}    €       ¨"; }
+    if (index == 5) { return "\\|@#˜€¬        €       []}          {"; }
+    if (index == 6) { return "¬          \\ @ €        ˜ˋ          ˆ"; }
+    if (index == 7) { return "  ˜#{[|ˋ\\ˆ@]}  €"; }
+    if (index == 8) { return " |@#  ˆ  {}¨   €       []ˋ          ´         ˜\\"; }
+    if (index == 9) { return " ±@£¢¤¬¦²³ ¼½          []}         ~{         ´°"; }
+    if (index == 10) { return "  ²³   {[]}\\ @ €        ~                  µ   |"; }
+    if (index == 11) { return " ¦@#°§ |¢  ´˜  €       []}          {          \\"; }
+    if (index == 12) { return " ¦@#°§ |¢  ´˜  €       []}          {          \\"; }
+    if (index == 13) { return "               €       []          @#"; }
+    if (index == 14) { return "  @£$€ {[]}\\   €        ˜                  µ   |"; }
+    if (index == 15) { return "  @£$€ {[]} |  €        ˜                  µ   \\"; }
+    if (index == 16) { return "  @£$€ {[]} ´  €        ˜                  µ"; }
+    if (index == 17) { return "     € {[]}\\ @ €        ˜ˋ          ˆ      µ   |"; }
+    if (index == 18) { return "               ę   € ó    ąś      ł  żźć  ń"; }
+    if (index == 19) { return " ˜ˇˆ˘˚˛ˋ˙´˝¨¸\\|€       ÷×¤ đĐ[]  łŁ$ß #&@{} <>*"; }
+    if (index == 20) { return " ˜ˇˆ˘˚˛ˋ˙´˝¨¸\\|€       ÷×¤ đĐ[]  łŁ$ß>#&@{} <>*<"; }
+    if (index == 21) { return " ˜ˇˆ˘˚˛ˋ˙´˝¨¸\\|Ä   €Í  ÷×¤äđĐ[] íłŁ$ß>#&@{}<;>*<"; }
+    if (index == 22) { return " ˜ˇˆ˘˚˛ˋ˙´˝¨¸  €       []\\ ßđ     ł;'  ©    <>"; }
+    if (index == 23) { return " ˜ˇˆ˘˚˛ˋ˙´˝¨¸\\|€       ÷×¤   []  łŁ ß   @{}§<>"; }
+    if (index == 24) { return " >£#$½ {[]}\\|@ € ₺  i  ¨˜ˋæß       ´           |"; }
+    if (index == 27) { return "        ₽"; }
+    if (index == 28) { return "                   ґ"; }
+    if (index == 29) { return "  ²³£§¶ ¤¦°±½  €® ¥    «»              ©"; }
+    return "";
+}
+
+string Fourth(int index) {
+    if (index == 0) { return "                                            Ç"; }
+    if (index == 1) { return " ¹²³£      ÷÷ÄÅÉ ÞÜÚÍÓÖ  ¦Á§Ð     Ø°¨Æ ¢  Ñ Ç"; }
+    if (index == 3) { return "               É   ÚÍÓ    Á"; }
+    if (index == 13) { return "                       {}"; }
+    if (index == 18) { return "               Ę     Ó    ĄŚ      Ł  ŻŹĆ  Ń"; }
+    if (index == 22) { return "                       {}|  Đ     Ł:\""; }
+    if (index == 24) { return "                    İ     Æ"; }
+    if (index == 28) { return "                   Ґ"; }
+    return "";
+}

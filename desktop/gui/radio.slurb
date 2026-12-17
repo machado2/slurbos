@@ -1,0 +1,104 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Scale;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+
+// The group is a factory. Each button has its own identity, bounds,
+// enabled state and handler. No option number crosses the public API.
+[ThreadBound]
+public class RadioGroup {
+    Control owner;
+    Control group;
+    public RadioGroup(Panel panel) { owner = panel.Root(); group = Control(); }
+    public RadioButton Add(string label) => RadioButton(owner, group, label);
+}
+
+[ThreadBound]
+public class RadioButton : Copy {
+    long key;
+    public RadioButton(Control owner, Control group, string label) {
+        key = Create(owner, Role.Radio, label);
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let mut first = true;
+        foreach (item in all) {
+            if (item.Kind == Role.Radio && item.Owner == owner && item.Details.Group == group) { first = false; }
+        }
+        let index = Lookup(in all, handle);
+        let option = all.GetMut(index);
+        option.Details.Join(group);
+        option.Checked = first;
+    }
+    public Control View() => Resolve(key);
+    public bool IsSelected() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Checked;
+    }
+    public void Select() {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let index = Lookup(in all, handle);
+        SelectRadio(ref all, index);
+    }
+    public bool Click() => Valid(key) && Activate(Resolve(key));
+    public void OnSelect(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Show(bool visible) { Visible(Resolve(key), visible); }
+    public void Enable(bool enabled) { SetEnabled(Resolve(key), enabled); }
+    public void Focus() { FocusControl(Resolve(key)); }
+    public void Remove() { DestroyControl(Resolve(key)); }
+}
+
+bool SelectRadio(ref Vector<Node> all, int index) {
+    if (all[index].Checked) { return false; }
+    let group = all[index].Details.Group.Copy();
+    let owner = all[index].Owner.Copy();
+    let key = all[index].Key.Copy();
+    foreach (item in all) {
+        if (item.Kind == Role.Radio && item.Owner == owner && item.Details.Group == group) {
+            item.Checked = item.Key == key;
+        }
+    }
+    return true;
+}
+
+// A group contributes one tab stop. If the selected option is disabled
+// or absent, Tab still reaches the first enabled and visible member.
+bool RadioStop(in Vector<Node> all, int index) {
+    if (all[index].Kind != Role.Radio || all[index].Checked) { return true; }
+    let group = all[index].Details.Group.Copy();
+    let owner = all[index].Owner.Copy();
+    let mut i = 0;
+    while (i < all.Count) {
+        if (i != index && all[i].Kind == Role.Radio && all[i].Owner == owner &&
+            all[i].Details.Group == group && (all[i].Checked || i < index) && Available(in all, i)) { return false; }
+        i += 1;
+    }
+    return true;
+}
+bool RadioArrow(Control key, bool backwards) {
+    let mut target = key;
+    {
+        let all = nodes.Lock();
+        let index = Find(in all, key);
+        if (index < 0 || !Available(in all, index)) { return false; }
+        let owner = all[index].Owner.Copy();
+        let group = all[index].Details.Group.Copy();
+        let mut i = index;
+        while (true) {
+            i = (i + (backwards ? all.Count - 1 : 1)) % all.Count;
+            if (i == index) { break; }
+            if (all[i].Owner == owner && all[i].Kind == Role.Radio && all[i].Details.Group == group &&
+                Available(in all, i)) { target = all[i].Key.Copy(); break; }
+        }
+    }
+    FocusControl(target);
+    return Activate(target);
+}

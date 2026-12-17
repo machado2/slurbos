@@ -1,0 +1,62 @@
+module Graphics;
+
+// PNG and Slurb drawings both use a big endian byte count, a four
+// letter tag, then the payload and a CRC-32 over tag + payload.
+public class Crc32 {
+    Vector<uint> table;
+    uint state;
+    public Crc32() {
+        table = Vector<uint>();
+        state = (uint)4294967295;
+        let mut n = 0;
+        while (n < 256) {
+            let mut word = (uint)n;
+            let mut i = 0;
+            while (i < 8) {
+                let mask = (word & (uint)1) == 0 ? (uint)0 : (uint)0xedb88320;
+                word = (word >> 1) ^ mask;
+                i += 1;
+            }
+            table.Add(word);
+            n += 1;
+        }
+    }
+    public mut void Reset() { state = (uint)4294967295; }
+    public mut void Put(byte b) {
+        let index = (int)((state ^ (uint)b) & (uint)255);
+        state = (state >> 8) ^ table[index].Copy();
+    }
+    public uint Value() => state ^ (uint)4294967295;
+}
+
+void Big(ref Vector<byte> bytes, uint word) {
+    bytes.Add((byte)(word >> 24));
+    bytes.Add((byte)((word >> 16) & (uint)255));
+    bytes.Add((byte)((word >> 8) & (uint)255));
+    bytes.Add((byte)(word & (uint)255));
+}
+uint Word(in Vector<byte> data, int index) =>
+    ((uint)data[index].Copy() << 24) | ((uint)data[index + 1].Copy() << 16) |
+    ((uint)data[index + 2].Copy() << 8) | (uint)data[index + 3].Copy();
+int Chunk(ref Vector<byte> bytes, uint tag) {
+    let at = bytes.Count;
+    Big(ref bytes, (uint)0);
+    Big(ref bytes, tag);
+    return at;
+}
+void Seal(ref Vector<byte> bytes, int at, ref Crc32 crc) {
+    let size = bytes.Count - at - 8;
+    bytes.Set(at, (byte)((size >> 24) & 255));
+    bytes.Set(at + 1, (byte)((size >> 16) & 255));
+    bytes.Set(at + 2, (byte)((size >> 8) & 255));
+    bytes.Set(at + 3, (byte)(size & 255));
+    crc.Reset();
+    let mut i = at + 4;
+    while (i < bytes.Count) { crc.Put(bytes[i].Copy()); i += 1; }
+    Big(ref bytes, crc.Value());
+}
+void Triple(ref Vector<byte> bytes, uint color) {
+    bytes.Add((byte)Component(color, 16));
+    bytes.Add((byte)Component(color, 8));
+    bytes.Add((byte)Component(color, 0));
+}

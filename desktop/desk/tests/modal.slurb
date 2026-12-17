@@ -1,0 +1,123 @@
+module TestModal;
+import Documents.TextFile;
+import Documents.Journal;
+import Documents.TextError;
+import Modal.Buffer;
+import Modal.EditStep;
+import Modal.Index;
+import Modal.Workspace;
+import Modal.Key;
+import Modal.Draw;
+import Modal.Layout;
+import Gui.Theme;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Rect;
+import Graphics.Affine;
+import Graphics.TextLine;
+import Modal.Commands;
+import Modal.Mode;
+import Modal.EditAction;
+import Modal.Press;
+
+void Type(ref Commands c, ref Buffer b, string value) {
+    foreach (ch in value.Scalars()) { Press(ref c, ref b, (int)ch); }
+}
+int Edit() {
+    let mut c = Commands();
+    let mut b = Buffer("notes", 2, 1, false, TextFile());
+    Type(ref c, ref b, "ipão de queijo\nSão Paulo\naçaí");
+    Press(ref c, ref b, 27);
+    if (c.State != Mode.Normal || b.Row() != 2 || b.Column() != 3) { return 1; }
+    Type(ref c, ref b, "/pão\n");
+    if (b.Cursor != 0) { return 2; }
+    Type(ref c, ref b, "dw");
+    if (b.Source.Content != "de queijo\nSão Paulo\naçaí") { return 3; }
+    Type(ref c, ref b, ".");
+    if (b.Source.Content != "queijo\nSão Paulo\naçaí") { return 4; }
+    Type(ref c, ref b, "u");
+    if (b.Source.Content != "de queijo\nSão Paulo\naçaí") { return 5; }
+    Press(ref c, ref b, 18);
+    Type(ref c, ref b, "ccbolo");
+    Press(ref c, ref b, 27);
+    Type(ref c, ref b, "j.");
+    if (b.Source.Content != "bolo\nbolo\naçaí") { return 6; }
+    Type(ref c, ref b, "G0v2ld");
+    if (b.Source.Content != "bolo\nbolo\ní") { return 7; }
+    Press(ref c, ref b, 27);
+    Type(ref c, ref b, "P");
+    if (b.Source.Content != "bolo\nbolo\naçaí") { return 8; }
+    Type(ref c, ref b, "ggyyGp");
+    if (b.Source.Content != "bolo\nbolo\naçaí\nbolo") { return 9; }
+    Type(ref c, ref b, "2dd");
+    if (b.Source.Content != "bolo\nbolo\naçaí") { return 10; }
+    Type(ref c, ref b, ":%s/bolo/pão/g\n");
+    if (b.Source.Content != "pão\npão\naçaí") { return 12; }
+    Type(ref c, ref b, ":s#pão#um/dois#\n");
+    if (b.Source.Content != "um/dois\npão\naçaí") { return 13; }
+    Type(ref c, ref b, "uu");
+    if (b.Source.Content != "bolo\nbolo\naçaí") { return 14; }
+    Type(ref c, ref b, ":wq\n");
+    if (c.Take() != EditAction.WriteQuit || c.Take() != EditAction.None) { return 11; }
+    return 0;
+}
+
+int Buffers() {
+    let mut w = Workspace();
+    w.Open(Buffer("read", 4, 1, true, TextFile()), false);
+    foreach (ch in "i:w\n".Scalars()) { Key(ref w, (int)ch); }
+    if (w.Action() != EditAction.None || w.Dirty() || w.Input.Status == "") { return 1; }
+    w.Open(Buffer("new", 5, 2, false, TextFile()), true);
+    if (!w.Split() || w.Current != 1 || w.Other != 0) { return 2; }
+    foreach (ch in "iã".Scalars()) { Key(ref w, (int)ch); }
+    if (w.Files[1].Cursor != 1 || !w.Dirty()) { return 3; }
+    Key(ref w, 8);
+    if (w.Dirty()) { return 4; }
+    Key(ref w, 88); Key(ref w, 27);
+    w.Close(false);
+    if (!w.Active() || w.Current != 1) { return 5; }
+    foreach (ch in ":b 1\n".Scalars()) { Key(ref w, (int)ch); }
+    w.Action();
+    if (w.Current != 0 || w.Other != 1) { return 6; }
+    let mut canvas = Canvas(Image(648, 450, 648));
+    let mut font = Font(18);
+    Draw(ref w, ref canvas, ref font, Scale(100), Theme(false, 18));
+    let mut large = Font(36);
+    Draw(ref w, ref canvas, ref large, Scale(200), Theme(true, 18));
+    w.Close(false);
+    if (w.Count() != 1 || w.Split() || w.Released() != 4 || w.Files[0].Source.Content != "X") { return 7; }
+    w.Published(6, 1, "copy");
+    if (w.Released() != 5 || w.Dirty()) { return 8; }
+    let page = w.Files.GetMut(0);
+    page.Recover(TextFile(), 3);
+    if (page.Source.Content != "" || !page.Draft.Current() || !page.Dirty() ||
+        page.Version != 3 || !page.Undo(false) || page.Dirty() ||
+        !page.Draft.Pending || page.Source.Content != "X") { return 10; }
+    w.Close(false);
+    return !w.Active() && w.Released() == 6 ? 0 : 9;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let more = Buffers(); if (more != 0) { return 30 + more; }
+    let result = Edit();
+    if (result != 0) { return 10 + result; }
+    let mut data = TextFile();
+    data.Content = "mãe\nação e ação\n\n";
+    let mut b = Buffer("teste", -1, 1, false, data);
+    if (b.Body.Rows() != 4 || b.Body.End(0) != 3 || b.Body.Start(1) != 4 ||
+        b.Body.Row(4) != 1 || b.Body.End(1) != 15) { return 1; }
+    if (b.Body.Find(0, "ação", 1) != 11 || b.Body.Find(10, "ação", -1) != 4) { return 2; }
+    b.Position(5, false);
+    b.Vertical(1, false);
+    if (b.Row() != 2 || b.Column() != 0) { return 3; }
+    b.Vertical(-1, false);
+    if (b.Cursor != 5 || !b.Replace(5, 6, "Ç") || !b.Finish() ||
+        !b.Source.Content.Contains("aÇão")) { return 4; }
+    if (!b.Dirty() || !b.Undo(false) || b.Dirty() || !b.Undo(true) ||
+        b.Source.Content != "mãe\naÇão e ação\n\n") { return 5; }
+    return 0;
+}

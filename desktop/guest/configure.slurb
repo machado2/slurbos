@@ -1,0 +1,145 @@
+module Configuration;
+import User.Get;
+import User.Set;
+import Options.Section;
+import Options.Setting;
+import Options.Row;
+import Options.Navigation;
+import Options.OptionAction;
+import Options.Settings;
+import Options.Profile;
+import Port.Signal;
+import Port.Desktop;
+import Port.Describe;
+import Port.Peer;
+import Port.HostError;
+import Port.Event;
+import User.DesktopRequest;
+import User.Wait;
+import User.Ticks;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+int ReadWord(int at) => Get(at) | (Get(at + 1) << 8) | (Get(at + 2) << 16) | (Get(at + 3) << 24);
+void Word(int at, int value) {
+    Set(at, value & 255);
+    Set(at + 1, (value >> 8) & 255);
+    Set(at + 2, (value >> 16) & 255);
+    Set(at + 3, (value >> 24) & 127);
+}
+
+void ReadSettings(ref Settings view, bool login, bool save) {
+    if (save) {
+        Word(0, view.Edit.Bits());
+        Word(4, view.Version);
+    }
+    let op = (login ? 82 : 80) + (save ? 1 : 0);
+    let result = DesktopRequest(op);
+    if (result < 0) {
+        if (result == -8) { view.Message("Changed elsewhere. Reload first.", "Houve alterações. Releia antes."); }
+        else if (result == -6) { view.Message("Storage busy. Try again.", "Disco ocupado. Tente novamente."); }
+        else { view.Message("Settings unavailable", "Ajustes indisponíveis"); }
+        return;
+    }
+    let bits = ReadWord(0); let version = ReadWord(4); let admin = ReadWord(8) == 1;
+    view.Clock = DesktopRequest(86);
+    view.Loaded(bits, version, admin, login);
+    if (save) {
+        view.Message(login ? "Sign-in settings saved" : "Desktop settings saved",
+                     login ? "Ajustes da entrada salvos" : "Ajustes pessoais salvos");
+    }
+}
+
+public int Configure() {
+    let mut desktop = Desktop();
+    let mut view = Settings();
+    let peer = desktop.OpenForSplit("Settings", 760, 500, true, 332);
+    let mut canvas = Canvas(Image(760, 500, 760));
+    let mut scale = Scale(100);
+    let mut font = Font(18);
+    let mut contrast = false;
+    view.Arrange(760, 500);
+    ReadSettings(ref view, false, false);
+    let mut dirty = true;
+    let mut sampled = 0;
+    let mut interval = 0;
+    while (true) {
+        // While the clock preview is visible, wake at the minute boundary.
+        // Kernel waits are capped at ten seconds. Other pages wait for input.
+        let mut delay = -1;
+        if (view.Page == Section.Region) {
+            let now = Ticks() & 0x3fffffff;
+            let elapsed = (now - sampled) & 0x3fffffff;
+            if (elapsed >= interval) {
+                let stamp = DesktopRequest(86);
+                if (view.UpdateClock(stamp)) { dirty = true; }
+                sampled = now;
+                interval = stamp < 0 ? 6000 : (60 - stamp % 60) * 100;
+                delay = interval;
+            } else { delay = interval - elapsed; }
+            if (delay > 1000) { delay = 1000; }
+        } else { interval = 0; }
+        if (dirty) {
+            view.Draw(ref canvas, ref font, scale, Theme(contrast, 18));
+            Describe(peer, view.Form, scale, view.Nav.Title.Text(), view.Status.Text());
+            desktop.Present(peer, canvas.View());
+            dirty = false;
+        }
+        let e = desktop.Poll();
+        if (e.Kind == Signal.Idle) { Wait(delay); continue; }
+        if (e.Kind == Signal.Ignore || (e.Kind == Signal.Move && e.Code == 0)) { continue; }
+        if (e.Kind == Signal.Close) { break; }
+        if (e.Kind == Signal.Blur) { view.Blur(); }
+        if (e.Kind == Signal.Text) { view.Text(e.Text.Copy()); }
+        if (e.Kind == Signal.Key) {
+            if (e.Code == 456) { contrast = !contrast; }
+            else { view.KeyPress(e.Code); }
+        }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Release || e.Kind == Signal.Move) {
+            view.Point(scale, e.X, e.Y, e.Kind != Signal.Release);
+        }
+        if (e.Kind == Signal.Appearance && e.Code != 0) { contrast = e.Code == 2; }
+        if (e.Kind == Signal.Scale) { scale = Scale(e.Code); font = Font(scale.Edge(18)); }
+        if (e.Kind == Signal.Resize) { canvas = Canvas(Image(e.X, e.Y, e.X)); }
+        if (e.Kind == Signal.Resize || e.Kind == Signal.Scale) {
+            view.Arrange(scale.Logical(canvas.View().Width()), scale.Logical(canvas.View().Height()));
+        }
+        let action = view.Take();
+        if (action == OptionAction.Close) { break; }
+        let login = view.Login;
+        if (action == OptionAction.Load || action == OptionAction.Switch || action == OptionAction.Apply) {
+            ReadSettings(ref view, action == OptionAction.Switch ? !login : login, action == OptionAction.Apply);
+        }
+        if (action == OptionAction.Keyboard) {
+            if (DesktopRequest(84) != 0) { view.Message("Cannot open keyboard", "Teclado indisponível"); }
+            else { view.Message("Layout saved on desktop exit", "Layout salvo ao sair da área de trabalho"); }
+        }
+        dirty = true;
+    }
+    view.Close();
+    desktop.Close(peer);
+    return 0;
+}

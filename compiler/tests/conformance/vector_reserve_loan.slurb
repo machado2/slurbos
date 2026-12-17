@@ -1,0 +1,10 @@
+//! conflicting
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v = ["borrowed"];
+    let first = v[0];
+    v.Reserve(30);
+    Print(first);
+    return 0;
+}

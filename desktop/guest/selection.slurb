@@ -1,0 +1,209 @@
+module Studio;
+import Port.Desktop;
+import Gui.Panel;
+import Gui.Theme;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.TextField;
+import Gui.Control;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+import Documents.TextFile;
+import Documents.LoadGranted;
+import User.DesktopRequest;
+import User.Close;
+import User.Get;
+import User.Set;
+import User.FileVersion;
+import User.FileSize;
+
+// The chooser returns the leaf for display and a separate capability
+// for I/O. Names never become paths for the drawing process to open.
+string SelectedName() {
+    let count = Get(24);
+    let mut raw = Vector<byte>();
+    let mut i = 0;
+    while (i < count) { raw.Add((byte)Get(25 + i)); i += 1; }
+    let decoded = try TextFile(in raw);
+    return match decoded { Ok(file) => file.Content.Copy(), Err(_) => "Drawing" };
+}
+void SuggestLeaf(string name) {
+    let raw = name.Utf8Bytes();
+    if (raw.Count > 127) { Set(24, 0); return; }
+    Set(24, raw.Count);
+    let mut i = 0;
+    foreach (b in raw) { Set(25 + i, (int)b); i += 1; }
+}
+string SelectionProblem(int code) {
+    if (code == -2) { return "Close another window and try again."; }
+    if (code == -10) { return "File access ended. Save as a new file."; }
+    if (code == -6) { return "File chooser busy. Try again."; }
+    return "File chooser unavailable. Edits kept.";
+}
+
+bool TryDrawing(ref Desktop desktop, ref Vector<Pane> panes, int handle, int expected,
+                string name, Theme theme) {
+    let mut storage = SaveState();
+    let page = LoadGranted(handle, ref storage);
+    if (storage.FileRevision != expected) { return false; }
+    Install(ref desktop, ref panes, page, storage, name, theme, true);
+    return true;
+}
+
+void OpenFromFiles(ref Desktop desktop, ref Vector<Pane> panes, Theme theme) {
+    let handle = DesktopRequest(22);
+    let mut opened = false;
+    let mut readOnly = false;
+    if (handle > 0) {
+        let name = SelectedName();
+        readOnly = FieldAt(12) == 1;
+        let expected = FieldAt(20);
+        let result = try TryDrawing(ref desktop, ref panes, handle, expected, name, theme.Copy());
+        opened = result catch (e) => false;
+        if (!opened) { Close(handle); }
+    }
+    if (!opened) { Add(ref desktop, ref panes, "", theme, true); }
+    let pane = panes.GetMut(0);
+    pane.Work.Online = true;
+    pane.App.DesktopFiles();
+    if (opened) {
+        pane.Work.Original = handle;
+        pane.Work.ReadOnly = readOnly || pane.App.Doc.Storage.PngSource;
+        if (pane.App.Doc.Storage.PngSource) {
+            pane.App.Status = "PNG imported. Save creates a drawing.";
+        } else if (readOnly) {
+            let leaf = pane.App.Name.Copy();
+            pane.App.Name = $"{leaf} (read only)";
+            pane.App.Status = "Read only. Save makes a new copy.";
+        }
+    } else if (handle != 0) {
+        pane.App.Status = "Cannot open drawing. Check the file and permissions.";
+    }
+    pane.UpdateTitle(desktop, true);
+    PaintPane(in desktop, ref pane);
+}
+
+void SubmitChoice(ref Client app, ref FileWork work) {
+    let target = work.Replace ? work.Original : work.Selected;
+    let revision = work.Revision;
+    let ticket = work.Ticket;
+    let result = Submit(ref work.Packets, target, revision, ticket, true);
+    work.Packets = Vector<Mail>();
+    if (result != 1) {
+        if (result == 0) { DisconnectWriter(ref work); }
+        work.Outcome = result == -10 ? -10 : -1;
+        return;
+    }
+    app.Status = work.Exporting ? "Exporting PNG..." : "Saving...";
+}
+
+Action FileCommand(ref Client app, ref FileWork work, Action task) {
+    if (!app.TrustedPicker) { return PathCommand(ref app, ref work, task); }
+    if (task == Action.New || task == Action.Open) {
+        let result = DesktopRequest(task == Action.New ? 29 : 20);
+        if (result < 0) { Problem(ref app, SelectionProblem(result)); }
+        else if (task == Action.Open) {
+            work.Opening = true; work.Cancelled = false; work.Closing = false;
+            app.Status = "Choose a drawing to open in a new window.";
+        }
+        return Action.Idle;
+    }
+    let exporting = task == Action.Export;
+    let mut closing = false;
+    let mut changed = false;
+    let mut saveAs = task == Action.SaveAs;
+    if (task == Action.Accept && app.Prompts.Count > 0) {
+        let prompt = app.Prompts[0];
+        closing = prompt.CloseAfterSave;
+        changed = prompt.Changed;
+        saveAs = prompt.Purpose == Action.SaveAs;
+    } else if (task != Action.Save && !saveAs && !exporting) { return Action.Idle; }
+    if (app.Doc.Active()) { Problem(ref app, "Finish the stroke first."); return Action.Idle; }
+    if (!work.Online) { Problem(ref app, "Writer unavailable. Edits kept."); return Action.Idle; }
+    let layered = app.Doc.Book.Plan().Extended;
+    let replace = !saveAs && !exporting && work.Original > 0 && !work.ReadOnly && !app.Doc.Storage.PngSource &&
+        !(app.Doc.Storage.Portable && layered);
+    let kind = exporting ? (layered ? 5 : 4) : (layered ? 2 : (replace && app.Doc.Storage.Portable ? 3 : 1));
+    let result = try PrepareMail(app.Doc, kind);
+    work.Packets = result catch (e) => Vector<Mail>();
+    if (work.Packets.Count == 0) {
+        Problem(ref app, "Cannot prepare snapshot. Edits kept.");
+        return Action.Idle;
+    }
+    if (!replace) {
+        SuggestLeaf(Suggest(app.Path.Copy(), exporting ? Action.Export : Action.SaveAs));
+        let request = DesktopRequest(exporting ? 32 : (changed ? 33 : 21));
+        if (request < 0) {
+            work.Packets = Vector<Mail>();
+            Problem(ref app, SelectionProblem(request));
+            return Action.Idle;
+        }
+    }
+    app.Doc.Storage.Conflict = false;
+    work.Ticket = app.Doc.ReserveSave();
+    work.Closing = closing;
+    work.PromptKind = closing ? Action.Close : Action.Idle;
+    work.Exporting = exporting;
+    work.Replace = replace;
+    work.Path = app.Path.Copy();
+    work.Revision = app.Doc.Storage.FileRevision;
+    work.Choosing = !replace;
+    app.Dismiss();
+    if (replace) { SubmitChoice(ref app, ref work); }
+    else { app.Status = exporting ? "Choose a PNG file." : "Choose a name for this revision."; }
+    return Action.Idle;
+}
+
+bool CollectChoice(ref Client app, ref FileWork work) {
+    if (work.Opening && work.Cancelled) {
+        DesktopRequest(36);
+        work.Cancelled = false;
+    }
+    let handle = DesktopRequest(22);
+    if (handle == 0) { return false; }
+    if (work.Opening) {
+        work.Opening = false;
+        if (handle > 0) { Close(handle); }
+        app.Status = handle == -11 ? "Opened in a new window" : "Open cancelled";
+        return true;
+    }
+    work.Choosing = false;
+    if (handle < 0) {
+        app.Doc.FinishSave(work.Ticket, false);
+        work.Ticket = 0;
+        work.Packets = Vector<Mail>();
+        work.Closing = false;
+        app.Status = handle == -1 ? (work.Exporting ? "Export cancelled" : "Save cancelled") : SelectionProblem(handle);
+        return true;
+    }
+    work.Path = SelectedName();
+    work.Selected = handle;
+    work.Revision = FieldAt(20);
+    if (FieldAt(4) != 1 || FieldAt(12) != 3 || FileSize(handle) != 0 ||
+        work.Revision < 1 || FileVersion(handle) != work.Revision) {
+        work.Packets = Vector<Mail>();
+        work.Outcome = -10;
+    } else { SubmitChoice(ref app, ref work); }
+    return true;
+}
+void FinishChoice(ref Client app, ref FileWork work, bool saved) {
+    if (saved && !work.Exporting) {
+        if (!work.Replace) {
+            if (work.Original > 0) { Close(work.Original); }
+            work.Original = work.Selected;
+            work.Selected = 0;
+            work.ReadOnly = false;
+            app.Doc.Storage.Portable = false;
+        }
+        app.Doc.Storage.FileRevision = work.Revision + 1;
+        Print("studio saved drawing\n");
+    }
+    if (saved && work.Exporting) { Print("studio exported png\n"); }
+    if (work.Selected > 0) { Close(work.Selected); work.Selected = 0; }
+}

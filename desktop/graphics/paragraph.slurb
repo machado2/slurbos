@@ -1,0 +1,84 @@
+module Graphics;
+
+// Visual rows refer to ranges of an existing hard line. Only an actual
+// newline takes a position in the editor. Wraps never mutate the text,
+// and painting a visible row never copies the prefix of a long string.
+public class Paragraph {
+    Vector<TextLine> lines;
+    Vector<int> sources;
+    Vector<int> starts;
+    Vector<int> ends;
+    Vector<int> offsets;
+    int extent;
+    int limit;
+
+    // Width zero preserves hard lines and allows horizontal scrolling.
+    public Paragraph(string value, int height, int width) {
+        if (width < 0 || value.Contains("\r")) { fail GraphicsError.BadExtent; }
+        lines = Vector<TextLine>(); sources = Vector<int>();
+        starts = Vector<int>(); ends = Vector<int>(); offsets = Vector<int>();
+        extent = 0; limit = -1;
+        foreach (s in value.Split("\n")) {
+            let line = TextLine(s.Copy(), height);
+            let first = limit + 1;
+            limit = first + line.Count();
+            if (limit > 1048576) { fail GraphicsError.Limit; }
+            let mut a = 0;
+            while (true) {
+                let b = width == 0 ? line.Count() : line.BreakAt(a, width);
+                let span = line.Caret(b) - line.Caret(a);
+                if (span > extent) { extent = span; }
+                sources.Add(lines.Count);
+                starts.Add(first + a); ends.Add(first + b); offsets.Add(a);
+                if (b == line.Count()) { break; }
+                a = b;
+            }
+            lines.Add(line);
+        }
+    }
+    public int Count() => starts.Count;
+    public int Length() => limit;
+    public int Width() => extent;
+    public int Start(int row) => starts[row].Copy();
+    public int End(int row) => ends[row].Copy();
+    public bool Soft(int row) => row + 1 < starts.Count && ends[row] == starts[row + 1];
+
+    // Two adjacent visual rows share a caret stop. Home/End and a mouse
+    // click at the right edge can preserve which side the user meant.
+    public int Index(int cursor, bool trailing) {
+        if (cursor < 0 || cursor > limit) { fail GraphicsError.BadExtent; }
+        let mut lo = 0;
+        let mut hi = starts.Count - 1;
+        while (lo < hi) {
+            let mid = (lo + hi + 1) / 2;
+            if (starts[mid] <= cursor) { lo = mid; }
+            else { hi = mid - 1; }
+        }
+        if (trailing && lo > 0 && ends[lo - 1] == cursor) { return lo - 1; }
+        return lo;
+    }
+    public int Caret(int row, int cursor) {
+        let line = lines[sources[row].Copy()];
+        let begin = starts[row].Copy();
+        let stop = ends[row].Copy();
+        let local = offsets[row].Copy();
+        let bound = cursor <= begin ? begin : (cursor >= stop ? stop : cursor);
+        return line.Caret(local + bound - begin) - line.Caret(local);
+    }
+    public int Hit(int row, int x) {
+        let line = lines[sources[row].Copy()];
+        let local = offsets[row].Copy();
+        if (x <= 0) { return Start(row); }
+        if (x >= Caret(row, End(row))) { return End(row); }
+        return Start(row) + line.Hit(x + line.Caret(local)) - local;
+    }
+    public string RowText(int row) {
+        let first = offsets[row].Copy();
+        return lines[sources[row].Copy()].Slice(first, first + End(row) - Start(row));
+    }
+    public void DrawRow(ref Canvas canvas, ref Font font, int row, int x, int y, uint ink) {
+        let line = lines[sources[row].Copy()];
+        let first = offsets[row].Copy();
+        font.DrawRange(ref canvas, x, y, line, first, first + End(row) - Start(row), ink);
+    }
+}

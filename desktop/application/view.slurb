@@ -1,0 +1,55 @@
+module Windowing;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.CancelInput;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.InputText;
+import Graphics.Rect;
+import Graphics.Image;
+import Graphics.Scale;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.Assist;
+import Port.HostError;
+
+[ThreadBound]
+public class View {
+    public Peer Host;
+    public Panel Form;
+    public Scale Ratio;
+    public int Width;
+    public int Height;
+    public View(ref Desktop screen, Panel form, int w, int h, bool show) {
+        Host = screen.Open(form.Title(), w, h, show);
+        Form = form;
+        Ratio = Scale(screen.ScalePercent(Host));
+        let opening = Scale(screen.InitialPercent(Host));
+        Width = opening.Edge(w); Height = opening.Edge(h);
+    }
+    public mut bool Handle(Event e) {
+        if (!Form.IsOpen() || !Host.Matches(e)) { return false; }
+        if (e.Kind == Signal.Assist) { return Assist(Host, Form, Ratio, e); }
+        if (e.Kind == Signal.Close) { Form.RequestClose(); }
+        if (e.Kind == Signal.Blur || e.Kind == Signal.Resize || e.Kind == Signal.Scale) { CancelInput(Form); }
+        if (e.Kind == Signal.Resize) {
+            if (e.X < 1 || e.Y < 1 || e.X > 16384 || e.Y > 16384 || (long)e.X * e.Y > 16777216) { return false; }
+            Width = e.X; Height = e.Y;
+        }
+        if (e.Kind == Signal.Scale) { Ratio = Scale(e.Code); }
+        if (e.Kind == Signal.Compose) { InputText(Form, e.Text, true); }
+        if (e.Kind == Signal.Text) {
+            if (!InputText(Form, e.Text, false) && e.Code == 32) { Key(Form, 32); }
+        }
+        if (e.Kind == Signal.Key) { Key(Form, e.Code); }
+        if (e.Kind == Signal.Move && e.Code == 0) { return false; }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Move || e.Kind == Signal.Release) {
+            Pointer(Form, Ratio, e.X, e.Y, e.Kind != Signal.Release);
+        }
+        return true;
+    }
+}

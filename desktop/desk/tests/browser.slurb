@@ -1,0 +1,220 @@
+module TestFiles;
+import Folders.ListTools;
+import Folders.ReviewCard;
+import Folders.IsPng;
+import Folders.Directory;
+import Folders.Browser;
+import Folders.Action;
+import Folders.View;
+import Folders.Item;
+import Folders.IsDrawing;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.RadioGroup;
+import Gui.RadioButton;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+Vector<Item> Records() {
+    let mut data = Vector<Item>();
+    data.Add(Item(61, 2, true, "Contas", "Folder"));
+    let mut i = 0;
+    while (i < 18) {
+        data.Add(Item(79 + i, 9, false, $"São Paulo {i}.txt", "60 bytes"));
+        i += 1;
+    }
+    return data;
+}
+void Tap(ref Browser b, Scale scale, Button button) {
+    let box = scale.Pixels(Position(button.View()));
+    let x = (box.Left + box.Right) / 2;
+    let y = (box.Top + box.Bottom) / 2;
+    b.Point(scale, x, y, true);
+    b.Point(scale, x, y, false);
+}
+int GrantScreen(int percent) {
+    let scale = Scale(percent);
+    let w = scale.Logical(730);
+    let h = scale.Logical(528);
+    let mut b = Browser(View.Permissions);
+    b.Arrange(w, h);
+    b.Replace(Records());
+    b.Choose(1);
+    b.KeyPress(335); b.KeyPress(13);
+    if (b.Take() != Action.None) { return 1; }
+    b.KeyPress(334);
+    if (b.Take() != Action.Refresh || b.Mode != View.Installed) { return 2; }
+    let mut apps = Vector<Item>();
+    apps.Add(Item(48, 7, false, "Apps/Photo", "App"));
+    b.Replace(apps);
+    b.KeyPress(13);
+    if (b.Mode != View.Target || b.Program.Object != 48 || b.Program.Version != 7 ||
+        b.Take() != Action.Refresh || !b.Controls.Read.IsSelected() || b.Controls.Edit.IsSelected()) { return 3; }
+    b.Replace(Records());
+    let use = b.Controls.Add;
+    let accept = b.Controls.Accept;
+    let next = b.Controls.Next;
+    let back = b.Controls.Cancel;
+    Tap(ref b, scale, use);
+    if (b.Take() != Action.Review || !b.List.Selected().Folder) { return 4; }
+    b.Confirm("Apps/Photo", "Users/ana/Contas", false);
+    let mut canvas = Canvas(Image(730, 528, 730));
+    let mut font = Font(scale.Edge(18));
+    b.Draw(ref canvas, ref font, scale, Theme(false, 18));
+    if (b.Mode != View.Review || accept.Text() != "Allow read" || !Focused(back.View())) { return 5; }
+    b.KeyPress(27);
+    if (b.Take() != Action.CancelReview) { return 6; }
+    b.TryAgain();
+    b.KeyPress(13);
+    if (b.Take() != Action.Refresh || b.List.Parent() != 61) { return 7; }
+    b.Replace(Records());
+    b.KeyPress(14);
+    b.Controls.Read.Focus();
+    b.KeyPress(6);
+    if (!b.Controls.Edit.IsSelected() || b.Controls.Read.IsSelected() || b.List.Index() != 1) { return 17; }
+    b.KeyPress(16);
+    if (!b.Controls.Read.IsSelected() || b.Controls.Edit.IsSelected() || b.List.Index() != 1) { return 18; }
+    let edit = b.Controls.Edit;
+    let mark = scale.Pixels(Position(edit.View()));
+    b.Point(scale, mark.Left + 12, mark.Top + 20, true);
+    b.Point(scale, mark.Left + 12, mark.Top + 20, false);
+    if (!edit.IsSelected()) { return 19; }
+    b.Choose(1);
+    b.KeyPress(13);
+    if (b.Take() != Action.Review || b.List.Selected().Object != 79) { return 8; }
+    let path = "Users/ana/Contas/Este é um nome muito longo para uma pasta de desenhos com várias versões/documento 2026.sdraw";
+    b.Confirm("Applications/Photo editor with extra brushes and a long name/Run", path, true);
+    if (accept.Text() != "Allow edit") { return 9; }
+    if (percent == 200) {
+        Tap(ref b, scale, accept);
+        if (b.Take() != Action.None) { return 10; }
+        b.KeyPress(14);
+        b.KeyPress(16);
+        Tap(ref b, scale, accept);
+        if (b.Take() != Action.None) { return 11; }
+    }
+    let mut i = 0;
+    while (i < 8) {
+        Tap(ref b, scale, next);
+        b.Draw(ref canvas, ref font, scale, Theme(true, 18));
+        i += 1;
+    }
+    Tap(ref b, scale, accept);
+    if (b.Take() != Action.Allow) { return 12; }
+    b.ShowGrants(80); b.Replace(Records());
+    if (b.List.Selected().Object != 80 || accept.Text() != "Revoke") { return 13; }
+    Tap(ref b, scale, accept);
+    if (b.Take() != Action.Revoke) { return 14; }
+    Tap(ref b, scale, use);
+    if (b.Mode != View.Installed || b.Take() != Action.Refresh) { return 15; }
+    b.Replace(Vector<Item>());
+    b.KeyPress(27);
+    if (b.Mode != View.Permissions || b.Take() != Action.Refresh) { return 16; }
+    b.Close();
+    let mut launcher = Browser(View.Applications);
+    launcher.Arrange(w, h);
+    let mut list = Vector<Item>();
+    list.Add(Item(51, 8, false, "Apps/Paint", "App"));
+    launcher.Replace(list);
+    launcher.KeyPress(13);
+    if (launcher.List.Selected().Object != 51 || launcher.Take() != Action.Launch) { return 20; }
+    launcher.KeyPress(27);
+    if (launcher.Take() != Action.Close) { return 21; }
+    launcher.Close();
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut b = Browser(View.Files);
+    b.Arrange(764, 520);
+    b.Replace(Records());
+    b.KeyPress(13);
+    if (b.Take() != Action.Refresh || b.List.Parent() != 61) { return 1; }
+    b.Replace(Records());
+    b.KeyPress(8);
+    if (b.Take() != Action.Refresh || b.List.Parent() != 0 || b.Highlight != 61) { return 2; }
+    b.Replace(Records());
+    b.KeyPress(14); b.KeyPress(13);
+    if (b.Take() != Action.Open || b.List.Selected().Object != 79) { return 3; }
+    b.KeyPress(334);
+    b.Text("nota", false); b.KeyPress(13);
+    if (b.Take() != Action.Create || b.Controls.Name.Text() != "nota") { return 4; }
+    b.KeyPress(27); b.KeyPress(462); b.Text("Maio", false); b.KeyPress(13);
+    if (b.Take() != Action.Folder || b.Controls.Name.Text() != "Maio") { return 5; }
+    b.Replace(Records());
+    b.Arrange(400, 280);
+    let mut c = Canvas(Image(800, 560, 800));
+    let mut font = Font(36);
+    b.Draw(ref c, ref font, Scale(200), Theme(false, 18));
+    b.Point(Scale(200), 728, 42, true);
+    b.Point(Scale(200), 728, 42, false);
+    if (b.List.Index() == 0) { return 6; }
+    b.Point(Scale(200), 96, 188, true);
+    if (b.Dragging < 1 || b.Dragging != b.List.Index()) { return 7; }
+    b.Blur();
+    if (b.Dragging != -1) { return 8; }
+    b.Close();
+    let mut save = Browser(View.Save);
+    save.Replace(Records()); save.Text("cópia", false); save.KeyPress(13);
+    if (save.Take() != Action.Save || save.Controls.Name.Text() != "cópia") { return 9; }
+    save.KeyPress(27);
+    if (save.Take() != Action.Close) { return 10; }
+    save.Close();
+    if (!IsDrawing("Ação.SdRaW") || !IsDrawing("vista.PPM") || !IsDrawing("praia.PnG") || !IsPng("Sol.png") || IsPng("f.png.txt") || IsDrawing("note.txt")) { return 11; }
+    let mut draw = Browser(View.Save);
+    draw.ForDrawing(false, false);
+    draw.List.PendingDrawings();
+    draw.Arrange(400, 280);
+    draw.Replace(Vector<Item>());
+    draw.Suggest("");
+    if (draw.OutputName() != "Drawing.sdraw" || draw.List.Parent() >= 0 ||
+        draw.List.Title() != "Home  /  Drawings") { return 12; }
+    draw.Draw(ref c, ref font, Scale(200), Theme(false, 18));
+    draw.Text("São Paulo", false);
+    if (draw.OutputName() != "São Paulo.sdraw") { return 13; }
+    draw.KeyPress(13);
+    if (draw.Take() != Action.Save) { return 14; }
+    draw.Suggest("test.png");
+    if (draw.OutputName() != "") { return 15; }
+    draw.ForDrawing(true, false);
+    if (draw.OutputName() != "test.png") { return 16; }
+    draw.Text("vista", false);
+    if (draw.OutputName() != "vista.png") { return 17; }
+    draw.List.Up();
+    if (draw.List.Parent() != 0) { return 18; }
+    draw.ForDrawing(false, true);
+    draw.Replace(Records());
+    if (draw.Form.Title() != "Save a copy - Draw") { return 19; }
+    draw.Close();
+    let normal = GrantScreen(100);
+    if (normal != 0) { return 20 + normal; }
+    let midsize = GrantScreen(125);
+    if (midsize != 0) { return 40 + midsize; }
+    let large = GrantScreen(200);
+    return large == 0 ? 0 : 60 + large;
+}

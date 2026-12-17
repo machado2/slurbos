@@ -1,0 +1,21 @@
+module Worker;
+
+// This program uses the language's task scheduler, timer and pipe.
+// It can run with no graphics, GUI or window libraries installed.
+void Producer(in Pipe events) {
+    Timer.Sleep(10);
+    events.Write("ready");
+    events.Close();
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let events = Pipe.Open();
+    let worker = start Producer(in events);
+    let read = try events.ReadText();
+    let done = wait worker;
+    done.OrPropagate();
+    let message = read.OrPropagate();
+    Print($"{message}\n");
+    return message == "ready" ? 0 : 1;
+}

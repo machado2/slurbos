@@ -42,6 +42,41 @@ def expected():
     return EXPECTED
 
 
+def layers():
+    """Compose the final picture of the layers program in one pass.
+
+    The program gets there by exposing part of the back image and moving
+    the pointer twice. This model has no saved pixels or damage tracking.
+    """
+    from paint import cursor
+
+    def artwork(x, y):
+        if (x, y) == (0, 0):
+            return 0x102030
+        if not (8 <= x < 312 and 8 <= y < 184):
+            return 0xf8f5e9
+        if 120 <= x < 200 and 72 <= y < 120:
+            return 0xffbd4a
+        return 0x58b8b0 if x < 160 and y >= 32 else 0x205088
+
+    def sample(x, y):
+        if 632 <= x < 641 and 452 <= y < 464:
+            ink = cursor(x - 632, y - 452)
+            if ink >= 0:
+                return ink
+        if (x, y) == (1020, 763):
+            return 0xffbd4a
+        if 608 <= x < 736 and 408 <= y < 504:
+            if 614 <= x < 730 and 414 <= y < 498:
+                return artwork(x - 608 + 100, y - 408 + 50)
+            return 0xd25749
+        if 352 <= x < 672 and 288 <= y < 480:
+            return artwork(x - 352, y - 288)
+        return 0x18283a
+
+    return frame_hash(sample(x, y) for y in range(HEIGHT) for x in range(WIDTH))
+
+
 def mismatches(pixels):
     """Positions whose 24-bit value differs from the picture."""
     return [(i % WIDTH, i // WIDTH) for i, (a, b) in enumerate(zip(pixels, picture()))

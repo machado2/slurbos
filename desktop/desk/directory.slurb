@@ -1,0 +1,73 @@
+module Folders;
+
+public enum View { Files, Open, Save, Permissions, Installed, Target, Review, Applications }
+public enum Action { None, Refresh, Open, Create, Folder, Save, Revoke, Close, Review, CancelReview, Allow, Launch }
+
+public class Item : Copy {
+    public int Object;
+    public int Version;
+    public bool Folder;
+    public string Name;
+    public string Detail;
+    public Item(int id, int version, bool folder, string name, string detail) {
+        Object = id; Version = version; Folder = folder;
+        Name = name; Detail = detail;
+    }
+}
+
+public class Directory {
+    Vector<Item> path;
+    Vector<Item> items;
+    int page;
+    int selected;
+    public Directory() {
+        path = Vector<Item>(); items = Vector<Item>();
+        page = 8; selected = 0;
+    }
+    public int Parent() => path.Count == 0 ? 0 : path[path.Count - 1].Object;
+    public string Title() {
+        let mut value = "Home";
+        foreach (dir in path) { value = $"{value}  /  {dir.Name}"; }
+        return value;
+    }
+    public int Count() => items.Count;
+    public int Index() => selected;
+    public int First() => selected / page * page;
+    public int Page() => page;
+    public int Pages() => (items.Count + page - 1) / page;
+    public Item At(int i) => items[i].Copy();
+    public Item Selected() => items[selected].Copy();
+    public mut void Capacity(int n) { page = n > 0 ? n : 1; }
+    public mut void Select(int which) {
+        selected = which < 0 || items.Count == 0 ? 0 : (which < items.Count ? which : items.Count - 1);
+    }
+    public mut void Replace(Vector<Item> list, int highlight) {
+        items = list;
+        selected = 0;
+        let mut i = 0;
+        while (i < items.Count) {
+            if (items[i].Object == highlight) { selected = i; return; }
+            i += 1;
+        }
+    }
+    public mut void Enter() {
+        if (items.Count == 0 || !items[selected].Folder) { return; }
+        path.Add(items[selected].Copy());
+        items = Vector<Item>();
+        selected = 0;
+    }
+    // A first save may display the user's future Drawings directory.
+    // Cancelling before approval leaves the home directory untouched.
+    public mut void PendingDrawings() {
+        if (path.Count != 0) { return; }
+        path.Add(Item(-1, 0, true, "Drawings", "Folder"));
+        items = Vector<Item>();
+        selected = 0;
+    }
+    public mut int Up() {
+        if (path.Count == 0) { return 0; }
+        let old = path.RemoveAt(path.Count - 1);
+        items = Vector<Item>(); selected = 0;
+        return old.Object;
+    }
+}

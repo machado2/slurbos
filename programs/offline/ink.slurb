@@ -1,0 +1,5 @@
+module Ink;
+import Tone.Level;
+
+int Init() => Print("Ink ready\n");
+int Color(int index) => Level(index) + 40;

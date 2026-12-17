@@ -1,0 +1,298 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+import Graphics.RasterExtension;
+
+string Leaf(string path) {
+    let line = TextLine(path, 18);
+    let mut first = line.Count();
+    while (first > 0 && line.Key(first - 1) != 47 && line.Key(first - 1) != 92) { first -= 1; }
+    return line.Slice(first, line.Count());
+}
+string Stem(string path) {
+    if (path == "") { return "Drawing"; }
+    let line = TextLine(path.Copy(), 18);
+    let mut count = line.Count();
+    let suffix = RasterExtension(path);
+    if (suffix == ".sdraw" || suffix == ".ppm" || suffix == ".png") { count -= suffix.Count; }
+    return line.Slice(0, count);
+}
+string Suggest(string path, Action purpose) {
+    let stem = Stem(path.Copy());
+    if (RasterExtension(path.Copy()) == ".png") {
+        if (purpose == Action.Export) { return $"{stem} copy.png"; }
+        if (purpose == Action.SaveAs) { return $"{stem}.sdraw"; }
+    }
+    if (purpose == Action.Export) { return $"{stem}.png"; }
+    if (purpose == Action.SaveAs && path != "") { return $"{stem} copy.sdraw"; }
+    return "Drawing.sdraw";
+}
+
+// A failed create keeps the folder and extension, ready to type a new
+// stem even when the original path contained combining characters.
+void SelectName(TextField field, string name, bool setting) {
+    let line = TextLine(name.Copy(), 18);
+    let suffix = setting ? "" : RasterExtension(name.Copy());
+    let end = line.Count() - suffix.Count;
+    let mut first = end;
+    while (first > 0 && line.Key(first - 1) != 47 && line.Key(first - 1) != 92) { first -= 1; }
+    field.SetText(name);
+    field.Select(setting ? 0 : first, end);
+    field.Focus();
+}
+
+// The prompt occupies the owner's surface. A modal panel
+// keeps tab order, capture and commands isolated until dismissal.
+[ThreadBound]
+class Prompt {
+    public Dialog Modal;
+    public Action Purpose;
+    public TextField FileName;
+    public Button Browse;
+    public bool Browsable;
+    public bool Picking;
+    string originalHint;
+    string chosen;
+    public string Message;
+    public bool AskPath;
+    public bool Changed;
+    public bool CloseAfterSave;
+    bool scratch;
+    Button accept;
+    Button discard;
+    Button cancel;
+    public Prompt(Panel parent, Action purpose, string path, bool picker) {
+        let opening = purpose == Action.Open;
+        let closing = purpose == Action.Close;
+        let exporting = purpose == Action.Export;
+        let temporary = closing && !picker && path == "";
+        let question = temporary ? "Discard this drawing?" : "Save changes before closing?";
+        let save = purpose == Action.SaveAs ? "Save As" : "Save drawing";
+        let label = closing ? question : (opening ? "Open a drawing" : (exporting ? "Export PNG" : save));
+        let key = parent.Root();
+        let setting = LayerField(purpose);
+        let layerTitle = purpose == Action.RenameLayer ? "Rename layer" : "Layer opacity";
+        let panel = Dialog(parent, setting ? layerTitle : label);
+        let w = panel.Form;
+        w.OnClose(() => { Post(key, Action.Cancel); });
+        let ask = setting || (picker && (opening || exporting || purpose == Action.SaveAs || path == ""));
+        let edit = TextField(w, setting ? layerTitle : (exporting ? "PNG file path" : "Drawing file path"));
+        edit.Show(ask);
+        if (ask) {
+            let name = setting ? path.Copy() : Suggest(path.Copy(), purpose);
+            SelectName(edit, name, setting);
+        }
+        let browse = Button(w, "Browse");
+        browse.OnClick(() => { Post(key, Action.Browse); });
+        Browsable = ask && !setting && picker;
+        Picking = false; chosen = ""; originalHint = "";
+        browse.Show(Browsable);
+        Browse = browse;
+        let ok = Button(w, setting ? "Apply" : (opening ? "Open" : (exporting ? "Export" : "Save")));
+        let drop = Button(w, "Discard");
+        let back = Button(w, "Cancel");
+        drop.Show(closing);
+        ok.Show(!temporary);
+        ok.OnClick(() => { Post(key, Action.Accept); });
+        drop.OnClick(() => { Post(key, Action.Discard); });
+        back.OnClick(() => { Post(key, Action.Cancel); });
+        if (temporary) { w.SetDefaultButton(back); back.Focus(); }
+        else {
+            w.SetDefaultButton(ok);
+            if (!ask) { ok.Focus(); }
+        }
+        w.SetCancelButton(back);
+        Modal = panel; Purpose = purpose;
+        FileName = edit;
+        Message = opening ? "Slurb drawing, PNG or PPM" : (ask ? "New Slurb drawing (.sdraw)" : path);
+        if (exporting) { Message = "New PNG file path"; }
+        if (!picker && purpose == Action.SaveAs) { Message = "Continue editing in Copy.sdraw?"; }
+        if (temporary) { Message = "This scratch drawing has no file."; }
+        if (setting) { Message = purpose == Action.RenameLayer ? "Layer name" : "Opacity from 0 to 100%"; }
+        scratch = temporary;
+        AskPath = ask;
+        Changed = false;
+        CloseAfterSave = closing;
+        accept = ok; discard = drop; cancel = back;
+    }
+    // Keep the exact returned name, including legal trailing spaces.
+    public string Path() {
+        let path = FileName.Text();
+        return path == chosen ? path : path.Trim();
+    }
+    public mut void BeginChoice() {
+        Picking = true;
+        originalHint = Message.Copy();
+        Message = "Choose a file in the system dialog";
+        FileName.Enable(false); Browse.Enable(false);
+        accept.Enable(false); discard.Enable(false); cancel.Focus();
+    }
+    public mut void RestorePath(string path) {
+        chosen = path.Copy();
+        SelectName(FileName, path, false);
+    }
+    public mut void EndChoice(string path, bool available) {
+        FileName.Enable(true); Browse.Enable(true);
+        accept.Enable(true); discard.Enable(true);
+        Picking = false;
+        Message = available ? originalHint.Copy() : "Cannot browse. Enter a path.";
+        if (available && path != "") { RestorePath(path); }
+        else { FileName.Focus(); }
+    }
+    void FieldRow(ref Constraints layout, int margin, int width) {
+        if (!Browsable) { layout.Across(FileName.View(), margin); return; }
+        layout.Pin(FileName.View(), Edge.Left, margin);
+        layout.Pin(Browse.View(), Edge.Right, margin);
+        layout.SameRow(Browse.View(), FileName.View());
+        layout.Width(Browse.View(), width);
+        layout.Equal(FileName.View(), Edge.Right, Browse.View(), Edge.Left, -8);
+    }
+    public mut void ChooseCopy() {
+        Message = "File changed. Choose a new name.";
+        accept.SetText("Save as");
+    }
+    public mut void Conflict(bool closing) {
+        CloseAfterSave = closing;
+        Changed = true;
+        Message = AskPath ? "File changed or busy. Save a copy." : "File changed. Save to Copy.sdraw?";
+    }
+    void Narrow(ref Canvas c, ref Font font, Scale s, Theme theme, Rect screen) {
+        let w = Modal.Form;
+        let mid = screen.Bottom / 2;
+        let x = s.Edge(15);
+        let width = s.Edge(screen.Right - 15) - x;
+        let head = Purpose == Action.Close && !scratch ? "Save changes?" : w.Title();
+        let mut title = Font(s.Edge(theme.TextSize + 2));
+        let heading = TextLine(head, title.Height());
+        let first = heading.BreakAt(0, width);
+        let labelTop = first < heading.Count() ? 68 : 42;
+        let note = TextLine(Message.Copy(), font.Height());
+        let h = theme.MinimumHeight();
+        let closing = Purpose == Action.Close && !scratch;
+        let controls = h + (AskPath ? h + 10 : 0) + (closing ? h + 10 : 0);
+        let mut lines = 0;
+        let mut offset = 0;
+        while (lines < 3 && offset < note.Count()) {
+            offset = note.BreakAt(offset, width);
+            lines += 1;
+        }
+        let desired = labelTop + (theme.TextSize + 4) * lines + 24 + controls;
+        let half = desired > 254 ? 127 : (desired + 1) / 2;
+        let box = Rect(5, mid - half, screen.Right - 5, mid + half);
+        let inner = Rect(box.Left + 1, box.Top + 1, box.Right - 1, box.Bottom - 1);
+        let full = c.View().Bounds();
+        c.Fill(full, Rgba(18, 33, 48, 92));
+        c.Rounded(s.Pixels(box), s.Edge(10), theme.Line);
+        c.Rounded(s.Pixels(inner), s.Edge(9), theme.Paper);
+        title.DrawRange(ref c, x, s.Edge(box.Top + 10), in heading, 0, first, theme.Ink);
+        if (first < heading.Count()) {
+            title.DrawRange(ref c, x, s.Edge(box.Top + 36), in heading, first, heading.Count(), theme.Ink);
+        }
+        let mut at = 0;
+        let mut y = box.Top + labelTop;
+        let stop = box.Bottom - controls - 16;
+        while (at < note.Count() && y + theme.TextSize <= stop) {
+            let next = note.BreakAt(at, width);
+            if (next <= at) { break; }
+            if (next < note.Count() && y + 2 * theme.TextSize + 4 > stop) {
+                let line = font.Elide(note.Slice(at, note.Count()), width);
+                font.Draw(ref c, x, s.Edge(y), line, theme.Dim);
+                break;
+            }
+            font.DrawRange(ref c, x, s.Edge(y), in note, at, next, theme.Dim);
+            at = next; y += theme.TextSize + 4;
+        }
+        let mut layout = Constraints(w);
+        let right = scratch ? cancel.View() : accept.View();
+        let left = scratch ? discard.View() : cancel.View();
+        layout.Pin(right, Edge.Right, 10);
+        layout.Pin(right, Edge.Bottom, 12);
+        layout.Height(right, h);
+        layout.Width(right, (box.Right - box.Left - 28) / 2);
+        layout.SameRow(left, right);
+        layout.Pin(left, Edge.Left, 10);
+        layout.Equal(left, Edge.Right, right, Edge.Left, -8);
+        if (closing) {
+            layout.Across(discard.View(), 10);
+            layout.Height(discard.View(), h);
+            layout.Equal(discard.View(), Edge.Bottom, right, Edge.Top, -10);
+        }
+        if (AskPath) {
+            FieldRow(ref layout, 10, theme.TextSize > 20 ? 94 : 82);
+            layout.Height(FileName.View(), h);
+            layout.Equal(FileName.View(), Edge.Bottom, closing ? discard.View() : right, Edge.Top, -10);
+        }
+        layout.Place(box);
+        Paint(w, ref c, ref font, s, theme);
+    }
+    public void Draw(ref Canvas c, ref Font font, Scale s, Theme theme, Rect screen) {
+        if (screen.Right >= 236 && screen.Right < 436 && screen.Bottom >= 264) {
+            Narrow(ref c, ref font, s, theme, screen);
+            return;
+        }
+        let w = Modal.Form;
+        let midX = screen.Right / 2;
+        let midY = screen.Bottom / 2;
+        let wide = 218;
+        let tall = AskPath ? 111 : 90;
+        let box = Rect(midX - wide, midY - tall, midX + wide, midY + tall);
+        let inner = Rect(box.Left + 1, box.Top + 1, box.Right - 1, box.Bottom - 1);
+        let entire = c.View().Bounds();
+        c.Fill(entire, Rgba(18, 33, 48, 92));
+        c.Rounded(s.Pixels(box), s.Edge(12), theme.Line);
+        c.Rounded(s.Pixels(inner), s.Edge(11), theme.Paper);
+        let head = Rect(box.Left + 22, box.Top + 15, box.Right - 22, box.Top + 51);
+        let hint = Rect(head.Left, head.Bottom, head.Right, head.Bottom + 36);
+        let mut title = Font(s.Edge(theme.TextSize + 4));
+        Caption(ref c, ref title, s.Pixels(head), w.Title(), theme.Ink, false);
+        let info = font.Elide(Message.Copy(), s.Edge(hint.Right) - s.Edge(hint.Left));
+        Caption(ref c, ref font, s.Pixels(hint), info, theme.Dim, false);
+        let mut layout = Constraints(w);
+        let last = scratch ? cancel.View() : accept.View();
+        layout.Pin(last, Edge.Right, 22);
+        layout.Pin(last, Edge.Bottom, 20);
+        layout.Width(last, 100);
+        layout.Height(last, theme.MinimumHeight());
+        if (!scratch) { Along(ref layout, cancel, accept, 100, 10); }
+        if (Purpose == Action.Close) {
+            layout.Pin(discard.View(), Edge.Left, 22);
+            layout.Width(discard.View(), 106);
+            layout.SameRow(discard.View(), cancel.View());
+        }
+        if (AskPath) {
+            FieldRow(ref layout, 22, 100);
+            layout.Pin(FileName.View(), Edge.Top, 96);
+            layout.Height(FileName.View(), theme.MinimumHeight());
+            layout.AtLeast(accept.View(), Edge.Top, FileName.View(), Edge.Bottom, 10);
+        }
+        layout.Place(box);
+        Paint(w, ref c, ref font, s, theme);
+    }
+}

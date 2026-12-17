@@ -37,7 +37,7 @@ The [profile](../compiler/mvp/profile.inc) uses 16-byte stack alignment before c
 ## Host and firmware boundaries
 
 - [Linux](platform/linux/entry.asm) uses system calls and `termios`. [Windows](platform/windows/entry.asm) uses Kernel32 handles and console modes. Both support redirected input and restore the original terminal mode on controlled exits. The [boot record](platform/common.inc) exposes no host pointers to the Slurb core.
-- The [image writer](image/iso.py) checks the PE32+ entry, EFI subsystem, relocations, metadata and absence of imported functions. It places `EFI/BOOT/BOOTX64.EFI` in an 8 MiB FAT16 image with an EFI El Torito catalog entry. The PE, link map, objects and metadata are in `build/uefi`.
+- The [image writer](image/iso.py) checks the PE32+ entry, EFI subsystem, relocations, metadata and absence of imported functions. It places `EFI/BOOT/BOOTX64.EFI` in a 16 MiB FAT16 image with an EFI El Torito catalog entry. The PE, link map, objects and metadata are in `build/uefi`.
 - The [UEFI entry](platform/x86_64/entry.asm) obtains the GOP framebuffer and reserves memory. The [handoff](platform/x86_64/handoff.inc) refreshes a stale map key at most three times after the first attempt. The kernel then switches stacks, installs its own mappings and descriptor tables, initializes devices and enters Slurb.
 - [Slurb device code](platform/x86_64/devices.slurb) decodes translated PS/2 scan set 1 with a US layout, maintains text cells and scrolls the screen. IRQ1 supplies a bounded queue with a polling fallback. Native code blits glyphs and mirrors bytes to COM1. Use a 32-bit RGB or BGR linear framebuffer of at least 640×400. `halt` stops execution and leaves the final screen visible.
 

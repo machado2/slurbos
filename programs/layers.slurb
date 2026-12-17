@@ -1,0 +1,66 @@
+module Layers;
+import User.MemoryInfo;
+
+// Build the artwork before acquiring a display. The extra words at the
+// end of each row exercise source and destination pitch independently.
+int Artwork(int a) {
+    if (UiImage(16, 10, 60) != -1 || UiImage(8, 8, 33) != -1 ||
+        UiImage(1, 2147483647, 4) != -1 || UiImage(1, 1, 2147483644) != -1) { return 1; }
+    if (UiPopClip(a) != -1) { return 2; }
+    let mut i = 0;
+    while (i < 24) {
+        if (UiPushClip(a, 0, 0, 320, 192) != 0) { return 3; }
+        i += 1;
+    }
+    if (UiPushClip(a, 0, 0, 1, 1) != -1) { return 4; }
+    UiFill(a, -2, -3, 322, 195, 0xf8f5e9);
+    while (i > 0) {
+        if (UiPopClip(a) != 0) { return 5; }
+        i -= 1;
+    }
+    UiPushClip(a, 8, 8, 304, 176);
+    UiFill(a, 0, 0, 320, 192, 0x205088);
+    UiPushClip(a, -40, 32, 200, 200);
+    UiFill(a, 1, 1, 2147483647, 2147483647, 0x58b8b0);
+    UiPopClip(a);
+    UiFill(a, 120, 72, 80, 48, 0xffbd4a);
+    UiPopClip(a);
+    UiPut(a, 0, 0, 0x102030);
+    if (UiGet(a, 319, 191) != 0xf8f5e9 || Peek(UiLoad(a) + 1280) != 0) { return 6; }
+    if (UiBlit(a, 0, 0, a, 0, 0, 10, 10) != -1) { return 7; }
+    if (UiFlush(a) != -1 || UiLoad(a + 20) != 192 || UiWait(a) != -1) { return 8; }
+    return 0;
+}
+
+int Main() {
+    let before = MemoryInfo(0);
+    let a = UiImage(320, 192, 1292);
+    let b = UiImage(128, 96, 520);
+    if (a < 0 || b < 0) { return 9; }
+    let err = Artwork(a);
+    if (err != 0) { return err; }
+    if (UiBlit(b, 0, 0, a, 300, 0, 21, 1) != -1 || UiLoad(b + 20) != 0) { return 10; }
+    UiFill(b, 0, 0, 128, 96, 0xd25749);
+    UiPushClip(b, 6, 6, 116, 84);
+    UiBlit(b, -4, -2, a, 96, 48, 136, 100);
+    UiPopClip(b);
+    let s = UiStart();
+    if (s < 0 || UiDropImage(s) != -1) { return 11; }
+    UiFill(s, 0, 0, 1024, 768, 0x18283a);
+    UiBlit(s, 352, 288, a, 0, 0, 320, 192);
+    UiBlit(s, 448, 336, b, 0, 0, 128, 96);
+    if (UiFlush(s) != 0) { return 12; }
+    // Uncover only the old extent. Move the pointer to the bottom edge
+    // and draw a single pixel over the new position before moving it again.
+    UiPushClip(s, 448, 336, 128, 96);
+    UiBlit(s, 352, 288, a, 0, 0, 320, 192);
+    UiPopClip(s);
+    UiBlit(s, 608, 408, b, 0, 0, 128, 96);
+    UiMove(s, 1020, 763);
+    if (UiFlush(s) != 0) { return 13; }
+    UiPut(s, 1020, 763, 0xffbd4a);
+    UiMove(s, 632, 452);
+    if (UiFlush(s) != 0 || UiLoad(s + 20) != 0) { return 14; }
+    if (UiDropImage(a) != 0 || UiDropImage(b) != 0 || MemoryInfo(0) != before) { return 15; }
+    return 0;
+}

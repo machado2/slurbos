@@ -1,6 +1,6 @@
 # SlurbOS application permissions
 
-The permission model assumes isolated processes, planned for [K08](../kernel/roadmap.md#after-the-mvp). The MVP shell and its linked Hello module share one trusted address space. The [desktop roadmap](roadmap.md) describes how to test isolation once the kernel can enforce it.
+SlurbOS can run an installed program with access to one selected file. Choose the installation and file in [Permissions](desk/README.md#give-an-installed-application-access) or at the trusted shell. [The launcher](../kernel/core/jobs.slurb) starts the verified image with restricted handles. UEFI runs it in user mode. The hosted kernel exercises the same decisions inside one development process.
 
 ## Decisions
 
@@ -10,7 +10,66 @@ The permission model assumes isolated processes, planned for [K08](../kernel/roa
 - A deliberate manual update of the same installation can retain its grants. Copying the program to a different machine carries no permission to use that machine's resources. Copying files back over a familiar path cannot restore a deleted installation's grants.
 - No developer signature, trust in a publisher or automatic update mechanism is part of the kernel contract. The local user decides whether to replace protected code. Binary compatibility checks do not establish permission to execute.
 
-## Example session
+## Try the current implementation
+
+Start with a fresh UEFI test image. The development console has full operator access. To try user switching, enter the following commands. Use throwaway codes of 4 to 64 printable ASCII characters at the separate prompts. Never use a real password. Keep this experiment on a disposable volume.
+
+```text
+install studio
+mkdir Apps
+mv studio Apps
+setowner op
+adduser ana
+adduser bia
+lock
+login ana
+mkdir art
+touch art/page
+allow edit /Apps/studio art
+permissions
+launch edit /Apps/studio art/page
+```
+
+Draw, press Ctrl+S, enlarge the interface with Ctrl+Shift+I and close with Ctrl+W. Reopen with the same launch command. To change accounts, enter `lock` then `login bia`. Bia starts with an independent home, no permission to Ana's drawing and default settings for the same program. Use `users` and `whoami` to inspect the session. `login op` at the locked prompt returns to the operator after the code check.
+
+| Command | Effect |
+| --- | --- |
+| `allow read APP ITEM` or `allow edit APP ITEM` | Approve reading or reading and writing a file or the files below a directory. Replacing the same approval retires its old ticket. |
+| `launch read APP FILE` or `launch edit APP FILE` | Supply just one ordinary file at handle 2. Read-only Draw can open the page but cannot save to it. |
+| `permissions` | List this user's applications, targets, rights and session or stale status. |
+| `revoke APP ITEM`, `revoke APP` or `revoke all` | Retire a particular approval, all approvals for one installation or all current user's approvals, including stale entries. |
+| `replaceapp APP NEW` or `replacekeep APP NEW` | As operator, validate a second installed executable and publish it over the first. The first form clears the operator's grants. The second requires live approvals and issues new tickets for them. Other users must approve the changed release again. |
+| `lock` or `logout` | Both return to a locked prompt. Lock preserves grants for the next login. Logout revokes that user's grants. Neither clears private settings. |
+
+On a host without a guest display, use `install reader`, `write page hello`, `allow read reader page` and `launch read reader page` from the development console. The [hosted checks](../kernel/tests/hosted.py) include `python build.py --check application_sessions` on a built host. The [VMware check](../kernel/tests/boot.py) uses `python kernel/tests/boot.py vmware --permissions`.
+
+### Limits and guarantees of this build
+
+* The operator is trusted and can inspect every home. [Accounts](../kernel/core/accounts.slurb) allow one operator and up to 15 other users. A new account requires a new home under `/Users`. A directory left by a previous boot is never automatically adopted. Secondary users see their own home as `/` and can refer to a shared executable under `/Apps/` when granting or launching. The ordinary shell is still a development environment.
+* Account codes live in supervisor memory for this boot. The shell reads them without echo or command history. There is no persistent authentication database or secure boot. Restarting returns to the trusted development console. Locking the prompt does not hide existing console output or protect physical media.
+* [Approval](../kernel/core/access.slurb) binds a local user, an installation's object identity and revision, its exact executable bytes, the selected object and the allowed operations. The launcher compares the same staged image it hands to the loader. A boot image matches only after a full byte comparison. Other installations retain a supervisor copy. Copying, deleting and recreating or reinstalling code cannot revive a ticket.
+* A folder grant authorizes selection of a file below that folder. It gives the program no path lookup, listing, create or delete operation. Each handle lookup checks object identity and current folder membership. Delegation can reduce rights and keeps the original ticket. Revocable handles cannot map file pages. The filesystem has no symbolic links, nested mounts or cross-volume move.
+* A revoked ticket fails new lookups and transfers. Requests already accepted by the kernel queue can finish. No operation can take back bytes already read. The foreground shell waits for the job to end. Live revocation is checked at the [kernel boundary](../kernel/tests/permissions.slurb).
+* [Private data](lifecycle.md#data-contract) lives in versioned records on the selected volume. Installed programs can use handle 15 for their own record. A write requires the current version. Draw stores its interface size in the settings section. Moving the same installation keeps it. Updating the code starts with separate data.
+* Up to 128 grants can be live. Grant identities are never recycled within one boot. Remounting clears approvals. A disk copy includes personal records and executable archives but carries no session grants. The persistent permission design below still needs authenticated identities, protected storage and recovery.
+
+### File choices in the guest
+
+Press Ctrl+G then F to open [Files](desk/README.md#work-with-files) or Ctrl+O in Text. The picker grants access to one document until its tab closes. **Read only** prevents editing. **Save as** requires a fresh name and switches the tab to that new file after successful publication. Ctrl+G then P opens Permissions. Select an entry, check its resource and duration, and choose Revoke. The same app can keep another tab open with its own independent grant.
+
+In [Draw](desk/README.md#save-a-drawing) the permission belongs to one editor instance. **Read only** lets you sketch on a copy in memory. It cannot replace the selected file. Draw's private encoder receives write access for a submitted destination. It cannot use the other editor's grant, read the destination, list a folder, forward a handle or borrow it a second time without another request. A revision change during delivery invalidates the selection. Revocation also invalidates a pending delegation and further uses of an already borrowed handle.
+
+The [broker](../kernel/core/broker.slurb) checks the utility's built-in image, role, session and user, the selected file identity and version, the submitting process and the chosen recipient. A stale selection, cross-user object or reused drop token fails. These roles only cover the supplied utilities. General installed software still uses explicit launch grants.
+
+### Reviewing an installation
+
+Use **Add access** in Permissions to review a [discovered application](installation.md#programs-folders-and-discovery) and a selected document or directory. A folder approval allows the launcher to pass any qualifying file below it, including a file added later. Each launch still receives just the chosen file. Separate file and folder approvals can overlap. Removing one leaves the other in force.
+
+The browser reads candidate names from directory metadata. Only the trusted Permissions process can request a review. The [kernel](../kernel/core/access.slurb) retains the checked image and its dependencies, the two object identities and versions, the proposed rights and any ticket about to be replaced. A pending review grants no access. Confirmation uses the retained choice, checks the staged image again and refuses a changed installation, changed object or replaced approval. Closing, cancelling or logging out releases the proposal. If the file queue owns the staging area, wait for the active operation to finish and retry.
+
+Names wrap across review pages. The last page enables the action and Cancel has initial focus. When an unsupported character, ambiguous trailing space or malformed input could obscure the name, the review shows escaped bytes. This version supports user-initiated approvals. Applications cannot force a permission dialog to open.
+
+## Example of the planned graphical session
 
 A user copies `DrawingApp` into an applications folder and starts it offline. The application can load its protected program files, open a window and use its private state. It cannot list the user's home directory. When the user selects `Pictures/drawing.png` in the system file picker, the application gains access to that file alone. The other files in `Pictures/` stay private.
 
@@ -30,7 +89,7 @@ If the user explicitly replaces the original installation, the update screen lis
 
 Use the installation directory as the stable root for an application containing multiple files. Protect the association itself from writes by the application. Keep a designation of the allowed launch entries and code revision under that protection. For a single-file installation the desktop needs a controlled replace operation that transfers the association to the newly installed object. An ordinary delete followed by a create always makes a fresh object.
 
-At launch, resolve the actual entry and the [complete import graph](design.md#loading-libraries). Bind validation and execution to the same open objects. Check local grants before supplying handles. A loader must reject a provider that changes between validation and mapping. Writable settings, documents and caches must never become implicit code search locations. Apply the same rule to plug-ins, startup scripts and helper binaries that would exercise the grant. An unexpected change suspends reuse of the grants pending user review.
+At launch, resolve the actual entry and the [complete import graph](design.md#loading-libraries). Bind validation and execution to the same open objects. Check local grants before supplying handles. A loader must reject a provider that changes between validation and mapping. Writable settings, documents and caches must never become implicit code search locations. Apply the same rule to plug-ins, startup scripts and helper binaries that would exercise the grant. An unexpected change suspends reuse of the grants pending user review. A [compatible system toolkit update](installation.md#use-the-system-toolkit-or-ship-a-private-copy) can retain existing grants after verification.
 
 Check rights on operations against the resolved resource. For a folder, constrain further resolution to the selected tree. A link, mount or concurrent rename must not redirect an authorized operation outside it. Distinguish listing, reading, creating, modifying and deleting where the distinction matters. A write-only save destination need not expose a directory listing.
 
@@ -61,7 +120,7 @@ Offer a per-application view of persistent rights, current resource use, active 
 
 ### Unresolved policy
 
-- **Revocation.** Prevent new opens and delegation immediately. Define what happens to outstanding I/O, mappings and live handles before promising immediate cutoff. If stopping an instance is necessary, tell the user. Revocation cannot destroy copies of data already read.
-- **Shell.** Define how users grant access through command lines, including paths, pipelines, scripts and programs launched by other programs. The MVP shell cannot run host commands or access host files.
-- **Shared installations.** An update approved by one user must not silently expand another user's trust. Decide when other users must review changed code before their previous grants become active.
+- **Revocation.** The session implementation blocks new use and permits accepted requests to finish. Decide how to explain outstanding work and handle future revocable mappings before exposing them.
+- **Shell.** The trusted shell supports explicit grants. Define delegation for pipelines, scripts and child processes.
+- **Shared installations.** Other users must approve a replaced release again. Define how the desktop tells them what changed.
 - **Recovery.** Specify the behavior of local keys, revocations and installation identity during backup, transfer and machine recovery. Copying a portable folder must work without exporting credentials or access records.

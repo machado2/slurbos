@@ -1,0 +1,47 @@
+module Vulkan;
+
+// A Slurb task can suspend between status checks. If an error or task
+// cancellation interrupts that loop, the fence's resources must remain
+// owned until the submission is finished or the device is lost.
+class Submission : Drop {
+    long device;
+    long fence;
+    long poll;
+    long idle;
+    bool pending;
+    public Submission(in Session gpu, ref Resources keep) {
+        device = gpu.Device;
+        poll = gpu.Proc("vkGetFenceStatus");
+        idle = gpu.Proc("vkDeviceWaitIdle");
+        let info = Info(8, 24);
+        fence = Create(in gpu, ref keep, "Fence", info);
+        pending = false;
+    }
+    public mut void Complete(in Session gpu, long stream) {
+        let commands = Block(8);
+        commands.H(0, stream);
+        let info = Info(4, 72);
+        info.I(40, 1); info.H(48, commands.Data);
+        unsafe {
+            let submit = (native fn(long, int, long, long) -> int)gpu.Proc("vkQueueSubmit");
+            let status = (native fn(long, long) -> int)poll;
+            Check(submit(gpu.Queue, 1, info.Data, fence));
+            pending = true;
+            let mut code = status(device, fence);
+            while (code == 1) {
+                Timer.Sleep(1);
+                code = status(device, fence);
+            }
+            if (code == 0 || code == -4) { pending = false; }
+            Check(code);
+        }
+    }
+    mut void Drop() {
+        if (pending) {
+            unsafe {
+                let waitIdle = (native fn(long) -> int)idle;
+                waitIdle(device);
+            }
+        }
+    }
+}

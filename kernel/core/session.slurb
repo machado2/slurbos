@@ -6,7 +6,9 @@ import Platform.FrameRead;
 import Platform.FrameWrite;
 import Platform.Fetch;
 import Platform.Put;
-import Platform.Write;
+import Console.Emit;
+import Recovery.ListDrafts;
+import Recovery.ManageDraft;
 import Storage.Set32;
 import Storage.Get32;
 import Storage.Stage;
@@ -25,12 +27,23 @@ import Storage.Area;
 import Storage.Active;
 import Storage.Below;
 import Tools.InvokeCompiler;
+import Storage.Path;
+import Accounts.Subject;
+import Accounts.Home;
+import Accounts.Mode;
+import Accounts.Control;
+import Access.Limit;
+import Access.Row;
+import Access.Belongs;
+import Access.Review;
+import Access.Resource;
 
 // Private to the boot console. This portion of the kernel workspace
 // is disjoint from file requests, wait graphs, compiler and disk staging.
 // +0..127 cwd, +128 history size, +132 saved Slurb session size,
 // +256..511 normalized names, +512..1023 job arguments,
-// +2048..4095 history, +65536 session.
+// +1024..2047 terminal state, +2048..4095 history,
+// +4096..65535 terminal output, +65536 session.
 int Base() => 0x514d0000;
 
 int Restore(int p) {
@@ -68,8 +81,19 @@ int Directory(int path, int n) {
 // parent cannot be hidden by a later /.. and .. cannot escape the root.
 int Normalize(int p, int arg, int n, int dest) {
     if (n < 1 || n > 127) { return -1; }
-    let mut size = 0;
-    if (Peek(p, arg) != 47) { size = Copy(dest, Base() + 1, Fetch(Base())); }
+    let home = Home(Subject());
+    if (home < 0) { return -1; }
+    let root = home > 0 ? Fetch(home + 12) : 0;
+    let mut size = root;
+    if (Peek(p, arg) != 47) {
+        size = Copy(dest, Base() + 1, Fetch(Base()));
+        if (size < root || (size > root && root > 0 && Fetch(dest + root) != 47)) { return -1; }
+        let mut j = 0;
+        while (j < root) {
+            if (Fetch(dest + j) != Fetch(home + 16 + j)) { return -1; }
+            j += 1;
+        }
+    } else if (root > 0) { Copy(dest, home + 16, root); }
     let mut i = 0;
     while (i < n) {
         if (Peek(p, arg + i) == 47) { i += 1; continue; }
@@ -82,7 +106,7 @@ int Normalize(int p, int arg, int n, int dest) {
         if (Peek(p, arg + first) == 46) {
             if (i == first + 1) { continue; }
             if (i == first + 2 && Peek(p, arg + first + 1) == 46) {
-                if (size == 0 || Directory(dest, size) == 0) { return -1; }
+                if (size <= root || Directory(dest, size) == 0) { return -1; }
                 while (size > 0 && Fetch(dest + size - 1) != 47) { size -= 1; }
                 if (size > 0) { size -= 1; }
                 continue;
@@ -129,7 +153,7 @@ int Listing(int p, int dir, int n) {
     while (slot < Entries()) {
         let a = Area(Active(slot));
         let size = Fetch(a + 12);
-        if (size > 0 && Below(a, dir, n) == 1) {
+        if (size > 0 && Fetch(a + 15) < 6 && Below(a, dir, n) == 1) {
             let mut i = prefix;
             while (i < size && Fetch(a + 16 + i) != 47) { i += 1; }
             if (i == size) {
@@ -157,7 +181,17 @@ int Arguments(int p, int op) {
     while (i < 3) {
         let n = Peek(p, 137 + i);
         if (n > 127 || n < 0 || (i == 0 && n == 0)) { return -1; }
-        let length = n == 0 ? 0 : Normalize(p, 256 + i * 128, n, Arg(i));
+        let program = op == 36 || op == 37 || op == 54 || (op >= 71 && op <= 75) || op == 87 || op == 92 || op == 93 ||
+            op == 97 || op == 98 || op == 100 || op == 101 || op == 103 || op == 106;
+        if (op == 102 && i == 1) {
+            let mut j = 0;
+            while (j < n) { Put(Arg(i) + j, Peek(p, 384 + j)); j += 1; }
+            Put(Arg(i) - 1, n);
+            i += 1;
+            continue;
+        }
+        let shared = i == 0 && program && Subject() > 1 ? SharedApp(p, n, Arg(i)) : -1;
+        let length = shared != -1 ? shared : (n == 0 ? 0 : Normalize(p, 256 + i * 128, n, Arg(i)));
         if (length < 0 || (length == 0 && n != 0)) { return -1; }
         Put(Arg(i) - 1, length);
         i += 1;
@@ -167,12 +201,51 @@ int Arguments(int p, int op) {
     i = 0;
     while (i < raw) { Put(Arg(3) + i, Peek(p, 256 + i)); i += 1; }
     // The storage writer accepts new paths only in its small input area.
-    if (op == 38) { Copy(0, Arg(0), ArgSize(0)); }
+    if (op == 38) {
+        let dest = ArgSize(1) > 0 ? 1 : 0;
+        Copy(0, Arg(dest), ArgSize(dest));
+    }
     if (op == 33 || op == 34) { Copy(0, Arg(1), ArgSize(1)); }
     return 0;
 }
+
+// A restricted shell resolves absolute paths from its home. Clear the
+// prompt, command history and interactive program on every transition.
+// The previous user's saved session cannot be requested by a new shell.
+int ChangeAccount(int p, int op) {
+    let was = Subject();
+    let mode = Mode();
+    let result = Control(p, op);
+    if (Subject() != was || Mode() != mode) { ResetHome(); }
+    return result;
+}
+int ResetHome() {
+    let mut i = 0;
+    while (i < 4096) { Put(Base() + i, 0); i += 1; }
+    let home = Home(Subject());
+    if (home > 0) {
+        let n = Fetch(home + 12);
+        Copy(Base() + 1, home + 16, n);
+        Put(Base(), n);
+    }
+    return 0;
+}
+// Only an application argument of an explicit program command may select an
+// installation from the operator's /Apps directory. The target argument
+// and all ordinary path operations remain relative to the user's home.
+int SharedApp(int p, int n, int dest) {
+    if (n < 7 || n > 127 || Peek(p, 256) != 47 || Peek(p, 257) != 65 ||
+        Peek(p, 258) != 112 || Peek(p, 259) != 112 || Peek(p, 260) != 115 ||
+        Peek(p, 261) != 47) { return -1; }
+    let mut i = 1;
+    while (i < n) { Put(dest + i - 1, Peek(p, 256 + i)); i += 1; }
+    return Path(dest, n - 1) == 1 ? n - 1 : -2;
+}
+
 int Exchange(int p) {
     let op = Peek(p, 136);
+    if (op >= 80 && op <= 86) { return ChangeAccount(p, op); }
+    if (Subject() == 0) { return -1; }
     let first = Peek(p, 137);
     let second = Peek(p, 138);
     let bytes = Peek(p, 142) + Peek(p, 143) * 256;
@@ -193,12 +266,15 @@ int Exchange(int p) {
         return 0;
     }
     if (op == 14) {
-        Write(47);
-        let mut i = 0;
-        while (i < Fetch(Base())) { Write(Fetch(Base() + 1 + i)); i += 1; }
-        return Write(10);
+        let home = Home(Subject());
+        if (home < 0) { return Failure("home unavailable\n"); }
+        Emit(47);
+        let mut i = home > 0 ? Fetch(home + 12) + 1 : 0;
+        while (i < Fetch(Base())) { Emit(Fetch(Base() + 1 + i)); i += 1; }
+        return Emit(10);
     }
     if (Fetch(13320) != 0) { return Failure("disk unavailable\n"); }
+    if (op == 28) { return ListDrafts(); }
     let a = Base() + 256;
     let b = a + 128;
     let n = Normalize(p, 256, first, a);
@@ -209,6 +285,10 @@ int Exchange(int p) {
         return Put(Base(), n);
     }
     if (op == 17) { return Listing(p, a, n); }
+    if (op == 29 || op == 30) {
+        let m = op == 29 ? Normalize(p, 384, second, b) : 0;
+        return ManageDraft(Resolve(a, n), b, m, op == 30 ? 1 : 0);
+    }
     if (op == 18 || op == 25 || op == 27) {
         let id = Resolve(a, n);
         let file = OpenId(id);
@@ -253,4 +333,37 @@ int Exchange(int p) {
         return FileParts(op, 0, n, 0, 0);
     }
     return -1;
+}
+
+// Only the trusted console supplies the subject and changes policy.
+// Program entry points receive file handles, never this interface.
+int ObjectName(int id) {
+    let file = OpenId(id);
+    if (file < 0) { return Print("<removed>"); }
+    let mut i = 0;
+    while (i < Fetch(file + 12)) {
+        Emit(Fetch(file + 16 + i));
+        i += 1;
+    }
+    if (Fetch(file + 15) == 3) { Emit(47); }
+    return 0;
+}
+int Permissions(int user) {
+    let mut i = 0;
+    let mut seen = 0;
+    while (i < Limit()) {
+        let r = Row(i);
+        if (Belongs(r, user, -1) == 1) {
+            let code = Get32(r + 8);
+            let target = Get32(r + 12);
+            ObjectName(Get32(code + 4));
+            Print(Get32(r + 16) == 3 ? " edit " : " read ");
+            ObjectName(target);
+            Print(Review(code) == 1 && Resource(target) >= 0 ? " [session]\n" : " [stale]\n");
+            seen += 1;
+        }
+        i += 1;
+    }
+    if (seen == 0) { return Print("no session grants\n"); }
+    return 0;
 }

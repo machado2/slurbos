@@ -1,0 +1,147 @@
+// The compositor receives a sanitized snapshot of the current
+// account's settings. Only changes affecting an app's typography or
+// theme go onto its event stream. A local shortcut can override them.
+int Style(int c) => UiLoad(c + 3712);
+int Factor(int c) => UiLoad(c + 3716);
+int Appearance(int c, int i, int old, int next) {
+    if (Open(c, i) == 0 || !RichKeys(c, i)) { return 0; }
+    let size = ((old ^ next) & 7) != 0 ? 100 + (next & 7) * 25 : 0;
+    let contrast = ((old ^ next) & 8) != 0 ? 1 + ((next >> 3) & 1) : 0;
+    if (size == 0 && contrast == 0) { return 0; }
+    return Queue(c, i, 23, size, contrast, 0);
+}
+
+int Magnify(int s, int c, int mode) {
+    if (mode != 0 && UiLoad(c + 3720) == 0) {
+        // 388 by 148 pixels including the two-pixel border.
+        let image = Grow(57);
+        if (image <= 0) { return UiStore(c + 3716, 0); }
+        else { UiStore(c + 3720, image); }
+    }
+    UiStore(c + 3716, mode);
+    return UiDamage(s, 0, 0, 1024, 768);
+}
+int ReadStyle(int s, int c, int notify) {
+    let status = DesktopRequest(85);
+    let next = status >= 0 ? UiReadWord(0) : 0;
+    let old = Style(c);
+    if (old != next) { UiStore(c + 2064, 0); }
+    UiStore(c + 3712, next);
+    UiHide(s);
+    UiStore(s + 52, (next & 16) != 0 ? c + 6400 : 0);
+    UiStore(s + 56, next & 8);
+    if (notify == 0 || ((old ^ next) & 192) != 0) { Magnify(s, c, (next >> 6) & 3); }
+    if (notify == 0 || ((old ^ next) & 768) != 0) { Listen(s, c, (next >> 8) & 3, 1); }
+    if (notify != 0 && !Locked(c)) {
+        let mut i = 0;
+        while (i < Windows()) { Appearance(c, i, old, next); i += 1; }
+        if (((old ^ next) & 7) != 0) { ReflowFrames(s, c); }
+        if (status >= 0 && (status & 2) != 0) { OpenPicker(s, c); }
+        if (old != next) { Compose(s, c, 0, 0, 1024, 768); }
+    }
+    return 0;
+}
+int Buttons(int c, int buttons) {
+    if ((Style(c) & 32) == 0) { return buttons; }
+    return (buttons & 4) | ((buttons & 1) << 1) | ((buttons & 2) >> 1);
+}
+
+// Present a second, magnified view without changing input coordinates
+// or writing any lens pixels back into the desktop buffer. Park the
+// lens on the opposite side vertically so its source stays visible.
+int Centre(int point, int span, int limit) {
+    let begin = point - span / 2;
+    return begin < 0 ? 0 : (begin + span > limit ? limit - span : begin);
+}
+int Lens(int s, int c, int top) {
+    let zoom = Factor(c) + 1;
+    let buffer = UiLoad(c + 3720);
+    let stride = 388 * 4;
+    let left = Centre(UiLoad(s + 4), 384 / zoom, 1024);
+    let origin = Centre(UiLoad(s + 8), 144 / zoom, 768);
+    let mut x = 0;
+    while (x < 388) {
+        UiStore(buffer + x * 4, 0x071d34);
+        UiStore(buffer + stride + x * 4, 0xffea50);
+        x += 1;
+    }
+    CopyMemory(buffer + stride * 146, buffer + stride, stride);
+    CopyMemory(buffer + stride * 147, buffer, stride);
+    let mut y = 0;
+    while (y < 144) {
+        let source = UiLoad(s) + (origin + y / zoom) * 4096 + left * 4;
+        let target = buffer + (y + 2) * stride;
+        UiStore(target, 0x071d34); UiStore(target + 4, 0xffea50);
+        UiStore(target + 386 * 4, 0xffea50); UiStore(target + 387 * 4, 0x071d34);
+        x = 0;
+        while (x < 384) {
+            let colour = UiLoad(source + (x / zoom) * 4) & 0xffffff;
+            let at = target + (x + 2) * 4;
+            UiStore(at, colour); UiStore(at + 4, colour);
+            if (zoom == 3) { UiStore(at + 8, colour); }
+            x += zoom;
+        }
+        CopyMemory(target + stride, target, stride);
+        if (zoom == 3) { CopyMemory(target + 2 * stride, target, stride); }
+        y += zoom;
+    }
+    return PresentRows(612, top, 388, 148, buffer, stride);
+}
+int Display(int s, int c) {
+    if (Factor(c) == 0) { return UiFlush(s); }
+    let top = UiLoad(s + 8) < 384 ? (GateScale(c) > 6 ? 548 : 568) : 24;
+    let previous = UiLoad(c + 3724);
+    if (previous != 0 && top != previous) { UiDamage(s, 612, previous, 1000, previous + 148); }
+    UiStore(c + 3724, top);
+    UiShow(s);
+    if (UiLoad(s + 16) >= UiLoad(s + 20)) { return 0; }
+    if (UiFlush(s) != 0) { return -1; }
+    return Lens(s, c, top);
+}
+
+// Sample once at the boundary of each displayed minute. Wait's longest
+// finite timeout is ten seconds. Ordinary input needs no time syscall.
+bool ClockVisible(int c) => GuestMenu(c) && !Locked(c) && !Workspace(c);
+int ClockDue(int c) {
+    if (!ClockVisible(c)) { return -1; }
+    let age = ((Ticks() & 0x3fffffff) - UiLoad(c + 3732)) & 0x3fffffff;
+    let left = UiLoad(c + 3736) - age;
+    return left <= 0 ? 1 : (left > 1000 ? 1000 : left);
+}
+int SampleClock(int s, int c, int first) {
+    if (!ClockVisible(c)) { return 0; }
+    let now = Ticks() & 0x3fffffff;
+    if (first == 0 && ((now - UiLoad(c + 3732)) & 0x3fffffff) < UiLoad(c + 3736)) { return 0; }
+    let stamp = DesktopRequest(86);
+    let before = UiLoad(c + 3728);
+    let minute = stamp < 0 ? 1440 : stamp % 86400 / 60;
+    UiStore(c + 3728, minute);
+    UiStore(c + 3732, now);
+    UiStore(c + 3736, stamp < 0 ? 6000 : (60 - stamp % 60) * 100);
+    if (first == 0 && minute != before) { Compose(s, c, ClockX(c), PanelY(c), 856 - ClockX(c), 6 * GateScale(c)); }
+    return 0;
+}
+int TimeOfDay(int s, int c) {
+    if (!ClockVisible(c)) { return 0; }
+    let clock = UiLoad(c + 3728);
+    let q = GateScale(c);
+    if (q > 4) {
+        if (clock >= 1440) { return ScaledLabel(s, ClockX(c) + q, PanelY(c) + q, q, "--:--", 0, 0, 0xb4c6d5); }
+        return ClockDigits(s, c, ClockX(c) + q, PanelY(c) + q, q, clock, 0xffffff);
+    }
+    if (clock >= 1440) { return UiText(s, 792, 744, "--:--", 0xb4c6d5); }
+    let bits = Style(c);
+    let zone = (bits >> 12) & 127;
+    let delta = zone < 64 ? zone : zone - 128;
+    let time = (clock + 1440 + delta * 15) % 1440;
+    let am = (bits & 2048) != 0;
+    let hour = am ? (time / 60 + 11) % 12 + 1 : time / 60;
+    let x = am ? 780 : 792;
+    if (hour >= 10 || !am) { UiGlyph(s, x, 744, 48 + hour / 10, 0xffffff); }
+    UiGlyph(s, x + 8, 744, 48 + hour % 10, 0xffffff);
+    UiGlyph(s, x + 16, 744, 58, 0xb4c6d5);
+    UiGlyph(s, x + 24, 744, 48 + time % 60 / 10, 0xffffff);
+    UiGlyph(s, x + 32, 744, 48 + time % 10, 0xffffff);
+    if (am) { UiText(s, x + 48, 744, time < 720 ? "AM" : "PM", 0xb4c6d5); }
+    return 0;
+}

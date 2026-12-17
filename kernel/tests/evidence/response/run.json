@@ -1,0 +1,12 @@
+{
+  "image": "e7822a32f449043eea6fcfc997d8e6a210a0febb783c53442948a0e7b4288ea8",
+  "serial_sha256": "a862f7b0f7b5cfc5a17cc4bf6c6c83567393278d3d5217e20a97a4488b63228c",
+  "cpus": 1,
+  "memory_mib": 256,
+  "trials": "ipabudgnehvsrjkkjrrjkkjrfwwffwwfcxmylzzlymxcxcymzllzmycx",
+  "compiler": [
+    3717735,
+    45038,
+    50133
+  ]
+}

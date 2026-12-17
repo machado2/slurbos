@@ -1,0 +1,156 @@
+module Viewer;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Menu;
+import Gui.MenuItem;
+import Gui.Theme;
+import Gui.Position;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.DeviceStatus;
+import Graphics.Renderer;
+import Port.Event;
+import Port.Signal;
+import Vulkan.Preference;
+import Vulkan.Card;
+import Vulkan.FrameCosts;
+import Vulkan.Adapters;
+import Vulkan.Acceleration;
+
+enum Request { Menu, More, Auto, Card, Cpu, Retry }
+class Pick : Copy {
+    public Request Kind;
+    public int Index;
+    public Pick(Request action, int index) { Kind = action; Index = index; }
+}
+
+static let picks: Mutex<Vector<Pick>> = Mutex<Vector<Pick>>(Vector<Pick>());
+void Choose(Request action, int index) {
+    let mut requests = picks.Lock();
+    requests.Add(Pick(action, index));
+}
+void Option(ref Menu menu, Panel owner, string text, Request action, int index) {
+    let command = Command(owner, text.Copy());
+    command.OnExecute(() => { Choose(action, index); });
+    menu.Add(text, command);
+}
+
+// The menu is attached only to the native viewer. Guest and off-screen
+// previews need neither a device connection nor a device selector.
+[ThreadBound]
+class Chooser {
+    public Button Toggle;
+    Vector<Menu> pages;
+    Vector<string> names;
+    int page;
+    bool visible;
+    Rect bounds;
+    bool change;
+    public Rect Damage;
+    Pick pending;
+
+    public Chooser(Panel owner, Vector<string> devices) {
+        let toggle = Button(owner, "Graphics");
+        toggle.OnClick(() => { Choose(Request.Menu, 0); });
+        Toggle = toggle;
+        pages = Vector<Menu>();
+        let mut i = 0;
+        while (i < devices.Count || i == 0) {
+            let mut menu = Menu(owner);
+            Option(ref menu, owner, "Automatic", Request.Auto, 0);
+            let last = i + 2;
+            while (i < devices.Count && i < last) {
+                Option(ref menu, owner, devices[i].Copy(), Request.Card, i);
+                i += 1;
+            }
+            if (devices.Count > 2) { Option(ref menu, owner, "More graphics cards", Request.More, 0); }
+            Option(ref menu, owner, "CPU only", Request.Cpu, 0);
+            Option(ref menu, owner, "Retry graphics", Request.Retry, 0);
+            pages.Add(menu);
+            if (devices.Count == 0) { break; }
+        }
+        names = devices;
+        page = 0; visible = false; bounds = Rect(0, 0, 0, 0);
+        Damage = Rect(0, 0, 0, 0);
+        change = true; pending = Pick(Request.Auto, 0);
+    }
+    public mut void PositionFor(int width, int height) {
+        if (width < 200 || height < 250) { return; }
+        if (width < 344) {
+            Toggle.Place(Rect(width - 118, height - 39, width - 8, height - 7));
+            bounds = Rect(6, height - 244, width - 6, height - 52);
+            return;
+        }
+        let right = width < 400 ? width - 100 : (width < 454 ? width - 114 : 340);
+        Toggle.Place(Rect(width < 400 ? 138 : 172, 14, right, 46));
+        bounds = Rect(12, 52, width < 440 ? width - 12 : 428, 244);
+    }
+    public bool Changing() => change;
+    public mut void Apply(ref Acceleration engine) {
+        if (change) {
+            change = false;
+            if (pending.Kind == Request.Retry) {
+                engine.Retry(names);
+            } else {
+                let preference = pending.Kind == Request.Cpu ? Preference.Software :
+                    (pending.Kind == Request.Card ? Preference.Manual : Preference.Automatic);
+                engine.Select(preference, pending.Index, names);
+            }
+        }
+        Label(in engine);
+    }
+    public void Label(in Acceleration engine) {
+        if (engine.Status() == DeviceStatus.Ready && !engine.UsedCard()) {
+            Toggle.SetText("CPU frame");
+        } else if (engine.Status() == DeviceStatus.Ready) {
+            Toggle.SetText(engine.Mode() == Preference.Automatic ? "Auto GPU" : $"GPU {engine.Ordinal() + 1}");
+        } else if (engine.Status() == DeviceStatus.Lost || engine.Status() == DeviceStatus.Rejected ||
+                   engine.Mode() == Preference.Manual) {
+            Toggle.SetText("CPU - Retry");
+        } else {
+            Toggle.SetText(engine.Mode() == Preference.Software ? "CPU only" : "Auto CPU");
+        }
+    }
+    mut void Hide() {
+        if (visible) { pages[page].Close(); visible = false; }
+    }
+    public mut void Drain() {
+        let mut input = picks.Lock();
+        while (input.Count > 0) {
+            let choice = input.RemoveAt(0);
+            let show = choice.Kind == Request.Menu && !visible;
+            Hide();
+            if (show || choice.Kind == Request.More) {
+                page = show ? 0 : (page + 1) % pages.Count;
+                let theme = Theme(false, 18);
+                let height = pages[page].Height(theme);
+                bounds = Rect(bounds.Left, bounds.Top, bounds.Right, bounds.Top + height);
+                pages[page].Open(bounds, theme);
+                visible = true;
+            } else if (choice.Kind != Request.Menu) {
+                pending = choice;
+                change = true;
+                Toggle.Focus();
+            }
+        }
+    }
+    public mut bool Filter(Panel owner, Scale ratio, Event e) {
+        Damage = Rect(0, 0, 0, 0);
+        if (!visible) { return false; }
+        if (e.Kind == Signal.Blur || e.Kind == Signal.Close || e.Kind == Signal.Resize ||
+            e.Kind == Signal.Scale || (e.Kind == Signal.Visibility && e.Code == 0)) { Hide(); }
+        if (e.Kind == Signal.Press && !ratio.Pixels(bounds).Contains(e.X, e.Y) &&
+            !ratio.Pixels(Position(Toggle.View())).Contains(e.X, e.Y)) { Hide(); }
+        if (e.Kind == Signal.Key && e.Code == 27) { Hide(); Toggle.Focus(); return true; }
+        if (e.Kind == Signal.Key && (e.Code == 14 || e.Code == 16 || e.Code == 9 || e.Code == 137)) {
+            let was = pages[page].FocusBounds();
+            pages[page].Navigate(e.Code == 16 || e.Code == 137);
+            let next = pages[page].FocusBounds();
+            if (!was.Empty() && !next.Empty()) { Damage = ratio.Pixels(was.Union(next)); }
+            return true;
+        }
+        return false;
+    }
+}

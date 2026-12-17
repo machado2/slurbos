@@ -1,0 +1,125 @@
+module Graphics;
+
+// A single-line editing buffer. Selection and composition use the same
+// cluster indices as hit testing. Preedit text is never committed by a
+// focus change or by cancelling an input method.
+public class TextEdit {
+    string value;
+    string preview;
+    int anchor;
+    int cursor;
+    int scroll;
+    bool composing;
+    public TextEdit(string text) {
+        let n = TextLine(text.Copy(), 20).Count();
+        value = text;
+        preview = "";
+        anchor = n; cursor = n; scroll = 0; composing = false;
+    }
+    public string Text() => value.Copy();
+    public int Cursor() => cursor;
+    public int Anchor() => anchor;
+    public bool Composing() => composing;
+    public int Scroll() => scroll;
+    public string Selected() => TextLine(value.Copy(), 20).Slice(Min(anchor, cursor), Max(anchor, cursor));
+    public mut void Cancel() {
+        composing = false;
+        preview = "";
+    }
+    public mut void Select(int first, int end) {
+        let count = TextLine(value.Copy(), 20).Count();
+        if (first < 0 || end < 0 || first > count || end > count) { fail GraphicsError.BadExtent; }
+        Cancel();
+        anchor = first; cursor = end;
+    }
+    public mut void Point(int x, int height, bool extend) {
+        let next = TextLine(value.Copy(), height).Hit(x + scroll);
+        Select(extend ? anchor : next, next);
+    }
+    public mut void Move(int delta, bool extend) {
+        let line = TextLine(value.Copy(), 20);
+        let next = Max(0, Min(line.Count(), cursor + delta));
+        Select(extend ? anchor : next, next);
+    }
+    public mut void Compose(string text) {
+        if (text.Contains("\n") || text.Contains("\r")) { fail GraphicsError.BadExtent; }
+        preview = text;
+        composing = true;
+    }
+    public string Display() {
+        if (!composing) { return value.Copy(); }
+        let line = TextLine(value.Copy(), 20);
+        let prefix = line.Slice(0, Min(anchor, cursor));
+        let suffix = line.Slice(Max(anchor, cursor), line.Count());
+        return $"{prefix}{preview}{suffix}";
+    }
+    int Stop() {
+        if (!composing) { return cursor; }
+        let prefix = TextLine(value.Copy(), 20).Slice(0, Min(anchor, cursor));
+        return TextLine($"{prefix}{preview}", 20).Count();
+    }
+    public int DisplayCursor() => Stop();
+    public mut void Commit(string text) {
+        if (text.Contains("\n")) { fail GraphicsError.BadExtent; }
+        Insert(text);
+    }
+    // A multiline control supplies LF boundaries between hard lines.
+    public mut void Insert(string text) {
+        if (text.Contains("\r")) { fail GraphicsError.BadExtent; }
+        preview = text;
+        composing = true;
+        let next = Stop();
+        let result = Display();
+        let limit = TextLine(result.Copy(), 20).Count();
+        value = result;
+        anchor = Min(next, limit);
+        cursor = anchor;
+        Cancel();
+    }
+    public mut void Backspace() {
+        if (composing) { Cancel(); return; }
+        if (cursor == anchor && anchor > 0) { anchor -= 1; }
+        if (cursor != anchor) { Commit(""); }
+    }
+    public mut void Delete() {
+        if (composing) { Cancel(); return; }
+        if (cursor == anchor && anchor < TextLine(value.Copy(), 20).Count()) { anchor += 1; }
+        if (cursor != anchor) { Commit(""); }
+    }
+    // Reveal the caret and clamp the scroll range after a deletion or
+    // a scale change. A refused resize leaves the previous offset intact.
+    public mut int Reveal(int width, int height) {
+        if (width <= 0) { fail GraphicsError.BadExtent; }
+        let line = TextLine(Display(), height);
+        let x = line.Caret(Min(line.Count(), Stop()));
+        scroll = Max(0, Min(scroll, line.Width() - width + 1));
+        if (x < scroll) { scroll = x; }
+        if (x - scroll >= width) { scroll = x - width + 1; }
+        return x - scroll;
+    }
+    public mut void Draw(ref Canvas canvas, ref Font font, Rect area, uint ink, uint selection, bool focused) {
+        DrawWithCaret(ref canvas, ref font, area, ink, selection, focused);
+    }
+    // Return the exact painted insertion point in client pixels. An IME
+    // can use it without measuring a second copy of the display text.
+    public mut Rect DrawWithCaret(ref Canvas canvas, ref Font font, Rect area, uint ink, uint selection, bool focused) {
+        let empty = Rect(0, 0, 0, 0);
+        if (area.Empty()) { return empty; }
+        let height = font.Height();
+        let x = area.Left + Reveal(area.Right - area.Left, height);
+        let y = area.Top + (area.Bottom - area.Top - height) / 2;
+        let line = TextLine(Display(), height);
+        let origin = area.Left - scroll;
+        let a = origin + line.Caret(Min(line.Count(), Min(anchor, cursor)));
+        let b = origin + line.Caret(Min(line.Count(), Max(anchor, cursor)));
+        canvas.Save();
+        canvas.Clip(area);
+        if (composing) { canvas.Fill(Rect(a, y + height - 1, x, y + height), ink); }
+        else if (focused && a != b) { canvas.Fill(Rect(a, y, b, y + height), selection); }
+        font.DrawLine(ref canvas, origin, y, line, ink);
+        let caret = Rect(x, y, x + 1, y + height).Intersect(area);
+        if (focused) { canvas.Fill(caret, ink); }
+        canvas.Restore();
+        return focused ? caret : empty;
+    }
+}

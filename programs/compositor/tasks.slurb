@@ -1,0 +1,269 @@
+// Recovery stays in the compositor so it remains reachable even when
+// every client slot is occupied. The snapshot is keyed by launch serial.
+// 3552 visible, 3556 selected serial, 3560 count, 3564 confirmation,
+// 3568 last sample tick, 3572 sample message. Four rows at 3584.
+import User.Ticks;
+bool TasksVisible(int c) => UiLoad(c + 3552) == 1;
+int TaskRow(int c, int i) => c + 3584 + i * 32;
+int TaskNumber(int s, int c, int x, int y, int value) {
+    let n = UiDigits(c + 3740, value);
+    return ScaledLabel(s, x, y, GateScale(c), "", c + 3740, n, 0x1b364b);
+}
+int SelectedTask(int c) {
+    let mut i = 0;
+    while (i < UiLoad(c + 3560)) {
+        if (UiLoad(TaskRow(c, i) + 4) == UiLoad(c + 3556)) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+string TaskLabel(int r) {
+    let role = UiLoad(r + 12);
+    let app = UiLoad(r + 8);
+    if (role == 5) { return "Files"; }
+    if (role == 6) { return "Text"; }
+    if (role == 7) { return "Settings"; }
+    if (role == 9) { return "Terminal"; }
+    if (role == 10) { return "Permissions"; }
+    if (role == 16) { return "Installed apps"; }
+    if (role == 11 || role == 12) { return "File picker"; }
+    if (app == 32) { return "Draw"; }
+    if (app == 33) { return "Coffee"; }
+    if (app == 34) { return "3D Viewer"; }
+    if (app == 36) { return "Keyboard"; }
+    return "Application";
+}
+int TaskName(int s, int r, int y) => UiText(s, 224, y, TaskLabel(r), 0x143043);
+int TaskState(int s, int r, int y) {
+    let state = UiLoad(r + 24);
+    let pending = UiLoad(r + 28);
+    if (pending == 2) { return UiText(s, 628, y, "No reply", 0x9e3521); }
+    if (pending == 1) { return UiText(s, 628, y, "Closing", 0x734b12); }
+    if (state == 1 || state == 5) { return UiText(s, 628, y, "Running", 0x09645e); }
+    if (state == 6) { return UiText(s, 628, y, "File operation", 0x40596d); }
+    if (state == 7) { return UiText(s, 628, y, "Asleep", 0x40596d); }
+    return UiText(s, 628, y, "Waiting", 0x40596d);
+}
+int TaskPanel(int s, int c) {
+    if (GateScale(c) > 4) { return LargeTasks(s, c); }
+    Tile(s, 187, 166, 658, 450, 0x1b3046);
+    Tile(s, 182, 160, 658, 450, 0xf5f8fb);
+    Tile(s, 208, 186, 7, 18, 0x08766c);
+    UiText(s, 226, 187, "SlurbOS   /   Tasks", 0x152f46);
+    UiText(s, 700, 187, "Esc  Back", 0x536679);
+    UiText(s, 224, 232, "Application", 0x516779);
+    UiText(s, 376, 232, "CPU ticks", 0x516779);
+    UiText(s, 486, 232, "Memory (KiB)", 0x516779);
+    UiText(s, 628, 232, "Activity", 0x516779);
+    let count = UiLoad(c + 3560);
+    let selected = SelectedTask(c);
+    let mut i = 0;
+    while (i < count) {
+        let r = TaskRow(c, i);
+        let y = 262 + 50 * i;
+        Tile(s, 206, y, 610, 44, i == selected ? 0x0b756d : 0xd1dce6);
+        Tile(s, 208, y + 2, 606, 40, i == selected ? 0xe2f5f2 : 0xffffff);
+        TaskName(s, r, y + 14);
+        TaskNumber(s, c, 376, y + 14, UiLoad(r + 20));
+        TaskNumber(s, c, 486, y + 14, 4 * UiLoad(r + 16));
+        TaskState(s, r, y + 14);
+        i += 1;
+    }
+    if (count == 0) { UiText(s, 220, 288, "No apps running", 0x516779); }
+    let status = selected < 0 ? 0 : UiLoad(TaskRow(c, selected) + 28);
+    let confirm = UiLoad(c + 3564) != 0;
+    if (confirm) {
+        UiText(s, 210, 480, "Force stop this app? Unsaved work will be lost.", 0x9e3521);
+        UiText(s, 210, 506, "Press F to stop or Esc to cancel.", 0x455b70);
+    } else if (status == 1) {
+        UiText(s, 210, 480, "Waiting for the app to close.", 0x455b70);
+    } else if (status == 2) {
+        UiText(s, 210, 480, "The app has not replied. You can wait or force a stop.", 0x9e3521);
+    } else if (UiLoad(c + 3572) != 0) {
+        UiText(s, 210, 480, "The selected task ended.", 0x09645e);
+    } else {
+        UiText(s, 210, 480, "Up and Down select an app. Enter asks it to close.", 0x455b70);
+    }
+    Tile(s, 516, 548, 108, 38, 0xe1ebf1);
+    UiText(s, 538, 559, confirm ? "Cancel" : "Back", 0x19344d);
+    let enable = selected >= 0 && status != 1;
+    Tile(s, 638, 548, 178, 38, enable ? (status == 2 ? 0x9e3521 : 0x0b756d) : 0xe1ebf1);
+    return UiText(s, 664, 559, confirm ? "F  Force stop" : (status == 2 ? "Force stop..." : "Close app"),
+        enable ? 0xffffff : 0x63768a);
+}
+
+int ShowTaskPanel(int s, int c) => GateScale(c) > 4 ? Compose(s, c, 54, 38, 922, 546) : Compose(s, c, 182, 160, 663, 456);
+int SampleTasks(int s, int c, int initial) {
+    let mut n = 0;
+    let mut cursor = 0;
+    while (n < 4) {
+        UiWord(4, cursor);
+        cursor = DesktopRequest(50);
+        if (cursor <= 0) { break; }
+        let mut i = 0;
+        while (i < 32) {
+            UiStore(TaskRow(c, n) + i, UiReadWord(8 + i));
+            i += 4;
+        }
+        n += 1;
+    }
+    UiStore(c + 3560, n);
+    UiStore(c + 3568, Ticks() & 0x3fffffff);
+    if (initial == 1) {
+        UiStore(c + 3556, n > 0 ? UiLoad(TaskRow(c, 0) + 4) : 0);
+        UiStore(c + 3572, 0);
+    }
+    let selected = SelectedTask(c);
+    if (selected < 0 && UiLoad(c + 3556) != 0) {
+        UiStore(c + 3556, 0);
+        UiStore(c + 3572, 1);
+    }
+    if (selected < 0 || UiLoad(TaskRow(c, selected) + 28) != 2) { UiStore(c + 3564, 0); }
+    return ShowTaskPanel(s, c);
+}
+int OpenTasks(int s, int c) {
+    MenuState(s, c, 0);
+    UiStore(c + 3552, 1);
+    UiStore(c + 3564, 0);
+    return SampleTasks(s, c, 1);
+}
+int CloseTasks(int s, int c) {
+    UiStore(c + 3552, 0);
+    UiStore(c + 3564, 0);
+    return ShowTaskPanel(s, c);
+}
+int TaskChoice(int s, int c, int index) {
+    if (index < 0 || index >= UiLoad(c + 3560)) { return 0; }
+    UiStore(c + 3556, UiLoad(TaskRow(c, index) + 4));
+    UiStore(c + 3564, 0);
+    UiStore(c + 3572, 0);
+    return ShowTaskPanel(s, c);
+}
+int AskTask(int s, int c, int force) {
+    let index = SelectedTask(c);
+    if (index < 0) { return 0; }
+    let r = TaskRow(c, index);
+    let pending = UiLoad(r + 28);
+    if (pending == 1) { return 0; }
+    if (pending == 2 && UiLoad(c + 3564) == 0) {
+        UiStore(c + 3564, 1);
+        return ShowTaskPanel(s, c);
+    }
+    if (force == 0 && pending == 2) { return 0; }
+    UiWord(8, UiLoad(r));
+    UiWord(12, UiLoad(r + 4));
+    let mut i = 0;
+    while (i < Windows()) {
+        Set(64 + i, Open(c, i) != 0 ? UiLoad(Peer(c, i) + 8) : 0);
+        i += 1;
+    }
+    let mask = DesktopRequest(pending == 2 ? 52 : 51);
+    if (pending == 2 && mask == 0) { AddAlert(s, c, 12); }
+    if (pending == 0 && mask > 0) {
+        i = 0;
+        while (i < Windows()) {
+            if ((mask & (1 << i)) != 0) { RequestClose(c, i); }
+            i += 1;
+        }
+    }
+    UiStore(c + 3564, 0);
+    return SampleTasks(s, c, 0);
+}
+int TasksKey(int s, int c, int key) {
+    if (key == 27 || key == 7) {
+        if (UiLoad(c + 3564) == 0) { return CloseTasks(s, c); }
+        UiStore(c + 3564, 0);
+        return ShowTaskPanel(s, c);
+    }
+    if (key == 10 || key == 13) { return AskTask(s, c, 0); }
+    if ((key == 70 || key == 102) && UiLoad(c + 3564) == 1) { return AskTask(s, c, 1); }
+    let n = UiLoad(c + 3560);
+    if (n == 0) { return 0; }
+    let old = SelectedTask(c);
+    if (key == 16 || key == 137) { return TaskChoice(s, c, old <= 0 ? n - 1 : old - 1); }
+    if (key == 14 || key == 9) { return TaskChoice(s, c, (old + 1) % n); }
+    return 0;
+}
+int TasksPointer(int s, int c, int x, int y) {
+    if (GateScale(c) > 4) { return LargeTaskPointer(s, c, x, y); }
+    if ((x >= 516 && x < 624 && y >= 548 && y < 586) ||
+        (x >= 690 && x < 818 && y >= 180 && y < 210)) { return TasksKey(s, c, 27); }
+    if (x >= 638 && x < 816 && y >= 548 && y < 586) { return AskTask(s, c, 1); }
+    if (x >= 206 && x < 816 && y >= 262 && y < 462 && (y - 262) % 50 < 44) {
+        return TaskChoice(s, c, (y - 262) / 50);
+    }
+    return 0;
+}
+
+// Keep the recovery actions and the confirmation visible at 200%,
+// including when the caption reader is enabled.
+int TasksStride(int c) => GateScale(c) * 6 + 16;
+string Activity(int r) {
+    let state = UiLoad(r + 24);
+    let pending = UiLoad(r + 28);
+    if (pending == 2) { return "No reply"; }
+    if (pending == 1) { return "Closing"; }
+    if (state == 1 || state == 5) { return "Running"; }
+    if (state == 6) { return "File I/O"; }
+    if (state == 7) { return "Asleep"; }
+    return "Waiting";
+}
+int LargeTasks(int s, int c) {
+    let q = GateScale(c);
+    let stride = TasksStride(c);
+    Tile(s, 60, 44, 916, 540, 0x1b3046);
+    Tile(s, 54, 38, 916, 540, 0xf5f8fb);
+    Tile(s, 80, 60, q, q * 4, 0x08766c);
+    ScaledLabel(s, 106, 60, q, "SlurbOS  /  Tasks", 0, 0, 0x152f46);
+    ScaledLabel(s, 790, 60, q, "Esc Back", 0, 0, 0x435c72);
+    ScaledLabel(s, 98, 112, q, "Application", 0, 0, 0x435c72);
+    ScaledLabel(s, 324, 112, q, "CPU ticks", 0, 0, 0x435c72);
+    ScaledLabel(s, 504, 112, q, "Memory KiB", 0, 0, 0x435c72);
+    ScaledLabel(s, 732, 112, q, "Activity", 0, 0, 0x435c72);
+    let count = UiLoad(c + 3560);
+    let selected = SelectedTask(c);
+    let mut i = 0;
+    while (i < count) {
+        let r = TaskRow(c, i);
+        let y = 156 + stride * i;
+        let ink = y + 6 + q;
+        Tile(s, 80, y, 864, stride - 4, i == selected ? 0x0b756d : 0xd1dce6);
+        Tile(s, 82, y + 2, 860, stride - 8, i == selected ? 0xe2f5f2 : 0xffffff);
+        ScaledLabel(s, 98, ink, q, TaskLabel(r), 0, 0, 0x143043);
+        TaskNumber(s, c, 324, ink, UiLoad(r + 20));
+        TaskNumber(s, c, 504, ink, 4 * UiLoad(r + 16));
+        ScaledLabel(s, 732, ink, q, Activity(r), 0, 0, UiLoad(r + 28) == 2 ? 0x9e3521 : 0x435c72);
+        i += 1;
+    }
+    if (count == 0) { ScaledLabel(s, 98, 180, q, "No apps running", 0, 0, 0x516779); }
+    let status = selected < 0 ? 0 : UiLoad(TaskRow(c, selected) + 28);
+    let confirm = UiLoad(c + 3564) != 0;
+    if (confirm) {
+        ScaledLabel(s, 84, 424, q, "Force stop this app? Unsaved work will be lost.", 0, 0, 0x9e3521);
+        ScaledLabel(s, 84, 462, q, "Press F to stop or Esc to cancel.", 0, 0, 0x455b70);
+    } else if (status == 1) {
+        ScaledLabel(s, 84, 424, q, "Waiting for the app to close.", 0, 0, 0x455b70);
+    } else if (status == 2) {
+        ScaledLabel(s, 84, 424, q, "No reply. You can wait or force a stop.", 0, 0, 0x9e3521);
+    } else if (UiLoad(c + 3572) != 0) {
+        ScaledLabel(s, 84, 424, q, "The selected task ended.", 0, 0, 0x09645e);
+    } else {
+        ScaledLabel(s, 84, 424, q, "Up and Down select an app. Enter asks it to close.", 0, 0, 0x455b70);
+    }
+    let enabled = selected >= 0 && status != 1;
+    Tile(s, 524, 502, 144, 62, 0xe1ebf1);
+    ScaledLabel(s, 548, 533 - 2 * q, q, confirm ? "Cancel" : "Back", 0, 0, 0x19344d);
+    Tile(s, 682, 502, 262, 62, enabled ? (status == 2 ? 0x9e3521 : 0x0b756d) : 0xe1ebf1);
+    return ScaledLabel(s, 710, 533 - 2 * q, q, confirm ? "F  Force stop" : (status == 2 ? "Force stop..." : "Close app"),
+                       0, 0, enabled ? 0xffffff : 0x63768a);
+}
+int LargeTaskPointer(int s, int c, int x, int y) {
+    if ((x >= 524 && x < 668 && y >= 502 && y < 564) ||
+        (x >= 764 && x < 944 && y >= 48 && y < 104)) { return TasksKey(s, c, 27); }
+    if (x >= 682 && x < 944 && y >= 502 && y < 564) { return AskTask(s, c, 1); }
+    let stride = TasksStride(c);
+    if (x >= 80 && x < 944 && y >= 156 && y < 156 + 4 * stride && (y - 156) % stride < stride - 4) {
+        return TaskChoice(s, c, (y - 156) / stride);
+    }
+    return 0;
+}

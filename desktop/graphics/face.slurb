@@ -1,0 +1,227 @@
+module Graphics;
+
+// Slurb Sans, revision 3. Original center lines in a twenty-unit em.
+// Each XY pair is one point, 0..9 and a..j stand for 0..19. Space lifts
+// the pen and a point on its own is a dot. Baseline 16, cap line 4,
+// x-height line 7. Advances include both side bearings.
+int Advance(int c) {
+    if (c >= 902 && c <= 1169 && c != 960) { return AlphabetAdvance(c); }
+    if (c > 127) { return ExtraAdvance(c); }
+    if (c == 33 || c == 39 || c == 46 || c == 105 || c == 124) { return 5; }
+    if (c == 32 || c == 44 || c == 58 || c == 59 || c == 106 || c == 108) { return 6; }
+    if (c == 40 || c == 41 || c == 73 || c == 91 || c == 93 || c == 96) { return 7; }
+    if (c == 34 || c == 102 || c == 114 || c == 116 || c == 123 || c == 125) { return 8; }
+    if (c == 45 || c == 49) { return 9; }
+    if (c == 42 || c == 47 || c == 74 || c == 92 || c == 99 || c == 115) { return 10; }
+    if (c == 122) { return 10; }
+    if (c == 63 || c == 70 || c == 76 || c == 95 || c == 97 || c == 101) { return 11; }
+    if (c == 107 || c == 118 || c == 120 || c == 121) { return 11; }
+    if (c == 35 || c == 65 || c == 66 || c == 67 || c == 75 || c == 82) { return 13; }
+    if (c == 86) { return 13; }
+    if (c == 38 || c == 68 || c == 71 || c == 72 || c == 78 || c == 79) { return 14; }
+    if (c == 81 || c == 85) { return 14; }
+    if (c == 37 || c == 77 || c == 119) { return 16; }
+    if (c == 64 || c == 109) { return 17; }
+    if (c == 87) { return 18; }
+    return 12;
+}
+string Strokes(int c) {
+    if (c == 32) { return ""; } // space
+    if (c == 33) { return "242c 2g"; } // !
+    if (c == 34) { return "2428 6468"; } // "
+    if (c == 35) { return "543g 947g 28b8 1cac"; } // #
+    if (c == 36) { return "a6844425273899aaac9e7f4f2e 626i"; } // $
+    if (c == 37) { return "2ge4 44252627385867655444 bbacadaebfdfeeecdbbb"; } // %
+    if (c == 38) { return "cg373544748587783a2b1d2f4g7g9fcc"; } // &
+    if (c == 39) { return "2428"; } // '
+    if (c == 40) { return "5335282d3g5i"; } // (
+    if (c == 41) { return "2345585d4g2i"; } // )
+    if (c == 42) { return "545a 2789 2987"; } // *
+    if (c == 43) { return "666e 2aaa"; } // +
+    if (c == 44) { return "3f2i"; } // ,
+    if (c == 45) { return "2b7b"; } // -
+    if (c == 46) { return "2g"; } // .
+    if (c == 47) { return "1i93"; } // /
+    if (c == 48) { return "547495a8ac9f7g5g3f2c283554 3e96"; } // 0
+    if (c == 49) { return "36545g 2g8g"; } // 1
+    if (c == 50) { return "26448496988a2gag"; } // 2
+    if (c == 51) { return "24a46989aaac9e7g4g2f"; } // 3
+    if (c == 52) { return "8g841cbc"; } // 4
+    if (c == 53) { return "a43429799aabad9f7g4g2f"; } // 5
+    if (c == 54) { return "957454362a2d3f5g7g9fadab8a593a2c"; } // 6
+    if (c == 55) { return "24a44g"; } // 7
+    if (c == 56) { return "54749597894a2b2e4g8gaeab8a49373554"; } // 8
+    if (c == 57) { return "3f5g7g9eaaa79574543527294b7b9aa8"; } // 9
+    if (c == 58) { return "38 3f"; } // :
+    if (c == 59) { return "38 3e2h"; } // ;
+    if (c == 60) { return "a62aae"; } // <
+    if (c == 61) { return "28a8 2cac"; } // =
+    if (c == 62) { return "26aa2e"; } // >
+    if (c == 63) { return "26447495986a5b5c 5g"; } // ?
+    if (c == 64) { return "ebe7c5945436181c2e4g7hbhdg b8bbbeedeb b8886a6d7e9ebb"; } // @
+    if (c == 65) { return "1g6474cg 3cac"; } // A
+    if (c == 66) { return "2g2484a5a8997a2a 7a9aaaabbd9g2g"; } // B
+    if (c == 67) { return "b6945435282c3f5g9gbf"; } // C
+    if (c == 68) { return "242g8gafbdb8a68424"; } // D
+    if (c == 69) { return "a4242gag 2a9a"; } // E
+    if (c == 70) { return "a4242g 2a9a"; } // F
+    if (c == 71) { return "b6945435282c3f5g9gbeba7a"; } // G
+    if (c == 72) { return "242g b4bg 2aba"; } // H
+    if (c == 73) { return "1464 343g 1g6g"; } // I
+    if (c == 74) { return "24848d7f6g3g1e"; } // J
+    if (c == 75) { return "242g 2ca4 59bg"; } // K
+    if (c == 76) { return "242gag"; } // L
+    if (c == 77) { return "2g247c8cd4dg"; } // M
+    if (c == 78) { return "2g24bgb4"; } // N
+    if (c == 79) { return "5484a5b8bcaf8g5g3f2c283554"; } // O
+    if (c == 80) { return "2g2484a6a98b2b"; } // P
+    if (c == 81) { return "5484a5b8bcaf8g5g3f2c283554 7cch"; } // Q
+    if (c == 82) { return "2g2484a6a88a2a 6abg"; } // R
+    if (c == 83) { return "a6844425273899aaad9f7g4g2e"; } // S
+    if (c == 84) { return "14b4 646g"; } // T
+    if (c == 85) { return "242c3f5g8gafbcb4"; } // U
+    if (c == 86) { return "146g7gc4"; } // V
+    if (c == 87) { return "145g94dg h4dg"; } // W
+    if (c == 88) { return "14bg b41g"; } // X
+    if (c == 89) { return "146ab4 6a6g"; } // Y
+    if (c == 90) { return "24a42gag"; } // Z
+    if (c == 91) { return "54242i5i"; } // [
+    if (c == 92) { return "139i"; } // backslash
+    if (c == 93) { return "24545i2i"; } // ]
+    if (c == 94) { return "2964a9"; } // ^
+    if (c == 95) { return "1iai"; } // _
+    if (c == 96) { return "2446"; } // `
+    if (c == 97) { return "284777989g 9b4b2c2e4g7g9e"; } // a
+    if (c == 98) { return "232g 2a48678799ac9e8g5g3f2e"; } // b
+    if (c == 99) { return "987747392b2d3f5g7g9f"; } // c
+    if (c == 100) { return "a3ag aa886747392c3e4g7g9fae"; } // d
+    if (c == 101) { return "2b9b99877747282d3f5g7g9f"; } // e
+    if (c == 102) { return "3g36445373 1878"; } // f
+    if (c == 103) { return "a7ag9i7j4j2i aa886747392b2d4f7f9ead"; } // g
+    if (c == 104) { return "232g 29477798aaag"; } // h
+    if (c == 105) { return "272g 24"; } // i
+    if (c == 106) { return "373g2i1j 34"; } // j
+    if (c == 107) { return "232g 2d97 5bag"; } // k
+    if (c == 108) { return "232e3g4g"; } // l
+    if (c == 109) { return "272g 294767888g 89a7c7e9eg"; } // m
+    if (c == 110) { return "272g 29477798aaag"; } // n
+    if (c == 111) { return "577798aaad9f7g5g3f2d2a3857"; } // o
+    if (c == 112) { return "272j 2a48678799ac9e8g5g3f2e"; } // p
+    if (c == 113) { return "a7aj aa886747392c3e4g7g9fae"; } // q
+    if (c == 114) { return "272g 2a4877"; } // r
+    if (c == 115) { return "887747282a3b8c9d8f7g4g2f"; } // s
+    if (c == 116) { return "343e4g7g 1777"; } // t
+    if (c == 117) { return "272d3f5g7g9eaa a7ag"; } // u
+    if (c == 118) { return "175g6ga7"; } // v
+    if (c == 119) { return "174g87cgf7"; } // w
+    if (c == 120) { return "17ag a71g"; } // x
+    if (c == 121) { return "175ga7 5g3j1j"; } // y
+    if (c == 122) { return "27872g8g"; } // z
+    if (c == 123) { return "634437392a1a2a3b3f4h6i"; } // {
+    if (c == 124) { return "222i"; } // |
+    if (c == 125) { return "234457596a7a6a5b5f4h2i"; } // }
+    if (c == 126) { return "2b498ba9"; } // ~
+    if (c == 215) { return "37ad a73d"; } // multiplication
+    if (c == 247) { return "2aaa 66 6e"; } // division
+    if (c >= 902 && c <= 1169 && c != 960) { return AlphabetStrokes(c); }
+    if (c > 127) { return ExtraStrokes(c); }
+    return "242gaga424 368e 863e"; // missing glyph
+}
+
+// Only the combinations drawn here are supported. Higher bits identify
+// an accent. Both spellings retain their original scalars in the layout.
+int Mark(int c) {
+    if (c == 768) { return 1; } // grave
+    if (c == 769) { return 2; } // acute
+    if (c == 770) { return 3; } // circumflex
+    if (c == 771) { return 4; } // tilde
+    if (c == 776) { return 5; } // diaeresis
+    if (c == 807) { return 6; } // cedilla
+    if (c == 778) { return 7; } // ring
+    if (c == 772) { return 8; } // macron
+    if (c == 774) { return 9; } // breve
+    if (c == 775) { return 10; } // dot above
+    if (c == 780) { return 11; } // caron
+    if (c == 779) { return 12; } // double acute
+    if (c == 808) { return 13; } // ogonek
+    if (c == 806) { return 14; } // comma below
+    return 0;
+}
+int GlyphKey(int c) {
+    if (c >= 32 && c <= 126) { return c; }
+    if (c == 160) { return 160; } // a nonbreaking space has its own wrap behavior
+    if (c == 215 || c == 247) { return c; }
+    if (c == 192) { return 65 + 1 * 256; } // À
+    if (c == 200) { return 69 + 1 * 256; } // È
+    if (c == 204) { return 73 + 1 * 256; } // Ì
+    if (c == 210) { return 79 + 1 * 256; } // Ò
+    if (c == 217) { return 85 + 1 * 256; } // Ù
+    if (c == 224) { return 97 + 1 * 256; } // à
+    if (c == 232) { return 101 + 1 * 256; } // è
+    if (c == 236) { return 105 + 1 * 256; } // ì
+    if (c == 242) { return 111 + 1 * 256; } // ò
+    if (c == 249) { return 117 + 1 * 256; } // ù
+    if (c == 193) { return 65 + 2 * 256; } // Á
+    if (c == 201) { return 69 + 2 * 256; } // É
+    if (c == 205) { return 73 + 2 * 256; } // Í
+    if (c == 211) { return 79 + 2 * 256; } // Ó
+    if (c == 218) { return 85 + 2 * 256; } // Ú
+    if (c == 221) { return 89 + 2 * 256; } // Ý
+    if (c == 225) { return 97 + 2 * 256; } // á
+    if (c == 233) { return 101 + 2 * 256; } // é
+    if (c == 237) { return 105 + 2 * 256; } // í
+    if (c == 243) { return 111 + 2 * 256; } // ó
+    if (c == 250) { return 117 + 2 * 256; } // ú
+    if (c == 253) { return 121 + 2 * 256; } // ý
+    if (c == 194) { return 65 + 3 * 256; } // Â
+    if (c == 202) { return 69 + 3 * 256; } // Ê
+    if (c == 206) { return 73 + 3 * 256; } // Î
+    if (c == 212) { return 79 + 3 * 256; } // Ô
+    if (c == 219) { return 85 + 3 * 256; } // Û
+    if (c == 226) { return 97 + 3 * 256; } // â
+    if (c == 234) { return 101 + 3 * 256; } // ê
+    if (c == 238) { return 105 + 3 * 256; } // î
+    if (c == 244) { return 111 + 3 * 256; } // ô
+    if (c == 251) { return 117 + 3 * 256; } // û
+    if (c == 195) { return 65 + 4 * 256; } // Ã
+    if (c == 209) { return 78 + 4 * 256; } // Ñ
+    if (c == 213) { return 79 + 4 * 256; } // Õ
+    if (c == 227) { return 97 + 4 * 256; } // ã
+    if (c == 241) { return 110 + 4 * 256; } // ñ
+    if (c == 245) { return 111 + 4 * 256; } // õ
+    if (c == 196) { return 65 + 5 * 256; } // Ä
+    if (c == 203) { return 69 + 5 * 256; } // Ë
+    if (c == 207) { return 73 + 5 * 256; } // Ï
+    if (c == 214) { return 79 + 5 * 256; } // Ö
+    if (c == 220) { return 85 + 5 * 256; } // Ü
+    if (c == 376) { return 89 + 5 * 256; } // Ÿ
+    if (c == 228) { return 97 + 5 * 256; } // ä
+    if (c == 235) { return 101 + 5 * 256; } // ë
+    if (c == 239) { return 105 + 5 * 256; } // ï
+    if (c == 246) { return 111 + 5 * 256; } // ö
+    if (c == 252) { return 117 + 5 * 256; } // ü
+    if (c == 255) { return 121 + 5 * 256; } // ÿ
+    if (c == 199) { return 67 + 6 * 256; } // Ç
+    if (c == 231) { return 99 + 6 * 256; } // ç
+    if (c == 197) { return 65 + 7 * 256; } // Å
+    if (c == 229) { return 97 + 7 * 256; } // å
+    if (c >= 902 && c <= 1169 && AlphabetLetter(c)) { return 65536 + c; }
+    return ExtraKey(c);
+}
+string Accent(int mark) {
+    if (mark == 1) { return "3153"; }
+    if (mark == 2) { return "7153"; }
+    if (mark == 3) { return "335173"; }
+    if (mark == 4) { return "23416381"; }
+    if (mark == 5) { return "32 72"; }
+    if (mark == 6) { return "5g4h6i4j"; }
+    if (mark == 7) { return "41617263433241"; }
+    if (mark == 8) { return "3272"; }
+    if (mark == 9) { return "21436381"; }
+    if (mark == 10) { return "52"; }
+    if (mark == 11) { return "315371"; }
+    if (mark == 12) { return "4133 8163"; }
+    if (mark == 13) { return "7g5i6j8j"; }
+    if (mark == 15) { return "24 84 6254"; } // Greek diaeresis with tonos
+    return "5h4j";
+}

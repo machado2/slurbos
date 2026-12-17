@@ -1,0 +1,50 @@
+module Greeting;
+import Embedding.PanelGroup;
+import Gui.Placement;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Theme;
+import Gui.SemanticNode;
+import Gui.Role;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.PngAlpha;
+
+// Two independent forms in one image. The same methods can take input
+// from an interactive parent or from this ordinary command-line program.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count != 3) { Print("Usage: paired FIRST SECOND OUTPUT.png\n"); return 1; }
+    let first = GreetingForm("First");
+    let second = GreetingForm("Second");
+    let mut pair = PanelGroup();
+    pair.Add(first.Body, first.Layout(), Rect(0, 0, 360, 100));
+    pair.Add(second.Body, second.Layout(), Rect(360, 0, 720, 100));
+    pair.SendText(args[0].Copy(), false);
+    pair.SendKey(13);
+    pair.Focus(second.Body);
+    pair.SendText(args[1].Copy(), false);
+    pair.SendKey(13);
+
+    let theme = Theme(false, 18);
+    let mut face = Font(theme.TextSize);
+    let mut frame = Canvas(Image(720, 100, 720));
+    frame.Clear(theme.Surface);
+    pair.Paint(ref frame, ref face, Scale(100), theme);
+    File.WriteBytes(args[2].Copy(), PngAlpha(frame.View()));
+    Print($"{first.Message.Text()} {second.Message.Text()}\n");
+    first.Body.Close();
+    second.Body.Close();
+    return 0;
+}

@@ -71,6 +71,29 @@ int UiSetText(int s, int i, string text, int colour) {
     return UiDraw(s, i);
 }
 
+// Keep the text buffer and the label's length private to the toolkit.
+int UiDigits(int at, int value) {
+    let n = value < 10 ? 0 : UiDigits(at, value / 10);
+    Poke(at + n, 48 + value % 10);
+    return n + 1;
+}
+int UiLabelNumber(int s, int label, string prefix, int value) {
+    if (value < 0 || TextLength(prefix) > 117 || UiKind(s, label) != 1) { return -1; }
+    UiCopy(s, label, prefix);
+    let n = UiLength(s, label);
+    let size = UiDigits(UiChars(s, label) + n, value);
+    UiStore(UiWidget(s, label) + 20, n + size);
+    return UiDraw(s, label);
+}
+int UiLabelCharacter(int s, int label, string prefix, int code) {
+    if (code < 32 || code > 126 || TextLength(prefix) > 126 || UiKind(s, label) != 1) { return -1; }
+    UiCopy(s, label, prefix);
+    let n = UiLength(s, label);
+    Poke(UiChars(s, label) + n, code);
+    UiStore(UiWidget(s, label) + 20, n + 1);
+    return UiDraw(s, label);
+}
+
 int UiDraw(int s, int i) {
     let r = UiWidget(s, i);
     let kind = UiLoad(r);
@@ -170,6 +193,14 @@ int UiAt(int s, int x, int y) {
         i += 1;
     }
     return -1;
+}
+
+int UiCancelPress(int s) {
+    let pressed = UiLoad(s + 32);
+    UiStore(s + 32, 0);
+    UiStore(s + 36, 0);
+    if (pressed > 0) { UiDraw(s, pressed - 1); }
+    return 0;
 }
 
 // Edit the focused field i with key.

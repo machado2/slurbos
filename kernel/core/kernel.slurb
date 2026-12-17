@@ -13,6 +13,8 @@ import Storage.Scrub;
 import Memory.Count;
 import Memory.ProbePages;
 import Storage.Mount;
+import Storage.OpenId;
+import Storage.Size;
 import Storage.Get32;
 import Processes.Execute;
 import Processes.ProbeClock;
@@ -35,6 +37,8 @@ import Jobs.Fair;
 import Jobs.Pair;
 import Jobs.Paint;
 import Jobs.Windows;
+import Jobs.Desktop;
+import Jobs.Edit;
 import Platform.Pointer;
 import Jobs.Swarm;
 import Jobs.Heap;
@@ -65,6 +69,16 @@ import Jobs.ProbeLoader;
 import Jobs.RunNamed;
 import Jobs.Where;
 import Jobs.InstallNamed;
+import Components.Entry;
+import Components.Prepare;
+import Components.ListComponents;
+import Applications.ListApps;
+import Applications.Choose;
+import Applications.TransferApp;
+import Releases.Manage;
+import Portable.Export;
+import Portable.Remove;
+import Portable.StartCopy;
 import Jobs.Serve;
 import Jobs.Call;
 import Jobs.Stop;
@@ -95,6 +109,17 @@ import Breaks.Broken;
 import Breaks.Cancelled;
 import Breaks.Restart;
 import Session.Exchange;
+import Session.Base;
+import Accounts.Subject;
+import Accounts.Mode;
+import Accounts.CanDispatch;
+import Session.Permissions;
+import Storage.Resolve;
+import Storage.ResultMessage;
+import Access.Approve;
+import Access.Revoke;
+import Access.ReplaceApp;
+import Jobs.LaunchApproved;
 import Session.Restore;
 import Session.Remember;
 import Session.Arg;
@@ -209,9 +234,11 @@ int Request(int p) {
     let cr = Peek(p, 131);
     let first = Peek(p, 132);
     let n = Peek(p, 133);
-    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || op > 63) { return -1; }
+    if (end < 0 || end > 127 || cr < 0 || cr > 1 || op < 0 || (op > 79 && op < 87) || op > 109) { return -1; }
     if (first < 0 || n < 0 || first + n > end) { return -1; }
-    if (op == 31 || op == 33 || op == 34 || op == 36 || op == 37 || op == 38 || op == 54 || op == 59) {
+    if (CanDispatch(op) == 0) { Print("operator required\n"); return cr * 256; }
+    if (op == 31 || op == 33 || op == 34 || op == 36 || op == 37 || op == 38 || op == 54 || op == 59 || op == 64 || op == 65 || op == 68 || op == 69 ||
+        (op >= 71 && op <= 75) || op == 78 || op == 79 || op == 87 || (op >= 92 && op <= 95) || op >= 97) {
         if (Arguments(p, op) < 0) { Print("invalid path or file kind\n"); return cr * 256; }
         return op + cr * 256;
     }
@@ -233,10 +260,13 @@ int ReadCommand(int cr) {
     let p = Spawn(19, job);
     if (p < 0) { return -1; }
     let mut reply = -1;
+    let user = Subject();
+    let role = Mode();
     if (Grant(p, 1, 1, 3, 0) == 0) {
+        Poke(p, 134, role);
         Poke(p, 128, 1);
         Poke(p, 131, cr);
-        Restore(p);
+        if (user != 0) { Restore(p); }
         Run(job, 2);
         while (State(p) == 8) {
             let result = Exchange(p);
@@ -251,7 +281,7 @@ int ReadCommand(int cr) {
             return 2;
         }
         reply = Request(p);
-        if (reply >= 0) { Remember(p); }
+        if (reply >= 0 && user != 0 && user == Subject() && role == Mode()) { Remember(p); }
     }
     if (Retire(p, 0) != 0) { return -1; }
     return reply;
@@ -573,12 +603,106 @@ int Dispatch(int op, int length) {
         Print(" bytes, setup "); Decimal(Pointer(4));
         return Print(Pointer(5) == 1 ? ", absolute\n" : ", relative\n");
     }
-    if (op == 63) {  // windows
-        let status = Windows();
+    if (op == 108 || op == 109) {
+        let status = Edit(Arg(3), ArgSize(3), op - 108);
+        if (status == -100) { return Print("editor requires a SlurbOS display\n"); }
+        if (status == 2) { return Print("cannot open file\n"); }
+        if (status != 0) { return Print("editor stopped\n"); }
+        return Print("editor closed\n");
+    }
+    if (op >= 96 && op <= 107) {
+        let user = Subject();
+        if (op == 96) { return Manage(op, user, -1, 0, 0); }
+        let source = Resolve(Arg(0), ArgSize(0));
+        if (op == 103) { return Export(source, Arg(1), ArgSize(1)); }
+        if (op == 104 || op == 105) { return Remove(source, op - 104, Base() + 1, Fetch(Base())); }
+        if (op == 107) { return StartCopy(source); }
+        return Manage(op, user, op == 99 ? source : Entry(source), Arg(1), ArgSize(1));
+    }
+    if (op == 88) { return ListComponents(); }
+    if (op >= 89 && op <= 91) { return ListApps(op); }
+    if (op == 94 || op == 95) {
+        return TransferApp(Resolve(Arg(0), ArgSize(0)), Arg(1), ArgSize(1), op == 95 ? 1 : 0,
+            Base() + 1, Fetch(Base()));
+    }
+    if (op == 92 || op == 93) { return Choose(Resolve(Arg(0), ArgSize(0)), op == 92 ? 1 : 0); }
+    if (op == 87) {
+        let id = Entry(Resolve(Arg(0), ArgSize(0)));
+        if (id < 0) { return Print("not found\n"); }
+        if (Prepare(id, id, 2) < 1) { return Print("cannot load application\n"); }
+        return 0;
+    }
+    if (op >= 71 && op <= 79) {
+        let user = Subject();
+        if (op == 76) { return Permissions(user); }
+        if (op == 77) {
+            Revoke(user, -1, -1);
+            return Print("session grants revoked\n");
+        }
+        let app = Entry(Resolve(Arg(0), ArgSize(0)));
+        let target = ArgSize(1) == 0 ? -1 : Resolve(Arg(1), ArgSize(1));
+        if (app < 0 || (ArgSize(1) != 0 && target < 0)) { return Print("not found\n"); }
+        if (op == 75) {
+            if (Revoke(user, app, target) == 0) { return Print("no such grant\n"); }
+            return Print("access revoked\n");
+        }
+        if (target < 0) { return Print("expected two paths\n"); }
+        if (op == 78 || op == 79) {
+            let replaced = ReplaceApp(user, app, Entry(target), op == 79 ? 1 : 0);
+            if (replaced != 0) { return ResultMessage(replaced); }
+            return Print(op == 79 ? "application replaced, current grants retained\n" :
+                                    "application replaced, grants cleared\n");
+        }
+        let rights = op == 72 || op == 74 ? 3 : 1;
+        if (op <= 72) {
+            if (Approve(user, app, target, rights) < 0) { return Print("cannot grant access\n"); }
+            return Print(rights == 3 ? "edit access for this session\n" : "read access for this session\n");
+        }
+        let outcome = LaunchApproved(user, app, target, rights);
+        if (outcome == -9) { return Print("access denied\n"); }
+        if (outcome == -3) { return Print("cannot run here\n"); }
+        if (outcome != 0) { return Print("launch failed\n"); }
+        if (Get32(13408) != 0) { Print("exit "); Signed(Get32(13408)); Write(10); }
+        return 0;
+    }
+    if (op == 70) {
+        let result = Desktop();
+        if (result == -101) { return Print("desktop closed, could not save keyboard.cfg\n"); }
+        Print("desktop "); Signed(result);
+        return Write(10);
+    }
+    if (op >= 63 && op <= 69) {  // desktop and workspace sessions
+        let mode = op >= 68 ? op - 58 : (op >= 65 ? op - 59 : (op == 64 ? 4 : length));
+        if (mode >= 6 && mode != 9 && Info(2) != 3) { return Print("requires guest\n"); }
+        let mut document = -1;
+        let mut stage = -1;
+        let mut alternate = -1;
+        if (op == 64 || op == 65 || op == 68 || op == 69) {
+            document = FileGrant(Arg(0), Arg(0) + ArgSize(0));
+            if (ArgSize(1) > 0) { stage = FileGrant(Arg(1), Arg(1) + ArgSize(1)); }
+            if (op != 64 && ArgSize(2) > 0) { alternate = FileGrant(Arg(2), Arg(2) + ArgSize(2)); }
+            if (document < 0 || ((op == 64 || ArgSize(1) > 0) && stage < 0) ||
+                (ArgSize(2) > 0 && (alternate < 0 || stage < 0 || alternate == stage ||
+                    alternate == document || Size(OpenId(alternate)) != 0)) ||
+                document == stage || (op != 64 && stage >= 0 && Size(OpenId(stage)) != 0)) {
+                return Print("invalid file grant\n");
+            }
+        }
+        let status = Windows(mode, document, stage, alternate);
         if (status == -100) { return Print("windows failed\n"); }
-        Print("windows "); Signed(status);
-        Print(", form "); Signed(Get32(35644));
-        Print(", tally "); Signed(Get32(35660));
+        Print(mode >= 9 ? "workspace " : "windows "); Signed(status);
+        if (mode == 10 || mode == 11) {
+            Print(", studio "); Signed(Get32(35644));
+            Print(", viewer "); Signed(Get32(35660));
+            return Write(10);
+        }
+        if (mode >= 6 && mode <= 8) {
+            Print(mode == 6 ? ", studio " : (mode == 7 ? ", coffee " : ", viewer "));
+            Signed(Get32(35644));
+            return Write(10);
+        }
+        Print(mode == 4 ? ", draw " : ", form "); Signed(Get32(35644));
+        Print(mode == 5 ? ", check " : ", tally "); Signed(Get32(35660));
         return Write(10);
     }
     if (op == 61) {  // paint
@@ -642,7 +766,7 @@ int Dispatch(int op, int length) {
     }
     if (op == 38) {  // install
         if (Fetch(13320) != 0) { return Print("disk unavailable\n"); }
-        let result = InstallNamed(Arg(3), ArgSize(3), ArgSize(0));
+        let result = InstallNamed(Arg(3), ArgSize(3), ArgSize(1) > 0 ? ArgSize(1) : ArgSize(0));
         if (result == -1) { return Print("not found\n"); }
         if (result == -2) { return Print("too large\n"); }
         if (result == 2) { return Print("disk full\n"); }

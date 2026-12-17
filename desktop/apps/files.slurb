@@ -1,0 +1,80 @@
+module Documents;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.PpmReader;
+import Graphics.PngReader;
+import Graphics.Crc32;
+import Graphics.DrawingInfo;
+import Graphics.DrawingReader;
+import Graphics.PixelLayer;
+import Graphics.LayerReader;
+import Graphics.DrawingByteLimit;
+import Graphics.FlattenLayers;
+
+int MaxPageBytes() => DrawingByteLimit();
+
+// Detect by contents. Opening a legacy P6 file preserves its encoding on
+// Save, even if its file grant or its name lacks a recognizable suffix.
+class PageReader {
+    int size;
+    int limit;
+    Vector<DrawingReader> current;
+    Vector<PpmReader> legacy;
+    Vector<PngReader> png;
+    public PageReader(int bytes, int maxPixels) {
+        if (bytes < 14 || bytes > MaxPageBytes()) { fail FileError.Extent; }
+        size = bytes; limit = maxPixels;
+        current = Vector<DrawingReader>(); legacy = Vector<PpmReader>();
+        png = Vector<PngReader>();
+    }
+    public mut void Put(byte b) {
+        if (current.Count == 0 && legacy.Count == 0 && png.Count == 0) {
+            if (b == (byte)80) { legacy.Add(PpmReader(size)); }
+            else if (b == (byte)137) { png.Add(PngReader(size, limit)); }
+            else { current.Add(DrawingReader(size, limit)); }
+        }
+        if (current.Count > 0) {
+            let reader = current.GetMut(0);
+            reader.Put(b);
+        } else if (png.Count > 0) {
+            let image = png.GetMut(0);
+            image.Put(b);
+        } else {
+            let ppm = legacy.GetMut(0);
+            ppm.Put(b);
+        }
+    }
+    public mut Image Finish(ref SaveState storage) {
+        if (png.Count == 1) {
+            let mut decoder = png.RemoveAt(0);
+            let pixels = decoder.Finish();
+            storage.PngSource = true;
+            storage.Portable = false;
+            return pixels;
+        }
+        if (current.Count == 1) {
+            let mut reader = current.RemoveAt(0);
+            let mut info = DrawingInfo();
+            if (reader.Layered()) {
+                let layers = reader.FinishLayers(ref info);
+                let pixels = FlattenLayers(in layers);
+                storage.Imported = layers;
+                storage.Notes = info;
+                storage.Portable = false;
+                return pixels;
+            }
+            let layer = reader.Finish(ref info);
+            storage.Notes = info;
+            storage.Portable = false;
+            return layer;
+        }
+        if (legacy.Count != 1) { fail FileError.File; }
+        let mut ppm = legacy.RemoveAt(0);
+        let image = ppm.Finish();
+        if (image.Width() * image.Height() > limit) { fail FileError.Extent; }
+        storage.Portable = true;
+        return image;
+    }
+}

@@ -1,0 +1,117 @@
+[package]
+name = "desktop-apps"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+
+[[target]]
+name = "forms"
+kind = "test"
+entry = "TestForms.Main"
+sources = ["forms.slurb", "tests/forms.slurb"]
+
+[[target]]
+name = "coffee"
+kind = "exe"
+windowed = true
+entry = "RunForms.Main"
+sources = ["forms.slurb", "../application/application.slurb", "../application/view.slurb", "../native/host.slurb", "../native/memory.slurb", "coffee.slurb", "tests/coffee-native.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "drawing"
+kind = "test"
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tests/picture.slurb"]
+
+[[target]]
+name = "storage"
+kind = "exe"
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "files.slurb", "actions.slurb", "storage.slurb", "tests/storage.slurb", "../native/host.slurb", "../native/memory.slurb", "../native/store.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb", "../native/store-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb", "../native/store-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "studio"
+kind = "test"
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tools.slurb", "dock.slurb", "symbols.slurb", "art.slurb", "appearance.slurb", "client.slurb", "prompt.slurb", "tests/studio.slurb"]
+
+[[target]]
+name = "preview"
+kind = "exe"
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tools.slurb", "dock.slurb", "symbols.slurb", "art.slurb", "appearance.slurb", "client.slurb", "prompt.slurb", "preview.slurb"]
+
+[[target]]
+name = "references"
+kind = "exe"
+entry = "Studio.Main"
+sources = ["forms.slurb", "state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tools.slurb", "dock.slurb", "symbols.slurb", "art.slurb", "appearance.slurb", "client.slurb", "prompt.slurb", "tests/reference-forms.slurb", "tests/references.slurb"]
+
+[[target]]
+name = "draw"
+kind = "exe"
+windowed = true
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tools.slurb", "dock.slurb", "symbols.slurb", "art.slurb", "appearance.slurb", "client.slurb", "prompt.slurb", "files.slurb", "actions.slurb", "storage.slurb", "session.slurb", "writer.slurb", "draw.slurb", "../native/host.slurb", "../native/memory.slurb", "../native/store.slurb", "../native/chooser.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb", "../native/store-windows.slurb", "../native/chooser-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32", "shell32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb", "../native/store-linux.slurb", "../native/chooser-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "draw-probe"
+kind = "exe"
+entry = "Studio.Main"
+sources = ["state.slurb", "picture.slurb", "book.slurb", "../shared/brush.slurb", "tools.slurb", "dock.slurb", "symbols.slurb", "art.slurb", "appearance.slurb", "client.slurb", "prompt.slurb", "files.slurb", "actions.slurb", "storage.slurb", "session.slurb", "writer.slurb", "tests/chooser.slurb", "tests/session.slurb", "tests/text.slurb", "../native/host.slurb", "../native/memory.slurb", "../native/store.slurb", "../native/chooser.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb", "tests/windows.slurb", "../native/store-windows.slurb", "../native/chooser-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32", "shell32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb", "tests/linux.slurb", "../native/store-linux.slurb", "../native/chooser-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "input-probe"
+kind = "exe"
+entry = "Port.Main"
+sources = ["tests/input.slurb", "tests/text.slurb", "../native/host.slurb", "../native/memory.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb", "tests/windows.slurb", "tests/input-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb", "tests/linux.slurb", "tests/input-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "access-probe"
+kind = "exe"
+entry = "AccessProbe.Main"
+sources = ["tests/access.slurb", "../native/host.slurb", "../native/memory.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb"]
+native = ["X11"]

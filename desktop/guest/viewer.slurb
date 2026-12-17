@@ -1,0 +1,38 @@
+module Viewer;
+import Graphics.Image;
+import Port.Desktop;
+import Preview.Subscription;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut preview = Subscription();
+    let mut app = ViewerWindow(Pattern());
+    let mut desktop = Desktop();
+    let title = preview.Linked() ? "Waiting for Draw" : app.Form.Title();
+    let peer = desktop.Open(title, 708, 504, true);
+    let mut view = Viewport(desktop, peer);
+    let mut received = false;
+    while (app.Form.IsOpen()) {
+        if (view.Frames.Pending()) {
+            Pump(ref view, ref desktop, ref app);
+            if (!app.Form.IsOpen()) { break; }
+            Present(ref view, desktop, ref app);
+        }
+        if (preview.Ready()) {
+            let mut page = Image(1, 1, 1);
+            if (preview.Take(ref page)) {
+                app.Texture(page);
+                if (!received) { desktop.SetTitle(peer, "Live preview"); }
+                received = true;
+                view.Refresh();
+            }
+            if (!preview.Linked()) {
+                desktop.SetTitle(peer, received ? "Last preview" : "Slurb 3D");
+            }
+        } else {
+            view.Handle(ref app, desktop.Next());
+        }
+    }
+    desktop.Close(peer);
+    return 0;
+}

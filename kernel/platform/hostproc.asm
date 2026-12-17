@@ -21,6 +21,7 @@ META
     db "-Transfer.Main 0",10,"-MemCheck.Main 0",10,"-WaitCheck.Main 0",10,"-LedgerWorker.Main 0",10,"-Shell.Main 0",10,"-Upper.Main 0",10
     db "-Spin.Main 0", 10, "-Grower.Main 0", 10, "-Deep.Main 0", 10, "-Counter.Main 0", 10, "-Caller.Main 0", 10
     db "-IoCheck.Main 0",10,"-Picture.Main 0",10,"-Paint.Main 0",10,"-Ticker.Main 0",10,"-Form.Main 0",10,"-Compositor.Main 0",10,"-Form.Window 0",10,"-Tally.Window 0",10
+    db "-Layers.Main 0",10,"-WinCheck.Main 0",10,"-Sketch.Main 0",10
     db "SLM1 ", TARGET, " stack16 i32 b32 str64 sync User", 10
     db "+User.ReadKey 0",10,"+User.PutChar 1",10,"+User.TextLength 3",10,"+User.TextByte 31",10
     db "+User.Exchange 0",10
@@ -34,6 +35,10 @@ META
     db "+User.Ticks 0", 10, "+User.ReadFile 1", 10, "+User.Get 1", 10
     db "+User.Set 11", 10, "+User.Grow 1", 10, "+User.Channel 0", 10
     db "+User.Share 11", 10, "+User.Close 1", 10, "+User.Pass 111", 10
+    db "+User.TryPass 111",10,"+User.OpenApp 1",10,"+User.DesktopRequest 1",10
+    db "+User.ReadSettings 1",10,"+User.WriteSettings 11",10
+    db "+User.ReadPrivate 11",10,"+User.WritePrivate 111",10
+    db "+User.ReplaceFile 1111",10,"+User.FileVersion 1",10
     db "+User.Peek 1", 10, "+User.Poke 11", 10, "+User.CopyMemory 111", 10
     db "+User.Reserve 1", 10
     db "+User.Commit 11", 10
@@ -51,16 +56,20 @@ META
     db "+User.MapSharedFile 111",10,"+User.SyncFile 11",10,"+User.FileSize 1",10
     db "+User.Snapshot 11", 10
     db "+User.Screen 0", 10, "+User.Present 11111", 10, "+User.Wait 1", 10
+    db "+User.PresentRows 111111",10
 extern arena, extension, extent, current_slot, trap_entry
 extern preempt_entry, twin_begin, twin_end, twin_text_end
 extern sl_Transfer.Main, sl_MemCheck.Main, sl_WaitCheck.Main, sl_LedgerWorker.Main, sl_Shell.Main, sl_Upper.Main
 extern sl_Hello.Main, sl_Digest.Compute, sl_Ping.Main, sl_Adder.Main, sl_Wave.Main, sl_Reader.Main
 extern sl_Grower.Main, sl_Deep.Main, sl_Counter.Main, sl_Caller.Main, sl_Spin.Main, sl_Picture.Main, sl_Paint.Main, sl_Ticker.Main, sl_Form.Main
-extern sl_Compositor.Main, sl_Form.Window, sl_Tally.Window
+extern sl_Compositor.Main, sl_Form.Window, sl_Tally.Window, sl_Layers.Main, sl_WinCheck.Main, sl_Sketch.Main
 global sl_Platform.Prepare, sl_Platform.Start, sl_Platform.Enter
 global sl_Platform.Reg, sl_Platform.Reply, sl_Platform.Fault
 global sl_User.ThreadId, sl_User.CpuId
 global sl_User.Sleep, sl_User.SendFor, sl_User.ReceiveFor
+global sl_User.ReadSettings, sl_User.WriteSettings
+global sl_User.ReadPrivate, sl_User.WritePrivate, sl_User.DesktopRequest
+global sl_User.TryPass, sl_User.ReplaceFile, sl_User.FileVersion, sl_User.OpenApp
 global sl_User.Send, sl_User.Receive, sl_User.Yield, sl_User.Ticks, sl_User.ReadFile
 global sl_User.ReadAt, sl_User.WriteAt, sl_User.Truncate
 global sl_User.BeginRead, sl_User.BeginWrite, sl_User.BeginTruncate
@@ -71,7 +80,7 @@ global sl_User.ReadKey, sl_User.PutChar, sl_User.TextByte, sl_User.TextLength
 global sl_User.Exchange
 global sl_User.Get, sl_User.Set, sl_User.Grow, sl_User.Channel, sl_User.Share
 global sl_User.Close, sl_User.Pass, sl_User.Peek, sl_User.Poke, sl_User.CopyMemory
-global sl_User.Screen, sl_User.Present, sl_User.Wait
+global sl_User.Screen, sl_User.Present, sl_User.PresentRows, sl_User.Wait
 
 section .data
 align 8
@@ -80,7 +89,7 @@ align 8
 programs: dq sl_Hello.Main,0,0,0,sl_Digest.Compute,sl_Ping.Main,sl_Adder.Main,sl_Spin.Main
           dq sl_Wave.Main,sl_Reader.Main,0,sl_Grower.Main,sl_Deep.Main
           dq sl_Counter.Main,sl_Caller.Main,sl_Transfer.Main,sl_MemCheck.Main,sl_WaitCheck.Main,sl_LedgerWorker.Main,sl_Shell.Main,sl_Upper.Main,sl_IoCheck.Main,sl_Picture.Main,sl_Paint.Main,sl_Ticker.Main,sl_Form.Main
-          dq sl_Compositor.Main,sl_Form.Window,sl_Tally.Window,host_compiler
+          dq sl_Compositor.Main,sl_Form.Window,sl_Tally.Window,sl_Layers.Main,sl_WinCheck.Main,sl_Sketch.Main,host_compiler
 PROGRAMS equ ($-programs)/8
 section .bss
 alignb 16
@@ -526,6 +535,7 @@ global sl_User.Snapshot
 %define HOST_SCREEN
 %define USE_Screen
 %define USE_Present
+%define USE_PresentRows
 %define USE_Wait
 %include "screencalls.inc"
 sl_User.Grow:                           ; Grow(pages)

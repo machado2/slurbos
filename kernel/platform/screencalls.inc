@@ -22,12 +22,15 @@ sl_User.Wait:
     mov edx,[rsp+8]
     screen_trap 50
 %endif
-%ifdef USE_Present
-sl_User.Present:
-    mov eax,[rsp+72]
-    mov ebx,[rsp+56]
-    mov ecx,[rsp+40]
-    mov esi,[rsp+24]
+; PresentRows adds a byte stride in edx. The original entry still means
+; that rows are tightly packed. Both reject truncated arguments here.
+%macro present_call 3
+%ifdef USE_%1
+sl_User.%1:
+    mov eax,[rsp+72+%3]
+    mov ebx,[rsp+56+%3]
+    mov ecx,[rsp+40+%3]
+    mov esi,[rsp+24+%3]
     mov edx,eax
     or edx,ebx
     or edx,ecx
@@ -38,13 +41,19 @@ sl_User.Present:
     or ebx,eax
     shl esi,16
     or esi,ecx
-    mov edi,[rsp+8]
+    mov edi,[rsp+8+%3]
+%if %3
+    mov edx,[rsp+8]
+%endif
 %ifndef HOST_SCREEN
     mov rax,USER_BASE
     add rdi,rax
 %endif
-    screen_trap 49
+    screen_trap %2
 .refused:
     mov eax,-1
     ret
 %endif
+%endmacro
+present_call Present,49,0
+present_call PresentRows,55,16

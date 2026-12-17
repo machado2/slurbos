@@ -2,6 +2,7 @@ module Kernel;
 import Platform.Fetch;
 import Platform.Put;
 import Devices.Key;
+import Devices.TakeKey;
 import Devices.Interrupted;
 
 // The guest's keyboard decoder on a scripted keyboard: scan codes come
@@ -54,10 +55,38 @@ int KernelMain() {
     Begin();
     Type(29); Type(46); Type(157);
     if (Key() != 3 || Interrupted() != 0) { return 8; }
+    // Only the desktop launcher routes Ctrl+C to a focused client.
+    Put(4111, 1);
+    Begin();
+    Type(30); Type(29); Type(46); Type(174); Type(157); Type(48);
+    if (Interrupted() != 0 || Key() != 97 || TakeKey() != 0x10000403 || Key() != 98) { return 17; }
+    Put(4111, 0);
     // After an overflow, zero releases every modifier.
     Begin();
     Type(29); Type(0); Type(46);
     if (Interrupted() != 0 || Key() != 99) { return 9; }
+    // Right Alt, two additional ISO/ABNT keys, Caps punctuation and
+    // editing keys keep their identity across the typeahead ring.
+    Begin();
+    Type(224); Type(56); Type(16); Type(224); Type(184);
+    Type(86); Type(42); Type(86); Type(170); Type(115); Type(42); Type(115); Type(170);
+    Type(58); Type(39); Type(42); Type(39); Type(170); Type(58);
+    Type(29); Type(57); Type(157); Type(224); Type(71); Type(224); Type(79);
+    Type(54); Type(224); Type(75); Type(224); Type(77); Type(182);
+    if (Interrupted() != 0 || TakeKey() != 0x10000800 + 176) { return 13; }
+    let mut code = 141;
+    while (code <= 146) {
+        let shifted = code % 2 == 0 ? 256 : 0;
+        let locked = code >= 145 ? 512 : 0;
+        if (TakeKey() != 0x10000000 + shifted + locked + code) { return 14; }
+        code += 1;
+    }
+    if (TakeKey() != 0x10000400 + 140 || TakeKey() != 0x10000000 + 147 ||
+        TakeKey() != 0x10000000 + 148 || TakeKey() != 0x10000100 + 130 ||
+        TakeKey() != 0x10000100 + 134 || TakeKey() != -1) { return 15; }
+    Begin();
+    Type(224); Type(56); Type(16); Type(0); Type(16); Type(58); Type(39); Type(58);
+    if (Interrupted() != 0 || Key() != 113 || Key() != 59 || Key() != 13) { return 16; }
     // The ring wraps, holds 2047 characters and drops the newest after that.
     let mut round = 0;
     while (round < 3) {

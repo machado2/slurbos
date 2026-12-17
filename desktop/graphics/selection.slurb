@@ -1,0 +1,170 @@
+module Graphics;
+
+public enum DeviceStatus { Unavailable, Rejected, Ready, Lost }
+
+// Exercise both triangles of a shared edge. The second pass is further
+// away, so it must show through only outside the first pass's scissor.
+Mesh TestCard(double z) {
+    let mut m = Mesh();
+    m.Add(Vertex(-1.0, 1.0, z, 1.0, 0.0, 0.0));
+    m.Add(Vertex(-1.0,-1.0, z, 1.0, 0.0, 1.0));
+    m.Add(Vertex( 1.0,-1.0, z, 1.0, 1.0, 1.0));
+    m.Add(Vertex( 1.0, 1.0, z, 1.0, 1.0, 0.0));
+    m.Triangle(0, 1, 2);
+    m.Triangle(0, 2, 3);
+    return m;
+}
+
+public RenderBatch ReferenceBatch(Sampling mode) {
+    let mut atlas = Image(4, 4, 7);
+    atlas.Paint(atlas.Bounds(), Rgba(255, 0, 255, 255), true);
+    atlas.Store(1, 1, Rgba(240, 60, 8, 128));
+    atlas.Store(2, 1, Rgba(40, 210, 80, 255));
+    atlas.Store(1, 2, Rgba(20, 32, 212, 255));
+    atlas.Store(2, 2, Rgba(240, 240, 244, 192));
+    let target = ImageSpec(18, 14, 21, PixelFormat.Argb32);
+    let mut commands = RenderBatch(target, Rgba(16, 24, 56, 192));
+    let viewport = Rect(1, 1, 17, 13);
+    let mut near = DrawOptions(viewport, Rect(1, 1, 3, 3), Pipeline(true, true, true));
+    near.Scissor = Rect(1, 2, 16, 13);
+    near.Filter = mode;
+    near.Tint = Rgba(236, 255, 160, 255);
+    commands.Draw(TestCard(0.25), atlas.Clone(), near);
+    let far = DrawOptions(viewport, Rect(0, 0, 1, 1), Pipeline(false, true, false));
+    commands.Draw(TestCard(0.75), atlas, far);
+    return commands;
+}
+
+// Do not loosen edge coverage, padding or format checks. Linear filtering,
+// modulation and blending can each round a channel independently.
+public bool MatchesReference(in Image expected, in Image actual, int tolerance) {
+    if (tolerance < 0 || tolerance > 3 || Describe(in expected) != Describe(in actual)) { return false; }
+    let a = expected.Words();
+    let b = actual.Words();
+    let pitch = expected.Stride();
+    let width = expected.Width();
+    let mut i = 0;
+    while (i < a.Count) {
+        if (a[i] != b[i]) {
+            if (i % pitch >= width) { return false; }
+            let mut shift = 0;
+            while (shift < 32) {
+                let delta = Component(a[i].Copy(), shift) - Component(b[i].Copy(), shift);
+                if (delta < -tolerance || delta > tolerance) { return false; }
+                shift += 8;
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool CompareFrame(ref RenderDevice candidate, Sampling mode) {
+    let commands = ReferenceBatch(mode);
+    let mut cpu = SoftwareDevice(true);
+    let expected = RenderFrame(ref cpu, commands);
+    let actual = RenderFrame(ref candidate, commands);
+    return MatchesReference(expected.View(), actual.View(), mode == Sampling.Nearest ? 1 : 3);
+}
+
+// Perspective-correct interpolation and clipping outside the near plane.
+// The second triangle on the left has the opposite winding and must be culled.
+public RenderBatch ReferenceGeometry() {
+    let target = ImageSpec(16, 8, 19, PixelFormat.Argb32);
+    let mut batch = RenderBatch(target, Rgba(52, 61, 82, 255));
+    let mut source = Image(2, 1, 3);
+    source.Store(0, 0, Rgba(8, 41, 100, 255));
+    source.Store(1, 0, Rgba(251, 171, 55, 255));
+    let state = Pipeline(true, false, true);
+    let mut perspective = Mesh();
+    perspective.Add(Vertex(-1.0, 1.0, 0.5, 1.0, 0.0, 0.0));
+    perspective.Add(Vertex(-1.0,-1.0, 0.5, 1.0, 0.0, 0.0));
+    perspective.Add(Vertex( 4.0, 4.0, 2.0, 4.0, 1.0, 0.0));
+    perspective.Add(Vertex( 1.0,-1.0, 0.5, 1.0, 1.0, 0.0));
+    perspective.Triangle(0, 1, 2);
+    perspective.Triangle(1, 2, 3);
+    let left = DrawOptions(Rect(0, 0, 8, 8), source.Bounds(), state);
+    batch.Draw(perspective, source.Clone(), left);
+    let mut clipped = Mesh();
+    clipped.Add(Vertex(-2.0, 1.0, -0.5, 1.0, 0.0, 0.0));
+    clipped.Add(Vertex(-2.0,-3.0, -0.5, 1.0, 0.0, 0.0));
+    clipped.Add(Vertex( 2.0, 1.0,  0.5, 1.0, 0.0, 0.0));
+    clipped.Triangle(0, 1, 2);
+    let right = DrawOptions(Rect(8, 0, 16, 8), source.Bounds(), state);
+    batch.Draw(clipped, source, right);
+    return batch;
+}
+
+DeviceStatus Inspect(ref RenderDevice candidate) {
+    let info = candidate.Capabilities();
+    if (info.Kind != Provider.Accelerated || !info.CanRender3D) { return DeviceStatus.Unavailable; }
+    if (!CompareFrame(ref candidate, Sampling.Nearest) ||
+        (info.LinearFilter && !CompareFrame(ref candidate, Sampling.Bilinear))) { return DeviceStatus.Rejected; }
+    let geometry = ReferenceGeometry();
+    let mut cpu = SoftwareDevice(true);
+    let reference = RenderFrame(ref cpu, geometry);
+    let image = RenderFrame(ref candidate, geometry);
+    if (!MatchesReference(reference.View(), image.View(), 0)) { return DeviceStatus.Rejected; }
+    return DeviceStatus.Ready;
+}
+
+// Keep the exact device that passed the tests. Retaining the batch until
+// publication lets one failed frame be replayed without any driver state.
+public class Renderer<D> where D : RenderDevice {
+    D candidate;
+    DeviceStatus status;
+    SoftwareDevice cpu;
+    long completed;
+    long accelerated;
+
+    public Renderer(D device) {
+        let mut trial = device;
+        let result = try Inspect(ref trial);
+        status = match result { Ok(s) => s, Err(_) => DeviceStatus.Rejected };
+        candidate = trial;
+        cpu = SoftwareDevice(true);
+        completed = 0; accelerated = 0;
+    }
+    public DeviceStatus Status() => status;
+    public long Completed() => completed;
+    public long Accelerated() => accelerated;
+    public in D Device() => candidate;
+
+    mut Canvas Fallback(in RenderBatch batch) {
+        let image = cpu.Render(in batch);
+        completed += 1;
+        return image;
+    }
+    mut Canvas? Lost() {
+        status = DeviceStatus.Lost;
+        return None;
+    }
+    mut Canvas? Publish(Canvas image, in RenderBatch batch) {
+        if (Describe(image.View()) != batch.Target()) { return Lost(); }
+        completed += 1;
+        accelerated += 1;
+        return Some(image);
+    }
+    // Interactive clients may run the software replay on a worker. The
+    // unchanged batch is still theirs if this returns None.
+    public mut Canvas? TryAccelerate(in RenderBatch batch) {
+        if (status != DeviceStatus.Ready) { return None; }
+        let query = try candidate.Capabilities();
+        let info = match query { Ok(caps) => caps, Err(_) => cpu.Capabilities() };
+        if (!info.CanRender3D || info.Kind != Provider.Accelerated) { return Lost(); }
+        // A large image can exceed one device's limits for just this frame.
+        let supported = try batch.Validate(info);
+        if (match supported { Ok() => false, Err(_) => true }) { return None; }
+        return match try candidate.Render(in batch) {
+            Ok(view) => Publish(view, in batch), Err(_) => Lost()
+        };
+    }
+    public mut Canvas Render(in RenderBatch batch) =>
+        TryAccelerate(in batch) ?? Fallback(in batch);
+    public mut void Retry(D replacement) {
+        let mut trial = replacement;
+        let result = try Inspect(ref trial);
+        status = match result { Ok(s) => s, Err(_) => DeviceStatus.Rejected };
+        candidate = trial;
+    }
+}

@@ -1,0 +1,325 @@
+import User.Channel;
+import User.Share;
+import User.Pass;
+import User.TextLength;
+import User.TextByte;
+import User.MapShared;
+import User.Close;
+import User.Send;
+import User.Receive;
+import User.Get;
+import User.Set;
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+
+// Window protocol 1. The launcher grants only the connection port.
+// Each client gets separate request, reply and event channels. An app
+// waiting for a buffer release never has to dispatch input recursively.
+int UiShort(int at, int value) {
+    Set(at, value & 255);
+    return Set(at + 1, (value >> 8) & 255);
+}
+int UiWord(int at, int value) {
+    UiShort(at, value);
+    return UiShort(at + 2, value >> 16);
+}
+int UiReadShort(int at) => Get(at) + Get(at + 1) * 256;
+int UiReadWord(int at) => UiReadShort(at) | (UiReadShort(at + 2) << 16);
+
+// Split both rights and close the original. A receive endpoint must
+// observe EOF when the remote sender dies.
+int UiPipe() {
+    let both = Channel();
+    if (both < 0) { return -1; }
+    let rx = Share(both, 1);
+    let tx = Share(both, 2);
+    Close(both);
+    if (rx < 0 || tx < 0) {
+        if (rx > 0) { Close(rx); }
+        if (tx > 0) { Close(tx); }
+        return -1;
+    }
+    return rx * 256 + tx;
+}
+int UiInbox(int out, int n) {
+    let pipe = UiPipe();
+    if (pipe < 0) { return -1; }
+    if (Pass(out, n, pipe & 255) != 0) {
+        Close(pipe & 255);
+        Close(pipe >> 8);
+        return -1;
+    }
+    return pipe >> 8;
+}
+
+int UiAllocate(int pages) {
+    let s = Reserve(pages);
+    if (s < 0) { return -1; }
+    if (Commit(s, pages) != 0) {
+        Unmap(s, pages);
+        return -1;
+    }
+    return s;
+}
+
+// Local connection page: reply, request, event channels at 0..8,
+// current event target at 12, eight live surface states from 16,
+// local close request at 48, surface limit at 52 and minor version at 56.
+// The original service closes an unknown hello without creating a client.
+// Only that response permits another hello with the original wire format.
+int UiConnect(int port) {
+    let link = UiConnectVersion(port, 1);
+    return link == -2 ? UiConnectVersion(port, 0) : link;
+}
+// New clients can interpret composed text and physical editing keys.
+// The compact byte-key clients keep requesting 1.1.
+int UiConnectText(int port) {
+    let link = UiConnectVersion(port, 2);
+    return link == -2 ? UiConnect(port) : link;
+}
+// 1.3 adds opt-in reader requests from the foreground compositor.
+int UiConnectReader(int port) {
+    let link = UiConnectVersion(port, 3);
+    return link == -2 ? UiConnectText(port) : link;
+}
+int UiConnectVersion(int port, int minor) {
+    let link = UiAllocate(1);
+    if (link < 0) { return -1; }
+    Set(0, 1);
+    Set(1, 1);
+    Set(2, minor);
+    let rx = UiInbox(port, 3);
+    if (rx < 0) {
+        Unmap(link, 1);
+        return -1;
+    }
+    let reply = Receive(rx);
+    let tx = reply >> 8;
+    if (reply < 0 || tx <= 0 || (reply & 255) != 8 || Get(0) != 1 ||
+        Get(1) != 1 || Get(2) > minor || (Get(3) != 8 && Get(3) != 1) || UiReadShort(4) != 1024 || UiReadShort(6) != 768) {
+        if (tx > 0) { Close(tx); }
+        Close(rx);
+        Unmap(link, 1);
+        return reply == -1 && minor != 0 ? -2 : -1;
+    }
+    UiStore(link + 52, Get(3));
+    UiStore(link + 56, Get(2));
+    Set(0, 2);
+    let events = UiInbox(tx, 1);
+    if (events < 0 || Receive(events) != 1 || Get(0) != 2) {
+        if (events > 0) { Close(events); }
+        Close(tx);
+        Close(rx);
+        Unmap(link, 1);
+        return -1;
+    }
+    UiStore(link, rx);
+    UiStore(link + 4, tx);
+    UiStore(link + 8, events);
+    return link;
+}
+
+// Per-window state after the clip stack: 944 connection, 948 slot,
+// 952 generation, 956 configuration, 960 sequence, 964 focus,
+// 968 reader mode, 972 review command and 976 focus epoch.
+int UiIdentity(int s, int kind) {
+    Set(0, kind);
+    Set(1, UiLoad(s + 948));
+    return UiWord(2, UiLoad(s + 952));
+}
+int UiSend(int s, int n) => Send(UiLoad(UiLoad(s + 944) + 4), n);
+
+int UiTitleBytes(string title, int offset) {
+    let n = TextLength(title) > 40 ? 40 : TextLength(title);
+    Set(offset, n);
+    let mut i = 0;
+    while (i < n) {
+        Set(offset + 1 + i, TextByte(title, i));
+        i += 1;
+    }
+    return offset + 1 + n;
+}
+int UiSetTitle(int s, string title) {
+    UiIdentity(s, 7);
+    let n = UiTitleBytes(title, 6);
+    return UiSend(s, n);
+}
+
+int UiOpen(int link, string title, int w, int h, int most_w, int most_h) {
+    return UiOpenSized(link, title, w, h, most_w, most_h, w < 400 ? w : 400);
+}
+int UiOpenSized(int link, string title, int w, int h, int most_w, int most_h, int splitMinimum) {
+    if (link < 0 || w < 1 || h < 1 || w > most_w || h > most_h || most_w > 1024 || most_h > 768 ||
+        splitMinimum < 1 || splitMinimum > w) { return -1; }
+    let s = UiAllocate(2);
+    if (s < 0) { return -2; }
+    Set(0, 3);
+    UiShort(1, most_w);
+    UiShort(3, most_h);
+    UiShort(5, w);
+    UiShort(7, h);
+    let n = UiTitleBytes(title, 9);
+    let extended = UiLoad(link + 56) >= 1;
+    if (extended) { UiShort(n, splitMinimum); }
+    let count = extended ? n + 2 : n;
+    let response = Send(UiLoad(link + 4), count) == 0 ? Receive(UiLoad(link)) : -1;
+    let surface = response >> 8;
+    if (response < 0 || surface <= 0 || (response & 255) != 10 || Get(0) != 3 ||
+        Get(1) >= 8 || UiReadWord(2) <= 0 || UiReadWord(6) != 1 || UiLoad(link + 16 + Get(1) * 4) != 0) {
+        if (surface > 0) { Close(surface); }
+        Unmap(s, 2);
+        return -3;
+    }
+    let base = MapShared(surface);
+    Close(surface);
+    if (base < 0) {
+        Set(0, 5);
+        Send(UiLoad(link + 4), 6);
+        Unmap(s, 2);
+        return -4;
+    }
+    UiCanvas(s, base, w, h, most_w * 4);
+    UiStore(s + 524, 1);
+    UiStore(s + 544, most_w);
+    UiStore(s + 548, most_h);
+    UiStore(s + 944, link);
+    UiStore(s + 948, Get(1));
+    UiStore(s + 952, UiReadWord(2));
+    UiStore(s + 956, 1);
+    UiStore(link + 16 + Get(1) * 4, s);
+    return s;
+}
+
+int UiDestroy(int s) {
+    if (UiLoad(s + 524) != 1) { return -1; }
+    let link = UiLoad(s + 944);
+    UiIdentity(s, 5);
+    let status = UiSend(s, 6);
+    UiStore(link + 16 + UiLoad(s + 948) * 4, 0);
+    if (UiLoad(link + 12) == s) { UiStore(link + 12, 0); }
+    Unmap(UiLoad(s), (UiLoad(s + 520) * UiLoad(s + 548) + 4095) / 4096);
+    Unmap(s, 2);
+    return status;
+}
+int UiDisconnect(int link) {
+    let mut i = 0;
+    while (i < 8) {
+        let s = UiLoad(link + 16 + i * 4);
+        if (s != 0) { UiDestroy(s); }
+        i += 1;
+    }
+    Close(UiLoad(link + 8));
+    Close(UiLoad(link + 4));
+    Close(UiLoad(link));
+    return Unmap(link, 1);
+}
+int UiWindow(string title, int w, int h, int most_w, int most_h) {
+    // The launcher can reserve a larger surface for a split workspace.
+    // Read the hint before the first message overwrites the argument page.
+    let full = Get(0) == 1;
+    let link = UiConnect(3);
+    if (link < 0) { return -1; }
+    let s = UiOpen(link, title, w, h, full ? 1020 : most_w, full ? 732 : most_h);
+    if (s < 0) { UiDisconnect(link); }
+    return s;
+}
+
+// The reply releases the staging memory. It makes no claim about when
+// these pixels reach a monitor. A stale configure still gets a release.
+int UiSubmit(int s, int top, int bottom) {
+    return UiSubmitArea(s, 0, top, UiLoad(s + 512), bottom);
+}
+int UiSubmitArea(int s, int left, int top, int right, int bottom) {
+    let seq = UiLoad(s + 960) + 1;
+    if (seq <= 0) { return -1; }
+    UiIdentity(s, 4);
+    UiWord(6, UiLoad(s + 956));
+    UiWord(10, seq);
+    UiShort(14, top);
+    UiShort(16, bottom);
+    let extended = UiLoad(UiLoad(s + 944) + 56) >= 1;
+    if (extended) { UiShort(18, left); UiShort(20, right); }
+    if (UiSend(s, extended ? 22 : 18) != 0) { return -1; }
+    let n = Receive(UiLoad(UiLoad(s + 944)));
+    if (n != 11 || Get(0) != 4 || Get(1) != UiLoad(s + 948) ||
+        UiReadWord(2) != UiLoad(s + 952) || UiReadWord(6) != seq) { return -1; }
+    UiStore(s + 960, seq);
+    return 0 - Get(10);
+}
+int UiCancelClose(int s) {
+    UiIdentity(s, 6);
+    return UiSend(s, 6);
+}
+int UiCurrent(int link) => UiLoad(link + 12);
+
+// One ordered event stream for every window on the connection. Discard
+// events whose window has already been destroyed, including slot reuse.
+// A close request (kind 3) leaves the window live until UiDestroy or EOF.
+int UiDecodeEvent(int link, int n) {
+    if (n < 0) { return -1; }
+    if (n != 15 || Get(1) >= 8) { return -1; }
+    let s = UiLoad(link + 16 + Get(1) * 4);
+    if (s != 0 && UiLoad(s + 952) == UiReadWord(2)) {
+        UiStore(link + 12, s);
+        let kind = Get(0);
+        let first = UiReadShort(6);
+        let second = UiReadShort(8);
+        if (kind == 16 && first > 0 && first < 256) {
+            let mode = Get(10);
+            if (mode == 0 && second == 0) { return 0x10000000 + first; }
+            if (UiLoad(link + 56) < 2) { return 0; }
+            if (mode == 4 && second < 4096) { return 0x14000000 + second * 256 + first; }
+            if (mode == 3 && first == 140 && second == 0) { return 0x13000000 + first; }
+            return 0;
+        }
+        if (kind == 17 && first < 1024 && second < 1024 && Get(10) < 8) {
+            return 0x20000000 + Get(10) * 1048576 + second * 1024 + first;
+        }
+        if (kind == 18 && first > 0 && second > 0 && first <= UiLoad(s + 544) &&
+            second <= UiLoad(s + 548) && UiReadWord(11) > UiLoad(s + 956)) {
+            UiStore(s + 512, first);
+            UiStore(s + 516, second);
+            UiStore(s + 556, 0);
+            UiStore(s + 956, UiReadWord(11));
+            UiUnclip(s);
+            UiStore(s + 16, 0);
+            UiStore(s + 20, second);
+            UiStore(s + 44, 0);
+            UiStore(s + 48, first);
+            return 0x40000000 + second * 2048 + first;
+        }
+        if (kind == 19) { return 0x30000000; }
+        if (kind == 20) {
+            UiStore(s + 964, first);
+            if (first == 0) { UiStore(s + 968, 0); UiStore(s + 972, 0); }
+            return 0x50000000 + first;
+        }
+        if (kind == 22 && UiLoad(link + 56) >= 2 && second < 256) {
+            UiCancelPress(s);
+            return 0x70000000 + second * 65536 + first;
+        }
+        if (kind == 23 && UiLoad(link + 56) >= 2 && second <= 2 &&
+            (first == 0 || (first >= 100 && first <= 200 && first % 25 == 0))) {
+            return 0x15000000 + second * 256 + first;
+        }
+        if (kind == 24 && UiLoad(link + 56) >= 3 && first < 24 && second != 0) {
+            UiStore(s + 968, first & 3);
+            UiStore(s + 972, first >> 2);
+            UiStore(s + 976, second);
+            return 0x16000000 + first;
+        }
+        if (kind == 21) {
+            UiCancelPress(s);
+            return 0x60000000;
+        }
+    }
+    return 0;
+}
+int UiDispatch(int link) {
+    while (true) {
+        let event = UiDecodeEvent(link, Receive(UiLoad(link + 8)));
+        if (event != 0) { return event; }
+    }
+    return -1;
+}

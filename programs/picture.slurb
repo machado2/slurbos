@@ -1,6 +1,7 @@
 module Picture;
 import User.Screen;
 import User.Present;
+import User.PresentRows;
 import User.Grow;
 import User.Poke;
 import User.Sleep;
@@ -49,5 +50,19 @@ int Main() {
     }
     if (Present(412, 334, 200, 100, box) != 0) { return 5; }
     if (Present(1000, 0, 25, 1, box) != -1) { return 6; }
+    // The last pixel of the allocation is black. The next page is
+    // unmapped. A rejected call must leave the white corner untouched.
+    let end = box + 20 * 4096;
+    Pixel(end - 4, 0, 0, 0);
+    if (Present(0, 0, 2, 1, end - 4) != -1) { return 7; }
+    if (Present(0, 0, 1, 2, end - 4) != -1) { return 8; }
+    if (Present(0, 0, 1, 1, box + 1) != -1) { return 9; }
+    if (PresentRows(0, 0, 1, 2, end - 4096, 4096) != -1 ||
+        PresentRows(0, 0, 1, 2, box, 4097) != -1 || PresentRows(0, 0, 1, 2, box, 6) != -1 ||
+        PresentRows(0, 0, 2, 2, box, 4) != -1 || PresentRows(0, 0, 1, 1, box, -4) != -1 ||
+        PresentRows(0, 0, 1, 1, 2147483644, 4) != -1) { return 10; }
+    // Same pixels, but the source begins in the middle of a row and
+    // crosses a page boundary before the next row starts.
+    if (PresentRows(434, 339, 92, 12, box + 5 * 800 + 22 * 4, 800) != 0) { return 11; }
     return Sleep(1000);
 }

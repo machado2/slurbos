@@ -1,0 +1,428 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.Role;
+import Gui.ChangeKind;
+
+// Active Accessibility server for the Slurb-drawn client area. Win64
+// passes each 24-byte VARIANT argument indirectly. All results here are
+// regular COM values. Application handlers run only via queued events.
+extern "native" int CoInitializeEx(long reserved, int flags);
+extern "native" void CoUninitialize();
+extern "native" long LresultFromObject(long iid, long flag, long provider);
+extern "native" long SysAllocString(long text);
+extern "native" int SysStringLen(long text);
+extern "native" int ClientToScreen(long window, long point);
+extern "native" int GetClientRect(long window, long bounds);
+extern "native" void NotifyWinEvent(int kind, long window, int object, int child);
+
+void StructureChanged(long window) {
+    unsafe { NotifyWinEvent(0x8004, window, -4, 0); }
+}
+void PropertyChanged(long window, int child, ChangeKind kind) {
+    let mut event = 0x800a;
+    if (kind == ChangeKind.Name) { event = 0x800c; }
+    if (kind == ChangeKind.Value) { event = 0x800e; }
+    if (kind == ChangeKind.Bounds) { event = 0x800b; }
+    if (kind == ChangeKind.Selection) { event = 0x8014; }
+    if (kind == ChangeKind.Focus) {
+        let trees = published.Lock();
+        let i = PublicationFor(in trees, window);
+        if (i >= 0 && child < trees[i].Tree.Nodes.Count && trees[i].Tree.Nodes[child].Focused) {
+            event = 0x8005;
+        }
+    }
+    unsafe { NotifyWinEvent(event, window, -4, child); }
+}
+
+// The object, its reference count and vtable live until the last COM
+// release. It carries a window and generation, never a Slurb pointer.
+static let comReferences: Mutex<int> = Mutex<int>(0);
+int RefCount(long obj, int change) {
+    let mut guard = comReferences.Lock();
+    unsafe {
+        let words = (long*)obj;
+        let count = (int)*(words + 1) + change;
+        *(words + 1) = (long)count;
+        if (count == 0) { free((void*)obj); }
+        return count;
+    }
+}
+extern "native" int More(long obj) => RefCount(obj, 1);
+extern "native" int Less(long obj) => RefCount(obj, -1);
+void StoreLong(long address, long value) { unsafe { let p = (long*)address; *p = value; } }
+void StoreInt(long address, int value) { unsafe { let p = (int*)address; *p = value; } }
+long ComWindow(long obj) { unsafe { let p = (long*)obj; return *(p + 2); } }
+int ComSerial(long obj) { unsafe { let p = (long*)obj; return (int)*(p + 3); } }
+int InvalidArg() => -2147024809;
+int NoObject() => -2147220995;
+int NullPointer() => -2147467261;
+int NotImplemented() => -2147467263;
+int OutOfMemory() => -2147024882;
+void AccessibleGuid(long dest) {
+    unsafe {
+        let g = (uint*)dest;
+        *g = (uint)0x618736e0; *(g + 1) = (uint)0x11cf3c3d;
+        *(g + 2) = (uint)0xaa000c81; *(g + 3) = (uint)0x719b3800;
+    }
+}
+extern "native" int InterfaceFor(long obj, long iid, long result) {
+    if (result == 0 || iid == 0) { return NullPointer(); }
+    StoreLong(result, 0);
+    unsafe {
+        let g = (uint*)iid;
+        let base = (*g == (uint)0 || *g == (uint)0x20400) && *(g + 1) == (uint)0 &&
+                   *(g + 2) == (uint)0xc0 && *(g + 3) == (uint)0x46000000;
+        let access = *g == (uint)0x618736e0 && *(g + 1) == (uint)0x11cf3c3d &&
+                     *(g + 2) == (uint)0xaa000c81 && *(g + 3) == (uint)0x719b3800;
+        if (!base && !access) { return -2147467262; }
+    }
+    RefCount(obj, 1);
+    StoreLong(result, obj);
+    return 0;
+}
+extern "native" int TypeCount(long obj, long result) {
+    if (result == 0) { return NullPointer(); }
+    StoreInt(result, 0);
+    return 0;
+}
+extern "native" int Unsupported(long obj) => NotImplemented();
+extern "native" int ParentWindow(long obj, long result) {
+    if (result == 0) { return NullPointer(); }
+    StoreLong(result, 0);
+    return 1;
+}
+extern "native" int SimpleChild(long obj, long id, long result) {
+    if (result == 0) { return NullPointer(); }
+    StoreLong(result, 0);
+    return 1;
+}
+int ChildId(long variant) {
+    if (variant == 0) { return -1; }
+    unsafe {
+        let words = (int*)variant;
+        if ((*words & 65535) != 3) { return -1; }
+        return *(words + 2);
+    }
+}
+void EmptyVariant(long result) {
+    StoreLong(result, 0); StoreLong(result + 8, 0); StoreLong(result + 16, 0);
+}
+int NumberVariant(long result, int number) {
+    if (result == 0) { return NullPointer(); }
+    EmptyVariant(result);
+    StoreInt(result, 3); StoreInt(result + 8, number);
+    return 0;
+}
+int WinRole(Role kind) {
+    if (kind == Role.Button) { return 43; }
+    if (kind == Role.Check) { return 44; }
+    if (kind == Role.Radio) { return 45; }
+    if (kind == Role.Choice) { return 46; }
+    if (kind == Role.Slider) { return 51; }
+    if (kind == Role.Label) { return 41; }
+    if (kind == Role.Field || kind == Role.Multiline) { return 42; }
+    if (kind == Role.MenuItem) { return 12; }
+    if (kind == Role.Canvas) { return 40; }
+    return 10;
+}
+string ActionText(int role, int flags) {
+    if (role == 43 || role == 12) { return "Press"; }
+    if (role == 44) { return (flags & 16) != 0 ? "Uncheck" : "Check"; }
+    if (role == 45) { return "Select"; }
+    if (role == 46) { return "Next"; }
+    if (role == 42 || role == 40 || role == 51) { return "Focus"; }
+    return "";
+}
+
+class WinItem {
+    public int Status;
+    public int Count;
+    public int RoleCode;
+    public int Minimum;
+    public int Maximum;
+    public int State;
+    public string Name;
+    public string Value;
+    public Rect Box;
+    public WinItem(long obj, int child) {
+        Status = NoObject(); Count = 0; State = 0; RoleCode = 0; Minimum = 0; Maximum = 0;
+        Name = ""; Value = ""; Box = Rect(0, 0, 0, 0);
+        let trees = published.Lock();
+        let i = PublicationFor(in trees, ComWindow(obj));
+        if (i >= 0 && trees[i].Serial == ComSerial(obj)) {
+            let host = trees[i];
+            Count = host.Tree.Nodes.Count - 1;
+            Status = InvalidArg();
+            if (child >= 0 && child <= Count) {
+                let item = host.Tree.Nodes[child];
+                Name = item.Name.Copy(); Value = item.Value.Copy();
+                RoleCode = WinRole(item.Kind);
+                Minimum = item.Minimum; Maximum = item.Maximum;
+                if (!item.Enabled) { State += 1; }
+                if (item.Focused) { State += 4; }
+                if (item.Checked) { State += 16; }
+                if (item.ReadOnly) { State += 64; }
+                if (item.IsDefault) { State += 256; }
+                if (item.Kind != Role.Label && item.Kind != Role.Panel) { State += 0x100000; }
+                Box = item.Bounds.Copy();
+                Status = 0;
+            }
+        }
+    }
+}
+extern "native" int ChildCount(long obj, long result) {
+    if (result == 0) { return NullPointer(); }
+    let root = WinItem(obj, 0);
+    StoreInt(result, root.Count);
+    return root.Status;
+}
+int BText(long result, string text) {
+    if (result == 0) { return NullPointer(); }
+    StoreLong(result, 0);
+    if (text == "") { return 1; }
+    let wide = Wide(text);
+    unsafe {
+        let encoded = SysAllocString(wide.Data);
+        if (encoded == 0) { return OutOfMemory(); }
+        StoreLong(result, encoded);
+    }
+    return 0;
+}
+extern "native" int ItemName(long obj, long id, long result) {
+    let item = WinItem(obj, ChildId(id));
+    if (item.Status != 0) { return item.Status; }
+    return BText(result, item.Name.Copy());
+}
+extern "native" int ItemValue(long obj, long id, long result) {
+    let item = WinItem(obj, ChildId(id));
+    if (item.Status != 0) { return item.Status; }
+    return BText(result, item.Value.Copy());
+}
+extern "native" int ItemRole(long obj, long id, long result) {
+    let item = WinItem(obj, ChildId(id));
+    if (item.Status != 0) { return item.Status; }
+    return NumberVariant(result, item.RoleCode);
+}
+extern "native" int ItemState(long obj, long id, long result) {
+    let item = WinItem(obj, ChildId(id));
+    if (item.Status != 0) { return item.Status; }
+    return NumberVariant(result, item.State);
+}
+extern "native" int ItemFocus(long obj, long result) {
+    if (result == 0) { return NullPointer(); }
+    EmptyVariant(result);
+    let trees = published.Lock();
+    let i = PublicationFor(in trees, ComWindow(obj));
+    if (i < 0 || trees[i].Serial != ComSerial(obj)) { return NoObject(); }
+    let mut k = 1;
+    while (k < trees[i].Tree.Nodes.Count) {
+        if (trees[i].Tree.Nodes[k].Focused) { return NumberVariant(result, k); }
+        k += 1;
+    }
+    return 1;
+}
+extern "native" int NoSelection(long obj, long result) {
+    if (result == 0) { return NullPointer(); }
+    EmptyVariant(result);
+    return 1;
+}
+extern "native" int ActionName(long obj, long id, long result) {
+    let item = WinItem(obj, ChildId(id));
+    if (item.Status != 0) { return item.Status; }
+    return BText(result, ActionText(item.RoleCode, item.State));
+}
+int PostAction(long obj, long id, int action) {
+    let child = ChildId(id);
+    let item = WinItem(obj, child);
+    if (item.Status != 0) { return item.Status; }
+    if ((item.State & 0x100001) != 0x100000) { return 1; }
+    let kind = item.RoleCode == 40 || item.RoleCode == 42 || item.RoleCode == 51 ? 1 : action;
+    let window = ComWindow(obj);
+    let event = Event(window, Signal.Assist, child, kind, ComSerial(obj));
+    return PostInput(window, event) ? 0 : 1;
+}
+extern "native" int ItemSelect(long obj, int flags, long id) {
+    return flags == 1 ? PostAction(obj, id, 1) : InvalidArg();
+}
+extern "native" int DoAction(long obj, long id) => PostAction(obj, id, 2);
+
+// put_accValue receives a length-delimited BSTR. Reject trailing
+// text, embedded NULs and out-of-range values before queueing the
+// request on the peer's UI thread.
+extern "native" int SetItemValue(long obj, long id, long text) {
+    let child = ChildId(id);
+    let item = WinItem(obj, child);
+    if (item.Status != 0) { return item.Status; }
+    if (item.RoleCode != 51 || (item.State & 1) != 0 || text == 0) { return InvalidArg(); }
+    let count = SysStringLen(text);
+    if (count < 1 || count > 11) { return InvalidArg(); }
+    let p = (ushort*)text;
+    let negative = *p == (ushort)45;
+    let mut index = negative ? 1 : 0;
+    if (index == count) { return InvalidArg(); }
+    let mut value = (long)0;
+    while (index < count) {
+        let digit = (int)*(p + index) - 48;
+        if (digit < 0 || digit > 9) { return InvalidArg(); }
+        value = value * 10 + digit;
+        index += 1;
+    }
+    if (negative) { value = 0 - value; }
+    if (value < item.Minimum || value > item.Maximum) { return InvalidArg(); }
+    let handle = ComWindow(obj);
+    let mut event = Event(handle, Signal.Assist, child, 4, ComSerial(obj));
+    event.Text = item.Value.Copy(); event.Anchor = (int)value;
+    return PostInput(handle, event) ? 0 : 1;
+}
+
+Rect ClientArea(long window) {
+    let rect = Buffer(16);
+    unsafe {
+        if (GetClientRect(window, rect.Data) == 0) { return Rect(0, 0, 0, 0); }
+        let r = (int*)rect.Data;
+        return Rect(*r, *(r + 1), *(r + 2), *(r + 3));
+    }
+}
+extern "native" int ItemLocation(long obj, long left, long top, long width, long height, long id) {
+    if (left == 0 || top == 0 || width == 0 || height == 0) { return NullPointer(); }
+    let child = ChildId(id);
+    let item = WinItem(obj, child);
+    if (item.Status != 0) { return item.Status; }
+    let window = ComWindow(obj);
+    let box = child == 0 ? ClientArea(window) : item.Box.Copy();
+    let point = Buffer(8);
+    unsafe {
+        let xy = (int*)point.Data;
+        *xy = box.Left; *(xy + 1) = box.Top;
+        if (ClientToScreen(window, point.Data) == 0) { return NoObject(); }
+        StoreInt(left, *xy); StoreInt(top, *(xy + 1));
+    }
+    StoreInt(width, box.Right - box.Left); StoreInt(height, box.Bottom - box.Top);
+    return 0;
+}
+extern "native" int ItemHit(long obj, int screenX, int screenY, long result) {
+    if (result == 0) { return NullPointer(); }
+    EmptyVariant(result);
+    let window = ComWindow(obj);
+    let point = Buffer(8);
+    let mut x = screenX;
+    let mut y = screenY;
+    unsafe {
+        let xy = (int*)point.Data;
+        *xy = x; *(xy + 1) = y;
+        if (ScreenToClient(window, point.Data) == 0) { return NoObject(); }
+        x = *xy; y = *(xy + 1);
+    }
+    if (!ClientArea(window).Contains(x, y)) { return 1; }
+    let trees = published.Lock();
+    let i = PublicationFor(in trees, window);
+    if (i < 0 || trees[i].Serial != ComSerial(obj)) { return NoObject(); }
+    let mut k = trees[i].Tree.Nodes.Count - 1;
+    while (k > 0) {
+        if (trees[i].Tree.Nodes[k].Bounds.Contains(x, y)) { return NumberVariant(result, k); }
+        k -= 1;
+    }
+    return NumberVariant(result, 0);
+}
+extern "native" int ItemNavigate(long obj, int direction, long id, long result) {
+    if (result == 0) { return NullPointer(); }
+    EmptyVariant(result);
+    let child = ChildId(id);
+    let item = WinItem(obj, child);
+    if (item.Status != 0) { return item.Status; }
+    if (item.Count < 1) { return 1; }
+    if (direction == 7 && child == 0) { return NumberVariant(result, 1); }
+    if (direction == 8 && child == 0) { return NumberVariant(result, item.Count); }
+    if (direction == 5 && child > 0 && child < item.Count) { return NumberVariant(result, child + 1); }
+    if (direction == 6 && child > 1) { return NumberVariant(result, child - 1); }
+    return 1;
+}
+
+// 3 IUnknown, 4 IDispatch, then the 21 IAccessible slots from oleacc.h.
+// The Win64 caller owns extra arguments to the unsupported methods.
+long NewProvider(long window, int serial) {
+    unsafe {
+        let obj = (long*)calloc(32, 8);
+        if ((long)obj == 0) { return 0; }
+        let table = obj + 4;
+        *obj = (long)table;
+        *(obj + 1) = 1; *(obj + 2) = window; *(obj + 3) = (long)serial;
+        let method0: native fn(long, long, long) -> int = InterfaceFor;
+        *(table + 0) = (long)method0;
+        let method1: native fn(long) -> int = More;
+        *(table + 1) = (long)method1;
+        let method2: native fn(long) -> int = Less;
+        *(table + 2) = (long)method2;
+        let method3: native fn(long, long) -> int = TypeCount;
+        *(table + 3) = (long)method3;
+        let method4: native fn(long) -> int = Unsupported;
+        *(table + 4) = (long)method4;
+        let method5: native fn(long) -> int = Unsupported;
+        *(table + 5) = (long)method5;
+        let method6: native fn(long) -> int = Unsupported;
+        *(table + 6) = (long)method6;
+        let method7: native fn(long, long) -> int = ParentWindow;
+        *(table + 7) = (long)method7;
+        let method8: native fn(long, long) -> int = ChildCount;
+        *(table + 8) = (long)method8;
+        let method9: native fn(long, long, long) -> int = SimpleChild;
+        *(table + 9) = (long)method9;
+        let method10: native fn(long, long, long) -> int = ItemName;
+        *(table + 10) = (long)method10;
+        let method11: native fn(long, long, long) -> int = ItemValue;
+        *(table + 11) = (long)method11;
+        let method12: native fn(long, long, long) -> int = SimpleChild;
+        *(table + 12) = (long)method12;
+        let method13: native fn(long, long, long) -> int = ItemRole;
+        *(table + 13) = (long)method13;
+        let method14: native fn(long, long, long) -> int = ItemState;
+        *(table + 14) = (long)method14;
+        let method15: native fn(long, long, long) -> int = SimpleChild;
+        *(table + 15) = (long)method15;
+        let method16: native fn(long) -> int = Unsupported;
+        *(table + 16) = (long)method16;
+        let method17: native fn(long, long, long) -> int = SimpleChild;
+        *(table + 17) = (long)method17;
+        let method18: native fn(long, long) -> int = ItemFocus;
+        *(table + 18) = (long)method18;
+        let method19: native fn(long, long) -> int = NoSelection;
+        *(table + 19) = (long)method19;
+        let method20: native fn(long, long, long) -> int = ActionName;
+        *(table + 20) = (long)method20;
+        let method21: native fn(long, int, long) -> int = ItemSelect;
+        *(table + 21) = (long)method21;
+        let method22: native fn(long, long, long, long, long, long) -> int = ItemLocation;
+        *(table + 22) = (long)method22;
+        let method23: native fn(long, int, long, long) -> int = ItemNavigate;
+        *(table + 23) = (long)method23;
+        let method24: native fn(long, int, int, long) -> int = ItemHit;
+        *(table + 24) = (long)method24;
+        let method25: native fn(long, long) -> int = DoAction;
+        *(table + 25) = (long)method25;
+        let method26: native fn(long) -> int = Unsupported;
+        *(table + 26) = (long)method26;
+        let method27: native fn(long, long, long) -> int = SetItemValue;
+        *(table + 27) = (long)method27;
+        return (long)obj;
+    }
+}
+
+long AccessibilityResult(long window, long flag) {
+    let mut serial = 0;
+    {
+        let trees = published.Lock();
+        let i = PublicationFor(in trees, window);
+        if (i < 0) { return 0; }
+        serial = trees[i].Serial;
+    }
+    let iid = Buffer(16);
+    AccessibleGuid(iid.Data);
+    let obj = NewProvider(window, serial);
+    if (obj == 0) { return 0; }
+    let mut result: long = 0;
+    unsafe { result = LresultFromObject(iid.Data, flag, obj); }
+    RefCount(obj, -1);
+    return result;
+}

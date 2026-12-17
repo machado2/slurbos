@@ -1,0 +1,264 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Rgba;
+
+public enum GuiError { Closed, WrongThread, ForeignControl, BadSelection, InvalidLayout, Limit, AlreadyAttached }
+public enum Role { Panel, Label, Button, Field, Check, Choice, Command, Canvas, MenuItem, Multiline, Slider, Radio }
+
+// A reference carries no pointer into an owning vector. Identities are
+// never recycled. A stale reference can be queried but cannot act on a
+// newer object. Only the owner thread is allowed to resolve it.
+static let serials: Mutex<long> = Mutex<long>(0);
+
+[ThreadBound]
+public class Control : Copy, Equatable {
+    long identity;
+    long thread;
+    public Control() {
+        identity = Fresh();
+        thread = Thread.CurrentId();
+    }
+    public bool Local() => thread == Thread.CurrentId();
+}
+
+// Only this module owns nodes. Taking a handler out for dispatch releases
+// the lock before user code runs. No node keeps its panel alive.
+class Node {
+    public long Ticket;
+    public Control Key;
+    public Control Owner;
+    public Control Command;
+    public Role Kind;
+    public string Caption;
+    public Rect Bounds;
+    public bool Enabled;
+    public bool Visible;
+    public Control Parent;
+    public Control Modal;
+    public Interaction Details;
+    public bool Checked;
+    public bool Focused;
+    public bool Pressed;
+    public bool DefaultButton;
+    public bool CancelButton;
+    public bool ClosePending;
+    public bool Busy;
+    public int Shortcut;
+    public int Selected;
+    public TextEdit Editor;
+    public Vector<string> Items;
+    public Vector<fn() -> void> Actions;
+
+    public Node(long ticket, Control key, Control owner, Role role, string text) {
+        Ticket = ticket;
+        Key = key; Owner = owner; Command = key;
+        Kind = role; Caption = text; Bounds = Rect(0, 0, 0, 0);
+        Parent = key; Modal = key; Visible = true; Details = Interaction(key);
+        Enabled = true; Checked = false; Focused = false; Pressed = false;
+        DefaultButton = false; CancelButton = false; ClosePending = false; Busy = false;
+        Shortcut = 0; Selected = 0;
+        Editor = TextEdit("");
+        Items = Vector<string>();
+        Actions = Vector<fn() -> void>();
+    }
+}
+static let nodes: Mutex<Vector<Node>> = Mutex<Vector<Node>>(Vector<Node>());
+
+int Find(in Vector<Node> all, Control key) {
+    if (!key.Local()) { fail GuiError.WrongThread; }
+    let mut i = 0;
+    while (i < all.Count) {
+        if (all[i].Key == key) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+int Lookup(in Vector<Node> all, Control key) {
+    let index = Find(in all, key);
+    if (index < 0) { fail GuiError.Closed; }
+    return index;
+}
+long Fresh() {
+    let mut counter = serials.Lock();
+    if (*counter >= 9223372036854775806) { fail GuiError.Limit; }
+    *counter += 1;
+    return *counter;
+}
+// Copy classes in Slurb 0.1 can store scalars and strings. The private
+// ticket lets a typed reference resolve an opaque Control without exposing
+// its representation or relying on a node's current location.
+bool Valid(long ticket) {
+    let all = nodes.Lock();
+    foreach (node in all) {
+        if (node.Ticket == ticket) { return node.Key.Local(); }
+    }
+    return false;
+}
+Control Resolve(long ticket) {
+    let all = nodes.Lock();
+    foreach (node in all) {
+        if (node.Ticket == ticket && node.Key.Local()) { return node.Key.Copy(); }
+    }
+    fail GuiError.Closed;
+}
+long OpenPanel(string title) {
+    let ticket = Fresh();
+    let key = Control();
+    let mut all = nodes.Lock();
+    all.Add(Node(ticket, key, key, Role.Panel, title));
+    return ticket;
+}
+long Create(Control owner, Role kind, string text) {
+    let ticket = Fresh();
+    let key = Control();
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, owner);
+    if (all[i].Kind != Role.Panel) { fail GuiError.ForeignControl; }
+    all.Add(Node(ticket, key, owner, kind, text));
+    return ticket;
+}
+void DestroyControl(Control key) {
+    let mut all = nodes.Lock();
+    let index = Find(in all, key);
+    if (index < 0) { return; }
+    if (all[index].Parent != key) {
+        let parent = Lookup(in all, all[index].Parent.Copy());
+        let here = all.GetMut(parent);
+        here.Modal = here.Key.Copy();
+    }
+    let mut current = key;
+    while (true) {
+        let slot = Lookup(in all, current);
+        let child = all[slot].Modal.Copy();
+        let mut i = all.Count;
+        while (i > 0) {
+            i -= 1;
+            if (all[i].Key == current || all[i].Owner == current) {
+                let removed = all.RemoveAt(i);
+            }
+        }
+        if (child == current) { break; }
+        current = child;
+    }
+}
+void SetAction(Control key, fn() -> void callback) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Command = key;
+    item.Actions = Vector<fn() -> void>();
+    item.Actions.Add(callback);
+}
+bool Available(in Vector<Node> all, int i) {
+    if (i < 0 || !all[i].Visible || !all[i].Enabled || !Interactive(in all, all[i].Owner.Copy())) { return false; }
+    if (all[i].Kind != Role.Panel && !ContentShown(in all, all[i].Owner.Copy())) { return false; }
+    let binding = all[i];
+    let dest = Find(in all, binding.Command.Copy());
+    return dest >= 0 && all[dest].Enabled && !all[dest].Busy;
+}
+
+fn() -> void DetachHandler(Control key) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Busy = true;
+    return item.Actions.RemoveAt(0);
+}
+void RestoreAction(Control key, fn() -> void callback) {
+    let mut all = nodes.Lock();
+    let i = Find(in all, key);
+    if (i < 0) { return; }
+    let item = all.GetMut(i);
+    item.Busy = false;
+    if (item.Actions.Count == 0) { item.Actions.Add(callback); }
+}
+bool Activate(Control key) {
+    let mut target = key;
+    let mut menu = false;
+    let mut owner = key;
+    {
+        let mut all = nodes.Lock();
+        let i = Find(in all, key);
+        if (!Available(in all, i)) { return false; }
+        let source = all[i];
+        target = source.Command.Copy();
+        menu = source.Kind == Role.MenuItem;
+        owner = source.Owner.Copy();
+        let j = Lookup(in all, target);
+        if (all[j].Kind == Role.Radio && !SelectRadio(ref all, j)) { return true; }
+        let item = all.GetMut(j);
+        if (item.Kind == Role.Check) { item.Checked = !item.Checked; }
+        if (item.Kind == Role.Choice && item.Items.Count > 0) {
+            item.Selected = (item.Selected + 1) % item.Items.Count;
+        }
+    }
+    if (menu) { HideMenus(owner); }
+    return Notify(target);
+}
+bool Notify(Control target) {
+    {
+        let all = nodes.Lock();
+        let pos = Find(in all, target);
+        if (!Available(in all, pos)) { return false; }
+        if (all[pos].Actions.Count == 0) { return true; }
+    }
+    let callback = DetachHandler(target);
+    let result = try callback();
+    RestoreAction(target, callback);
+    result.OrPropagate();
+    return true;
+}
+
+bool Focusable(Role kind) => kind == Role.Button || kind == Role.Field || kind == Role.Check || kind == Role.Radio ||
+                            kind == Role.Multiline || kind == Role.Choice || kind == Role.MenuItem || kind == Role.Canvas || kind == Role.Slider;
+void FocusControl(Control key) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    if (!Available(in all, i) || !Focusable(all[i].Kind)) { return; }
+    let owner = all[i].Owner.Copy();
+    foreach (item in all) {
+        if (item.Owner == owner) {
+            if (item.Focused && item.Key != key) { item.Editor.Cancel(); }
+            item.Focused = item.Key == key;
+        }
+    }
+}
+
+void SetBounds(Control key, Rect logical) {
+    if (logical.Empty()) { fail GuiError.InvalidLayout; }
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Bounds = logical;
+}
+Rect Bounds(Control key) {
+    let all = nodes.Lock();
+    let index = Lookup(in all, key);
+    return all[index].Bounds.Copy();
+}
+void SetEnabled(Control key, bool value) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Enabled = value;
+    if (!value) { item.Focused = false; item.Pressed = false; item.Editor.Cancel(); }
+}
+string Caption(Control key) {
+    let all = nodes.Lock();
+    let i = Lookup(in all, key);
+    return all[i].Caption.Copy();
+}
+void SetCaption(Control key, string value) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Caption = value;
+}

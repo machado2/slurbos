@@ -1,0 +1,75 @@
+module Greeting;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Label;
+import Gui.TextField;
+import Gui.Button;
+import Gui.Command;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Theme;
+import Gui.Paint;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.PngAlpha;
+
+// The same form is used in a live view and in the off-screen example.
+// It has no display imports, event pump or native resource.
+[ThreadBound]
+class GreetingForm {
+    public Panel Body;
+    public TextField Name;
+    public Label Message;
+    public Button Greet;
+
+    public GreetingForm(string title) {
+        let panel = Panel(title);
+        let message = Label(panel, "Enter a name and press Enter.");
+        let name = TextField(panel, "Name");
+        let greet = Button(panel, "Greet");
+        greet.OnClick(() => {
+            let who = name.Text().Trim();
+            let text = who == "" ? "Enter a name." : $"Hello, {who}!";
+            message.SetText(text.Copy());
+            panel.SetTitle(text);
+        });
+        panel.SetDefaultButton(greet);
+        name.Focus();
+        Body = panel; Name = name; Message = message; Greet = greet;
+    }
+    public Constraints Layout() {
+        let mut layout = Constraints(Body);
+        layout.Across(Message.View(), 16);
+        layout.Pin(Message.View(), Edge.Top, 10);
+        layout.Height(Message.View(), 30);
+        layout.Pin(Name.View(), Edge.Left, 16);
+        layout.Below(Name.View(), Message.View(), 6);
+        layout.Height(Name.View(), 32);
+        layout.AtLeast(Name.View(), Edge.Right, Name.View(), Edge.Left, 56);
+        layout.AtMost(Name.View(), Edge.Bottom, Body.Root(), Edge.Bottom, -10);
+        layout.SameRow(Greet.View(), Name.View());
+        layout.Equal(Greet.View(), Edge.Left, Name.View(), Edge.Right, 8);
+        layout.Pin(Greet.View(), Edge.Right, 16);
+        layout.AtLeast(Greet.View(), Edge.Right, Greet.View(), Edge.Left, 64);
+        layout.SetPriority(Priority.Strong);
+        layout.Width(Greet.View(), 96);
+        return layout;
+    }
+    public Vector<byte> Render() {
+        let layout = Layout();
+        let theme = Theme(false, 18);
+        let mut frame = Canvas(Image(360, 100, 360));
+        let mut face = Font(theme.TextSize);
+        frame.Clear(theme.Surface);
+        layout.Place(frame.View().Bounds());
+        Paint(Body, ref frame, ref face, Scale(100), theme);
+        return PngAlpha(frame.View());
+    }
+}

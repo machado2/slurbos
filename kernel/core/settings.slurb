@@ -1,0 +1,408 @@
+module Settings;
+import Platform.Fetch;
+import Platform.Put;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.OpenId;
+import Storage.Resolve;
+import Storage.Entries;
+import Storage.Active;
+import Storage.Area;
+import Storage.Payload;
+import Storage.Size;
+import Storage.PathLimit;
+import Storage.Release;
+import Storage.Publish;
+import Storage.Window;
+import Storage.Stage;
+import Storage.ChangePhase;
+import Access.Locate;
+import Access.Binding;
+import Accounts.Subject;
+import Access.Code;
+import Access.Current;
+import Access.Resource;
+import Accounts.Home;
+import Accounts.Total;
+import Processes.Peek;
+import Processes.Poke;
+import Components.Saved;
+import Components.StoreDependencies;
+import Components.Copy;
+import Components.Text;
+import Components.Number;
+import Components.Same;
+import Components.Revision;
+
+// The fixed header and all lengths fit the inline portion of even
+// a v4 directory entry. The four sections are settings, saves, cache
+// and local-only data. Only sections 0 and 1 can cross releases.
+// Existing private records cannot be addressed by ordinary file I/O.
+// The three staging buffers are disjoint from the file request queue.
+int Scratch() => 0x514f3000;
+int Source() => 0x514f7000;
+int Trial() => 0x514fb000;
+int Context() => 0x514ff000;
+int Key() => Context() + 64;
+int Issued() => Context() + 256;
+int PathBuffer() => Context() + 512;
+int Limit(int part) => part == 0 ? 512 : 4092;
+int Zero(int a, int n) {
+    let mut i = 0;
+    while (i < n) { Set32(a + i, 0); i += 4; }
+    return 0;
+}
+int Reset() => Zero(Context(), 512);
+int Owner(int user) {
+    if (user == 1) { return Total() == 0 ? 0 : 1; }
+    let home = Home(user);
+    return home < 0 ? -1 : Resolve(home + 16, Fetch(home + 12));
+}
+int PrivateName(int user, int record, int tag) {
+    if (record > 0) {
+        let prior = OpenId(record);
+        if (prior < 0) { return -1; }
+        return Copy(0, prior + 16, Fetch(prior + 12));
+    }
+    let home = Home(user);
+    if (home < 0) { return -1; }
+    let mut n = 0;
+    if (home > 0) {
+        n = Copy(0, home + 16, Fetch(home + 12));
+        if (n + 4 > PathLimit()) { return -1; }
+        Put(n, 47); n += 1;
+    }
+    Put(n, 46); Put(n + 1, tag); n += 2;
+    let mut i = 1;
+    while (i <= Entries()) {
+        let digits = Number(Stage() + 65600, i);
+        if (n + digits > PathLimit()) { return -1; }
+        let length = n + Copy(n, Stage() + 65600, digits);
+        if (Resolve(0, length) < 0) { return length; }
+        i += 1;
+    }
+    return -1;
+}
+int Header(int key, int user, int program, int dependencies, int count) {
+    let owner = Owner(user);
+    let a = OpenId(program);
+    if (owner < 0 || a < 0 || Fetch(a + 15) != 2 || count < 0 || count > 15) { return -1; }
+    Zero(key, 176);
+    Set32(key, 0x31504153);
+    Set32(key + 4, 176);
+    Set32(key + 8, owner);
+    Set32(key + 12, program);
+    Set32(key + 16, Release(a));
+    Set32(key + 20, count);
+    let mut i = 0;
+    while (i < count) {
+        let id = Get32(dependencies + i * 8);
+        let file = OpenId(id);
+        if (file < 0 || Fetch(file + 15) != 2 || Get32(file + 4) != Get32(dependencies + i * 8 + 4)) { return -1; }
+        Set32(key + 24 + 8 * i, id);
+        Set32(key + 28 + 8 * i, Release(file));
+        i += 1;
+    }
+    return 0;
+}
+// Called directly after verifying a graph, before any program runs.
+// Use a separate dependency snapshot outside the approval table.
+int Identify(int user, int program) {
+    let records = Context() + 1024;
+    if (Get32(Context()) != 0) { return -1; }
+    let count = StoreDependencies(records);
+    return Header(Key(), user, program, records, count);
+}
+int Session(int p, int user, int program, int mode) {
+    if (Get32(Context()) != 0 || Identify(user, program) != 0) { return -1; }
+    Copy(Issued(), Key(), 176);
+    Set32(Context(), p + 1);
+    Set32(Context() + 4, user);
+    Set32(Context() + 8, Revision(program));
+    Set32(Context() + 12, mode);
+    return 65536;
+}
+int EndSession(int p) {
+    if (Get32(Context()) == p + 1) { Reset(); }
+    return 0;
+}
+int Authority(int p, int ticket) {
+    if (ticket == 65536) {
+        if (Get32(Context()) != p + 1 || Revision(Get32(Issued() + 12)) != Get32(Context() + 8)) { return -1; }
+        let mut i = 0;
+        while (i < Get32(Issued() + 20)) {
+            let row = Context() + 1024 + i * 8;
+            if (Revision(Get32(row)) != Get32(row + 4)) { return -1; }
+            i += 1;
+        }
+        Copy(Key(), Issued(), 176);
+        return Get32(Context() + 4);
+    }
+    let mut row = Locate(ticket);
+    if (ticket > 65536 && ticket <= 65600) {
+        row = Binding(ticket - 65537);
+        if (Get32(row) != p + 1 || Get32(row + 4) != Subject()) { return -1; }
+    } else if (row < 0 || Resource(Get32(row + 12)) < 0) { return -1; }
+    let code = Get32(row + 8);
+    if (Current(code) != 1) { return -1; }
+    let user = Get32(row + 4);
+    let index = (code - Code(0)) / 32;
+    if (Header(Key(), user, Get32(code + 4), Saved(index), Get32(code + 28)) != 0) { return -1; }
+    return user;
+}
+int Length(int a, int part) => Get32(a + 152 + 4 * part);
+int Offset(int a, int part) {
+    let mut i = 0;
+    let mut value = 176;
+    while (i < part) { value += Length(a, i); i += 1; }
+    return value;
+}
+int Valid(int a, int bytes) {
+    if (bytes < 176 || bytes > 16384 || Get32(a) != 0x31504153 || Get32(a + 4) != bytes ||
+        Get32(a + 8) < 0 || Get32(a + 12) < 1 || Get32(a + 16) < 1 ||
+        Get32(a + 20) < 0 || Get32(a + 20) > 15 || Get32(a + 144) < 1 ||
+        Get32(a + 148) != 0 || Get32(a + 168) != 0 || Get32(a + 172) != 0) { return 0; }
+    let mut i = 0;
+    while (i < 4) {
+        if (Length(a, i) < 0 || Length(a, i) > Limit(i)) { return 0; }
+        i += 1;
+    }
+    return Offset(a, 4) == bytes ? 1 : 0;
+}
+int Find(int key) {
+    let mut i = 0;
+    let mut found = -1;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        if (Fetch(a + 12) != 0 && Fetch(a + 15) == 4 && Same(Payload(a) + 8, key + 8, 136) == 1) {
+            if (found >= 0 || Valid(Payload(a), Size(a)) != 1) { return -2; }
+            found = Get32(a + 8) * Entries() + i;
+        }
+        i += 1;
+    }
+    return found;
+}
+int Read(int dest, int id) {
+    let file = OpenId(id);
+    if (file < 0 || Fetch(file + 15) != 4 || Valid(Payload(file), Size(file)) != 1) { return -1; }
+    let n = Size(file);
+    if (Window(id, 0, n, dest) != n || Valid(dest, n) != 1) { return -1; }
+    return 0;
+}
+int Load(int dest, int key) {
+    let id = Find(key);
+    if (id == -2) { return -1; }
+    if (id < 0) { Copy(dest, key, 176); return 0; }
+    return Read(dest, id);
+}
+
+int Directory(int user, int create) {
+    let home = Home(user);
+    if (home < 0) { return -1; }
+    let path = PathBuffer();
+    let mut n = 0;
+    if (home > 0) {
+        n = Copy(path, home + 16, Fetch(home + 12));
+        Put(path + n, 47);
+        n += 1;
+    }
+    n += Text(path + n, "AppData", 7);
+    if (n > PathLimit()) { return -1; }
+    let existing = OpenId(Resolve(path, n));
+    if (existing >= 0) { return Fetch(existing + 15) == 3 ? n : -1; }
+    if (create != 1) { return -1; }
+    Copy(0, path, n);
+    return Publish(0, n, 0, 0, -1, 3, -1, 0) == 0 ? n : -1;
+}
+int Destination(int user, int state) {
+    let id = Find(state);
+    if (id == -2) { return -1; }
+    if (id >= 0) {
+        let a = OpenId(id);
+        return Copy(0, a + 16, Fetch(a + 12));
+    }
+    let n = Directory(user, 1);
+    if (n <= 0) { return -1; }
+    let path = PathBuffer();
+    Put(path + n, 47);
+    let mark = n + 1 + Number(path + n + 1, Get32(state + 12));
+    Put(path + mark, 46);
+    let mut i = 1;
+    while (i <= Entries()) {
+        let end = mark + 1 + Number(path + mark + 1, i);
+        if (end > PathLimit()) { return -1; }
+        if (Resolve(path, end) < 0) { return Copy(0, path, end); }
+        i += 1;
+    }
+    return -1;
+}
+// All four sections change in a single copy-on-write publication.
+// Check the version again when publishing a delayed import.
+int Commit(int user, int state, int expected, int interrupt) {
+    let n = Get32(state + 4);
+    if (Owner(user) != Get32(state + 8) || Valid(state, n) != 1) { return -1; }
+    let prior = Find(state);
+    if (prior == -2) { return -1; }
+    let token = prior < 0 ? 0 : Get32(Payload(OpenId(prior)) + 144);
+    if (token != expected || token >= Get32(state + 144)) { return -8; }
+    let path = Destination(user, state);
+    if (path < 1) { return -1; }
+    Copy(Stage(), state, n);
+    return Publish(0, path, Stage(), n, interrupt, 8, -1, 0) == 0 ? Get32(state + 144) : -1;
+}
+
+// SPT1 only contains two lengths and their payloads. Rebuild
+// explicitly to exclude the object IDs, owner, graph, local-only
+// bytes, cache and unused capacity of the state store.
+int Encode(int dest, int state) {
+    let preferences = Length(state, 0);
+    let saves = Length(state, 1);
+    if (preferences < 0 || preferences > Limit(0) || saves < 0 || saves > Limit(1)) { return -1; }
+    let n = 16 + preferences + saves;
+    Set32(dest, 0x31545053);
+    Set32(dest + 4, n);
+    Set32(dest + 8, preferences);
+    Set32(dest + 12, saves);
+    Copy(dest + 16, state + 176, n - 16);
+    return n;
+}
+int Decode(int dest, int data, int bytes) {
+    if (bytes < 16 || Get32(data) != 0x31545053 || Get32(data + 4) != bytes) { return -1; }
+    let preferences = Get32(data + 8);
+    let saves = Get32(data + 12);
+    if (preferences < 0 || preferences > Limit(0) || saves < 0 || saves > Limit(1) ||
+        preferences + saves != bytes - 16) { return -1; }
+    Zero(dest, 176);
+    Set32(dest + 4, 176 + bytes - 16);
+    Set32(dest + 152, preferences);
+    Set32(dest + 156, saves);
+    Copy(dest + 176, data + 16, bytes - 16);
+    return 0;
+}
+int ImportSource(int user, int id) {
+    let file = OpenId(id);
+    if (file < 0) { return -1; }
+    if (Fetch(file + 15) == 4) {
+        if (Get32(Payload(file) + 8) != Owner(user) || Read(Scratch(), id) != 0) { return -1; }
+        let n = Encode(Stage(), Scratch());
+        return Decode(Source(), Stage(), n);
+    }
+    let n = Size(file);
+    if (Fetch(file + 15) != 0 || n < 16 || n > 16 + Limit(0) + Limit(1) ||
+        Window(id, 0, n, Stage()) != n) { return -1; }
+    return Decode(Source(), Stage(), n);
+}
+int ClearCache(int user, int program) {
+    if (Identify(user, program) != 0 || Load(Scratch(), Key()) != 0) { return -1; }
+    let a = Scratch();
+    let n = Length(a, 2);
+    if (n == 0) { return 0; }
+    let version = Get32(a + 144);
+    if (version >= 2147483647) { return -1; }
+    Copy(a + Offset(a, 2), a + Offset(a, 3), Length(a, 3));
+    Set32(a + 160, 0);
+    Set32(a + 4, Get32(a + 4) - n);
+    Set32(a + 144, version + 1);
+    return Commit(user, a, version, 0) > 0 ? 0 : -1;
+}
+int Discard(int user, int id) {
+    let file = OpenId(id);
+    if (file < 0 || Fetch(file + 15) != 4 || Get32(Payload(file) + 8) != Owner(user) ||
+        Valid(Payload(file), Size(file)) != 1) { return -1; }
+    let n = Copy(0, file + 16, Fetch(file + 12));
+    return Publish(0, n, 0, 0, 0, 10, -1, 0);
+}
+
+int ReadPart(int p, int a, int part) {
+    let version = Get32(a + 144);
+    let n = Length(a, part);
+    let offset = Offset(a, part);
+    let mut i = 0;
+    while (i < 4) {
+        Poke(p, i, (version >> (i * 8)) & 255);
+        i += 1;
+    }
+    i = 0;
+    while (i < n) { Poke(p, i + 4, Fetch(a + offset + i)); i += 1; }
+    return n;
+}
+int Replace(int p, int a, int part, int n) {
+    let version = Get32(a + 144);
+    let previous = Peek(p, 0) | (Peek(p, 1) << 8) | (Peek(p, 2) << 16) | (Peek(p, 3) << 24);
+    if (version != previous || version == 2147483647) { return -8; }
+    let old = Length(a, part);
+    let size = Get32(a + 4);
+    let offset = Offset(a, part);
+    let mut i = 0;
+    if (n > old) {
+        i = size;
+        while (i > offset + old) {
+            i -= 1;
+            Put(a + i + (n - old), Fetch(a + i));
+        }
+    } else if (n < old) {
+        Copy(a + offset + n, a + offset + old, size - offset - old);
+    }
+    i = 0;
+    while (i < n) { Put(a + offset + i, Peek(p, 4 + i)); i += 1; }
+    Set32(a + 4, size - old + n);
+    Set32(a + 152 + 4 * part, n);
+    Set32(a + 144, version + 1);
+    return version + 1;
+}
+// A portable launch names one exact public envelope. Keep cache and
+// local-only sections in memory for this process. Check for replacement
+// before every use, then atomically write only the two portable parts.
+int PortableSession(int p, int user, int program, int id) {
+    let file = OpenId(id);
+    if (file < 0 || Fetch(file + 15) != 0 || ImportSource(user, id) != 0) { return -1; }
+    let ticket = Session(p, user, program, 2);
+    if (ticket < 0) { return -1; }
+    Copy(Trial(), Source(), Get32(Source() + 4));
+    Set32(Context() + 16, id);
+    Set32(Context() + 20, Get32(file + 4));
+    return ticket;
+}
+int PortablePart(int p, int part, int writing, int n) {
+    let file = OpenId(Get32(Context() + 16));
+    if (file < 0 || Fetch(file + 15) != 0 || Get32(file + 4) != Get32(Context() + 20)) { return -8; }
+    let a = Trial();
+    if (writing == 0) { return ReadPart(p, a, part); }
+    if (part > 1) { return Replace(p, a, part, n); }
+    let b = Scratch();
+    Copy(b, a, Get32(a + 4));
+    let version = Replace(p, b, part, n);
+    if (version < 1) { return version; }
+    let path = Copy(0, file + 16, Fetch(file + 12));
+    let size = Encode(Stage(), b);
+    if (size < 16 || Publish(0, path, Stage(), size, -1, 0, -1, 0) != 0) { return -1; }
+    Copy(a, b, Get32(b + 4));
+    Set32(Context() + 20, Get32(file + 4) + 1);
+    return version;
+}
+int Section(int p, int ticket, int part, int writing, int n) {
+    if (part < 0 || part > 5 || writing < 0 || writing > 1 ||
+        (writing != 0 && (n < 0 || n > Limit(part)))) { return -1; }
+    let user = Authority(p, ticket);
+    if (user < 1) { return -1; }
+    if (ticket == 65536 && Get32(Context() + 12) == 1) {
+        if (writing == 0) {
+            if (part >= 4) { return ReadPart(p, Source(), part - 4); }
+            if (part > 1) { return -1; }
+            return ReadPart(p, Trial(), part);
+        }
+        if (part > 1) { return -1; }
+        return Replace(p, Trial(), part, n);
+    }
+    if (part > 3) { return -1; }
+    // Never reuse disk staging during an outstanding FIFO operation.
+    if (Get32(35132) != 0 || ChangePhase() != 0) { return -6; }
+    if (ticket == 65536 && Get32(Context() + 12) == 2) { return PortablePart(p, part, writing, n); }
+    if (Load(Scratch(), Key()) != 0) { return -1; }
+    if (writing == 0) { return ReadPart(p, Scratch(), part); }
+    let prior = Get32(Scratch() + 144);
+    let changed = Replace(p, Scratch(), part, n);
+    if (changed < 0) { return changed; }
+    return Commit(user, Scratch(), prior, -1);
+}
+int Transfer(int p, int ticket, int writing, int count) => Section(p, ticket, 0, writing, count);

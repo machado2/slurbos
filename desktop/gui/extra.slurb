@@ -1,0 +1,250 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Image;
+
+// A custom area participates in normal focus, hit testing and capture.
+// A sample is in physical client pixels and stays valid outside the area.
+public enum Phase { Idle, Begin, Drag, End, Cancel }
+public class Sample : Copy {
+    public Phase Kind;
+    public int X;
+    public int Y;
+    public Sample(Phase kind, int x, int y) { Kind = kind; X = x; Y = y; }
+}
+class NumericRange {
+    public int Minimum;
+    public int Maximum;
+    public int Increment;
+    public int Original;
+    public NumericRange(int low, int high, int step) {
+        Minimum = low; Maximum = high; Increment = step; Original = low;
+    }
+    public mut void Remember(int value) { Original = value; }
+}
+class Interaction {
+    public Sample Last;
+    public Rect Caret;
+    public NumericRange Numeric;
+    public Control Group;
+    public int TextSize;
+    public int First;
+    public int Left;
+    public bool Wrap;
+    public bool ReadOnly;
+    public Vector<Control> Pending;
+    public int Pixels;
+    public int Available;
+    public int Page;
+    public int Column;
+    public bool Trailing;
+    public bool Reveal;
+    public bool Custom;
+    public bool Content;
+    public long Placement;
+    bool previous;
+    public Control NameSource;
+    public string Placeholder;
+    public Interaction(Control control) {
+        NameSource = control;
+        Placeholder = "";
+        Pending = Vector<Control>();
+        Last = Sample(Phase.Idle, 0, 0);
+        Caret = Rect(0, 0, 0, 0);
+        Numeric = NumericRange(0, 0, 0); Group = control;
+        Placement = 0; previous = true;
+        Custom = false; Content = true;
+        TextSize = 18; First = 0; Left = 0; Reveal = true;
+        ReadOnly = false; Wrap = false; Pixels = 18; Available = 0; Page = 1; Column = -1; Trailing = false;
+    }
+    public mut void AttachTo(long id) {
+        Placement = id;
+        previous = Content;
+    }
+    public mut void Detach() {
+        Placement = 0;
+        Content = previous;
+    }
+    public mut void Join(Control group) { Group = group; }
+    public mut void Range(int low, int high, int step) { Numeric = NumericRange(low, high, step); }
+    public mut void Remember(int value) { Numeric.Remember(value); }
+    public mut void Locate(Rect caret) { Caret = caret; }
+    public mut void Hint(string hint) { Placeholder = hint; }
+    public mut void SetContent(bool show) { Content = show; }
+    public mut void Customize(bool value) { Custom = value; }
+    public mut void Record(Phase kind, int x, int y) { Last = Sample(kind, x, y); }
+    public mut void Size(int logical) { TextSize = logical; }
+    public mut void Scroll(int first, int left, bool follow) {
+        First = first; Left = left; Reveal = follow;
+    }
+    public mut void WrapLines(bool active) {
+        Wrap = active;
+        First = 0; Left = 0;
+        Follow();
+    }
+    public mut void Measure(int width, int pixels, int page) {
+        if (width != Available || pixels != Pixels || page != Page) {
+            Available = width; Pixels = pixels; Page = page;
+            Follow();
+        }
+    }
+    public mut void Follow() {
+        Reveal = true; Column = -1; Trailing = false;
+    }
+    public mut void MoveTo(bool previousRow, int desired) {
+        Reveal = true; Column = desired; Trailing = previousRow;
+    }
+}
+[ThreadBound]
+public class DrawingArea : Copy {
+    long key;
+    public DrawingArea(Panel panel, string name) { key = Create(panel.Root(), Role.Canvas, name); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void OnPointer(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public Sample Current() {
+        let control = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, control);
+        return all[i].Details.Last.Copy();
+    }
+    public bool Captured() {
+        let control = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, control)].Pressed;
+    }
+    public void Focus() { FocusControl(Resolve(key)); }
+}
+
+bool Interactive(in Vector<Node> all, Control owner) {
+    let i = Lookup(in all, owner);
+    return all[i].Modal == owner && all[i].Enabled;
+}
+bool CanInput(Control owner) {
+    let all = nodes.Lock();
+    return Interactive(in all, owner);
+}
+bool ContentShown(in Vector<Node> all, Control owner) {
+    let i = Lookup(in all, owner);
+    return all[i].Details.Content;
+}
+bool CanRoute(Control owner) {
+    let all = nodes.Lock();
+    return Interactive(in all, owner) && ContentShown(in all, owner);
+}
+void Attach(Control parent, Control child) {
+    let mut all = nodes.Lock();
+    if (!Interactive(in all, parent)) { fail GuiError.ForeignControl; }
+    let a = Lookup(in all, parent);
+    let b = Lookup(in all, child);
+    {
+        let row = all.GetMut(a);
+        row.Modal = child;
+    }
+    let dialog = all.GetMut(b);
+    dialog.Parent = parent;
+}
+
+// Modal input is local to the owner. Other applications and unrelated
+// panels can continue running. Closing the owner tears down descendants.
+[ThreadBound]
+public class Dialog {
+    public Panel Form;
+    public Dialog(Panel owner, string title) {
+        if (!CanInput(owner.Root())) { fail GuiError.ForeignControl; }
+        CancelInput(owner);
+        let child = Panel(title);
+        Attach(owner.Root(), child.Root());
+        Form = child;
+    }
+    public void Dismiss() { Form.Close(); }
+}
+void Visible(Control key, bool show) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let item = all.GetMut(i);
+    item.Visible = show;
+    if (!show) { item.Focused = false; item.Pressed = false; item.Editor.Cancel(); }
+}
+void HideMenus(Control owner) {
+    let mut all = nodes.Lock();
+    foreach (item in all) {
+        if (item.Owner == owner && item.Kind == Role.MenuItem) {
+            item.Visible = false; item.Focused = false; item.Pressed = false;
+        }
+    }
+}
+
+[ThreadBound]
+public class Menu {
+    Panel panel;
+    Vector<MenuItem> items;
+    public Menu(Panel owner) { panel = owner; items = Vector<MenuItem>(); }
+    public mut MenuItem Add(string label, Command command) {
+        let item = MenuItem(panel, label, command);
+        Visible(item.View(), false);
+        items.Add(item);
+        return item;
+    }
+    public int Height(Theme theme) => items.Count * theme.MinimumHeight();
+    public void Open(Rect area, Theme theme) {
+        let step = theme.MinimumHeight();
+        if (area.Empty() || (long)area.Bottom - area.Top < (long)items.Count * step) {
+            fail GuiError.InvalidLayout;
+        }
+        HideMenus(panel.Root());
+        let mut y = area.Top;
+        foreach (item in items) {
+            item.Place(Rect(area.Left, y, area.Right, y + step));
+            Visible(item.View(), true);
+            y += step;
+        }
+        Navigate(false);
+    }
+    public bool IsOpen() {
+        if (!panel.IsOpen() || items.Count == 0) { return false; }
+        let first = items[0].View();
+        let all = nodes.Lock();
+        let i = Find(in all, first);
+        return i >= 0 && all[i].Visible;
+    }
+    // Logical bounds of the highlighted row. A client can invalidate
+    // the union of the two selections when a key moves the highlight.
+    public Rect FocusBounds() {
+        let empty = Rect(0, 0, 0, 0);
+        if (IsOpen()) {
+            foreach (item in items) {
+                if (Focused(item.View())) { return Position(item.View()); }
+            }
+        }
+        return empty;
+    }
+    // Stay inside this menu. Disabled and unavailable entries never
+    // receive keyboard focus, even when the first entry is disabled.
+    public bool Navigate(bool backwards) {
+        if (!IsOpen()) { return false; }
+        let count = items.Count;
+        let mut at = backwards ? 0 : count - 1;
+        let mut i = 0;
+        while (i < count) {
+            if (Focused(items[i].View())) { at = i; break; }
+            i += 1;
+        }
+        i = 0;
+        while (i < count) {
+            at = (at + (backwards ? count - 1 : 1)) % count;
+            let target = items[at].View();
+            FocusControl(target);
+            if (Focused(target)) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    public void Close() { HideMenus(panel.Root()); }
+}

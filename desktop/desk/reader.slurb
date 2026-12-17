@@ -1,0 +1,197 @@
+module Reading;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Role;
+import Gui.Button;
+import Gui.Command;
+import Gui.SemanticNode;
+import Gui.Semantics;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Modal.Index;
+
+// Reading is entirely local to the foreground view. The receiver gets
+// only the short phrase chosen here. Never export the editable buffer,
+// its undo history, a node identity or a live action capability.
+public enum Review { Update, Focus, Line, Selection, Status, Position }
+string Unit(int c, string text) {
+    if (c == 32) { return "Space"; }
+    if (c == 9) { return "Tab"; }
+    if (c == 10) { return "New line"; }
+    if (c == 13) { return "Return"; }
+    return text;
+}
+string RoleName(Role kind) {
+    if (kind == Role.Button) { return "button"; }
+    if (kind == Role.Check) { return "checkbox"; }
+    if (kind == Role.Radio) { return "radio button"; }
+    if (kind == Role.Field) { return "text field"; }
+    if (kind == Role.Multiline) { return "editor"; }
+    if (kind == Role.MenuItem) { return "menu item"; }
+    if (kind == Role.Choice) { return "list"; }
+    if (kind == Role.Slider) { return "slider"; }
+    if (kind == Role.Canvas) { return "canvas"; }
+    return "";
+}
+bool Separator(int code) {
+    return code <= 32 || (code >= 33 && code < 48 && code != 39 && code != 45) ||
+        (code >= 58 && code <= 64) || (code >= 91 && code <= 94) || code == 96 ||
+        (code >= 123 && code <= 127) || code == 160 || (code >= 8192 && code <= 8212) || code == 8230;
+}
+string Word(in Index line, int end) {
+    let mut first = end;
+    while (first > 0 && end - first < 144 && !Separator(line.Code(first - 1))) { first -= 1; }
+    return line.Text.Slice(first, end);
+}
+string Segment(in Index line, int first, int end) {
+    if (end - first <= 144) { return line.Text.Slice(first, end); }
+    let partial = line.Text.Slice(first, first + 141);
+    return $"{partial}...";
+}
+string Row(in Index line, int at) {
+    let row = line.Row(at);
+    let first = line.Start(row);
+    let last = line.End(row);
+    if (first >= last) { return "Blank line"; }
+    let left = at < first + 100 ? first : at - 40;
+    let value = Segment(in line, left, last);
+    return left == first ? value : $"...{value}";
+}
+string Selection(in Index line, int anchor, int at) {
+    if (at == anchor) { return "No selection"; }
+    let first = at < anchor ? at : anchor;
+    let end = at < anchor ? anchor : at;
+    let value = Segment(in line, first, end);
+    return $"Selected {value}";
+}
+string Character(in Index line, int at) {
+    if (at >= line.Count()) { return "End of text"; }
+    return Unit(line.Code(at), line.Text.Slice(at, at + 1));
+}
+
+public class FocusText {
+    public string Text;
+    public int Origin;
+    public int Cursor;
+    public FocusText(string text, int first, int last) {
+        Text = text; Origin = first; Cursor = last;
+    }
+}
+
+[ThreadBound]
+public class Voice {
+    Control item;
+    string label;
+    string value;
+    string status;
+    string place;
+    int cursor;
+    int anchor;
+    int length;
+    int row;
+
+    public Voice(Panel root) {
+        item = root.Root(); label = ""; value = "";
+        status = ""; place = ""; cursor = -1; anchor = -1; length = 0; row = 0;
+    }
+    // Modes 1, 2 and 3 announce words, characters and controls only.
+    // Use the same cluster indices as the desktop editors and IME.
+    string Edit(in Index line, int at, int origin, int mode, Review request, bool changed) {
+        if (request == Review.Line) { return Row(in line, at); }
+        if (request == Review.Selection) { return Selection(in line, origin, at); }
+        if (request == Review.Position) {
+            let n = line.Row(at);
+            return $"Line {n + 1}, column {at - line.Start(n) + 1}";
+        }
+        if (at != origin) { return Selection(in line, origin, at); }
+        if (changed) {
+            if (mode == 3) { return ""; }
+            let selected = cursor >= anchor ? cursor - anchor : anchor - cursor;
+            let delta = line.Count() - length + selected;
+            if (line.Count() < length && delta <= 0 && at <= cursor) {
+                if (line.Count() + 1 < length) { return $"Deleted {length - line.Count()} characters"; }
+                if (mode == 1) { return "Deleted"; }
+                let old = Index(value.Copy());
+                if (at >= old.Count()) { return "Deleted"; }
+                let deleted = Character(in old, at);
+                return $"Deleted {deleted}";
+            }
+            if (at == 0) { return "Beginning of text"; }
+            if (mode == 2) { return Character(in line, at - 1); }
+            if (delta > 1) { return $"Inserted {delta} characters"; }
+            if (Separator(line.Code(at - 1))) {
+                let word = Word(in line, at - 1);
+                if (word != "") { return word; }
+                if (line.Code(at - 1) == 10) { return "New line"; }
+            }
+            return "";
+        }
+        if (line.Row(at) != row) { return Row(in line, at); }
+        if (at != cursor || origin != anchor) { return Character(in line, at); }
+        return "";
+    }
+
+    public mut string Field(Control target, string context, string name, FocusText input,
+                            string message, int mode, Review request) {
+        let origin = input.Origin;
+        let at = input.Cursor;
+        let text = input.Text;
+        let fresh = item != target || label != name || context != place || request == Review.Focus;
+        let changed = value != text;
+        let notice = message != status && message != "";
+        let mut result = "";
+        if (mode == 0) { Clear(target); return ""; }
+        if (fresh || changed || origin != anchor || at != cursor || request != Review.Update) {
+            let line = Index(text.Copy());
+            if (origin < 0 || origin > line.Count() || at < 0 || at > line.Count()) {
+                Clear(target); return "";
+            }
+            if (fresh && (request == Review.Focus || request == Review.Update)) {
+                result = context == "" ? name.Copy() : $"{context}. {name}";
+                if (notice) { result = $"{result}. {message}"; }
+            } else if (request != Review.Status) {
+                result = Edit(in line, at, origin, mode, request, changed);
+            }
+            length = line.Count(); row = line.Row(at);
+        }
+        if (request == Review.Status) { result = message == "" ? "Ready" : message.Copy(); }
+        else if (!fresh && notice && request == Review.Update) {
+            result = result == "" ? message.Copy() : $"{message}. {result}";
+        }
+        item = target; label = name; value = text; status = message;
+        place = context; anchor = origin; cursor = at;
+        return result;
+    }
+    mut void Clear(Control target) {
+        item = target; label = ""; value = ""; status = ""; place = "";
+        cursor = -1; anchor = -1; length = 0; row = 0;
+    }
+    public mut string Describe(Panel form, Scale scale, string context, string message, int mode, Review request) {
+        if (mode == 0) { Clear(form.Root()); return ""; }
+        let tree = Semantics(form, scale);
+        foreach (control in tree) {
+            if (!control.Focused) { continue; }
+            let role = RoleName(control.Kind);
+            let mut name = $"{control.Name}, {role}";
+            if (control.ReadOnly) { name = $"{name}, read only"; }
+            if (control.Kind == Role.Choice) { name = $"{name}, {control.Value}"; }
+            if (control.Kind == Role.Slider) {
+                name = $"{name}, {control.Value}, range {control.Minimum} to {control.Maximum}";
+            }
+            if (control.Kind == Role.Radio) {
+                name = control.Checked ? $"{name}, selected" : $"{name}, unselected";
+            }
+            if (control.Kind == Role.Check) {
+                name = control.Checked ? $"{name}, checked" : $"{name}, unchecked";
+            }
+            if (!control.Enabled) { name = $"{name}, unavailable"; }
+            if (control.IsText()) {
+                return Field(control.Target(), context, name, FocusText(control.Value.Copy(), control.Anchor, control.Cursor),
+                             message, mode, request);
+            }
+            return Field(control.Target(), context, name, FocusText("", 0, 0), message, mode, request);
+        }
+        return Field(form.Root(), context, form.Title(), FocusText("", 0, 0), message, mode, request);
+    }
+}

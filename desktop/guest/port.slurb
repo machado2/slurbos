@@ -1,0 +1,134 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import User.ReceiveFor;
+
+// Client-side window protocol state is shared with the freestanding
+// clients. The application keeps its own controls and drawing buffers.
+int UiCancelPress(int s) => UiStore(s + 36, 0);
+long Connect() {
+    let link = UiConnectReader(3);
+    if (link < 0) { fail HostError.NoDisplay; }
+    return (long)link;
+}
+void Disconnect(long link) { UiDisconnect((int)link); }
+int SurfaceLimit(long link) => UiLoad((int)link + 52);
+int Density(long link, long window) => 100;
+int MovedDensity(long link, long window) => 0;
+int InitialEnlargement() => 100;
+long Create(long link, string title, int w, int h, bool visible, int splitMinimum, int enlargement) {
+    let s = UiOpenSized((int)link, title, w, h, 1022, 742, splitMinimum);
+    if (s < 0) { fail HostError.Create; }
+    return (long)s;
+}
+void Destroy(long link, long handle) {
+    if (UiLoad((int)link + 48) == (int)handle) { UiStore((int)link + 48, 0); }
+    Forget(handle);
+    UiDestroy((int)handle);
+}
+bool RenameWindow(long link, long handle, string title) => UiSetTitle((int)handle, title) == 0;
+void AskClose(long link, long handle) { UiStore((int)link + 48, (int)handle); }
+
+void Show(long link, long window, in Image source, Rect area) {
+    let s = (int)window;
+    let width = UiLoad(s + 512);
+    let height = UiLoad(s + 516);
+    let pitch = UiLoad(s + 520) / 4;
+    let offset = UiLoad(s);
+    let stride = source.Stride();
+    if (width != source.Width() || height != source.Height() || pitch < width || offset <= 0) {
+        fail HostError.Present;
+    }
+    let pixels = source.Words();
+    let extended = UiLoad((int)link + 56) >= 1;
+    let left = extended ? area.Left : 0;
+    let right = extended ? area.Right : width;
+    // The surface came from MapShared. UiOpen and UiDispatch bound
+    // its dimensions by the allocation. Desktop clipped area to source.
+    unsafe {
+        let base = (uint*)((long)134217728 * 4096 + offset);
+        let mut y = area.Top;
+        while (y < area.Bottom) {
+            let mut x = left;
+            while (x < right) {
+                *(base + y * pitch + x) = pixels[y * stride + x].Copy() & (uint)0xffffff;
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    let result = UiSubmitArea(s, left, area.Top, right, area.Bottom);
+    // A new configure is waiting. Receiving it will redraw all rows.
+    if (result != 0 && result != -2) { fail HostError.Present; }
+}
+
+long StartInput(long link) => 0;
+void StopInput(long keyboard) {}
+long WatchInput(long link, long window, long keyboard) => 0;
+bool InputPosition(long window, long context, Rect caret) => false;
+void UnwatchInput(long window, long context) {}
+
+Event ReadEvent(long link, bool block, in Vector<Peer> peers, in Vector<long> inputs) {
+    let pending = UiLoad((int)link + 48);
+    if (pending != 0) {
+        UiStore((int)link + 48, 0);
+        return Event((long)pending, Signal.Close, 0, 0, 0);
+    }
+    let mut value = 0;
+    if (block) { value = UiDispatch((int)link); }
+    else {
+        let n = ReceiveFor(UiLoad((int)link + 8), 0);
+        if (n == -6) { return Event(0, Signal.Idle, 0, 0, 0); }
+        value = UiDecodeEvent((int)link, n);
+        if (value == 0) { return Event(0, Signal.Ignore, 0, 0, 0); }
+    }
+    if (value < 0) { fail HostError.Read; }
+    let s = UiCurrent((int)link);
+    let peer = (long)s;
+    let kind = value >> 28;
+    if (kind == 1) {
+        let key = value & 255;
+        let mode = (value >> 24) & 15;
+        let scalar = (value >> 8) & 65535;
+        if (mode == 6) {
+            if ((key & 3) == 0) { Forget(peer); }
+            return Event(peer, Signal.Assist, 0, 0, key);
+        }
+        if (mode == 5) { return Event(peer, Signal.Appearance, key, 0, scalar); }
+        if (mode == 3) { return Event(peer, Signal.Compose, 0, 0, 0); }
+        if (mode == 4) { return PhysicalInput(peer, key, scalar >> 4, scalar & 15); }
+        if (key == 5 || key == 19 || key == 25 || key == 26 || key == 15) {
+            return Event(peer, Signal.Key, 0, 0, 320 + key);
+        }
+        if (key >= 32 && key < 127) { return Character(peer, key); }
+        return Event(peer, Signal.Key, 0, 0, key == 10 ? 13 : key);
+    }
+    if (kind == 2) {
+        let down = (value >> 20) & 1;
+        let was = UiLoad(s + 36);
+        UiStore(s + 36, down);
+        let which = was == down ? Signal.Move : (down == 1 ? Signal.Press : Signal.Release);
+        return Event(peer, which, value & 1023, (value >> 10) & 1023, down);
+    }
+    if (kind == 3) {
+        // The app may need to ask the user before it destroys the peer.
+        UiCancelClose(s);
+        return Event(peer, Signal.Close, 0, 0, 0);
+    }
+    if (kind == 7) {
+        UiStore(s + 36, 0);
+        return Event(peer, Signal.FileDrop, 0, 0, value & 0xffffff);
+    }
+    if (kind == 4) { return Event(peer, Signal.Resize, UiLoad(s + 512), UiLoad(s + 516), 0); }
+    if (kind == 6 || (kind == 5 && (value & 1) == 0)) {
+        UiCancelPress(s);
+        if (kind == 5) { Forget(peer); }
+        return Event(peer, Signal.Blur, 0, 0, 0);
+    }
+    return Event(peer, Signal.Ignore, 0, 0, 0);
+}

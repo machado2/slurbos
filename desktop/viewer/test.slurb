@@ -1,0 +1,176 @@
+module Viewer;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Vertex;
+import Graphics.Mesh;
+import Graphics.Pipeline;
+import Graphics.RenderPass;
+import Graphics.Fragment;
+import Graphics.DepthBuffer;
+import Graphics.SoftwareDevice;
+import Graphics.RenderBatch;
+import Scene.World;
+import Scene.Camera;
+import Scene.Perspective;
+import Scene.Transform;
+import Scene.Model;
+import Scene.Material;
+import Graphics.Scale;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Control;
+import Gui.DrawingArea;
+import Gui.CheckBox;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.CancelInput;
+import Gui.Position;
+
+int Check(int percent) {
+    let ratio = Scale(percent);
+    let w = ratio.Edge(414);
+    let h = ratio.Edge(270);
+    let mut app = ViewerWindow(Pattern());
+    let mut frame = Canvas(Image(w, h, w + 5));
+    Draw(ref app, ref frame, ratio);
+    let home = frame.View().Clone();
+    if (app.Device.Completed() != 1 || home.Pixel(w / 2, h / 2) == app.Objects.Background) { return 1; }
+    Pointer(app.Form, ratio, w / 2, h / 2, true);
+    Pointer(app.Form, ratio, w / 2 + 93, h / 2 + 22, true);
+    Draw(ref app, ref frame, ratio);
+    if (!app.Surface.Captured() || frame.View().Words() == home.Words()) { return 2; }
+    app.Press(27);
+    Draw(ref app, ref frame, ratio);
+    if (app.Surface.Captured() || frame.View().Pixel(w / 2, h / 2) != home.Pixel(w / 2, h / 2)) { return 3; }
+    app.Press(6);
+    Draw(ref app, ref frame, ratio);
+    let turned = frame.View().Clone();
+    let box = ratio.Pixels(Position(app.Reset.View()));
+    Pointer(app.Form, ratio, box.Left + 5, box.Top + 5, true);
+    if (app.Surface.Captured()) { return 4; }
+    Pointer(app.Form, ratio, box.Left + 5, box.Top + 5, false);
+    Draw(ref app, ref frame, ratio);
+    let mut diff = 0;
+    let mut y = ratio.Edge(60);
+    while (y < h) {
+        let mut x = 0;
+        while (x < w) {
+            if (frame.View().Pixel(x, y) != home.Pixel(x, y)) { return 5; }
+            if (turned.Pixel(x, y) != home.Pixel(x, y)) { diff += 1; }
+            x += 1;
+        }
+        y += 1;
+    }
+    if (diff < 100) { return 6; }
+    let check = ratio.Pixels(Position(app.Render.View()));
+    Pointer(app.Form, ratio, check.Left + 4, check.Top + 9, true);
+    Pointer(app.Form, ratio, check.Left + 4, check.Top + 9, false);
+    Draw(ref app, ref frame, ratio);
+    if (app.Device.Supports3D() || !app.Reset.Click()) { return 7; }
+    app.Render.Check(true);
+    Draw(ref app, ref frame, ratio);
+    if (!app.Device.Supports3D() || app.Device.Completed() != 1) { return 8; }
+    foreach (width in [200, 223, 224, 252, 344, 354, 400, 445, 530]) {
+        let right = ratio.Edge(width);
+        let mut portrait = Canvas(Image(right, ratio.Edge(732), right));
+        Draw(ref app, ref portrait, ratio);
+        let reset = Position(app.Reset.View());
+        if (!app.Form.InteractiveNow() || Position(app.Render.View()).Right >= reset.Left ||
+            reset.Right > width || reset.Top < 0) { return 16; }
+        let pixels = portrait.View();
+        let mut row = ratio.Edge(62);
+        while (row < ratio.Edge(684)) {
+            if (pixels.Pixel(6, row) != app.Objects.Background ||
+                pixels.Pixel(right - 7, row) != app.Objects.Background) { return 9; }
+            row += 1;
+        }
+        if (pixels.Pixel(right / 2, ratio.Edge(343)) == app.Objects.Background) { return 10; }
+        app.Press(6);
+    }
+    app.Form.Close();
+    return 0;
+}
+static let gate: Mutex<bool> = Mutex(false);
+Canvas Slow(RenderBatch batch) {
+    while (!*gate.Lock()) { Timer.Sleep(1); }
+    return SoftwareFrame(batch);
+}
+
+int Moving() {
+    let ratio = Scale(100);
+    let mut app = ViewerWindow(Pattern());
+    let mut schedule = FrameRequests();
+    let mut frame = Canvas(Image(432, 280, 435));
+    let area = Layout(ref app, frame.View().Bounds(), ratio);
+    schedule.Begin();
+    let first = Record(ref app, area);
+    let blocked = Executor.Submit(() => Slow(first));
+    Pointer(app.Form, ratio, 160, 138, true);
+    app.Drain(ratio);
+    schedule.Request(true);
+    let mut i = 0;
+    while (i < 256) {
+        Pointer(app.Form, ratio, 160 + i, 138 + i / 4, true);
+        app.Drain(ratio);
+        schedule.Request(false);
+        i += 1;
+    }
+    Pointer(app.Form, ratio, 254, 144, false);
+    app.Drain(ratio);
+    schedule.Request(true);
+    let early = blocked.IsCompleted();
+    *gate.Lock() = true;
+    let done = wait blocked;
+    let stale = done.OrPropagate();
+    if (early || schedule.Finish() || app.Surface.Captured() ||
+        !schedule.Pending() || schedule.Skipped() != 258) { return 11; }
+
+    schedule.Begin();
+    let latest = Record(ref app, area);
+    let job = Executor.Submit(() => SoftwareFrame(latest));
+    while (!job.IsCompleted()) { Timer.Sleep(1); }
+    let result = wait job;
+    let scene = result.OrPropagate();
+    if (!schedule.Finish() || schedule.Pending() || scene.View().Words() == stale.View().Words()) { return 12; }
+    // Compare the scene below the controls with a single direct movement
+    // ending exactly where the button was released.
+    app.Reset.Click();
+    app.Drain(ratio);
+    Pointer(app.Form, ratio, 160, 138, true);
+    Pointer(app.Form, ratio, 254, 144, false);
+    Draw(ref app, ref frame, ratio);
+    let mut y = 60;
+    while (y < area.Bottom) {
+        let mut x = 0;
+        while (x < area.Right) {
+            if (frame.View().Pixel(x, y) != scene.View().Pixel(x, y)) { return 13; }
+            x += 1;
+        }
+        y += 1;
+    }
+    schedule.Request(false); schedule.Begin(); schedule.Request(false);
+    if (!schedule.Finish() || !schedule.Pending()) { return 14; }
+    schedule.Begin();
+    schedule.Request(true);
+    if (schedule.Finish() || !schedule.Pending()) { return 15; }
+    app.Form.Close();
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let motion = Moving();
+    if (motion != 0) { return motion; }
+    let first = Check(100);
+    if (first != 0) { return first; }
+    let second = Check(125);
+    if (second != 0) { return second; }
+    return Check(200);
+}

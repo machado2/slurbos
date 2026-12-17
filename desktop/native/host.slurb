@@ -1,0 +1,331 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.ComposeLetter;
+
+// An application owns one event connection and any number of independent
+// native top-level windows. No widget or drawing command crosses this API.
+public enum HostError { NoDisplay, Create, Invalid, Memory, Present, Read }
+public enum Signal { Ignore, Paint, Resize, Scale, Key, Text, Move, Press, Release, Wheel, Close, Blur, Unit16, Dead, Idle, Compose, Assist, FileDrop, Appearance, Visibility }
+
+public class Event : Copy {
+    public Signal Kind;
+    public int X;
+    public int Y;
+    public int Code;
+    public string Text;
+    public int Anchor;
+    public int Cursor;
+    long target;
+    public Event(long handle, Signal kind, int x, int y, int code) {
+        Kind = kind; X = x; Y = y; Code = code; Text = ""; target = handle;
+        Anchor = 0; Cursor = 0;
+    }
+    public bool For(long handle) => target == handle;
+}
+bool Printable(int scalar) =>
+    scalar >= 32 && (scalar < 127 || scalar >= 160) && scalar <= 1114111 &&
+    (scalar < 55296 || scalar >= 57344);
+Event Character(long handle, int scalar) {
+    let mut ev = Event(handle, Signal.Text, 0, 0, scalar);
+    if (!Printable(scalar)) {
+        return Event(handle, Signal.Ignore, 0, 0, 0);
+    }
+    let ch = (char)scalar;
+    ev.Text = $"{ch}";
+    return ev;
+}
+int Spacing(int mark) {
+    if (mark == 768) { return 96; }
+    if (mark == 769) { return 180; }
+    if (mark == 770) { return 94; }
+    if (mark == 771) { return 126; }
+    if (mark == 776) { return 168; }
+    if (mark == 807) { return 184; }
+    if (mark == 778) { return 176; }
+    if (mark == 772) { return 175; }
+    if (mark == 774) { return 728; }
+    if (mark == 775) { return 729; }
+    if (mark == 780) { return 711; }
+    if (mark == 779) { return 733; }
+    if (mark == 808) { return 731; }
+    if (mark == 806) { return 44; }
+    return mark;
+}
+
+// Pending input belongs to exactly one peer. A high UTF-16 surrogate
+// or X dead key must never be combined with input from another window.
+Event Decode(long handle, Event ev, ref int pending) {
+    if (ev.Kind == Signal.Blur || ev.Kind == Signal.Close || ev.Kind == Signal.Press || ev.Kind == Signal.Key) {
+        *pending = 0;
+        return ev;
+    }
+    if (ev.Kind == Signal.Compose) { *pending = 0; return ev; }
+    if (ev.Kind == Signal.Unit16) {
+        let u = ev.Code;
+        let high = *pending;
+        *pending = 0;
+        if (u >= 0xd800 && u < 0xdc00) {
+            *pending = u;
+            return Event(handle, Signal.Ignore, 0, 0, 0);
+        }
+        if (u >= 0xdc00 && u <= 0xdfff && high >= 0xd800 && high < 0xdc00) {
+            return Character(handle, 65536 + (high - 0xd800) * 1024 + (u - 0xdc00));
+        }
+        return Character(handle, u);
+    }
+    if (ev.Kind == Signal.Dead) {
+        // A negative acute marks US International, where ' + c gives ç.
+        let token = ev.X == 2 && ev.Code == 769 ? -769 : ev.Code;
+        if (*pending == token) { *pending = 0; return Character(handle, Spacing(ev.Code)); }
+        *pending = token;
+        if (ev.X != 0) {
+            let mut preview = Character(handle, Spacing(ev.Code));
+            preview.Kind = Signal.Compose;
+            return preview;
+        }
+        return Event(handle, Signal.Ignore, 0, 0, 0);
+    }
+    if (ev.Kind == Signal.Text && *pending != 0) {
+        let international = *pending == -769;
+        let mark = international ? 769 : *pending;
+        *pending = 0;
+        if (mark >= 0xd800) { return ev; }
+        if (ev.Code == 32) { return Character(handle, Spacing(mark)); }
+        let cedilla = international && (ev.Code == 67 || ev.Code == 99);
+        let combined = ComposeLetter(ev.Code, cedilla ? 807 : mark);
+        if (combined != 0) { return Character(handle, combined); }
+        let accent = (char)Spacing(mark);
+        let mut pair = ev;
+        pair.Code = 0;
+        pair.Text = $"{accent}{ev.Text}";
+        return pair;
+    }
+    return ev;
+}
+
+[ThreadBound]
+public class Peer : Copy {
+    long id;
+    long serial;
+    public Peer(long handle, long generation) { id = handle; serial = generation; }
+    public bool Matches(Event e) => e.For(id);
+    public long Handle() => id;
+    public long Serial() => serial;
+}
+
+// Round once and keep the established per-frame pixel bound.
+int InterfacePercent(int display, int enlargement) {
+    let ratio = (display * enlargement + 50) / 100;
+    return ratio > 400 ? 400 : ratio;
+}
+
+[ThreadBound]
+public class Desktop : Drop {
+    long link;
+    long sequence;
+    Vector<Peer> windows;
+    Vector<int> pending;
+    // Parallel to windows. Keep the latest system value while an
+    // override is active. Only changes since the last delivered
+    // scale event need to interrupt the peer's input sequence.
+    Vector<int> monitors;
+    Vector<int> overrides;
+    Vector<Event> delivered;
+    long keyboard;
+    Vector<long> inputs;
+    int enlargement;
+    int scaleNext;
+
+    public Desktop() {
+        link = Connect();
+        sequence = 0;
+        windows = Vector<Peer>();
+        pending = Vector<int>();
+        monitors = Vector<int>();
+        overrides = Vector<int>();
+        delivered = Vector<Event>();
+        inputs = Vector<long>();
+        keyboard = StartInput(link);
+        enlargement = InitialEnlargement();
+        scaleNext = -1;
+    }
+    int Index(Peer peer) {
+        let mut i = 0;
+        while (i < windows.Count) {
+            if (windows[i].Serial() == peer.Serial() && windows[i].Handle() == peer.Handle()) { return i; }
+            i += 1;
+        }
+        fail HostError.Invalid;
+    }
+    // Zero means the adapter imposes no fixed per-connection limit.
+    public int ViewLimit() => SurfaceLimit(link);
+    public mut Peer Open(string title, int w, int h, bool visible) {
+        return OpenForSplit(title, w, h, visible, w < 400 ? w : 400);
+    }
+    // A hint for a managed split. Ordinary top-level windows still
+    // respond to arbitrary sizes selected by their window manager.
+    public mut Peer OpenForSplit(string title, int w, int h, bool visible, int minimumWidth) {
+        if (w < 1 || w > 16384 || h < 1 || h > 16384 ||
+            minimumWidth < 1 || minimumWidth > w) { fail HostError.Invalid; }
+        let handle = Create(link, title, w, h, visible, minimumWidth, enlargement);
+        if (handle == 0) { fail HostError.Create; }
+        let registered = try WatchInput(link, handle, keyboard);
+        let context = registered catch (err) => {
+            Destroy(link, handle);
+            fail err;
+        };
+        sequence += 1;
+        let peer = Peer(handle, sequence);
+        windows.Add(peer);
+        pending.Add(0);
+        let display = Density(link, handle);
+        monitors.Add(display);
+        overrides.Add(0);
+        delivered.Add(Event(handle, Signal.Scale, display, enlargement, InterfacePercent(display, enlargement)));
+        inputs.Add(context);
+        return peer;
+    }
+    public bool SetTitle(Peer peer, string title) {
+        Index(peer);
+        return RenameWindow(link, peer.Handle(), title);
+    }
+    int DisplayAt(int index) => overrides[index] == 0 ? monitors[index].Copy() : overrides[index].Copy();
+    public int DisplayPercent(Peer peer) => DisplayAt(Index(peer));
+    // A host with only one global DPI setting can supply a value per
+    // view. Pass zero to resume following native changes. This does
+    // not resize an unowned window or change system preferences.
+    public mut void SetDisplayPercent(Peer peer, int percent) {
+        if (percent != 0 && (percent < 50 || percent > 400)) { fail HostError.Invalid; }
+        let index = Index(peer);
+        if (overrides[index] == percent) { return; }
+        overrides.Set(index, percent);
+        if (DisplayAt(index) != delivered[index].X && index > scaleNext) { scaleNext = index; }
+    }
+    public int ScalePercent(Peer peer) => InterfacePercent(DisplayPercent(peer), enlargement);
+    // The fixed guest surface reports its first extent in physical pixels.
+    // The native adapters can request logical sizes at startup.
+    public int InitialPercent(Peer peer) {
+        return ViewLimit() > 0 ? DisplayPercent(peer) : ScalePercent(peer);
+    }
+    public int Enlargement() => enlargement;
+    public mut void SetEnlargement(int percent) {
+        if (percent < 100 || percent > 200) { fail HostError.Invalid; }
+        if (percent == enlargement) { return; }
+        enlargement = percent;
+        scaleNext = windows.Count - 1;
+    }
+    mut Event NextScale() {
+        while (scaleNext >= 0) {
+            let index = scaleNext;
+            scaleNext -= 1;
+            let display = DisplayAt(index);
+            if (display != delivered[index].X || enlargement != delivered[index].Y) {
+                pending.Set(index, 0);
+                let value = Event(windows[index].Handle(), Signal.Scale, display, enlargement,
+                                  InterfacePercent(display, enlargement));
+                delivered.Set(index, value);
+                return value;
+            }
+        }
+        return Event(0, Signal.Ignore, 0, 0, 0);
+    }
+    // Physical client pixels. Custom editors can also offer a caret
+    // without using the toolkit. A host may own the candidate UI.
+    public bool PositionInput(Peer peer, Rect caret) {
+        let index = Index(peer);
+        if (caret.Empty() || caret.Left < 0 || caret.Top < 0 ||
+            caret.Right > 16384 || caret.Bottom > 16384) { return false; }
+        return InputPosition(peer.Handle(), inputs[index].Copy(), caret);
+    }
+    public void Present(Peer peer, in Image source) {
+        Update(peer, in source, source.Bounds());
+    }
+    public void Update(Peer peer, in Image source, Rect damage) {
+        Index(peer);
+        let area = damage.Intersect(source.Bounds());
+        if (!area.Empty()) { Show(link, peer.Handle(), in source, area); }
+    }
+    // Consume one adapter event. A client waiting on both a display and
+    // another source must be able to recheck that source after an ignored
+    // event (for example a focus gain or the first unit of a surrogate).
+    public mut Event Next() => Read(true);
+    // Idle means the adapter had no event. Ignore consumed an actual
+    // event, so the caller may have more queued input to process.
+    public mut Event Poll() => Read(false);
+    mut Event Read(bool block) {
+        if (windows.Count == 0) { fail HostError.Invalid; }
+        if (scaleNext >= 0) { return NextScale(); }
+        let ev = ReadEvent(link, block, in (windows), in (inputs));
+        if (ev.Kind == Signal.Idle) { return ev; }
+        if (ev.Kind == Signal.Ignore) { return ev; }
+        let mut i = 0;
+        while (i < windows.Count) {
+            if (windows[i].Matches(ev)) {
+                let mut part = pending[i].Copy();
+                let next = Decode(windows[i].Handle(), ev, ref part);
+                pending.Set(i, part);
+                // Ctrl+Shift+I cycles the interface for this application.
+                // Redraw every live peer before accepting any more input.
+                if (next.Kind == Signal.Key && next.Code == 457) {
+                    SetEnlargement(enlargement >= 200 ? 100 : (enlargement / 25 + 1) * 25);
+                    return NextScale();
+                }
+                if (next.Kind == Signal.Appearance && next.X > 0) {
+                    SetEnlargement(next.X);
+                }
+                // A move can change the monitor without a separate DPI
+                // event. Recheck only live peers and send the change
+                // after configuration, ahead of subsequent input.
+                if (next.Kind == Signal.Resize || (next.Kind == Signal.Visibility && next.Code == 1)) {
+                    let density = MovedDensity(link, windows[i].Handle());
+                    if (density >= 50 && density <= 400 && density != monitors[i]) {
+                        monitors.Set(i, density);
+                        if (DisplayAt(i) != delivered[i].X) { scaleNext = i; }
+                    }
+                }
+                if (next.Kind == Signal.Scale) {
+                    if (next.Code < 50 || next.Code > 400) { return Event(0, Signal.Ignore, 0, 0, 0); }
+                    monitors.Set(i, next.Code);
+                    scaleNext = i;
+                    return NextScale();
+                }
+                return next;
+            }
+            i += 1;
+        }
+        return Event(0, Signal.Ignore, 0, 0, 0);
+    }
+    public mut Event Wait() {
+        let mut ev = Next();
+        while (ev.Kind == Signal.Ignore) { ev = Next(); }
+        return ev;
+    }
+    // Send a close request through the actual host queue. The app decides
+    // whether to cancel it, show a dialog or finally release the window.
+    public void RequestClose(Peer peer) {
+        Index(peer);
+        AskClose(link, peer.Handle());
+    }
+    public mut void Close(Peer peer) {
+        let i = Index(peer);
+        if (i <= scaleNext) { scaleNext -= 1; }
+        let item = windows.RemoveAt(i);
+        let old = pending.RemoveAt(i);
+        let monitor = monitors.RemoveAt(i);
+        let forced = overrides.RemoveAt(i);
+        let previous = delivered.RemoveAt(i);
+        UnwatchInput(item.Handle(), inputs.RemoveAt(i));
+        Destroy(link, item.Handle());
+    }
+    mut void Drop() {
+        let mut index = 0;
+        foreach (window in windows) {
+            UnwatchInput(window.Handle(), inputs[index].Copy());
+            Destroy(link, window.Handle());
+            index += 1;
+        }
+        StopInput(keyboard);
+        Disconnect(link);
+    }
+}

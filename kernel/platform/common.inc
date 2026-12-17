@@ -453,6 +453,8 @@ api Info,1
     cmp qword [arena],0
     je invalid
     mov eax,[ARG1]
+    cmp eax,5
+    je .clock
     cmp eax,4
     ja invalid
     je .size
@@ -462,6 +464,28 @@ api Info,1
 .size:
     mov eax,[capacity]
     ret
+.clock:
+%if TARGET_ID = 3
+    mov eax,[wall_ticks]
+    test eax,eax
+    js .unavailable
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    add eax,[wall_local]
+    ret
+.unavailable:
+%endif
+    mov eax,-1
+    ret
+
+api Speaker,11
+%if TARGET_ID = 3
+    jmp speaker_request
+%else
+    mov eax,-1
+    ret
+%endif
 
 api Fetch,1
     mov eax,[ARG1]

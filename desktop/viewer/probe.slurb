@@ -1,0 +1,305 @@
+module Viewer;
+import Graphics.Rect;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.RenderBatch;
+import Graphics.PixelFormat;
+import Graphics.ImageSpec;
+import Graphics.Scale;
+import Graphics.DeviceStatus;
+import Graphics.GraphicsError;
+import Graphics.SoftwareDevice;
+import Graphics.RenderFrame;
+import Vulkan.Acceleration;
+import Vulkan.FrameCosts;
+import Vulkan.Adapters;
+import Vulkan.Preference;
+import Port.Desktop;
+import Port.Peer;
+import Port.Micros;
+import Port.Signal;
+import Port.SendPoint;
+import Port.SendResize;
+import Port.SendVisibility;
+import Port.SendDown;
+import Gui.Position;
+
+int Diff(in Image a, in Image b) {
+    if (a.Bounds() != b.Bounds() || a.Stride() != b.Stride()) { return 2147483647; }
+    let pixels = a.Words();
+    let other = b.Words();
+    let mut n = 0;
+    let mut i = 0;
+    while (i < pixels.Count) {
+        if (pixels[i] != other[i]) { n += 1; }
+        i += 1;
+    }
+    return n;
+}
+
+// Measure full-resolution work at fixed input positions. Completion here
+// includes GPU upload, draw and CPU-readable output, never scan-out.
+int Compare(ref ViewerWindow app, ref Acceleration engine, int count, bool release) {
+    let mut cpu = SoftwareDevice(true);
+    let area = Rect(0, 0, 708, 458);
+    let mut i = 0;
+    app.Rotate(Home());
+    while (i < count) {
+        let input = Micros();
+        let batch = Record(ref app, area);
+        let startCpu = Micros();
+        let reference = RenderFrame(ref cpu, batch);
+        let begin = Micros();
+        let pixels = Produce(ref engine, batch);
+        if (release) { engine.Trim(); }
+        let end = Micros();
+        let delta = Diff(reference.View(), pixels.View());
+        let cpuOnly = !engine.UsedCard();
+        // The reference fixtures check exact coverage. On a rotated model
+        // a subpixel rounding difference can change a few edge texels.
+        if (delta > (cpuOnly ? 0 : 324)) { return 20; }
+        let cost = engine.Costs();
+        Print($"frame {i} prepare_us {startCpu - input} cpu_us {begin - startCpu} provider_us {end - begin} differing_pixels {delta} ");
+        Print($"setup_us {cost.Setup} commands_us {cost.Commands} queue_us {cost.Queue} import_us {cost.Import} ");
+        let reuse = cost.Reused ? 1 : 0;
+        Print($"upload_bytes {cost.UploadBytes} read_bytes {cost.ReadBytes} skipped_texture_bytes {cost.SkippedTextureBytes} ");
+        Print($"retained_bytes {cost.RetainedBytes} reused {reuse}\n");
+        app.Press(6);
+        i += 1;
+    }
+    return 0;
+}
+
+int Measure(int count, bool release) {
+    let names = Adapters();
+    let mut app = ViewerWindow(Pattern());
+    let mut engine = Acceleration();
+    let mut i = -1;
+    while (i < names.Count) {
+        let mode = i < 0 ? Preference.Software : Preference.Manual;
+        engine.Select(mode, i, names);
+        if (i >= 0 && engine.Status() != DeviceStatus.Ready) { return 21; }
+        let title = i < 0 ? "CPU worker" : engine.Name();
+        Print($"provider {title}\n");
+        let result = Compare(ref app, ref engine, count, release);
+        if (result != 0) { return result; }
+        if (i >= 0 && engine.Status() != DeviceStatus.Ready) { return 22; }
+        i += 1;
+    }
+    app.Form.Close();
+    return 0;
+}
+
+void Click(Peer target, Scale ratio, int x, int y) {
+    SendPoint(target, ratio.Edge(x), ratio.Edge(y), true);
+    SendPoint(target, ratio.Edge(x), ratio.Edge(y), false);
+}
+
+void Redraw(ref Viewport view, ref Desktop desktop, ref ViewerWindow app,
+            ref Chooser chooser, ref Acceleration engine) {
+    let mut runs = 0;
+    while (runs < 16) {
+        Events(ref view, ref desktop, ref app, ref chooser, false);
+        if (!view.Frames.Pending() || !app.Form.IsOpen()) { return; }
+        PaintPending(ref view, ref desktop, ref app, ref chooser, ref engine);
+        runs += 1;
+    }
+    fail GraphicsError.Limit;
+}
+
+// Time from posting an ordinary Down arrow to the return from the
+// host's image update. Pixel comparisons and console I/O run outside it.
+// The same physical key turns the cube or advances a menu selection.
+int SampleInput(ref Viewport view, ref Desktop desktop, ref ViewerWindow app,
+                ref Chooser chooser, ref Acceleration engine, bool menu) {
+    let mut i = 0;
+    while (i < 25) {
+        let renders = view.Scene.Renders;
+        let paints = view.Scene.Repaints;
+        let old = view.Frame.View().Clone();
+        let before = Micros();
+        SendDown(view.Target);
+        while (view.Scene.Renders == renders && view.Scene.Repaints == paints) {
+            Redraw(ref view, ref desktop, ref app, ref chooser, ref engine);
+            if (Micros() > before + 5000000) { return 51; }
+        }
+        let duration = Micros() - before;
+        let changes = Diff(old, view.Frame.View());
+        let jobs = view.Scene.Renders - renders;
+        let overlays = view.Scene.Repaints - paints;
+        let input = menu ? "menu" : "turn";
+        if (changes == 0 || jobs != (menu ? 0 : 1) || (menu && overlays < 1)) { return 52; }
+        let damage = view.Presented;
+        let sent = (damage.Right - damage.Left) * (damage.Bottom - damage.Top) * 4;
+        let whole = view.Frame.View().Width() * view.Frame.View().Height() * 4;
+        if (menu) {
+            if (sent <= 0 || sent >= whole) { return 54; }
+            let partial = view.Frame.View().Clone();
+            view.Refresh();
+            Redraw(ref view, ref desktop, ref app, ref chooser, ref engine);
+            if (view.Scene.Renders != renders || Diff(partial, view.Frame.View()) != 0) { return 55; }
+        } else if (sent != whole) { return 56; }
+        Print($"{input} {i} {duration} {changes} {jobs} {overlays} {sent}\n");
+        i += 1;
+    }
+    return 0;
+}
+
+int Responses() {
+    let mut desktop = Desktop();
+    let peer = desktop.Open("Slurb input timing", 708, 504, false);
+    let mut view = Viewport(desktop, peer);
+    let mut app = ViewerWindow(Pattern());
+    let mut chooser = Chooser(app.Form, Adapters());
+    let mut engine = Acceleration();
+    Redraw(ref view, ref desktop, ref app, ref chooser, ref engine);
+    let name = engine.UsedCard() ? engine.Name() : "CPU";
+    let scale = view.Ratio.Percent();
+    Print($"device {scale} {name}\n");
+    let count = view.Scene.Renders;
+    let repaints = view.Scene.Repaints;
+    Timer.Sleep(250);
+    Redraw(ref view, ref desktop, ref app, ref chooser, ref engine);
+    if (view.Scene.Renders != count || view.Scene.Repaints != repaints) { return 53; }
+    Print("idle 250 0 0\n");
+    let turn = SampleInput(ref view, ref desktop, ref app, ref chooser, ref engine, false);
+    if (turn != 0) { return turn; }
+    let slot = Position(chooser.Toggle.View());
+    Click(peer, view.Ratio, slot.Left + 12, slot.Top + 12);
+    Redraw(ref view, ref desktop, ref app, ref chooser, ref engine);
+    let result = SampleInput(ref view, ref desktop, ref app, ref chooser, ref engine, true);
+    desktop.Close(peer);
+    return result;
+}
+
+int Native() {
+    let mut desktop = Desktop();
+    let peer = desktop.Open("Slurb viewer rendering probe", 708, 504, false);
+    let mut view = Viewport(desktop, peer);
+    let names = Adapters();
+    let mut app = ViewerWindow(Pattern());
+    let mut choices = Chooser(app.Form, Adapters());
+    let mut engine = Acceleration();
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Mode() != Preference.Automatic ||
+        (names.Count != 0 && engine.Status() != DeviceStatus.Ready)) { return 31; }
+    let initial = view.Frame.View().Clone();
+    SendVisibility(peer, false);
+    let hideLimit = Micros() + 3000000;
+    while (!view.Hidden && Micros() < hideLimit) {
+        Events(ref view, ref desktop, ref app, ref choices, false);
+        Timer.Sleep(2);
+    }
+    if (!view.Hidden) { return 44; }
+    PaintPending(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (!view.Frames.Pending()) { return 45; }
+    SendVisibility(peer, true);
+    let showLimit = Micros() + 3000000;
+    while (view.Hidden && Micros() < showLimit) {
+        Events(ref view, ref desktop, ref app, ref choices, false);
+        Timer.Sleep(2);
+    }
+    if (view.Hidden) { return 46; }
+    PaintPending(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Costs().Reused || Diff(initial, view.Frame.View()) != 0 ||
+        engine.UsedCard() != (names.Count != 0)) { return 47; }
+    let slot = Position(choices.Toggle.View());
+    let ratio = view.Ratio;
+    let x = slot.Left + 14;
+    let y = slot.Top + 12;
+    let cpuRow = names.Count > 2 ? 4 : names.Count + 1;
+    let submitted = view.Scene.Renders;
+    let painted = view.Scene.Repaints;
+    Click(peer, ratio, x, y);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (view.Scene.Renders != submitted || view.Scene.Repaints == painted ||
+        Diff(initial, view.Frame.View()) < 1000) { return 48; }
+    Click(peer, ratio, 112, 68 + cpuRow * 32);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Mode() != Preference.Software || choices.Toggle.Text() != "CPU only" ||
+        view.Scene.Renders <= submitted) { return 32; }
+    Click(peer, ratio, x, y);
+    Click(peer, ratio, 112, 100 + cpuRow * 32);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Mode() != Preference.Automatic || engine.UsedCard() != (names.Count > 0)) { return 39; }
+
+    let mut i = 0;
+    while (i < names.Count && i < 2) {
+        Click(peer, ratio, x, y);
+        Click(peer, ratio, 112, 100 + i * 32);
+        Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+        if (engine.Mode() != Preference.Manual || engine.Ordinal() != i ||
+            engine.Status() != DeviceStatus.Ready || engine.Name() != names[i]) { return 33; }
+        i += 1;
+    }
+    Click(peer, ratio, x, y);
+    Click(peer, ratio, 112, 68);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Mode() != Preference.Automatic) { return 34; }
+    Click(peer, ratio, x, y);
+    Click(peer, ratio, 112, 100 + cpuRow * 32);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (engine.Mode() != Preference.Automatic ||
+        (names.Count > 0 && engine.Status() != DeviceStatus.Ready)) { return 35; }
+
+    // Post a complete drag before the previous job can be published.
+    SendPoint(peer, ratio.Edge(210), ratio.Edge(231), true);
+    SendPoint(peer, ratio.Edge(324), ratio.Edge(248), false);
+    view.Refresh();
+    PaintPending(ref view, ref desktop, ref app, ref choices, ref engine);
+    Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+    if (view.Frames.Skipped() == 0 || app.Surface.Captured() ||
+        Diff(initial, view.Frame.View()) < 10000) { return 36; }
+    foreach (logicalWidth in [252, 540]) {
+        let wide = ratio.Edge(logicalWidth);
+        let tall = ratio.Edge(380);
+        SendResize(peer, wide, tall);
+        // A resize notification can follow a temporarily empty event queue.
+        // Require the requested dimensions, with a bounded delivery time.
+        let deadline = Micros() + 3000000;
+        while (view.Frame.View().Width() != wide || view.Frame.View().Height() != tall) {
+            Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+            if (view.Frame.View().Width() == wide && view.Frame.View().Height() == tall) { break; }
+            if (Micros() >= deadline) {
+                let w = view.Frame.View().Width();
+                let h = view.Frame.View().Height();
+                Print($"Resize expected {wide} x {tall}, received {w} x {h}\n");
+                return 37;
+            }
+            Timer.Sleep(2);
+        }
+        let toggle = Position(choices.Toggle.View());
+        if (logicalWidth == 252) {
+            if (toggle.Top < 334 || toggle.Right > 252) { return 40; }
+            Click(peer, ratio, toggle.Left + 14, toggle.Top + 12);
+            Click(peer, ratio, 112, 380 - 244 + 16 + cpuRow * 32);
+            Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+            if (engine.Mode() != Preference.Software || choices.Toggle.Text() != "CPU only" ||
+                app.Surface.Captured()) { return 41; }
+        } else {
+            if (toggle.Top != 14) { return 42; }
+            Click(peer, ratio, toggle.Left + 14, toggle.Top + 12);
+            Click(peer, ratio, 112, 68);
+            Redraw(ref view, ref desktop, ref app, ref choices, ref engine);
+            if (engine.Mode() != Preference.Automatic) { return 43; }
+        }
+    }
+    desktop.RequestClose(peer);
+    let mut tries = 0;
+    while (app.Form.IsOpen() && tries < 20) {
+        Events(ref view, ref desktop, ref app, ref choices, true);
+        tries += 1;
+    }
+    if (app.Form.IsOpen()) { return 38; }
+    desktop.Close(peer);
+    Print($"Native events, {names.Count} cards, hide, restore, static overlay, CPU, retry, drag, resize and close passed\n");
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "--input") { return Responses(); }
+    if (args.Count == 1 && args[0] == "--native") { return Native(); }
+    let release = args.Count == 1 && args[0] == "--release";
+    return Measure(release || (args.Count == 1 && args[0] == "--measure") ? 25 : 3, release);
+}

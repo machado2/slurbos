@@ -1,0 +1,592 @@
+module Folders;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.RasterExtension;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.RadioGroup;
+import Gui.RadioButton;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+
+[ThreadBound]
+public class ListTools {
+    public Button Up;
+    public Button Refresh;
+    public Button Previous;
+    public Button Next;
+    public Button Add;
+    public Button Folder;
+    public Button Accept;
+    public Button Cancel;
+    public Button Save;
+    public Button Confirm;
+    public CheckBox ReadOnly;
+    public CheckBox Separate;
+    public RadioButton Read;
+    public RadioButton Edit;
+    public TextField Name;
+    public Label Header;
+    public Label Status;
+    public Vector<Button> Rows;
+
+    public ListTools(Panel form) {
+        let header = Label(form, "");
+        let mut rows = Vector<Button>();
+        let mut n = 0;
+        while (n < 12) {
+            let pick = ActionButton(form, "");
+            pick.CustomPaint(true);
+            rows.Add(pick);
+            n += 1;
+        }
+        let read = CheckBox(form, "Read only");
+        let window = CheckBox(form, "New window");
+        let rights = RadioGroup(form);
+        let view = rights.Add("Read");
+        let edit = rights.Add("Edit");
+        let field = TextField(form, "New name");
+        let accept = ActionButton(form, "Open");
+        let save = ActionButton(form, "Save as");
+        let cancel = ActionButton(form, "Close");
+        let confirm = ActionButton(form, "Create");
+        let up = ActionButton(form, "Up");
+        let refresh = ActionButton(form, "Refresh");
+        let back = ActionButton(form, "Prev");
+        let next = ActionButton(form, "Next");
+        let create = ActionButton(form, "New file");
+        let folder = ActionButton(form, "Folder");
+        let message = Label(form, "");
+        form.SetCancelButton(cancel);
+        Header = header; Status = message;
+        Read = view; Edit = edit;
+        ReadOnly = read; Separate = window; Name = field;
+        Up = up; Refresh = refresh; Previous = back; Next = next;
+        Accept = accept; Save = save; Cancel = cancel; Confirm = confirm;
+        Add = create; Folder = folder; Rows = rows;
+    }
+
+    public void Layout(Panel form, int w, int h, bool manage, bool saving, bool typing, bool system) {
+        let mut rules = Constraints(form);
+        let back = Previous.View();
+        let next = Next.View();
+        let reload = Refresh.View();
+        let up = Up.View();
+        rules.Pin(back, Edge.Top, 8); rules.Height(back, 34);
+        rules.Pin(next, Edge.Right, 10); rules.Width(next, 66);
+        rules.SameRow(next, back); rules.Width(back, 66);
+        rules.Equal(back, Edge.Right, next, Edge.Left, -6);
+        rules.Pin(up, Edge.Left, 10); rules.SameRow(up, back); rules.Width(up, 60);
+        rules.SameRow(reload, back); rules.Width(reload, 94);
+        rules.Equal(reload, Edge.Left, up, Edge.Right, 6);
+        let close = Cancel.View();
+        let ok = Accept.View();
+        rules.Height(close, 34); rules.Pin(close, Edge.Bottom, 10);
+        rules.Pin(close, Edge.Right, 10); rules.Width(close, 88);
+        rules.SameRow(ok, close); rules.Width(ok, 94);
+        rules.Equal(ok, Edge.Right, close, Edge.Left, -8);
+        rules.Place(Rect(0, 0, w, h));
+        if (system) { Refresh.Place(Rect(10, 8, 104, 42)); }
+        Header.Place(Rect(12, 46, w - 10, 78));
+        let y = h - 44;
+        let status = system ? y - 36 : y - 76;
+        Status.Place(Rect(12, status, w - 10, status + 32));
+        let input = y - 40;
+        Name.Place(Rect(10, input, w - 10, input + 34));
+        ReadOnly.Place(Rect(12, input, 145, input + 34));
+        Read.Place(Rect(12, input, 116, input + 34));
+        Edit.Place(Rect(128, input, 232, input + 34));
+        Separate.Place(Rect(148, input, 300, input + 34));
+        Add.Place(Rect(10, y, 102, y + 34));
+        Folder.Place(Rect(108, y, 190, y + 34));
+        Save.Place(Rect(10, y, 108, y + 34));
+        Confirm.Place(Rect(w - 228, y, w - 106, y + 34));
+        if (manage && !typing && w < 396) {
+            Add.Place(Rect(10, y, 92, y + 34));
+            Folder.Place(Rect(98, y, 180, y + 34));
+            Accept.Place(Rect(w - 98, y, w - 10, y + 34));
+        }
+        Add.Show(manage && !typing);
+        Folder.Show(manage && !typing);
+        ReadOnly.Show(!typing && !system && !saving);
+        Separate.Show(manage && !typing);
+        Name.Show(saving || typing);
+        Accept.Show(!typing);
+        Save.Show(saving);
+        Confirm.Show(typing);
+        Cancel.Show(!manage || typing || w >= 396);
+        Up.Show(!system);
+    }
+
+    public void EmptyFolder(int width, int height, bool pending, ref Canvas canvas, ref Font font, Theme theme, Scale scale) {
+        let space = height - 200;
+        if (space < 46) { return; }
+        let x = width / 2;
+        let y = 80 + space / 2;
+        if (space >= 128) {
+            canvas.Rounded(scale.Pixels(Rect(x - 32, y - 40, x - 4, y - 21)), scale.Edge(5), theme.Accent);
+            canvas.Rounded(scale.Pixels(Rect(x - 32, y - 33, x + 32, y + 7)), scale.Edge(5), theme.Accent);
+            canvas.Rounded(scale.Pixels(Rect(x - 30, y - 25, x + 30, y + 5)), scale.Edge(3), theme.Selected);
+        }
+        let label = pending ? "Saving creates this folder" : "This folder is empty";
+        let caption = font.Elide(label, scale.Edge(width - 24));
+        let pos = (scale.Edge(width) - TextLine(caption.Copy(), font.Height()).Width()) / 2;
+        let top = space < 128 ? scale.Edge(y) - font.Height() / 2 : scale.Edge(y + 20);
+        font.Draw(ref canvas, pos, top, caption, theme.Dim);
+    }
+
+
+}
+
+public bool IsPng(string name) => RasterExtension(name) == ".png";
+public bool IsDrawing(string name) {
+    let suffix = RasterExtension(name);
+    return suffix == ".sdraw" || suffix == ".ppm" || suffix == ".png";
+}
+
+// A review keeps the complete names. Narrow layouts may need several
+// pages. The user must reach the last page before Allow can be pressed.
+[ThreadBound]
+public class ReviewCard {
+    Vector<Label> labels;
+    Vector<string> lines;
+    string program;
+    string resource;
+    bool folder;
+    bool editing;
+    bool replacing;
+    int first;
+    int size;
+    Button previous;
+    Button next;
+    Button allow;
+    Label header;
+    Label status;
+    public ReviewCard(Button back, Button more, Button submit, Label title, Label message) {
+        previous = back; next = more; allow = submit; header = title; status = message;
+        labels = Vector<Label>(); lines = Vector<string>();
+        program = ""; resource = "";
+        editing = false; replacing = false; folder = false; first = 0; size = 1;
+    }
+    public mut void Set(string app, string path, bool directory, bool edit, bool prior) {
+        program = app; resource = path;
+        folder = directory; editing = edit; replacing = prior;
+        first = 0;
+    }
+    public mut void Clear() {
+        foreach (label in labels) { label.Remove(); }
+        labels = Vector<Label>();
+    }
+    mut void Wrap(string text, int width) {
+        let line = TextLine(text, 18);
+        let mut at = 0;
+        while (at < line.Count()) {
+            let end = line.BreakAt(at, width);
+            lines.Add(line.Slice(at, end));
+            at = end;
+        }
+    }
+    public mut void Layout(Panel form, int w, int h, int move) {
+        Clear();
+        let width = w - 54;
+        lines = Vector<string>();
+        let mode = editing ? "Read and edit" : "Read only";
+        Wrap($"Application   /{program}", width);
+        let kind = folder ? "Folder" : "File";
+        Wrap($"{kind}   /{resource}", width);
+        Wrap(folder ? $"{mode}   ·   All files below this folder" : $"{mode}   ·   This file only", width);
+        if (folder) { Wrap("Includes files added later.", width); }
+        if (replacing) { Wrap("Replaces the previous permission.", width); }
+        size = (h - 166) / 30;
+        if (move == 0) { first = 0; }
+        else if (move == 1 && first + size < lines.Count) { first += size; }
+        else if (move == -1 && first >= size) { first -= size; }
+        let last = first + size >= lines.Count;
+        let page = first / size + 1;
+        let pages = (lines.Count + size - 1) / size;
+        let question = folder ? "Allow folder access?" : "Allow file access?";
+        header.SetText(pages > 1 ? $"{question}   {page}/{pages}" : question.Copy());
+        status.SetText("Until logout   ·   Revoke anytime");
+        previous.Enable(first > 0);
+        next.Enable(!last);
+        allow.SetText(editing ? "Allow edit" : "Allow read");
+        allow.Place(Rect(w - 226, h - 44, w - 106, h - 10));
+        allow.Enable(last);
+        let mut i = first;
+        while (i < first + size && i < lines.Count) {
+            let label = Label(form, lines[i].Copy());
+            let y = 80 + (i - first) * 30;
+            label.Place(Rect(16, y, w - 12, y + 30));
+            labels.Add(label);
+            i += 1;
+        }
+    }
+}
+
+[ThreadBound]
+public class Browser {
+    public Panel Form;
+    public ListTools Controls;
+    public Directory List;
+    public View Mode;
+    public Item Program;
+    ReviewCard Card;
+    public int Highlight;
+    public int Dragging;
+    public bool Drawing;
+    public bool Exporting;
+    bool changed;
+    Action pending;
+    Action naming;
+    int width;
+    int height;
+    public Browser(View mode) {
+        let title = mode == View.Open ? "Open in Text" : (mode == View.Save ? "Text   ·   Save as" :
+            (mode == View.Permissions ? "Permissions" : (mode == View.Applications ? "Installed applications" : "Files")));
+        let form = Panel(title);
+        Form = form; Controls = ListTools(form);
+        Mode = mode;
+        Program = Item(0, 0, false, "", ""); Card = ReviewCard(Controls.Previous, Controls.Next, Controls.Accept, Controls.Header, Controls.Status);
+        Drawing = false; Exporting = false; changed = false;
+        List = Directory(); pending = Action.None; naming = Action.None;
+        Highlight = 0; Dragging = -1; width = 760; height = 540;
+    }
+    public mut void ForDrawing(bool exportPng, bool conflict) {
+        Drawing = true;
+        Exporting = exportPng;
+        changed = conflict;
+        Form.SetTitle(Mode == View.Open ? "Open in Draw" :
+            (exportPng ? "Export PNG - Draw" : (conflict ? "Save a copy - Draw" : "Save as - Draw")));
+        Controls.Save.SetText(exportPng ? "Export" : "Save");
+    }
+    public void Suggest(string name) {
+        let value = name == "" ? (Exporting ? "Drawing.png" : "Drawing.sdraw") : name.Copy();
+        Controls.Name.SetText(value.Copy());
+        Controls.Name.Focus();
+        Controls.Name.Select(0, TextLine(value, 18).Count());
+    }
+    public string OutputName() {
+        let value = Controls.Name.Text().Trim();
+        if (!Drawing || value == "") { return value; }
+        let suffix = RasterExtension(value.Copy());
+        let expected = Exporting ? ".png" : ".sdraw";
+        if (suffix == expected) { return value; }
+        if (suffix == "") { return $"{value}{expected}"; }
+        return "";
+    }
+    public mut void ShowGrants(int ticket) {
+        Card.Clear();
+        Mode = View.Permissions;
+        List = Directory();
+        Highlight = ticket;
+    }
+    mut void Applications() {
+        Card.Clear();
+        Mode = View.Installed;
+        List = Directory();
+        Highlight = Program.Object;
+        pending = Action.Refresh;
+    }
+    public mut void Confirm(string app, string path, bool replacing) {
+        Card.Set(app, path, List.Selected().Folder, Controls.Edit.IsSelected(), replacing);
+        Mode = View.Review;
+        Arrange(width, height);
+        Controls.Cancel.Focus();
+    }
+    public mut void TryAgain() {
+        Card.Clear();
+        Mode = View.Target;
+        Arrange(width, height);
+        if (List.Count() > 0) { Choose(List.Index()); }
+    }
+    public mut Action Take() {
+        let result = pending;
+        pending = Action.None;
+        return result;
+    }
+    public void Message(string text) { Controls.Status.SetText(text); }
+    public mut void Replace(Vector<Item> items) {
+        naming = Action.None;
+        List.Replace(items, Highlight);
+        Highlight = 0;
+        Arrange(width, height);
+        if (Mode == View.Save) { Controls.Name.Focus(); }
+        else if (List.Count() > 0) { Controls.Rows[List.Index() - List.First()].Focus(); }
+        else if (Mode == View.Files || Mode == View.Permissions) { Controls.Add.Focus(); }
+        else { Controls.Refresh.Focus(); }
+    }
+    public mut void Arrange(int w, int h) {
+        width = w < 320 ? 320 : w;
+        height = h < 258 ? 258 : h;
+        let manage = Mode == View.Files;
+        let system = Mode == View.Permissions || Mode == View.Installed || Mode == View.Applications || Mode == View.Review;
+        let typing = naming != Action.None;
+        Controls.Layout(Form, width, height, manage, Mode == View.Save, typing, system);
+        Controls.Refresh.Show(true);
+        Controls.Read.Show(Mode == View.Target);
+        Controls.Edit.Show(Mode == View.Target);
+        if (Mode == View.Target) { Controls.ReadOnly.Show(false); }
+        if (Mode == View.Review) {
+            Controls.Refresh.Show(false);
+            foreach (row in Controls.Rows) { row.Show(false); }
+            Controls.Cancel.SetText("Cancel");
+            Card.Layout(Form, width, height, 0);
+            return;
+        }
+        if (Mode == View.Permissions) {
+            Controls.Add.Show(true);
+            Controls.Add.SetText("Add access");
+            Controls.Add.Place(Rect(10, height - 44, 120, height - 10));
+        }
+        let bottom = height - (system ? 80 : 120);
+        let available = (bottom - 80) / 38;
+        List.Capacity(available > Controls.Rows.Count ? Controls.Rows.Count : available);
+        let gap = (bottom - 80) / List.Page();
+        let mut i = 0;
+        while (i < List.Page()) {
+            let y = 80 + gap * i;
+            Controls.Rows[i].Place(Rect(10, y, width - 10, y + gap - 4));
+            i += 1;
+        }
+        Update();
+    }
+    void Update() {
+        let any = List.Count() != 0;
+        let folder = any && List.Selected().Folder;
+        let typing = naming != Action.None;
+        let system = Mode == View.Permissions;
+        let save = Mode == View.Save;
+        let path = Mode == View.Installed ? "Choose an application" :
+            (system || Mode == View.Applications ? Form.Title() : List.Title());
+        let page = List.Index() / List.Page() + 1;
+        Controls.Header.SetText(List.Pages() > 1 ? $"{path}     {page} / {List.Pages()}" : path.Copy());
+        Controls.Previous.Enable(!typing && List.First() > 0);
+        Controls.Next.Enable(!typing && List.First() + List.Page() < List.Count());
+        Controls.Up.Enable(!typing && List.Parent() != 0);
+        Controls.Refresh.Enable(!typing);
+        Controls.Accept.Enable(any && (!save || folder));
+        if (save && Drawing) { Controls.Accept.Show(folder); }
+        Controls.Accept.SetText(system ? "Revoke" : "Open");
+        if (Mode == View.Installed) { Controls.Accept.SetText("Select"); }
+        if (Mode == View.Target) {
+            Controls.Accept.SetText(folder ? "Open" : "Review");
+            Controls.Add.Show(folder);
+            Controls.Add.SetText("Use folder");
+            Controls.Add.Place(Rect(10, height - 44, 120, height - 10));
+        }
+        Controls.Cancel.SetText(Mode == View.Installed || Mode == View.Target ? "Back" :
+            (typing || Mode == View.Open || save ? "Cancel" : "Close"));
+        let mut i = 0;
+        foreach (button in Controls.Rows) {
+            let index = List.First() + i;
+            let visible = i < List.Page() && index < List.Count();
+            button.Show(visible);
+            if (visible) {
+                let row = List.At(index);
+                button.SetText($"{row.Name}   {row.Detail}");
+                button.Mark(List.Index() == index);
+                button.Enable(!typing);
+            }
+            i += 1;
+        }
+        if (naming == Action.Create) { Message("New file name"); }
+        else if (naming == Action.Folder) { Message("New folder name"); }
+        else if (Mode == View.Permissions) {
+            Message(any ? "Revoke stops new file operations" : "No file permissions in use");
+        } else if (Mode == View.Applications) {
+            Message(any ? "Open without sharing files" : "No installed desktop applications");
+        } else if (Mode == View.Installed) {
+            Message(any ? "Choose an installed application" : "No applications here yet");
+        } else if (Mode == View.Target) {
+            Message(any ? (folder ? "Open or choose this folder" : "Review before giving access") : "This folder is empty");
+        } else if (save && Drawing) {
+            if (changed) { Message("File changed   ·   Save a new copy"); }
+            else { Message(Exporting ? "New PNG   ·   Visible layers" : "New .sdraw file   ·   Keeps layers"); }
+        } else if (save) { Message("New name   ·   Keeps existing files"); }
+        else if (any && !folder && (Mode == View.Files || Drawing) && IsPng(List.Selected().Name)) { Message("Draw   ·   Import PNG as a new drawing"); }
+        else if (Mode == View.Open && Drawing) { Message("Draw   ·   Opens in a new window"); }
+        else if (Mode == View.Open) { Message("Text   ·   Access until tab closes"); }
+        else if (!any) { Message("This folder is empty"); }
+        else if (folder) { Message("Open folder"); }
+        else if (IsDrawing(List.Selected().Name)) { Message("Draw   ·   Opens in a new window"); }
+        else { Message("Text   ·   Access until tab closes"); }
+    }
+    public mut void Choose(int index) {
+        if (Mode == View.Review || List.Count() == 0 || naming != Action.None) { return; }
+        List.Select(index);
+        Update();
+        Controls.Rows[List.Index() - List.First()].Focus();
+    }
+    mut void Activate() {
+        if (Mode == View.Review || List.Count() == 0 || naming != Action.None) { return; }
+        if (Mode == View.Installed) {
+            Program = List.Selected();
+            List = Directory();
+            Controls.Read.Select();
+            Mode = View.Target;
+            pending = Action.Refresh;
+            return;
+        }
+        if (List.Selected().Folder) {
+            List.Enter();
+            pending = Action.Refresh;
+        } else if (Mode == View.Permissions) { pending = Action.Revoke; }
+        else if (Mode == View.Target) { pending = Action.Review; }
+        else if (Mode == View.Applications) { pending = Action.Launch; }
+        else if (Mode == View.Save) {
+            let text = List.Selected().Name.Copy();
+            Controls.Name.SetText(text);
+            Controls.Name.Focus();
+            Controls.Name.Select(0, TextLine(Controls.Name.Text(), 18).Count());
+            Message("Choose a different name");
+        } else { pending = Action.Open; }
+    }
+    mut void Back() {
+        if (Mode == View.Review) { pending = Action.CancelReview; return; }
+        if (Mode == View.Target) { Applications(); return; }
+        if (Mode == View.Installed) { ShowGrants(0); pending = Action.Refresh; return; }
+        if (naming != Action.None) {
+            naming = Action.None;
+            Arrange(width, height);
+            if (List.Count() > 0) { Choose(List.Index()); }
+            else if (Mode == View.Files) { Controls.Add.Focus(); }
+        } else { pending = Action.Close; }
+    }
+    mut void Dispatch() {
+        let root = Form.Root();
+        let hit = TakeAction(root);
+        if (hit == root) { return; }
+        if (hit == Controls.Cancel.View()) { Back(); }
+        else if (hit == Controls.Add.View() || hit == Controls.Folder.View()) {
+            if (Mode == View.Permissions) { Applications(); }
+            else if (Mode == View.Target) { pending = Action.Review; }
+            else {
+                naming = hit == Controls.Add.View() ? Action.Create : Action.Folder;
+                Arrange(width, height);
+                Controls.Name.SetText("");
+                Controls.Name.Focus();
+            }
+        }
+        else if (hit == Controls.Refresh.View()) {
+            Highlight = List.Count() == 0 ? 0 : List.Selected().Object;
+            pending = Action.Refresh;
+        }
+        else if (hit == Controls.Up.View()) { Highlight = List.Up(); pending = Action.Refresh; }
+        else if (hit == Controls.Next.View() || hit == Controls.Previous.View()) {
+            let direction = hit == Controls.Next.View() ? 1 : -1;
+            if (Mode == View.Review) { Card.Layout(Form, width, height, direction); }
+            else { Choose(List.First() + List.Page() * direction); }
+        }
+        else if (hit == Controls.Accept.View()) {
+            if (Mode == View.Review) { pending = Action.Allow; }
+            else { Activate(); }
+        }
+        else if (hit == Controls.Confirm.View()) { pending = naming; }
+        else if (hit == Controls.Save.View()) { pending = Action.Save; }
+        else {
+            let mut i = 0;
+            let mut pick = -1;
+            foreach (row in Controls.Rows) {
+                if (row.View() == hit) { pick = i; }
+                i += 1;
+            }
+            if (pick >= 0) { Choose(List.First() + pick); }
+        }
+    }
+    public mut void KeyPress(int code) {
+        if (code == 27) { Back(); return; }
+        if (Mode == View.Review) {
+            if (code == 14) { Controls.Next.Click(); Dispatch(); }
+            else if (code == 16) { Controls.Previous.Click(); Dispatch(); }
+            else { Key(Form, code); Dispatch(); }
+            return;
+        }
+        if (Mode == View.Target && (Focused(Controls.Read.View()) || Focused(Controls.Edit.View())) &&
+            (code == 14 || code == 16)) { Key(Form, code); return; }
+        let editing = Focused(Controls.Name.View());
+        if (!editing && (code == 14 || code == 16)) { Choose(List.Index() + (code == 14 ? 1 : -1)); return; }
+        if (!editing && code == 8) { Controls.Up.Click(); }
+        else if (code == 334 && (Mode == View.Files || Mode == View.Permissions)) { Controls.Add.Click(); }
+        else if (code == 462 && Mode == View.Files) { Controls.Folder.Click(); }
+        else if (code == 335 && !editing && Mode != View.Permissions) { Activate(); return; }
+        else if (code == 13 && editing) { pending = Mode == View.Save ? Action.Save : naming; return; }
+        else if (code == 13 && List.Count() > 0 && Focused(Controls.Rows[List.Index() - List.First()].View())) {
+            if (Mode != View.Permissions) { Activate(); return; }
+        }
+        else { Key(Form, code); }
+        Dispatch();
+    }
+    public void Text(string text, bool composing) {
+        if (Focused(Controls.Name.View()) && Controls.Name.Text().Utf8Bytes().Count < 128) {
+            InputText(Form, text, composing);
+        }
+    }
+    public mut void Point(Scale scale, int x, int y, bool down) {
+        Pointer(Form, scale, x, y, down);
+        Dispatch();
+        Dragging = -1;
+        if (down && Mode == View.Files && naming == Action.None) {
+            let mut i = 0;
+            while (i < List.Page() && List.First() + i < List.Count()) {
+                if (Controls.Rows[i].Pressed() && !List.At(List.First() + i).Folder) {
+                    Dragging = List.First() + i;
+                    if (Dragging != List.Index()) { Choose(Dragging); }
+                }
+                i += 1;
+            }
+        }
+    }
+    void PaintRows(ref Canvas canvas, ref Font font, Theme theme, Scale scale) {
+        let mut i = 0;
+        while (i < List.Page() && List.First() + i < List.Count()) {
+            let button = Controls.Rows[i].Copy();
+            let box = scale.Pixels(Position(button.View()));
+            let row = List.First() + i;
+            let item = List.At(row);
+            let active = row == List.Index();
+            canvas.Rounded(box, scale.Edge(5), active || button.Pressed() ? theme.Selected : theme.Paper);
+            let y = (box.Top + box.Bottom - font.Height()) / 2;
+            let width = box.Right - box.Left;
+            let detail = font.Elide(item.Detail.Copy(), width * 48 / 100);
+            let space = TextLine(detail.Copy(), font.Height()).Width();
+            let ink = active ? theme.Accent : theme.Ink;
+            let marker = item.Folder ? "+  " : "";
+            let title = font.Elide($"{marker}{item.Name}", width - space - scale.Edge(36));
+            font.Draw(ref canvas, box.Left + scale.Edge(12), y, title, ink);
+            font.Draw(ref canvas, box.Right - space - scale.Edge(12), y, detail, active ? ink : theme.Dim);
+            i += 1;
+        }
+    }
+    public void Draw(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        canvas.Clear(theme.Surface);
+        if (Drawing && List.Count() == 0) {
+            Controls.EmptyFolder(width, height, List.Parent() < 0, ref canvas, ref font, theme, scale);
+        } else if (Mode != View.Review) { PaintRows(ref canvas, ref font, theme, scale); }
+        Paint(Form, ref canvas, ref font, scale, theme);
+    }
+    public mut void Blur() { Dragging = -1; CancelInput(Form); }
+    public void Close() { Form.Close(); }
+}

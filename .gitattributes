@@ -11,6 +11,9 @@ compiler/tests/evidence/*.sha256 text eol=lf
 compiler/tests/evidence/*.log -text
 kernel/tests/* text eol=lf
 kernel/tests/evidence/*.log -text
+kernel/tests/evidence/response/*.log -text
+kernel/tests/evidence/response/*.json text eol=lf
+desktop/evidence/viewer/*/*.txt text eol=lf
 *.vmx text eol=lf
 *.vbox text eol=lf
 kernel/tests/evidence/native/*.log -text

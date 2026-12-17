@@ -48,7 +48,7 @@ def library_name(file):
 def linux_library(name):
     # Match the x86-64 glibc loader used for native entries. Runtime-only
     # distributions can lack the unversioned libc.so and libm.so scripts.
-    if name in ("c", "m"):
+    if name in ("c", "m", "X11"):
         return f"-l:lib{name}.so.6"
     return f"-l{name}"
 
@@ -65,13 +65,14 @@ def manifest(path):
     return package
 
 
-def targets(path, selected, testing):
+def targets(path, selected, testing, package=None):
     if path.is_file() and path.suffix == ".slurb":
         if selected:
             raise ValueError("--target requires a package")
         yield path.stem, [path], None, "exe", ["c"]
         return
-    package = manifest(path)
+    if package is None:
+        package = manifest(path)
     seen = set()
     for target in package["target"]:
         name = target["name"]
@@ -81,21 +82,37 @@ def targets(path, selected, testing):
         kind = target["kind"]
         if kind not in ("exe", "test", "dll"):
             raise ValueError(f"{name}: unsupported target kind {kind}")
+        if "windowed" in target and (kind != "exe" or not isinstance(target["windowed"], bool)):
+            raise ValueError(f"{name}: expected windowed to be a boolean on an executable target")
         if kind == "dll" and "entry" in target:
             raise ValueError(f"{name}: a shared library omits entry")
         if selected and name != selected:
             continue
         if testing and kind != "test":
             continue
-        if not isinstance(target["sources"], list) or not target["sources"]:
+        # Add the host adapter to the shared sources before dependency
+        # scanning. The unused adapter never enters the symbol table.
+        platforms = target.get("platform", {})
+        if not isinstance(platforms, dict) or platforms.keys() - {"windows", "linux"}:
+            raise ValueError(f"{name}: expected windows or linux platform")
+        host = "windows" if WINDOWS else "linux"
+        sources, native = [], []
+        for platform, part in [("", target), *platforms.items()]:
+            if platform and (not isinstance(part, dict) or part.keys() - {"native", "sources"}):
+                raise ValueError(f"{name}: expected platform sources and native libraries")
+            paths = part.get("sources", [])
+            if not isinstance(paths, list) or not all(
+                    isinstance(p, str) and Path(p).suffix == ".slurb" for p in paths):
+                raise ValueError(f"{name}: expected .slurb sources")
+            libs = part.get("native", [])
+            if not isinstance(libs, list) or not all(
+                    isinstance(lib, str) and re.fullmatch(r"[A-Za-z0-9_.+-]+", lib) for lib in libs):
+                raise ValueError(f"{name}: expected native library names")
+            if not platform or platform == host:
+                sources.extend(path / p for p in paths)
+                native.extend(libs)
+        if not sources:
             raise ValueError(f"{name}: expected source paths")
-        sources = [path / source for source in target["sources"]]
-        if any(source.suffix != ".slurb" for source in sources):
-            raise ValueError(f"{name}: expected .slurb sources")
-        native = target.get("native", [])
-        if not isinstance(native, list) or not all(
-                isinstance(lib, str) and re.fullmatch(r"[A-Za-z0-9_.+-]+", lib) for lib in native):
-            raise ValueError(f"{name}: expected native library names")
         yield name, sources, target.get("entry"), kind, native
 
 
@@ -217,7 +234,7 @@ def module_units(sources):
 
 
 def compile_target(name, sources, entry, directory, action, kind="exe", libraries=(), native=(), cache=None,
-                   package=None, debug=False):
+                   package=None, debug=False, windowed=False, quick_assembly=False):
     # Direct dependency file names and their startup or first-use policy.
     # Never publish partial binaries. Classify the entry and imports using
     # compiler records, not by scanning comments or strings in user source.
@@ -287,6 +304,10 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                 if line.startswith("sl_reference_enter "):
                     exported.update(entry + line.split()[1] for entry in ("sl_ref.", "sl_async."))
             defines = ["-DAPPLICATION"] + (["-DSHARED"] if shared else [])
+            if quick_assembly:
+                # Keep the private check build out of NASM's repeated
+                # branch-shortening passes. Options enter the object key.
+                defines.append("-O1")
             objects.append(cached_object(cache, asm, work / f"unit{index}.o", *defines))
         own = set(public)
         for provider in providers:
@@ -340,7 +361,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
             objects.append(deferred_object(work, delayed, imports, layouts, objects))
         eager = [provider for provider in providers if not provider["lazy"]]
         if WINDOWS:
-            foreign = system_libraries(name, native) if natives else []
+            foreign = native_imports(cache, work, system_libraries(name, native), natives) if natives else []
             # Storage and name tables of this image's own modules are
             # reached through address slots defined with the image.
             remote = {module for provider in providers for module in provider["headers"]}
@@ -348,7 +369,7 @@ def compile_target(name, sources, entry, directory, action, kind="exe", librarie
                            .removeprefix("sl_") not in remote)
             return windows_target(name, objects, own, order, directory, work, action, foreign, exported,
                                   providers, imports, layouts, shared, runtime, local, symbol, entry_kind,
-                                  bool(handlers), cache)
+                                  bool(handlers), cache, windowed)
         if shared:
             return library(name, objects, own, order, directory, work, action, foreign, exported,
                            providers, imports, layouts)
@@ -471,7 +492,7 @@ def deferred_object(work, providers, imports, layouts, objects):
 
 
 def windows_target(name, objects, public, inits, directory, work, action, foreign, exported, providers,
-                   imports, layouts, shared, runtime, slots, entry, entry_kind, custom, cache):
+                   imports, layouts, shared, runtime, slots, entry, entry_kind, custom, cache, windowed):
     """Link a PE executable or DLL. An image that uses libraries, and every
     library, shares the runtime in slurbrt.dll beside it; an executable on
     its own contains the runtime.
@@ -521,6 +542,8 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
         else:
             lines += ["extern sl_unhandled_handler"]
         flags = (1 if entry_kind[0] == "5" else 0) | (2 if "args" in entry_kind else 0)
+        if windowed:
+            flags |= 4  # os_write accepts absent standard output streams in GUI processes
         lines += ["section .text", "global _start", "extern sl_run", f"extern sl_{entry}",
                   "_start:", "    sub rsp,56", f"    lea rcx,[rel sl_{entry}]", "    lea rdx,[rel startup]",
                   "    mov r8,[rel sl_unhandled_handler]", f"    mov r9d,{flags}",
@@ -550,7 +573,8 @@ def windows_target(name, objects, public, inits, directory, work, action, foreig
     image = work / "program.exe"
     # Native entries marked public are exported from the executable too.
     public_entries = [definition(work, name + ".exe", sorted(exported), "NAME")] if exported else []
-    build.run("ld", "-e", "_start", "--subsystem", "console", "--no-insert-timestamp", "--stack", "8388608",
+    subsystem = "windows" if windowed else "console"
+    build.run("ld", "-e", "_start", "--subsystem", subsystem, "--no-insert-timestamp", "--stack", "8388608",
               "-o", image, *objects, *public_entries, *base, *foreign)
     destination = directory / (name + ".exe")
     os.replace(image, destination)
@@ -613,23 +637,40 @@ def tool_identity(program):
     return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
+def windows_archive(cache, work, name, exports, *, tag=""):
+    """Make an import library for named functions, including DLL forwarders."""
+    tools = tool_identity("dlltool") + tool_identity("as")
+    source = definition(work, name + ".dll", exports)
+    key = hashlib.sha256(b"win64-import-1\0" + tools + source.read_bytes())
+    entry = cache / "objects" / (tag + name + "-" + key.hexdigest())
+    library = work / (tag + name + ".a")
+    data = cache_read(entry)
+    if data is None:
+        build.run("dlltool", "-m", "i386:x86-64", "-D", name + ".dll", "-d", source, "-l", library)
+        cache_write(entry, library.read_bytes())
+    else:
+        library.write_bytes(data)
+    return library
+
+
 def windows_imports(cache, work):
     """Materialize verified private inputs, including for a shared runtime."""
-    tools = tool_identity("dlltool") + tool_identity("as")
-    systems = []
-    for name, exports in (("kernel32", KERNEL32), ("KERNELBASE", KERNELBASE)):
-        source = definition(work, name + ".dll", exports)
-        key = hashlib.sha256(b"win64-import-1\0" + tools + source.read_bytes())
-        entry = cache / "objects" / (name + "-" + key.hexdigest())
-        library = work / (name + ".a")
-        data = cache_read(entry)
-        if data is None:
-            build.run("dlltool", "-m", "i386:x86-64", "-D", name + ".dll", "-d", source, "-l", library)
-            cache_write(entry, library.read_bytes())
-        else:
-            library.write_bytes(data)
-        systems.append(library)
-    return systems
+    return [windows_archive(cache, work, name, exports)
+            for name, exports in (("kernel32", KERNEL32), ("KERNELBASE", KERNELBASE))]
+
+
+def native_imports(cache, work, files, symbols):
+    # ld can mistake a forwarded function in a DLL for imported data.
+    # Keep the public DLL name and leave forwarding to the Windows loader.
+    # Resolve each declared name once, in manifest order.
+    pending = set(symbols)
+    libraries = []
+    for path in files:
+        needed = pending.intersection(pe_exports(path))
+        if needed:
+            libraries.append(windows_archive(cache, work, path.stem, sorted(needed), tag="native-"))
+            pending.difference_update(needed)
+    return libraries
 
 
 def runtime_library(directory, work, runtime, systems, cache):
@@ -981,7 +1022,7 @@ def expected(provider, imports, layouts):
     return lines + [f"public {symbol}" for symbol in used]
 
 
-def startup(work, inits, providers=(), imports=(), layouts=(), custom=False):
+def startup_source(inits, providers=(), imports=(), layouts=(), custom=False):
     # The runtime calls sl_startup once before Main. It checks every
     # library against the contracts recorded here, has each library verify
     # the libraries it imports from, then initializes the libraries and
@@ -1005,8 +1046,12 @@ def startup(work, inits, providers=(), imports=(), layouts=(), custom=False):
     if not custom:
         # No handler was selected: the runtime prints the standard report.
         body += ["global sl_unhandled_handler", "section .data", "sl_unhandled_handler: dq 0", ""]
+    return "\n".join(lines + data + ["section .text"] + body)
+
+
+def startup(work, inits, providers=(), imports=(), layouts=(), custom=False):
     source = work / "startup.asm"
-    source.write_text("\n".join(lines + data + ["section .text"] + body), encoding="ascii")
+    source.write_text(startup_source(inits, providers, imports, layouts, custom), encoding="ascii")
     return assemble(source, work / "startup.o")
 
 
@@ -1027,21 +1072,21 @@ def assembler_identity():
     return key.digest()
 
 
-def cached_object(cache, source, output, *defines):
+def cached_object(cache, source, output, *defines, backend=None, target=PROFILE):
     """Keep the linker's working objects private to the current build.
 
     The key includes the exact assembly, including selected providers
     and any debug paths. Metadata and imports are rechecked on every link.
     """
     key = hashlib.sha256(assembler_identity())
-    key.update(("\0".join((source.name, *defines)) + "\0").encode())
+    key.update(("\0".join((target, source.name, *defines)) + "\0").encode())
     key.update(source.read_bytes())
     folder = cache / "objects"
     folder.mkdir(exist_ok=True)
     entry = folder / key.hexdigest()
     data = cache_read(entry)
     if data is None:
-        assemble(source, output, *defines)
+        (backend or assemble)(source, output, *defines)
         cache_write(entry, output.read_bytes())
     else:
         output.write_bytes(data)
@@ -1096,8 +1141,10 @@ def main():
     path = args.path.resolve()
     directory = (path if path.is_dir() else path.parent) / "build" / "slurb"
     try:
-        units = list(targets(path, args.target, args.command == "test"))
-        package = manifest(path)["package"]["name"] if path.is_dir() else path.stem
+        spec = manifest(path) if path.is_dir() else None
+        units = list(targets(path, args.target, args.command == "test", spec))
+        package = spec["package"]["name"] if spec else path.stem
+        windowed = {t["name"] for t in spec["target"] if t.get("windowed")} if spec else set()
         if not units:
             raise ValueError("no matching target")
         directory.mkdir(parents=True, exist_ok=True)
@@ -1107,7 +1154,8 @@ def main():
             libraries = dependencies(path, output, stage, {}, debug=args.debug)
             for name, sources, entry, kind, native in units:
                 status = compile_target(name, sources, entry, output, args.command, kind,
-                                        libraries, native, directory / ".cache", package, args.debug)
+                                        libraries, native, directory / ".cache", package, args.debug,
+                                        windowed=name in windowed)
                 if status:
                     print(f"{name}: test exited with {status}", file=sys.stderr)
                     return 1

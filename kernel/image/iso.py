@@ -5,7 +5,8 @@ import shutil
 
 SECTOR = 2048
 ESP_LBA = 24
-ESP_SECTORS = 16384  # 512-byte logical sectors
+ESP_SECTORS = 32768  # 512-byte logical sectors. One sector per cluster.
+FAT_SECTORS = (ESP_SECTORS + 255) // 256  # 256 two-byte entries per sector
 DATE = b"2026121200000000\0"
 
 
@@ -38,16 +39,16 @@ def check_efi(data):
 def esp(executable):
     disk = bytearray(ESP_SECTORS * 512)
     pack_into("<3s8sHBHBHHBHHHII", disk, 0, b"\xeb\x3c\x90", b"SLURBOS ",
-              512, 1, 1, 2, 512, ESP_SECTORS, 0xf8, 64, 32, 64, 0, 0)
+              512, 1, 1, 2, 512, ESP_SECTORS, 0xf8, FAT_SECTORS, 32, 64, 0, 0)
     pack_into("<BBBI11s8s", disk, 36, 0x80, 0, 0x29, 0x534c5552, b"SLURBOS    ", b"FAT16   ")
     disk[510:512] = b"\x55\xaa"
-    root = (1 + 128) * 512
+    root = (1 + 2 * FAT_SECTORS) * 512
     base = root + 32 * 512
     blocks = (len(executable) + 511) // 512
     if base + (blocks + 2) * 512 > len(disk):
         raise ValueError("BOOTX64.EFI exceeds FAT image")
     chain = [0xfff8, 0xffff, 0xffff, 0xffff, *range(5, 4 + blocks), 0xffff]
-    for sector in (1, 65):
+    for sector in (1, 1 + FAT_SECTORS):
         pack_into(f"<{len(chain)}H", disk, sector * 512, *chain)
 
     def item(pos, name, cluster, length=0):

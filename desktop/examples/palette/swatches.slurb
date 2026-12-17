@@ -1,0 +1,42 @@
+module Swatches;
+import Graphics.Rgba;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.Image;
+import Graphics.Canvas;
+
+// A separate, replaceable class library. The middle of the sample
+// shows the original color. The small tiles show mixes with white.
+public class Pigment {
+    int red;
+    int green;
+    int blue;
+    public string Code;
+    public Pigment(int r, int g, int b, string hex) {
+        red = r; green = g; blue = b; Code = hex;
+    }
+    public uint Tint(int white) {
+        let ink = 100 - white;
+        return Rgba((red * ink + 255 * white) / 100, (green * ink + 255 * white) / 100,
+            (blue * ink + 255 * white) / 100, 255);
+    }
+    public void Sample(ref Canvas canvas, Scale scale, Rect area) {
+        let split = area.Bottom - 28;
+        canvas.Fill(scale.Pixels(Rect(area.Left, area.Top, area.Right, split - 4)), Tint(0));
+        let mut i = 0;
+        while (i < 5) {
+            let left = area.Left + (area.Right - area.Left + 4) * i / 5;
+            let right = area.Left + (area.Right - area.Left + 4) * (i + 1) / 5 - 4;
+            canvas.Fill(scale.Pixels(Rect(left, split, right, area.Bottom)), Tint(15 + 17 * i));
+            i += 1;
+        }
+    }
+}
+
+public Pigment Teal() => Pigment(12, 126, 119, "#0C7E77");
+public Pigment Coral() => Pigment(225, 87, 68, "#E15744");
+public Pigment Indigo() => Pigment(80, 79, 181, "#504FB5");

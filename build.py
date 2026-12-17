@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -34,23 +35,26 @@ PROGRAMS = (("hello", "Hello.Main", 4, 0), ("crash", None, 1, 0), ("malformed", 
             ("memcheck", "MemCheck.Main", 8, 128), ("waitcheck", "WaitCheck.Main", 4, 0),
             ("bank", "LedgerWorker.Main", 4, 0),
             ("shell", "Shell.Main", 16, 192), ("upper", "Upper.Main", 4, 0),
-            ("iocheck", "IoCheck.Main", 4, 0), ("picture", "Picture.Main", 4, 800),
+            ("iocheck", "IoCheck.Main", 4, 4), ("picture", "Picture.Main", 4, 800),
             ("paint", "Paint.Main", 4, 800), ("ticker", "Ticker.Main", 4, 0),
-            ("form", "Form.Main", 4, 800), ("compositor", "Compositor.Main", 4, 1800),
-            ("formwindow", "Form.Window", 4, 400), ("tally", "Tally.Window", 4, 300))
+            ("form", "Form.Main", 4, 800), ("compositor", "Compositor.Main", 8, 4096),
+            ("formwindow", "Form.Window", 4, 400), ("tally", "Tally.Window", 4, 300),
+            ("layers", "Layers.Main", 4, 900), ("wincheck", "WinCheck.Main", 8, 320),
+            ("sketch", "Sketch.Main", 8, 1152))
 # Programs that start at another entry of a program's source.
 SOURCES = {"formwindow": "form"}
 # Programs built with the toolkit in programs/toolkit, and its font.
-TOOLKIT = ("form", "compositor", "tally")
-CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "loader", "waits", "queues", "processes", "jobs", "channel", "ledger", "assembler", "tools", "session", "kernel"]
-HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form", "compositor", "tally")
+TOOLKIT = ("form", "compositor", "tally", "layers", "wincheck", "sketch")
+CORE = ["console", "breaks", "memory", "virtual", "pager", "views", "storage", "components", "libraries", "applications", "access", "accounts", "settings", "releases", "portable", "loader", "waits", "queues", "processes", "jobs", "broker", "recovery", "preferences", "tty", "channel", "ledger", "assembler", "tools", "session", "kernel"]
+HOSTED = ("ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter", "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker", "form", "compositor", "tally", "layers", "wincheck", "sketch")
 
 
 # A quick check must finish within this many seconds. Longer ones belong
 # to the full tier, which runs only on request.
 QUICK_LIMIT = 30
 # The hosted checks of the quick tier, by function of kernel/tests/hosted.py.
-QUICK_HOSTED = ("corpus", "interactive_slurb", "native_tools", "terminal")
+QUICK_HOSTED = ("graphics_sessions", "system_sessions", "application_sessions", "offline_applications", "window_service", "split_workspace", "desktop_session",
+                "drawing", "interactive_slurb", "native_tools", "terminal")
 
 
 def run(*args, **options):
@@ -129,6 +133,20 @@ def translate(compiler, source, asm):
     return asm
 
 
+def refresh_driver():
+    """The Linux package driver can change without a compiler stage changing."""
+    if HOST == "linux":
+        driver = OUT / "slurb"
+        content = (ROOT / "compiler/driver.py").read_bytes().replace(b"\r\n", b"\n")
+        if not driver.exists() or driver.read_bytes() != content:
+            temporary = OUT / "slurb.tmp"
+            temporary.write_bytes(content)
+            temporary.chmod(0o755)
+            temporary.replace(driver)
+        elif not os.access(driver, os.X_OK):
+            driver.chmod(0o755)
+
+
 def bootstrap(test, reuse=False):
     began = perf_counter()
     run(sys.executable, seed.ROOT / "build.py", *(["--test"] if test else []))
@@ -144,6 +162,7 @@ def bootstrap(test, reuse=False):
             key.update(path.name.encode() + b"\0" + path.read_bytes())
     stamp = OUT / "stages.sha256"
     if reuse and SLURB.is_file() and stamp.is_file() and stamp.read_text() == key.hexdigest():
+        refresh_driver()
         print(f"Slurb stages unchanged ({HOST}).", flush=True)
         return
     stamp.unlink(missing_ok=True)
@@ -166,10 +185,7 @@ def bootstrap(test, reuse=False):
         sys.exit("compiler bootstrap did not converge")
     if (OUT / ("compiler2" + seed.OBJ)).read_bytes() != (OUT / ("compiler3" + seed.OBJ)).read_bytes():
         sys.exit("compiler objects did not converge")
-    if HOST == "linux":
-        driver = OUT / "slurb"
-        driver.write_bytes((ROOT / "compiler/driver.py").read_bytes().replace(b"\r\n", b"\n"))
-        driver.chmod(0o755)
+    refresh_driver()
     if test:
         cpu = platform.processor() or platform.machine()
         if HOST == "linux" and Path("/proc/cpuinfo").exists():
@@ -216,10 +232,12 @@ def module(source, name, target):
     # The freestanding linker accepts a single Slurb unit per program, so
     # the parts of a program go into one file with their imports first.
     parts = []
-    if name == "shell":
-        parts = sorted((source.parent / "shell").glob("*.slurb"))
+    if name in ("shell", "compositor", "sketch"):
+        parts = sorted((source.parent / name).glob("*.slurb"))
+    if name == "sketch":
+        parts.append(ROOT / "desktop/shared/brush.slurb")
     if name in TOOLKIT:
-        parts = sorted((ROOT / "programs/toolkit").glob("*.slurb"))
+        parts += sorted((ROOT / "programs/toolkit").glob("*.slurb"))
     if parts:
         lines = [line for part in [source, *parts] for line in part.read_text(encoding="ascii").split("\n")]
         if name in TOOLKIT:
@@ -293,6 +311,17 @@ def volume(folder):
             run("nasm", "-Werror", "-f", "bin", "-DPROBE=" + name, "-o", binary, native / "probes.asm",
                 cwd=folder)
         files.append((name.encode("ascii"), executable(binary.read_bytes(), stack, heap)))
+    finish_volume(folder, files)
+
+
+def finish_volume(folder, files):
+    if folder == EFI:
+        # The guest runs this checked multi-module image directly. Hosted
+        # kernels only run their linked twins. Their desktop clients have
+        # separate native launchers.
+        from desktop.guest import link
+        for name, image in link.guest_apps(OUT / "desktop-port"):
+            files.append((name, executable(image, 16, 24576)))
     # The compiler is the same program on both targets. The hosted
     # adapter has an immutable twin and never executes bytes from disk.
     files.append((b"slc", executable(native_compiler(), 16, 0)))
@@ -301,7 +330,13 @@ def volume(folder):
     for name, data in files:
         directory += name.ljust(16, b"\0") + struct.pack("<2I", offset, len(data))
         offset += len(data)
-    (folder / "programs.pak").write_bytes(directory + b"".join(data for name, data in files))
+    from kernel.image import components
+    (folder / "programs.pak").write_bytes(directory + b"".join(data for name, data in files) + components.examples(folder))
+
+
+def hosted_order():
+    """Link order shared by the normal and diagnostic hosted adapters."""
+    return ["platform", CORE[0], "hostproc", *HOSTED, "twinend", *CORE[1:-1], "digest", CORE[-1], "hello"]
 
 
 def system(target):
@@ -323,20 +358,29 @@ def system(target):
     objects += [module(ROOT / "kernel/core" / (name + ".slurb"), name, target) for name in CORE]
     objects.insert(-1, programs["digest"])
     if not guest:
-        objects[2:2] = [assemble(PLATFORM / "hostproc.asm", "hostproc", target),
-                        *(programs[name] for name in HOSTED),
-                        assemble(PLATFORM / "twinend.asm", "twinend", target)]
-        objects.append(programs["hello"])
+        units = {obj.stem: obj for obj in objects}
+        units.update(programs)
+        for unit in ("hostproc", "twinend"):
+            units[unit] = assemble(PLATFORM / (unit + ".asm"), unit, target)
+        objects = [units[name] for name in hosted_order()]
     output = EFI / "BOOTX64.EFI" if guest else SHELL
     link(output, objects, target)
     return objects
 
 
 def quick_tests():
+    from desktop import quick
+    with tempfile.TemporaryDirectory(dir=OUT, prefix="desktop-") as stage:
+        desktop = list(quick.commands(Path(stage)))
+        quick_checks(desktop)
+
+
+def quick_checks(desktop):
     """Run the quick tier: independent checks in parallel, each in its own
     process and each stopped as a failure after QUICK_LIMIT seconds."""
     from compiler.tests import regressions
     checks = [(f"hosted {name}", [sys.executable, ROOT / "build.py", "--check", name]) for name in QUICK_HOSTED]
+    checks += desktop
     checks += [(f"regressions {probe.__name__}",
                 [sys.executable, ROOT / "compiler/tests/regressions.py", probe.__name__])
                for probe in regressions.PROBES if probe.__name__ not in regressions.SLOW]
@@ -354,12 +398,18 @@ def quick_tests():
 
     began = perf_counter()
     failed = []
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+    # Each check can launch several tools. At six concurrent builds, compiler
+    # probes repeatedly hit QUICK_LIMIT on the 12-thread development host.
+    workers = min(3, max(1, (os.cpu_count() or 2) // 2))
+    with ThreadPoolExecutor(workers) as pool:
         for name, seconds, problem in pool.map(check, checks):
             print(f"{'FAIL' if problem else 'ok  '} {seconds:5.1f} s  {name}", flush=True)
             if problem:
                 failed.append(name)
-                print(problem.rstrip()[-4000:], flush=True)
+                # Windows test consoles may use a legacy code page.
+                # Preserve a failure even if it contains non-native text.
+                encoding = sys.stdout.encoding or "utf-8"
+                print(problem.rstrip()[-4000:].encode(encoding, "backslashreplace").decode(encoding), flush=True)
     print(f"{len(checks) - len(failed)} of {len(checks)} quick checks passed in "
           f"{perf_counter() - began:.0f} s. --full-test runs every check.", flush=True)
     if failed:
@@ -404,6 +454,11 @@ def main():
     if args.test:
         from kernel.tests import hosted
         hosted.test(objects)
+        for package in ("graphics", "gui", "keyboard", "desk", "apps", "scene", "vulkan", "viewer"):
+            run(sys.executable, ROOT / "compiler/driver.py", "test", ROOT / "desktop" / package)
+        for suite in ("storage", "preview", "lifetime", "panels", "native", "presentation"):
+            run(sys.executable, ROOT / "desktop/tests.py", suite)
+        run(sys.executable, ROOT / "desktop/check_guides.py")
         run(sys.executable, ROOT / "compiler/tests/regressions.py", cwd=ROOT)
     if not args.host_only:
         from kernel.image import iso

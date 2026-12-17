@@ -1,0 +1,19 @@
+[package]
+name = "desktop-snapshot"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../../graphics", target = "graphics" }
+gui = { path = "../../gui", target = "gui" }
+
+[[target]]
+name = "snapshot"
+kind = "exe"
+entry = "Greeting.Main"
+sources = ["../greeting.slurb", "snapshot.slurb"]
+
+[[target]]
+name = "paired"
+kind = "exe"
+entry = "Greeting.Main"
+sources = ["../greeting.slurb", "paired.slurb"]

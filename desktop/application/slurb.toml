@@ -1,0 +1,19 @@
+[package]
+name = "application"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+
+[[target]]
+name = "application"
+kind = "dll"
+sources = ["application.slurb", "view.slurb", "../native/host.slurb", "../native/memory.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb"]
+native = ["X11"]

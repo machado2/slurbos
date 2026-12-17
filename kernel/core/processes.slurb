@@ -69,11 +69,16 @@ import Queues.Cpu;
 import Queues.Ready;
 import Queues.ReadyCount;
 import Queues.TakeReady;
+import Queues.Unready;
 import Queues.Running;
 import Queues.Complete;
 import Queues.BeginQueues;
 import Queues.EndQueues;
-import Platform.Write;
+import Console.Capture;
+import Console.Emit;
+import Tty.Shell;
+import Tty.Key;
+import Tty.Pump;
 import Platform.Read;
 import Platform.Cores;
 import Platform.Quiet;
@@ -102,6 +107,8 @@ import Storage.StartRead;
 import Storage.AdvanceRead;
 import Storage.ReadBuffer;
 import Storage.StartModify;
+import Storage.StartReplace;
+import Storage.Stage;
 import Storage.StartCopy;
 import Storage.AdvanceModify;
 import Storage.WriteBuffer;
@@ -113,6 +120,18 @@ import Loader.Load;
 import Loader.Locate;
 import Loader.Length;
 import Loader.Programs;
+import Jobs.StartApp;
+import Access.Permits;
+import Access.Local;
+import Access.ReleaseLocal;
+import Access.Unbind;
+import Broker.DesktopRequest;
+import Broker.Notice;
+import Broker.DisplayNotice;
+import Broker.Depart;
+import Settings.Transfer;
+import Settings.Section;
+import Settings.EndSession;
 
 // Process table: Slots() records of 192 bytes at 0x50d00000.
 //   0 state: 0 free, 1 ready, 2 receiving, 3 sending, 4 exited, 5 running
@@ -123,7 +142,9 @@ import Loader.Programs;
 //   28 tick budget or -1 for none, 32 times scheduled, 36 job, 40 most pages it may hold,
 //   44 heap pages, 48 most stack pages, 52 most heap pages, 56 pages held,
 //   60 ticks used when its budget last began
-//   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file, 4 shared memory),
+//   64 sixteen handles of eight bytes: kind (1 console, 2 channel, 3 file,
+//      4 shared memory, 5 session launcher at reserved slot zero,
+//      6 private application storage, 7 desktop role at slot zero),
 //      rights (1 read or receive, 2 write or send) and a 32-bit object
 // The adapter records 32-bit page indices alongside native mappings.
 // Channels: Slots() records of 336 bytes at 0x50d40000: 0 first message, 4 count,
@@ -296,6 +317,13 @@ int Unpin(int c) => Hold(c, 3, -1);
 // A handle is an index into the process's own table. Nothing a process
 // passes can name an object it was not granted.
 int Entry(int p, int handle) => Record(p) + 64 + handle * 8;
+// Two reserved bytes travel with a scoped file handle through Share
+// and channel transfer. Zero denotes a direct, one-job file grant.
+int Ticket(int h) => Fetch(h + 2) + Fetch(h + 3) * 256;
+int Stamp(int h, int ticket) {
+    Put(h + 2, ticket & 255);
+    return Put(h + 3, ticket >> 8);
+}
 int Drop(int p, int handle) {
     if (handle < 0 || handle > 15) { return -1; }
     let h = Entry(p, handle);
@@ -303,31 +331,51 @@ int Drop(int p, int handle) {
     if (kind == 0) { return -1; }
     let rights = Fetch(h + 1);
     let object = Get32(h + 4);
+    if (kind == 6 && object > 65536) { Unbind(p, object); }
+    if (kind == 3 && Ticket(h) != 0) { ReleaseLocal(Ticket(h), p); }
     Put(h, 0);
     Put(h + 1, 0);
+    Stamp(h, 0);
     Set32(h + 4, 0);
-    if (kind == 2) { Hold(object, rights, -1); }
+    if (kind == 2 || kind == 5) { Hold(object, rights, -1); }
     if (kind == 4) { FreeBlock(object); }
     return 0;
 }
 int Grant(int p, int handle, int kind, int rights, int object) {
     if (p < 0 || p >= Slots() || handle < 0 || handle > 15) { return -1; }
-    if (State(p) == 0 || State(p) >= 4 || kind < 1 || kind > 4 || rights < 1 || rights > 3) { return -1; }
-    if (kind == 2 && (object < 0 || object >= Slots() || Get32(Queue(object) + 8) + Get32(Queue(object) + 12) == 0)) { return -1; }
+    if (State(p) == 0 || State(p) >= 4 || kind < 1 || kind > 7 || rights < 1 || rights > 3) { return -1; }
+    if (kind == 5 && (handle != 0 || rights != 2)) { return -1; }
+    if (kind == 6 && (handle != 15 || rights != 3 || object < 1)) { return -1; }
+    if (kind == 7) {
+        let program = Get32(Record(p) + 4);
+        if (handle != 0 || rights != 1 || object < 5 || object > 16 ||
+            program != (object == 14 || object == 15 ? 32 : 37)) { return -1; }
+    }
+    let channel = kind == 2 || kind == 5;
+    if (channel && (object < 0 || object >= Slots() || Get32(Queue(object) + 8) + Get32(Queue(object) + 12) == 0)) { return -1; }
     // Pin before replacing a handle, even when it holds the last reference.
     if (kind == 4 && ((rights & 1) == 0 || BlockSize(object) <= 0 || Pin(object) != 0)) { return -1; }
-    if (kind == 2) { Hold(object, rights, 1); }
+    if (channel) { Hold(object, rights, 1); }
     Drop(p, handle);
     let h = Entry(p, handle);
     Put(h, kind);
     Put(h + 1, rights);
+    Stamp(h, 0);
     Set32(h + 4, object);
     return 0;
+}
+int GrantFile(int p, int handle, int rights, int object, int ticket) {
+    if (ticket < 1 || (Local(ticket) != 0 && Local(ticket) != p + 1) || Permits(ticket, object, rights) != 1) { return -1; }
+    if (Grant(p, handle, 3, rights, object) != 0) { return -1; }
+    return Stamp(Entry(p, handle), ticket);
 }
 int Lookup(int p, int handle, int kind, int rights) {
     if (handle < 0 || handle > 15) { return -1; }
     let h = Entry(p, handle);
     if (Fetch(h) != kind || (Fetch(h + 1) & rights) != rights) { return -1; }
+    // Losing access to a valid handle is an ordinary I/O outcome.
+    // The program can still offer a copy or keep unsaved edits.
+    if (kind == 3 && Ticket(h) != 0 && Permits(Ticket(h), Get32(h + 4), rights) != 1) { return -10; }
     return Get32(h + 4);
 }
 // A free handle of the process, never handle zero, or -1.
@@ -368,7 +416,16 @@ int Translate(int p, int offset, int length, int write) {
     if (write != 0 && PageMode(p, v) != 2 && Touch(p, v, 1) != 0) { return -1; }
     return Mapped(p, v);
 }
+// External termination must account for both queued threads and a
+// quantum still running on another CPU. Only the scheduler edits links.
+int Terminate(int p, int status) {
+    if (State(p) == 0 || State(p) == 4) { return 0; }
+    if (State(p) == 5) { return Budget(p, -9); }
+    if (State(p) == 1) { Unready(p); }
+    return Stop(p, status);
+}
 int Stop(int p, int status) {
+    if (Get32(Record(p) + 4) == 37 || Get32(Record(p) + 4) == 32) { Depart(p); }
     ReleaseScreen(p);
     EndWait(p);
     Set32(Record(p), 4);
@@ -485,20 +542,35 @@ int Deliver(int p, int moved) {
     let a = Record(p);
     let c = Lookup(p, Reg(p, 1), 2, 2);
     let n = Reg(p, 3);
+    let poll = Reg(p, 0) == 51;
+    // A service can receive a reply address of the wrong kind. TryPass
+    // validates the destination before it consumes any caller resource.
+    if (poll && (c < 0 || n < 0 || n > 64)) { return Reply(p, -1); }
     if (c < 0 || n < 0 || n > 64) { return Stop(p, -2); }
     let offset = Reg(p, 2);
     let source = Translate(p, offset, n, 0);
     if (source < 0) { return Stop(p, -2); }
     if (moved != 0) {
-        if (moved < 1 || moved > 15 || moved == Reg(p, 1) || Fetch(Entry(p, moved)) == 0) { return Stop(p, -2); }
+        if (moved < 1 || moved > 15 || moved == Reg(p, 1) || Fetch(Entry(p, moved)) == 0) {
+            if (poll) { return Reply(p, -1); }
+            return Stop(p, -2);
+        }
         let h = Entry(p, moved);
+        if (Fetch(h) >= 6 || (Fetch(h) == 3 && Local(Ticket(h)) != 0)) { return Reply(p, -1); }
+        if (Fetch(h) == 3) {
+            let file = Lookup(p, moved, 3, Fetch(h + 1));
+            if (file < 0) { return Reply(p, file); }
+        }
         if (Fetch(h) == 2 && Reaches(Get32(h + 4), c) == 1) { return Reply(p, -1); }
     }
     let ch = Queue(c);
     // Nobody can ever receive it.
     if (Get32(ch + 12) == 0) { return Reply(p, -1); }
     let count = Get32(ch + 4);
-    if (count == 4) { return Block(p, 3, c); }
+    if (count == 4) {
+        if (poll) { return Reply(p, -6); }
+        return Block(p, 3, c);
+    }
     let m = ch + 16 + ((Get32(ch) + count) % 4) * 80;
     Set32(m, n);
     Set32(m + 4, p);
@@ -511,9 +583,11 @@ int Deliver(int p, int moved) {
         let h = Entry(p, moved);
         Put(m + 72, Fetch(h));
         Put(m + 73, Fetch(h + 1));
+        Stamp(m + 72, Ticket(h));
         Set32(m + 76, Get32(h + 4));
         Put(h, 0);
         Put(h + 1, 0);
+        Stamp(h, 0);
         Set32(h + 4, 0);
     }
     Set32(ch + 4, count + 1);
@@ -587,7 +661,7 @@ int RecordIo(int p, int q, int op, int result) {
     if (result == -6) { return Increment(row + 20); }
     if (result < 0) { return Increment(row + 24); }
     if (op == 6 || op == 12 || op == 45) { AddBytes(row + 4, result); }
-    if (op == 13 || op == 35 || op == 45) { AddBytes(row + 12, result); }
+    if (op == 13 || op == 35 || op == 45 || op == 52) { AddBytes(row + 12, result); }
     return 0;
 }
 int ReleaseFile(int r) {
@@ -649,7 +723,7 @@ int SubmitFile(int p, int id, int position, int n, int page) {
         Set32(r + 40, buffer);
     }
     let mut snapshot = 0;
-    if (op == 35) { snapshot = page; }  // virtual range, captured at the FIFO head
+    if (op == 35 || op == 52) { snapshot = page; }  // virtual range, captured at the FIFO head
     if (op == 13 && n > 0) {
         snapshot = NewFrame(1533);
         if (snapshot < 0) { return Reply(p, -2); }
@@ -684,7 +758,31 @@ int SubmitFile(int p, int id, int position, int n, int page) {
     BeginWait(p, 6, 0, -1);
     return Set32(Record(p), 6);
 }
+// Only the FIFO head owns Stage. A synchronous caller cannot change its
+// mapping while blocked. Validate and copy one page per turn, including
+// the last partial page. Do not start a transaction on any failed read.
+int ReplaceStep(int p, int r, bool cancelled) {
+    let step = Get32(r + 20);
+    if (step == 0) { return AdvanceModify(cancelled ? 1 : 0); }
+    if (cancelled) { return 6; }
+    let n = Get32(r + 12);
+    let pos = (-1 - step) * 4096;
+    if (pos < n) {
+        let count = n - pos < 4096 ? n - pos : 4096;
+        let page = Translate(p, Get32(r + 16) + pos, count, 0);
+        if (page < 0) { return 3; }
+        let mut i = 0;
+        while (i < count) {
+            Put(Stage() + pos + i, FrameRead(page, i));
+            i += 1;
+        }
+        if (pos + count < n) { Set32(r + 20, step - 1); return -2; }
+    }
+    Set32(r + 20, 0);
+    return StartReplace(Get32(r), n, Get32(r + 8));
+}
 int WriteStep(int p, int r, bool cancelled) {
+    if (Get32(r + 28) == 52) { return ReplaceStep(p, r, cancelled); }
     if (Get32(r + 28) == 35) { return SyncStep(p, r, cancelled ? 1 : 0); }
     if (Get32(r + 20) != -1) { return AdvanceModify(cancelled ? 1 : 0); }
     if (Get32(r + 28) == 45) {
@@ -736,7 +834,7 @@ int ProgressFile() {
     let r = RequestSlot(q);
     let cancelled = q < 1024 ? State(p) != 6 : Get32(r + 32) == 3;
     let op = Get32(r + 28);
-    let writing = op == 13 || op == 14 || op == 35 || op == 45;
+    let writing = op == 13 || op == 14 || op == 35 || op == 45 || op == 52;
     let result = writing ? WriteStep(p, r, cancelled) : ReadStep(p, r, cancelled);
     if (result == -2) { return 0; }
     let next = Get32(r + 24);
@@ -845,8 +943,8 @@ int ConsoleText(int p, int offset) {
         if (first <= 0 || second <= 0) { return -1; }
     }
     while (i < n + 4) {
-        if (i < head) { Write(FrameRead(first, offset % 4096 + i)); }
-        else { Write(FrameRead(second, i - head)); }
+        if (i < head) { Emit(FrameRead(first, offset % 4096 + i)); }
+        else { Emit(FrameRead(second, i - head)); }
         i += 1;
     }
     return 0;
@@ -866,16 +964,18 @@ int ScreenCall(int p) {
     let size = ScreenOpen();
     if (size < 0) { return Reply(p, -1); }
     Set32(35628, p + 1);
+    Put(4111, Lookup(p, 0, 5, 2) >= 0 || Lookup(p, 0, 7, 1) == 13 ? 1 : 0);
     return Reply(p, size);
 }
 int ReleaseScreen(int p) {
     if (Get32(35628) != p + 1) { return 0; }
+    Put(4111, 0);
     Set32(35632, ScreenClose());
     Set32(35636, 1);
     return Set32(35628, 0);
 }
-// Present(x, y, width, height, buffer): copy a rectangle of 0x00RRGGBB
-// pixels, rows width * 4 bytes apart, from the owner's memory to the screen.
+// Present accepts packed 0x00RRGGBB rows. PresentRows lets the display
+// owner point at the changed part of an existing image with its stride.
 int Present(int p) {
     if (Get32(35628) != p + 1) { return Reply(p, -1); }
     let place = Reg(p, 1);
@@ -885,18 +985,37 @@ int Present(int p) {
     let w = extent & 65535;
     let h = (extent >> 16) & 65535;
     let buffer = Reg(p, 2);
+    let stride = Reg(p, 0) == 55 ? Reg(p, 4) : w * 4;
     if (w == 0 || h == 0 || x + w > 1024 || y + h > 768 || buffer < 0 || buffer % 4 != 0 ||
-        buffer > 2147483647 - w * h * 4) { return Reply(p, -1); }
+        stride < w * 4 || stride > 4096 || stride % 4 != 0 ||
+        buffer > 2147483647 - (h - 1) * stride - w * 4) { return Reply(p, -1); }
+    // Resolve the entire source before changing a single display pixel.
+    // A fault can rotate an earlier cold page out of its working frame.
+    // Check residency again after the last fault. The scheduler keeps p
+    // stopped and no further operation here can evict a source page.
+    let first = buffer / 4096;
+    // With a stride of at most one page, every page here supplies pixels.
+    let last = (buffer + (h - 1) * stride + w * 4 - 1) / 4096;
+    let mut v = first;
+    while (v <= last) {
+        if (Translate(p, v * 4096, 4096, 0) < 0) { return Reply(p, -1); }
+        v += 1;
+    }
+    v = first;
+    while (v <= last) {
+        if (Mapped(p, v) <= 0) { return Reply(p, -1); }
+        v += 1;
+    }
     let mut row = 0;
     while (row < h) {
-        let mut source = buffer + row * w * 4;
+        let mut source = buffer + row * stride;
         let mut target = ((y + row) * 1024 + x) * 4;
         let mut left = w * 4;
         while (left > 0) {
             let room = 4096 - source % 4096;
             let n = left < room ? left : room;
-            let frame = Translate(p, source, n, 0);
-            if (frame < 0 || ScreenCopy(frame, source % 4096, target, n) != 0) { return Reply(p, -1); }
+            let frame = Mapped(p, source / 4096);
+            if (ScreenCopy(frame, source % 4096, target, n) != 0) { return Reply(p, -1); }
             source += n;
             target += n;
             left -= n;
@@ -929,6 +1048,11 @@ int Woken(int p) {
     while (q < limit) {
         let state = State(q);
         if (q != p && (state == 1 || state == 5) && Get32(Node(q) + 40) != 0) { return 1; }
+        // A scripted event can initiate several writes followed by a
+        // transactional replacement. A client waiting for that I/O is
+        // still handling the event. Only the headless replay path uses
+        // this barrier. Other jobs and live input remain independent.
+        if (state == 6 && Get32(Record(q) + 36) == Get32(Record(p) + 36)) { return 1; }
         q += 1;
     }
     return 0;
@@ -961,9 +1085,11 @@ int Answers(int p, int c) {
 // effect before the next and every run of a script is the same, while a
 // stream of messages cannot hold the script back.
 int Arrived(int p) {
+    if ((Get32(Record(p) + 4) == 37 || Lookup(p, 0, 7, 1) == 14) && Notice(p) != 0) { return 0x60000000; }
     let owner = Get32(35628) == p + 1;
     let mut event = 0;
     if (owner) {
+        if (DisplayNotice() == 1) { return 0x60000000; }
         event = Input();
         if (event > 0) { return event; }
     }
@@ -1067,8 +1193,18 @@ int Service(int p) {
         return Set32(a, 8);
     }
     if (number == 48) { return ScreenCall(p); }
-    if (number == 49) { return Present(p); }
+    if (number == 49 || number == 55) { return Present(p); }
     if (number == 50) { return Await(p); }
+    if (number == 54) { return Reply(p, StartApp(p, Reg(p, 3))); }
+    if (number == 60) { return Reply(p, DesktopRequest(p, Reg(p, 1))); }
+    if (number == 58 || number == 59) {
+        let ticket = Lookup(p, Reg(p, 1), 6, number == 58 ? 1 : 2);
+        return Reply(p, Section(p, ticket, Reg(p, 4), number - 58, Reg(p, 3)));
+    }
+    if (number == 56 || number == 57) {
+        let ticket = Lookup(p, Reg(p, 1), 6, number == 56 ? 1 : 2);
+        return Reply(p, Transfer(p, ticket, number - 56, Reg(p, 4)));
+    }
     if (number == 1) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
         if (ConsoleText(p, Reg(p, 2)) != 0) { return Stop(p, -2); }
@@ -1078,13 +1214,18 @@ int Service(int p) {
         // The boot shell is the only reader. It runs between jobs,
         // when no file request or runnable worker waits on this CPU.
         if (Lookup(p, Reg(p, 1), 1, 1) < 0) { return Stop(p, -2); }
+        if (Shell() == p) {
+            let c = Key(p);
+            if (State(p) == 8) { return 0; }
+            return Reply(p, c);
+        }
         return Reply(p, Read());
     }
     if (number == 33) {
         if (Lookup(p, Reg(p, 1), 1, 2) < 0) { return Stop(p, -2); }
         let c = Reg(p, 3);
         if (c != 8 && c != 10 && (c < 32 || c > 126)) { return Reply(p, -1); }
-        return Reply(p, Write(c));
+        return Reply(p, Emit(c));
     }
     if (number >= 29 && number <= 31) {
         let ticks = Reg(p, 4);
@@ -1122,6 +1263,7 @@ int Service(int p) {
             let h = Entry(p, landed);
             Put(h, Fetch(m + 72));
             Put(h + 1, Fetch(m + 73));
+            Stamp(h, Ticket(m + 72));
             Set32(h + 4, Get32(m + 76));
         }
         let mut i = 0;
@@ -1135,6 +1277,7 @@ int Service(int p) {
     if (number == 5) { return Reply(p, Clock()); }
     if (number == 6) {
         let id = Lookup(p, Reg(p, 1), 3, 1);
+        if (id == -10) { return Reply(p, -10); }
         let cap = Reg(p, 3);
         if (id < 0 || cap < 0 || cap > 4096) { return Stop(p, -2); }
         let offset = Reg(p, 2);
@@ -1143,9 +1286,21 @@ int Service(int p) {
         return SubmitFile(p, id, 0, cap, target);
     }
     if (number >= 42 && number <= 44) { return FileControl(p, Reg(p, 1), number); }
+    if (number == 52) {
+        let id = Lookup(p, Reg(p, 1), 3, 2);
+        if (id == -10) { return Reply(p, -10); }
+        if (id < 0) { return Stop(p, -2); }
+        let base = Reg(p, 5);
+        let bytes = Reg(p, 3);
+        let expected = Reg(p, 4);
+        if (base < 0 || base % 4096 != 0 || bytes < 0 || bytes > 4194304 || expected < 1 ||
+            base / 4096 > VirtualPages() - (bytes + 4095) / 4096) { return Reply(p, -3); }
+        return SubmitFile(p, id, expected, bytes, base);
+    }
     if (number == 45 || number == 46) {
         let source = Lookup(p, Reg(p, 1), 3, 1);
         let dest = Lookup(p, Reg(p, 4), 3, 2);
+        if (source == -10 || dest == -10) { return Reply(p, -10); }
         if (source < 0 || dest < 0) { return Stop(p, -2); }
         return SubmitFile(p, dest, source, 0, 0);
     }
@@ -1154,6 +1309,7 @@ int Service(int p) {
         // The caller never supplies a path or a kernel address.
         let reading = number == 12 || number == 39;
         let id = Lookup(p, Reg(p, 1), 3, reading ? 1 : 2);
+        if (id == -10) { return Reply(p, -10); }
         if (id < 0) { return Stop(p, -2); }
         let position = Reg(p, 4);
         if (number == 14 || number == 41) { return SubmitFile(p, id, position, 0, 0); }
@@ -1198,8 +1354,13 @@ int Service(int p) {
         if (handle < 1 || handle > 15 || rights < 1 || rights > 3) { return Reply(p, -1); }
         let h = Entry(p, handle);
         let spare = Spare(p);
-        if (Fetch(h) == 0 || (Fetch(h + 1) & rights) != rights || spare < 0) { return Reply(p, -1); }
+        if (Fetch(h) == 0 || Fetch(h) >= 6 || (Fetch(h) == 3 && Local(Ticket(h)) != 0) || (Fetch(h + 1) & rights) != rights || spare < 0) { return Reply(p, -1); }
+        if (Fetch(h) == 3) {
+            let file = Lookup(p, handle, 3, rights);
+            if (file < 0) { return Reply(p, file); }
+        }
         if (Grant(p, spare, Fetch(h), rights, Get32(h + 4)) != 0) { return Reply(p, -1); }
+        Stamp(Entry(p, spare), Ticket(h));
         return Reply(p, spare);
     }
     if (number == 10) {
@@ -1207,16 +1368,18 @@ int Service(int p) {
         if (Drop(p, Reg(p, 1)) != 0) { Reply(p, -1); }
         return 0;
     }
-    if (number == 11) { return Deliver(p, Reg(p, 4)); }
-    if (number == 34 || number == 36) {
+    if (number == 11 || number == 51) { return Deliver(p, Reg(p, 4)); }
+    if (number == 34 || number == 36 || number == 53) {
         let handle = number == 34 ? Reg(p, 1) : Reg(p, 3);
         let id = Lookup(p, handle, 3, 1);
-        if (id < 0) { return Reply(p, -1); }
-        if (number == 36) {
+        if (id < 0) { return Reply(p, id); }
+        if (number == 36 || number == 53) {
             let file = OpenId(id);
             if (file < 0 || Fetch(file + 15) != 0) { return Reply(p, -1); }
-            return Reply(p, Size(file));
+            return Reply(p, number == 53 ? Get32(file + 4) : Size(file));
         }
+        // Revocable grants do not lend pages which can outlive an I/O check.
+        if (Ticket(Entry(p, handle)) != 0) { return Reply(p, -1); }
         let writable = Lookup(p, handle, 3, 2) == id ? 1 : 0;
         return Reply(p, MapSharedFile(p, id, Reg(p, 3), Reg(p, 4), writable));
     }
@@ -1283,7 +1446,7 @@ int MemoryCall(int p, int number, int base, int n, int flag) {
     if (number == 26) { return Snapshot(p, base, n); }
     if (number == 27) {
         let id = Lookup(p, base, 3, 1);
-        if (id < 0) { return -1; }
+        if (id < 0 || Ticket(Entry(p, base)) != 0) { return -1; }
         return MapFile(p, id, n, flag);
     }
     return -1;
@@ -1298,7 +1461,13 @@ int Settle(int p, int event, int ticks, int background) {
     Set32(a, 1);
     Set32(a + 20, Get32(a + 20) + ticks);
     if (background != 2) { Set32(35076, Get32(35076) % 1000000 + 1); }
-    if (event == 0) { Service(p); }
+    if (Get32(a + 28) == -9) { return Stop(p, -9); }
+    if (event == 0) {
+        let tty = p == Shell();
+        if (tty) { Capture(1); }
+        Service(p);
+        if (tty) { Capture(0); }
+    }
     else if (event == 1) { Set32(35080, Get32(35080) % 1000000 + 1); }
     else if (event == 2 || event == 3) {
         let spot = Fault(p);
@@ -1424,8 +1593,14 @@ int Interrupt(int job, int away, int workers, int background) {
 // tick budget they have. With background set, storage scrubbing advances as
 // the scheduler works. Returns 0, -5 after stopping stalled processes, or
 // -9 when Ctrl+C ended the job, which is noticed before every dispatch.
-int Run(int job, int background) {
-    let limit = Get32(35120);
+int Run(int job, int background) => RunWithin(job, background, 0, 0);
+// A wall-clock limit also covers sleep and repeated short yields.
+// A separate dispatch limit bounds work with a simulated or coarse
+// clock. Both use the ordinary cancellation and cleanup path.
+int RunWithin(int job, int background, int ticks, int turns) {
+    let began = ticks > 0 ? Clock() : 0;
+    let mut remaining = turns;
+    let mut limit = Get32(35120);
     let cpus = Cores();
     BeginQueues(cpus, job, background == 2 ? 0 : 1);
     let mut p = 0;
@@ -1440,9 +1615,13 @@ int Run(int job, int background) {
     Set32(35116, 0);
     let mut stalled = 0;
     while (true) {
-        if (Cancelled() == 1) { return Interrupt(job, away, workers, background); }
+        if (Cancelled() == 1 || (ticks > 0 && Elapsed(Clock(), began) >= ticks) ||
+            (turns > 0 && remaining <= 0)) { return Interrupt(job, away, workers, background); }
         if (Get32(35628) != 0) { Resume(Get32(35628) - 1); }
-        while (away > 0 && Reclaim(limit, workers, background, 0) == 1) { away -= 1; }
+        // New desktop clients may join this job during local or remote traps.
+        while (away > 0 && Reclaim(Get32(35120), workers, background, 0) == 1) { away -= 1; }
+        if (Shell() >= 0) { Pump(); }
+        limit = Get32(35120);
         if (Get32(35132) != 0) { ProgressFile(); }
         if (TimerHead() >= 0) {
             // Hosted coroutines use one simulated tick per dispatch.
@@ -1504,6 +1683,7 @@ int Run(int job, int background) {
             away += 1;
             if (away > Get32(35116)) { Set32(35116, away); }
         }
+        if (turns > 0) { remaining -= 1; }
         let a = Record(chosen);
         Set32(a + 32, Get32(a + 32) + 1);
         let before = Clock();
@@ -1538,6 +1718,7 @@ int Retire(int p, int account) {
     // A supervisor may reap outside Run. Keep the slot until all old
     // work is detached, including a transaction past its commit point.
     while (Get32(35132) != 0) { ProgressFile(); WaitPart(); }
+    EndSession(p);
     let pages = Count(16 + p);
     Prepare(p);
     let left = Reap(16 + p);

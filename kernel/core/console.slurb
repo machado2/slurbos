@@ -2,8 +2,32 @@ module Console;
 import Platform.Byte;
 import Platform.Length;
 import Platform.Write;
+import Platform.Fetch;
+import Platform.Put;
 import Platform.InProcess;
 import Platform.Trap;
+
+// The scheduler is the sole writer of the terminal transcript. Capture
+// only surrounds a shell system call or supervisor exchange. Workers
+// enter through Trap and cannot select a destination.
+int Output() => 0x514d1000;
+int Capturing() => Fetch(Output() - 2052);
+int Capture(int on) => Put(Output() - 2052, on);
+int OutputSize() => Fetch(Output() - 2051) | (Fetch(Output() - 2050) << 8);
+int Overflow() => Fetch(Output() - 2049);
+int ClearOutput() {
+    Put(Output() - 2051, 0);
+    Put(Output() - 2050, 0);
+    return Put(Output() - 2049, 0);
+}
+int Append(int c) {
+    let n = OutputSize();
+    if (n == 61440) { Put(Output() - 2049, 1); return 0; }
+    Put(Output() + n, c);
+    Put(Output() - 2051, (n + 1) & 255);
+    return Put(Output() - 2050, (n + 1) >> 8);
+}
+int Emit(int c) => Capturing() == 1 ? Append(c) : Write(c);
 
 // The kernel writes to the console directly. A hosted process shares this
 // code, so its Print becomes the same system call a guest process makes.
@@ -11,7 +35,7 @@ int Print(string text) {
     if (InProcess() == 1) { return Trap(text); }
     let mut i = 0;
     while (i < Length(text)) {
-        Write(Byte(text, i));
+        Emit(Byte(text, i));
         i = i + 1;
     }
     return 0;

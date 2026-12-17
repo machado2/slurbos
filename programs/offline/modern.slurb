@@ -1,0 +1,32 @@
+module Notebook;
+import User.ReadPrivate;
+import User.WritePrivate;
+import User.Set;
+import User.Get;
+
+// Same entry points and module name, incompatible data. This release
+// requires a version byte on settings and a length prefix on the save.
+int Main() {
+    let n = ReadPrivate(15, 0);
+    if (n == 0) { return Print("new notebook defaults\n"); }
+    if (n != 2 || Get(4) != 2 || Get(5) != 7 || ReadPrivate(15, 1) != 3 ||
+        Get(4) != 2 || Get(5) != 79 || (Get(6) != 75 && Get(6) != 33)) { return 1; }
+    let edited = Get(6) == 33;
+    Set(6, 33);
+    if (WritePrivate(15, 1, 3) <= 0 || ReadPrivate(15, 2) != 0 ||
+        ReadPrivate(15, 3) != 0 || ReadPrivate(15, 4) >= 0) { return 2; }
+    return Print(edited ? "reopened edited notebook\n" : "opened and edited imported notebook\n");
+}
+
+int Import() {
+    if (ReadPrivate(15, 4) != 1) { return 1; }
+    let colour = Get(4);
+    if (ReadPrivate(15, 5) != 2 || ReadPrivate(15, 2) >= 0 || ReadPrivate(15, 3) >= 0) { return 2; }
+    let a = Get(4);
+    let b = Get(5);
+    if (colour != 7 || a != 79 || b != 75 || ReadPrivate(15, 0) < 0) { return 3; }
+    Set(4, 2); Set(5, colour);
+    if (WritePrivate(15, 0, 2) <= 0 || ReadPrivate(15, 1) < 0) { return 4; }
+    Set(4, 2); Set(5, a); Set(6, b);
+    return WritePrivate(15, 1, 3) > 0 ? 0 : 5;
+}

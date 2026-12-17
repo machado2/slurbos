@@ -1,0 +1,471 @@
+module Response;
+import Platform.Clock;
+import Platform.Cores;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.DiskMode;
+import Platform.Read;
+import Platform.Write;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Record;
+import Storage.Stage;
+import Storage.ReadFile;
+import Storage.Resolve;
+import Storage.Active;
+import Storage.Entries;
+import Storage.Scan;
+import Memory.Count;
+import Memory.Pending;
+import Memory.Available;
+import Memory.Promise;
+import Memory.Cancel;
+import Memory.FrameWord;
+import Pager.Writes;
+import Pager.Restores;
+import Pager.Stalls;
+import Pager.Compressed;
+import Pager.Saved;
+import Pager.OnDisk;
+import Waits.Elapsed;
+import Queues.Unready;
+import Queues.Ready;
+import Queues.TakeReady;
+import TrialOrder.SetOrder;
+import TrialOrder.OnInput;
+import TrialOrder.OnFrame;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Run;
+import Processes.State;
+import Processes.Peek;
+import Processes.Poke;
+import Processes.Mapped;
+import Processes.Held;
+import Processes.Grant;
+import Processes.Allow;
+import Processes.Collect;
+import Tools.BeginCompiler;
+import Tools.CompilerOutput;
+import Tools.Source;
+import Jobs.WindowJob;
+import Kernel.Signed;
+
+// This module and its hooks are linked only in the isolated test ISO.
+// The self-host assembly comparison buffer is idle throughout the run.
+// +0 flags, +4 phase, +8 epoch, +12 next input, +16 next pixel,
+// +20 frames showing new ink, +24 last ink, +28 release, +32 end,
+// +36 allocation floor, +40 peak compressed, +44 peak bytes saved,
+// +48 artificial reservation, +52..64 priority accounting,
+// +68 compositor, +72 Draw, +76 setup, +80 total dispatches,
+// +84 last memory sample, +88 idle dispatches, +92 idle interval,
+// +96 expected build size, +100 copy source, +104 destination,
+// +128..191 four worker records, +192..223 frame and process counters.
+// +240..255 and +1280..1295 runnable wait times per worker.
+// +256..1279 pairs of arrival and
+// presentation offsets, one for each successive position.
+int Lab() => 0x50900000;
+int Value(int field) => Get32(Lab() + field);
+int Save(int field, int value) => Set32(Lab() + field, value);
+int Next(int field) => Save(field, Value(field) + 1);
+int Flags() => Value(0);
+int Phase() => Value(4);
+int Age() => Elapsed(Clock(), Value(8));
+int Worker(int role) => 128 + role * 16;
+int Job(int role) => Value(Worker(role)) - 1;
+int X(int index) => 352 + index * 4;
+// Keep the test row away from the guest's initial cursor at 512,384.
+int Y() => 426;
+int Samples() => 128;
+int Due(int index) => index * 2;
+// A 3 px pencil covers the row above the hotspot, outside the arrow.
+int Movement(int index, int pressed) => 0x20000000 + pressed * 1048576 + (Y() + 1) * 1024 + X(index);
+int Mark(int index) => 256 + index * 8;
+int Bytes() => 524288;
+int AsNumber(int p, int at) {
+    return Peek(p, at) | (Peek(p, at + 1) << 8) | (Peek(p, at + 2) << 16) | (Peek(p, at + 3) << 24);
+}
+int Label(string title, int value) { Print(title); return Signed(value); }
+
+// The real compositor polls this at its usual input boundary. Release
+// times are absolute, so a busy kernel cannot silently slow the source.
+// Keep even a late event's original arrival time in the distribution.
+int Input() {
+    if (Phase() == 2) {
+        let next = Value(12);
+        if (next < Samples() && Age() >= Due(next)) {
+            Save(Mark(next), Age());
+            Next(12);
+            OnInput();
+            return Movement(next, 1);
+        }
+        if (Value(16) == Samples()) {
+            Save(4, 3);
+            Save(28, Age());
+            return Movement(Samples() - 1, 0);
+        }
+    }
+    if (Phase() == 3 && Age() - Value(28) >= 8) {
+        Save(4, 4);
+        return 0x1000041a; // Ctrl+Z
+    }
+    if (Phase() == 5 && Age() >= 260 && Done() == 1) {
+        SampleWorkers(Age());
+        Save(4, 6);
+        Save(32, Age());
+        return 0x10000417; // Ctrl+W
+    }
+    return 0;
+}
+
+int ReadPixel(int p, int origin, int index) {
+    let address = origin + X(index) * 4;
+    return FrameWord(Mapped(p, address / 4096), address % 4096) & 0xffffff;
+}
+int Paper(int p, int origin) {
+    let mut i = 0;
+    while (i < Samples()) {
+        if (ReadPixel(p, origin, i) != 0xffffff) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+// Only accepted, copied rows count. A coalesced stroke can make several
+// points visible at once. Ignore cursor, title, background and old frames.
+int Visible(int p, int buffer, int stride, int x, int y, int w, int h) {
+    if (Phase() == 2) { Save(192, Value(192) + w * h * 4); Next(196); }
+    if (y > Y() || y + h <= Y() || x > X(Samples() - 1) || x + w <= X(0)) { return 0; }
+    let presented = Age();
+    let origin = buffer + (Y() - y) * stride - x * 4;
+    if (Phase() == 1 && x <= X(0) && x + w > X(Samples() - 1) && Paper(p, origin) == 1) {
+        Save(68, p);
+        Save(72, p + 1);
+        Save(76, presented);
+        return Start();
+    }
+    if (Phase() == 2) {
+        let mut i = Value(16);
+        let begin = i;
+        while (i < Value(12) && X(i) >= x && X(i) < x + w && ReadPixel(p, origin, i) == 0x183242) {
+            Save(Mark(i) + 4, presented);
+            i += 1;
+        }
+        if (i != begin) { Next(20); Save(24, presented); Save(16, i); OnFrame(); }
+    }
+    if (Phase() == 4 && x <= X(0) && x + w > X(Samples() - 1) && Paper(p, origin) == 1) { Save(4, 5); }
+    return 0;
+}
+
+int Done() {
+    let mut role = 0;
+    while (role < 4) {
+        let p = Job(role);
+        if (p >= 0 && State(p) != 4) { return 0; }
+        role += 1;
+    }
+    return 1;
+}
+int SampleRam() {
+    if (Held(Value(68)) > Value(200)) { Save(200, Held(Value(68))); }
+    if (Held(Value(72)) > Value(204)) { Save(204, Held(Value(72))); }
+    if (Available() < Value(36)) { Save(36, Available()); }
+    if (Compressed() > Value(40)) { Save(40, Compressed()); }
+    if (Saved() > Value(44)) { Save(44, Saved()); }
+    return 0;
+}
+int Start() {
+    if ((Flags() & 16) != 0 && Available() > 1536) {
+        let withheld = Available() - 1536;
+        if (Promise(withheld) == 0) { Save(48, withheld); }
+    }
+    // Discard the setup scan and make the next requested sector
+    // deterministic even when several trials share this boot.
+    Set32(Scan(), 0);
+    Set32(13532, (Flags() & 8) != 0 ? Active(Value(100) % Entries()) : 32);
+    Save(236, 0);
+    Save(1296, Get32(13520));
+    Save(36, Available());
+    let origin = Clock();
+    Save(8, origin);
+    Save(4, (Flags() & 1) != 0 ? 2 : 5);
+    let mut role = 0;
+    while (role < 4) {
+        let p = Job(role);
+        if (p >= 0) {
+            if (role == 0) {
+                Poke(p, 4, origin & 255); Poke(p, 5, (origin >> 8) & 255);
+                Poke(p, 6, (origin >> 16) & 255); Poke(p, 7, (origin >> 24) & 255);
+            }
+            Ready(p);
+        }
+        role += 1;
+    }
+    return 0;
+}
+
+int SampleWorkers(int elapsed) {
+    let mut role = 0;
+    while (role < 4) {
+        let p = Job(role);
+        let row = Worker(role);
+        if (p >= 0 && Value(row + 4) == 0) {
+            if (State(p) == 4) { Save(row + 4, elapsed + 1); }
+            let ready = 240 + role * 4;
+            if (State(p) != 1) { Save(ready, 0); }
+            else if (Value(ready) == 0) { Save(ready, elapsed + 1); }
+        }
+        role += 1;
+    }
+    return 0;
+}
+
+// Keep workers ready but off the queue during opening. Start all roles
+// together on the first full white page and measure through process exit.
+int Select(int cpu) {
+    if (Phase() == 0) {
+        let mut role = 0;
+        while (role < 4) {
+            let p = Job(role);
+            if (p >= 0 && Unready(p) != 1) { Save(4, 9); return TakeReady(cpu); }
+            role += 1;
+        }
+        Save(4, 1);
+    }
+    if (Phase() == 1 && Age() > 3000) {
+        Label("timeout phase=", Phase()); Print("\n"); Save(4, 9);
+    }
+    let running = Phase() >= 2 && Phase() <= 5;
+    if (running) {
+        let elapsed = Age();
+        if (elapsed != Value(84)) { SampleRam(); Save(84, elapsed); }
+        SampleWorkers(elapsed);
+        if (elapsed >= 4000) {
+            Label("timeout phase=", Phase()); Label(" input=", Value(12)); Label(" shown=", Value(16)); Print("\n");
+            Save(4, 9);
+        }
+    }
+    if (running && (Flags() & 96) != 0) { SetOrder(); }
+    let selected = TakeReady(cpu);
+    if (running && selected >= 0) {
+        Next(80);
+        if (Age() >= 20 && Age() < 250) { Next(88); }
+        let mut role = 0;
+        while (role < 4) {
+            if (Job(role) == selected) {
+                let row = Worker(role);
+                let now = Age();
+                let ready = 240 + role * 4;
+                let lag = 1280 + role * 4;
+                let waited = now + 1 - Value(ready);
+                if (Value(ready) != 0 && waited > Value(lag)) { Save(lag, waited); }
+                Save(ready, 0);
+                let gap = now - Value(row + 8);
+                if (gap > Value(row + 12)) { Save(row + 12, gap); }
+                Save(row + 8, now);
+            }
+            role += 1;
+        }
+    }
+    return selected;
+}
+
+int Seed() {
+    Put(32, 115); Put(33, 114); Put(34, 99);
+    Put(36, 100); Put(37, 115); Put(38, 116);
+    let mut i = 0;
+    while (i < Bytes()) { Put(Stage() + i, i % 251); i += 1; }
+    if (Record(32, 3, Stage(), Bytes(), 0, 0, 0) != 0 ||
+        Record(36, 3, Stage(), 0, 0, 0, 0) != 0) { return -1; }
+    Save(100, Resolve(32, 3)); Save(104, Resolve(36, 3));
+    return Value(100) >= 0 && Value(104) >= 0 ? 0 : -1;
+}
+int Verify(int file) {
+    if (ReadFile(file) != Bytes()) { return -1; }
+    let mut i = 0;
+    while (i < Bytes()) {
+        if (Fetch(Stage() + i) != i % 251) { return -1; }
+        i += 1;
+    }
+    return 0;
+}
+int SpawnWorker(int role, int job) {
+    let p = Spawn(33, job);
+    if (p < 0) { return -1; }
+    Save(Worker(role), p + 1);
+    Poke(p, 0, role == 0 ? 1 : role);
+    Allow(p, 320);
+    if (role == 2 && (Grant(p, 2, 3, 1, Value(100)) != 0 || Grant(p, 3, 3, 3, Value(104)) != 0)) { return -1; }
+    return 0;
+}
+int Prepare(int job) {
+    if ((Flags() & 8) != 0 && Seed() != 0) { return 1; }
+    if ((Flags() & 2) != 0 && SpawnWorker(0, job) != 0) { return 2; }
+    if ((Flags() & 4) != 0) {
+        let size = Source();
+        if (size <= 0) { return 3; }
+        let compiler = BeginCompiler(size, 0, job);
+        if (compiler < 0) { return 4; }
+        Save(Worker(1), compiler + 1);
+    }
+    if ((Flags() & 8) != 0 && SpawnWorker(2, job) != 0) { return 5; }
+    if ((Flags() & 16) != 0 && SpawnWorker(3, job) != 0) { return 6; }
+    return 0;
+}
+int Completion(int role) => Value(Worker(role) + 4) - 1;
+int Assembly(int p) {
+    let size = CompilerOutput(p, 0);
+    if (size <= 0 || size > 4194304 - 4096) { return -1; }
+    let first = Value(96) == 0;
+    if (!first && Value(96) != size) { return -1; }
+    Save(96, size);
+    let mut i = 0;
+    let mut a = 1;
+    let mut b = 0;
+    while (i < size) {
+        let octet = Fetch(Stage() + i);
+        a = (a + octet) % 65521;
+        b = (b + a) % 65521;
+        if (first) { Put(Lab() + 4096 + i, octet); }
+        else if (Fetch(Lab() + 4096 + i) != octet) { return -1; }
+        i += 1;
+    }
+    Label(" assembly=", size); Label(" sum1=", a); Label(" sum2=", b);
+    return 0;
+}
+int Finish() {
+    if (Cancel(Value(48)) != 0) { return 21; }
+    if (Job(0) >= 0) {
+        Label(" late=", AsNumber(Job(0), 8)); Label(" worst=", AsNumber(Job(0), 12));
+        Label(" pcm=", AsNumber(Job(0), 16)); Label(" audio=", Completion(0));
+        if (Collect(Job(0)) != 0) { return 22; }
+    }
+    if (Job(1) >= 0) {
+        Label(" build=", Completion(1)); Label(" buildgap=", Value(Worker(1) + 12));
+        if (Assembly(Job(1)) != 0) { return 23; }
+    }
+    if (Job(2) >= 0) {
+        Label(" copy=", Completion(2)); Label(" copygap=", Value(Worker(2) + 12));
+        let status = Collect(Job(2));
+        Label(" copied=", status);
+        if (status != 0 || Verify(Value(100)) != 0 || Verify(Value(104)) != 0) { return 24; }
+    }
+    if (Job(3) >= 0) {
+        Label(" memory=", Completion(3)); Label(" cold=", AsNumber(Job(3), 8));
+        Label(" check=", AsNumber(Job(3), 12));
+        if (Collect(Job(3)) != 0 || Value(48) == 0) { return 25; }
+    }
+    return 0;
+}
+
+int Series() {
+    let mut i = 0;
+    Print("points");
+    while (i < Value(16)) {
+        Label(" ", Value(Mark(i)) - Due(i)); Label("/", Value(Mark(i) + 4) - Due(i));
+        i += 1;
+    }
+    return Print("\n");
+}
+int Trial(int flags) {
+    let free = Count(0);
+    let promised = Pending();
+    let oldStalls = Stalls();
+    let written = Writes();
+    let restored = Restores();
+    let mut field = 0;
+    while (field < 1300) {
+        if (field != 96) { Save(field, 0); }
+        field += 4;
+    }
+    Save(0, flags);
+    let job = NextJob();
+    // Seeding the files can run an isolated checksum job. Arm the
+    // opening barrier only for the subsequent desktop job.
+    Save(4, -1);
+    let setup = Prepare(job);
+    if (setup != 0) { return setup; }
+    Save(4, 0);
+    Save(8, Clock());
+    let status = WindowJob(6, -1, -1, -1, job, -1, 0, 3);
+    Label("result flags=", flags); Label(" windows=", status); Label(" draw=", Get32(35644));
+    Label(" phase=", Phase()); Label(" ticks=", Value(32)); Label(" opening=", Value(76));
+    Label(" dispatches=", Value(80)); Label(" input=", Value(12));
+    Label(" shown=", Value(16)); Label(" frames=", Value(20)); Label(" last=", Value(24));
+    Label(" redraws=", Value(196)); Label(" bytes=", Value(192)); Label(" deskpages=", Value(200));
+    Label(" drawpages=", Value(204)); Label(" middle=", Value(88)); Label(" reads=", Get32(13520) - Value(1296));
+    Label(" boost=", Value(208)); Label(" priority=", Value(212));
+    Label(" charged=", Value(232)); Label(" scan=", Value(236));
+    Label(" buildwait=", Value(1284)); Label(" copywait=", Value(1288));
+    Label(" minimum=", Value(36)); Label(" held=", Value(48));
+    Label(" compressed=", Value(40)); Label(" saved=", Value(44));
+    Label(" stalls=", Stalls() - oldStalls); Label(" out=", Writes() - written);
+    Label(" refaults=", Restores() - restored);
+    if (status != 0 || Get32(35644) != 0 || Phase() != 6) { return 11; }
+    let result = Finish();
+    if (result != 0) { return result; }
+    Label(" free=", Count(0)); Label(" pending=", Pending()); Print("\n");
+    if (Count(0) != free || Pending() != promised || Compressed() != 0 || OnDisk() != 0) { return 12; }
+    Series();
+    return 0;
+}
+int Scenario(int key) {
+    if (key == 105) { return 0; }   // idle
+    if (key == 112) { return 1; }   // pencil
+    if (key == 97) { return 3; }    // pencil and audio
+    if (key == 98) { return 6; }    // compiler and audio
+    if (key == 99) { return 7; }    // compiler, pencil and audio
+    if (key == 102) { return 11; }  // copy, pencil and audio
+    if (key == 114) { return 19; }  // pressure, pencil and audio
+    if (key == 109) { return 31; }  // mixed
+    if (key == 117) { return 39; } // compile with input boost
+    if (key == 100) { return 71; } // compile with deadline scheduling
+    if (key == 103) { return 103; } // compile with both
+    if (key == 110) { return 63; } // mixed with input boost
+    if (key == 101) { return 95; } // mixed with deadline scheduling
+    if (key == 104) { return 127; } // mixed with both
+    if (key == 118) { return 551; } // compile, pending input
+    if (key == 120) { return 615; } // compile, pending input and audio
+    if (key == 115) { return 575; } // mixed, pending input
+    if (key == 121) { return 639; } // mixed, pending input and audio
+    if (key == 106) { return 147; } // pressure without compression
+    if (key == 107) { return 1043; } // pressure with deferred automatic work
+    if (key == 108) { return 1055; } // mixed with deferral
+    if (key == 122) { return 1663; } // deferral and both boosts
+    if (key == 119) { return 267; } // copy and full-chain checks
+    return -1;
+}
+int HeapProbe() {
+    let free = Count(0);
+    let promised = Pending();
+    Save(0, 0);
+    Save(4, -1);
+    let job = NextJob();
+    let p = Spawn(35, job);
+    if (p < 0 || Run(job, 0) != 0) { return -1; }
+    let status = Collect(p);
+    if (Count(0) != free || Pending() != promised) { return -2; }
+    return status;
+}
+
+int Measure() {
+    if (Cores() != 1 || DiskMode() != 0 || Fetch(13320) != 0) {
+        Print("A single CPU and a disposable RAM volume are required.\n");
+        return 1;
+    }
+    let heap = HeapProbe();
+    Label("heap reuse=", heap); Print("\n");
+    if (heap != 0) { Print("failed heap\n"); return 2; }
+    Save(96, 0);
+    Label("response 1 pages=", Count(0)); Print("\n");
+    while (true) {
+        Print("trial> ");
+        let key = Read();
+        if (key == 113) { Print("halted\n"); return 0; }
+        let flags = Scenario(key);
+        if (flags < 0) { continue; }
+        Label("start ", flags); Print("\n");
+        let status = Trial(flags);
+        if (status != 0) { Label("\nfailed ", status); Print("\n"); return 1; }
+    }
+    return 0;
+}

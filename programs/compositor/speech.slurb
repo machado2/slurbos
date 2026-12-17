@@ -1,0 +1,37 @@
+// Speech never follows a saved preference. Connecting needs an explicit answer
+// while a notice is visible. Every lock disconnects it.
+// 3796 open, 3800 request time + 1.
+bool ConfirmingSpeech(int c) {
+    let stamp = UiLoad(c + 3800);
+    return stamp > 0 && (((Ticks() & 0x3fffffff) - (stamp - 1)) & 0x3fffffff) < 600;
+}
+int Relay(int c, int n) {
+    if (Locked(c) || UiLoad(c + 3796) == 0) { return 0; }
+    Set(0, n);
+    let mut i = 0;
+    while (i < n) { Set(i + 1, Peek(c + 1536 + i)); i += 1; }
+    let result = DesktopRequest(88);
+    while (i >= 0) { Set(i, 0); i -= 1; }
+    return result;
+}
+int EndSpeech(int c) {
+    if (UiLoad(c + 3796) > 0) { DesktopRequest(89); }
+    UiStore(c + 3800, 0);
+    return UiStore(c + 3796, 0);
+}
+int ConnectSpeech(int s, int c) {
+    if (UiLoad(c + 3796) != 0) {
+        EndSpeech(c);
+        return Prompt(s, c, "Speech disconnected.");
+    }
+    if (Reader(c) == 0) { Listen(s, c, 1, 1); }
+    UiStore(c + 3800, (Ticks() & 0x3fffffff) + 1);
+    return Prompt(s, c, "Send reader text to the host over COM2? Y to allow. Esc to cancel.");
+}
+int AcceptSpeech(int s, int c) {
+    if (!ConfirmingSpeech(c) || Locked(c)) { return 0; }
+    UiStore(c + 3800, 0);
+    if (DesktopRequest(87) != 0) { return Prompt(s, c, "No COM2 device. Captions remain on."); }
+    UiStore(c + 3796, 1);
+    return Prompt(s, c, "Speech enabled on COM2. Ctrl+Shift+D to disconnect.");
+}

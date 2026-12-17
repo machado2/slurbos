@@ -41,12 +41,95 @@ def session(data, expected, status=0, exe=build.SHELL, err=b"", timeout=5):
 
 
 def corpus():
+    graphics_sessions()
+    system_sessions()
+    application_sessions()
+    offline_applications()
+
+
+def offline_applications():
+    import offline
+    commands, transcript = offline.scenario(False)
+    session(("\n".join(commands) + "\n").encode("ascii"), transcript, timeout=20)
+
+
+    # A separate clean volume keeps the release numbers deterministic.
+    # The hosts execute the immutable twins but do not run disk code.
+    commands, transcript = offline.lifecycle()
+    session(("\n".join(commands) + "\n").encode("ascii"), transcript, timeout=15)
+
+
+def application_sessions():
+    # All credentials here are disposable test codes on an in-memory
+    # boot. Exact output also checks they never reach the transcript.
+    steps = [
+        ("permissions", "no session grants"),
+        ("mkdir art", ""), ("write art/one salada", ""), ("touch artist", ""),
+        ("install reader", ""), ("allow read reader art", "read access for this session"),
+        ("launch read reader artist", "access denied"),
+        ("launch edit reader art/one", "access denied"),
+        ("launch read reader art/one", "salada"), ("mv reader show", ""),
+        ("permissions", "show read art/ [session]"), ("cp show art/other", ""),
+        ("launch read art/other art/one", "access denied"),
+        ("launch read show art/one", "salada"),
+        ("revoke show missing", "not found"),
+        ("launch read show art/one", "salada"),
+        ("install iocheck", ""), ("allow edit show art", "edit access for this session"),
+        ("replacekeep show iocheck", "application replaced, current grants retained"),
+        ("launch edit show art/one", ""), ("cat art/one", "OK"),
+        ("replaceapp show art/other", "application replaced, grants cleared"),
+        ("launch read show art/one", "access denied"),
+        ("allow read show art/one", "read access for this session"),
+        ("mv art/one away", ""), ("launch read show away", "??"),
+        ("rm away", ""), ("touch away", ""),
+        ("launch read show away", "access denied"),
+        ("permissions", "show read <removed> [stale]"),
+        ("revoke all", "session grants revoked"), ("permissions", "no session grants"),
+        ("mkdir Apps", ""), ("mv show Apps/reader", ""),
+        ("setowner op\n7251\n7252", "Temporary code: \nRepeat code: \ncodes differ"),
+        ("setowner op\n7251\n7251", "Temporary code: \nRepeat code: \nsession operator enabled"),
+        ("adduser ana\n1011\n1011", "Temporary code: \nRepeat code: \nlocal session account added"),
+        ("adduser bia\n3421\n3421", "Temporary code: \nRepeat code: \nlocal session account added"),
+        ("lock", "locked"), ("whoami", "locked"), ("cat away", "locked, use users or login NAME"),
+        ("login ana\n1212", "Temporary code: \nsign-in failed"),
+        ("users", "op (operator)\nana\nbia"),
+        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        ("pwd", "/"), ("write file salada", ""),
+        ("allow read /Apps/reader file", "read access for this session"),
+        ("launch read /Apps/reader file", "salada"),
+        ("allow read /Apps/../iocheck file", "invalid path or file kind"),
+        ("cd ..", "invalid path or file kind"), ("cat /Users/bia/file", "not found"),
+        ("mkdir drawings", ""), ("cd drawings", ""), ("pwd", "/drawings"),
+        ("cat ../file", "salada"), ("lock", "locked"),
+        ("login bia\n3421", "Temporary code: \nsigned in as bia"),
+        ("pwd", "/"), ("permissions", "no session grants"), ("write file ada", ""),
+        ("launch read /Apps/reader file", "access denied"),
+        ("cat ../ana/file", "invalid path or file kind"), ("cat /Users/ana/file", "not found"),
+        ("replaceapp /Apps/reader file", "operator required"), ("logout", "signed out"),
+        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        ("launch read /Apps/reader file", "salada"), ("logout", "signed out"),
+        ("login ana\n1011", "Temporary code: \nsigned in as ana"),
+        ("launch read /Apps/reader file", "access denied"),
+        ("lock", "locked"), ("login op\n7251", "Temporary code: \nsigned in as op"),
+        ("cat Users/ana/file", "salada"), ("cat Users/bia/file", "ada"),
+        ("pages", "65520 pages free"),
+    ]
+    data = "".join(line + "\n" for line, _ in steps) + "halt\n"
+    output = "".join(line.split("\n")[0] + "\n" + (result + "\n" if result else "") + "> "
+                     for line, result in steps)
+    session(data.encode(), BANNER + output.encode() + b"halt\nhalted\n", timeout=20)
+
+
+def graphics_sessions():
     # The screen keeps the test picture without a window, and the console
     # reports the hash of its last frame once the program has ended.
     frame = b"last frame %08x\n" % screen.expected()
     session(b"screen\nrun picture\nscreen\nrun picture\nscreen\nhalt\n",
             BANNER + b"screen\nno frame shown\n> run picture\n> screen\n" + frame +
             b"> run picture\n> screen\n" + frame + b"> halt\nhalted\n")
+    session(b"run layers\nscreen\npages\nhalt\n",
+            BANNER + b"run layers\n> screen\nlast frame %08x\n> pages\n65520 pages free\n> halt\nhalted\n"
+            % screen.layers())
     # Paint follows a scripted pointer and keys while the ticker computes
     # beside it, and leaves the frame its model predicts.
     session(b"paint\n" + paint.script().encode() + b"screen\nhalt\n",
@@ -66,6 +149,9 @@ def corpus():
         result, digest = windows.expected(events)
         session(b"windows\n" + windows.script(events).encode() + b"screen\nhalt\n",
                 BANNER + b"windows\n" + result.encode() + b"> screen\nlast frame %08x\n> halt\nhalted\n" % digest)
+
+
+def system_sessions():
     session(b"ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
             BANNER + b"ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n"
             b"> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n"
@@ -258,7 +344,7 @@ def corpus():
             b"which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n"
             b"install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n",
             BANNER + b"programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep "
-            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc\n> loader\nloader ok\n> heap\nheap ok\n"
+            b"counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch slc\n> loader\nloader ok\n> heap\nheap ok\n"
             b"> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n"
             b"> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n"
             b"> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n"
@@ -280,7 +366,7 @@ def corpus():
             BANNER + b"run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n"
             b"> echo ok\nok\n> rm shell\n> pages\n65520 pages free\n> halt\nhalted\n")
     # The complete boot volume fits at once, including multi-sector images.
-    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc".split()
+    programs = b"hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch slc".split()
     lines = [b"install " + name for name in programs] + [b"which " + name for name in programs]
     session(b"\n".join(lines + [b"halt", b""]),
             BANNER + b"".join(line + (b"\ndisk" if line.startswith(b"which ") else b"") +
@@ -295,6 +381,132 @@ def corpus():
                                 stderr=subprocess.PIPE, timeout=5)
         assert result.returncode == 1
         compare(result.stderr, b"fatal: output\n")
+
+
+def split_workspace():
+    import workspace
+    for label, events, digest, printed, result, tally in workspace.scenarios():
+        script = b"pages\nworkspace\n" + windows.script(events).encode() + b"screen\npages\nhalt\n"
+        report = f"{printed}\nworkspace {result}, form 0, tally {tally}\n"
+        try:
+            session(script, BANNER + b"pages\n65520 pages free\n> workspace\n" + report.encode() +
+                    b"> screen\nlast frame %08x\n> pages\n65520 pages free\n> halt\nhalted\n" % digest,
+                    timeout=15)
+        except AssertionError as exc:
+            raise AssertionError(f"{label}: {exc}") from exc
+    for line in (b"workspace studio", b"workspace preview", b"workspace preview page output copy"):
+        session(line + b"\nhalt\n", BANNER + line + b"\nrequires guest\n> halt\nhalted\n")
+
+
+def desktop_session():
+    from windows import keys, click, drag
+    apps, place, switch, tile, minimize, close, enter, escape = (
+        ("k", key) for key in (7, 32, 11, 20, 21, 23, 13, 27))
+    first = keys("3A")
+    pair = [*first, apps, place, *keys("2abc")]
+    order = [*keys("na"), enter, escape]
+    success = "order: Ana, medium, no milk\n"
+    # Use the real launch and connection paths. Any missing client,
+    # focus leak or early exit also disturbs the subsequent shell input.
+    sessions = {
+        "empty": ([escape, escape], ""),
+        "cancel exit": ([escape, *drag(919, 752, 640, 620), apps, *keys("2"), close, escape], ""),
+        "switch and cancel": ([*first, apps, *keys("xyz"), escape, *order], success),
+        "close right": ([*pair, close, *order], success),
+        "crash right": ([*pair, *click(675, 136), *order], success),
+        "arm and disarm": ([*first, apps, place, place, *keys("2"), close, *order], success),
+        "restore": ([*pair, tile, minimize, *click(464, 752), close, *order], success),
+        "snap and restore": ([*pair, tile, *drag(540, 333, 1023, 184), tile,
+                              *click(689, 333), *order], success),
+        "third app": ([*pair, apps, *keys("2"), close, close, *order], success),
+        "pointer only": ([*click(559, 330), *click(309, 91), *click(177, 750),
+                          *click(350, 92), *click(898, 752)], ""),
+        "form on right": ([*keys("2"), apps, place, *keys("3A"), switch, close, *order], success),
+        "name after crash": ([*pair, *click(675, 136), apps, place, *keys("2"), close, *order], success),
+        "four clients and denied fifth": ([*keys("2"), *([apps, *keys("2")] * 3),
+                                          apps, *keys("3"), escape, *([close] * 4), escape], ""),
+        "reused slots": ([*keys("2"), *([close, apps, *keys("2")] * 10), close, escape], ""),
+        "scratch only": ([*keys("1"), *drag(302, 276, 405, 325), *keys("s"), close, escape,
+                          close, *keys("d"), escape], "save failed\nclose cancelled\ndiscarded drawing\n"),
+        "menu during capture": ([*keys("1"), ("p", 302, 276, 1), apps, ("p", 405, 325, 0),
+                                 escape, close, escape], ""),
+    }
+    for label, (events, printed) in sessions.items():
+        try:
+            session(b"pages\ndesktop\n" + windows.script(events).encode() + b"pages\nhalt\n",
+                    BANNER + b"pages\n65520 pages free\n> desktop\n" + printed.encode() +
+                    b"desktop 0\n> pages\n65520 pages free\n> halt\nhalted\n", timeout=25)
+        except AssertionError as exc:
+            raise AssertionError(f"{label}: {exc}") from exc
+
+    # Killing the compositor closes its entire session. A fresh desktop
+    # must start successfully while an unrelated background job survives.
+    session(b"serve\npages\ndesktop\nk 50\ne\ndesktop\nk 27\nk 27\npages\ncall 7\nstop\npages\nhalt\n",
+            BANNER + b"serve\nserving\n> pages\n65516 pages free\n> desktop\ndesktop -5\n> desktop\ndesktop 0\n"
+            b"> pages\n65516 pages free\n> call 7\ntotal 7\n> stop\nservice ended 0\n> pages\n65520 pages free\n> halt\nhalted\n")
+
+
+def window_service():
+    for label, (model, events) in windows.services().items():
+        c = model()
+        for kind, *values in events:
+            if kind == "e":
+                c.end()
+            else:
+                c.event(kind, *values)
+        probe = model is windows.CheckDesktop
+        command = "windows check" if probe else "windows"
+        name = "check" if probe else "tally"
+        report = f"windows {c.result}, form {c.status[0]}, {name} {c.status[1]}\n"
+        frame = f"last frame {screen.frame_hash(c.frame()):08x}\n"
+        try:
+            session((command + "\n" + windows.script(events) + "screen\npages\nhalt\n").encode(),
+                    BANNER + (command + "\n" + c.printed + report + "> screen\n" + frame +
+                              "> pages\n65520 pages free\n> halt\nhalted\n").encode())
+        except AssertionError as error:
+            raise AssertionError(f"{label}: {error}") from error
+
+
+def drawing():
+    from sketch import SETUP, FOCUS, STROKE, CRASH, CLOSE, command, ink, reference
+    session(b"touch empty\nrun iocheck empty\nrunrw iocheck empty\ncat empty\npages\nhalt\n",
+            BANNER + b"touch empty\n> run iocheck empty\nexit -2\n> runrw iocheck empty\n> cat empty\nOK\n"
+            b"> pages\n65520 pages free\n> halt\nhalted\n")
+    header = BANNER + b"touch page\n> touch temp\n> "
+    tail = b"pages\n65520 pages free\n> halt\nhalted\n"
+    line = FOCUS + windows.keys("l") + STROKE
+    saved = screen.frame_hash(reference(ink(), "Line", "Saved"))
+    reopened = screen.frame_hash(reference(ink(), neighbor=True, pointer=(142, 91)))
+    # A crash in the other client leaves the canvas editable. A single
+    # process running the shell can start a fresh window service after
+    # the scripted display disappears, then reopen the exact saved page.
+    session(SETUP + command(line + CRASH + windows.keys("s") + [("e",)]) +
+            b"screen\ncmp page temp\n" + command(FOCUS + [("e",)]) + b"screen\npages\nhalt\n",
+            header + b"draw page temp\nsaved drawing\nwindows -5, draw 0, tally -1\n> screen\n"
+            b"last frame %08x\n> cmp page temp\nequal\n> draw page temp\nopened drawing\n"
+            b"windows -5, draw 0, tally 0\n> screen\nlast frame %08x\n> " % (saved, reopened) + tail, timeout=15)
+    # Only a dirty drawing raises the close question. Cancel it, save
+    # after a second process faults, and close without a second question.
+    session(SETUP + command(line + CLOSE + [("k", 27)] + CRASH + windows.keys("s") + CLOSE) +
+            b"cmp page temp\npages\nhalt\n",
+            header + b"draw page temp\nclose cancelled\nsaved drawing\nwindows 0, draw 0, tally -1\n"
+            b"> cmp page temp\nequal\n> " + tail, timeout=15)
+    for events, expected in [
+        (line + windows.keys("+h") + windows.drag(310, 265, 360, 300) + windows.keys("-fe") +
+         windows.click(211, 235) + windows.keys("zp"),
+         reference(ink(), "Pencil", "Unsaved", True, (211, 235))),
+        (FOCUS + STROKE[:-2] + [("k", 11), ("p", 541, 415, 0), ("k", 11)],
+         reference(set(), neighbor=True, pointer=(541, 415))),
+    ]:
+        session(command(events + [("e",)], False) + b"screen\npages\nhalt\n",
+                BANNER + b"draw\nwindows -5, draw 0, tally 0\n> screen\nlast frame %08x\n> "
+                % screen.frame_hash(expected) + tail, timeout=10)
+    session(command(line + windows.keys("s") + CLOSE + windows.keys("d") + CLOSE, False) + b"pages\nhalt\n",
+            BANNER + b"draw\nsave failed\ndiscarded drawing\nwindows 0, draw 0, tally 0\n> " + tail)
+    session(b"draw a b\ntouch page\ndraw page page\nwrite bad hello\ndraw bad page\nk 23\ncat bad\npages\nhalt\n",
+            BANNER + b"draw a b\ninvalid file grant\n> touch page\n> draw page page\ninvalid file grant\n"
+            b"> write bad hello\n> draw bad page\nexpected empty or 160 x 112 P6 file\n"
+            b"windows 0, draw 3, tally 0\n> cat bad\nhello\n> " + tail)
 
 
 def interactive_slurb():
@@ -518,9 +730,16 @@ int KernelMain() {
     build.link(exe, [adapter, console, code, hello])
     session(b"", GREETING * 2, exe=exe)
 
+    subprocess.run([sys.executable, HERE / "response/test_results.py"], check=True)
     code = build.module(HERE / "services.slurb", "services", build.HOST)
     build.link(exe, [adapter, console, *core, code, hello])
     session(b"", b"4321", exe=exe, timeout=120)
+    permissions = build.module(HERE / "permissions.slurb", "permissions", build.HOST)
+    build.link(exe, [adapter, console, *core, permissions, hello])
+    session(b"", b"", exe=exe, timeout=30)
+    terminal = build.module(HERE / "terminal.slurb", "terminal", build.HOST)
+    build.link(exe, [adapter, console, *core, terminal, hello])
+    session(b"", b"", exe=exe, timeout=90)
     receipts = build.module(HERE / "receipts.slurb", "receipts", build.HOST)
     build.link(exe, [adapter, console, *core, receipts, hello])
     session(b"", b"", exe=exe, timeout=30)
@@ -691,7 +910,7 @@ def window():
         return
     del os.environ["SLURB_SCREEN"]
     try:
-        subprocess.run([sys.executable, HERE / "window.py", Path(build.SHELL).resolve()],
+        subprocess.run([sys.executable, "-u", HERE / "window.py", Path(build.SHELL).resolve()],
                        timeout=60, check=True)
         # Ctrl+C gives the screen back while the picture is shown.
         terminal()
@@ -700,7 +919,13 @@ def window():
 
 
 def test(objects):
+    import frames
     corpus()
+    frames.verify(objects)
+    window_service()
+    split_workspace()
+    desktop_session()
+    drawing()
     interactive_slurb()
     native_tools()
     probe(objects)

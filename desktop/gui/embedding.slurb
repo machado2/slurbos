@@ -1,0 +1,199 @@
+module Embedding;
+import Gui.Placement;
+import Gui.PlacePanel;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.GuiError;
+import Gui.Theme;
+import Gui.Semantics;
+import Gui.SemanticNode;
+import Gui.Role;
+import Gui.Position;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.StepFocus;
+import Gui.InputText;
+import Gui.CancelInput;
+import Gui.PaintLayer;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.Image;
+
+// Independent panels sharing one image and one input stream. The host
+// owns the image. No desktop, display connection or event loop is needed.
+[ThreadBound]
+public class PanelGroup {
+    Vector<Placement> slots;
+    int active;
+    int drag;
+    bool held;
+
+    public PanelGroup() {
+        slots = Vector<Placement>();
+        active = -1;
+        drag = -1;
+        held = false;
+    }
+
+    // A callback can detach or close any panel. Remove stale claims
+    // before using the indices again, even after the panel was remounted.
+    mut void Prune() {
+        let mut i = slots.Count;
+        while (i > 0) {
+            i -= 1;
+            if (!slots[i].IsOpen()) {
+                slots.RemoveAt(i);
+                if (i == drag) { drag = -1; }
+                else if (i < drag) { drag -= 1; }
+                if (i == active) { active = -1; }
+                else if (i < active) { active -= 1; }
+            }
+        }
+        if (active < 0 && slots.Count > 0) { active = 0; }
+    }
+    int Locate(Panel panel) {
+        let mut i = 0;
+        while (i < slots.Count) {
+            if (slots[i].IsOpen() && slots[i].Content().Root() == panel.Root()) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Add(Panel panel, Constraints layout, Rect area) {
+        Prune();
+        foreach (slot in slots) {
+            if (!Position(slot.Content().Root()).Intersect(area).Empty()) { fail GuiError.InvalidLayout; }
+        }
+        slots.Add(PlacePanel(panel, layout, area));
+        if (active < 0) { active = 0; }
+    }
+    public mut bool Remove(Panel panel) {
+        Prune();
+        if (!panel.IsOpen() || Locate(panel) < 0) { return false; }
+        panel.Detach();
+        Prune();
+        return true;
+    }
+    public mut void Cancel() {
+        Prune();
+        held = false;
+        drag = -1;
+        if (active >= 0) { CancelInput(slots[active].Content()); }
+        Prune();
+    }
+    public mut bool Focus(Panel panel) {
+        Prune();
+        if (!panel.IsOpen() || Locate(panel) < 0) { return false; }
+        if (active >= 0 && slots[active].Content().Root() != panel.Root()) {
+            drag = -1;
+            CancelInput(slots[active].Content());
+            Prune();
+            if (!panel.IsOpen() || Locate(panel) < 0) { return false; }
+        }
+        active = Locate(panel);
+        return true;
+    }
+    public mut bool Traverse(bool backwards) {
+        Prune();
+        if (active < 0 || !slots[active].Content().InteractiveNow()) { return false; }
+        if (StepFocus(slots[active].Content(), backwards, false)) { return true; }
+        let mut i = 1;
+        while (i <= slots.Count) {
+            let j = (active + (backwards ? 0 - i : i) + slots.Count) % slots.Count;
+            let candidate = slots[j].Content();
+            if (candidate.InteractiveNow() && StepFocus(candidate, backwards, true)) {
+                return Focus(candidate);
+            }
+            i += 1;
+        }
+        return false;
+    }
+    public mut bool SendKey(int code) {
+        if (code == 9 || code == 137) { return Traverse(code == 137); }
+        Prune();
+        return active >= 0 && Key(slots[active].Content(), code);
+    }
+    public mut bool SendText(string text, bool composing) {
+        Prune();
+        return active >= 0 && InputText(slots[active].Content(), text, composing);
+    }
+    public mut bool SendPointer(Scale scale, int x, int y, bool down) {
+        Prune();
+        if (!held && down) {
+            held = true;
+            drag = -1;
+            let mut i = 0;
+            while (i < slots.Count) {
+                let panel = slots[i].Content();
+                if (scale.Pixels(Position(panel.Root())).Contains(x, y)) {
+                    if (Focus(panel)) { drag = active; }
+                    break;
+                }
+                i += 1;
+            }
+        }
+        // Swallow a drag that started outside or lost its panel. A
+        // neighbour must never receive a new press halfway through it.
+        let recipient = drag;
+        if (!down) { held = false; drag = -1; }
+        if (recipient < 0) { return false; }
+        return Pointer(slots[recipient].Content(), scale, x, y, down);
+    }
+    public mut void Paint(ref Canvas target, ref Font font, Scale scale, Theme theme) {
+        Prune();
+        let mut i = 0;
+        while (i < slots.Count) {
+            let panel = slots[i].Content();
+            target.Save();
+            target.Clip(scale.Pixels(Position(panel.Root())));
+            let painted = try PaintLayer(panel, ref target, ref font, scale, theme, i == active);
+            target.Restore();
+            painted.OrPropagate();
+            i += 1;
+        }
+    }
+    public mut bool Invoke(in SemanticNode node) {
+        Prune();
+        if (!node.CanInvoke()) { return false; }
+        let mut i = 0;
+        while (i < slots.Count) {
+            let panel = slots[i].Content();
+            if (node.BelongsTo(panel)) {
+                return Focus(panel) && node.Invoke();
+            }
+            i += 1;
+        }
+        return false;
+    }
+    public mut Vector<SemanticNode> Describe(Scale scale) {
+        Prune();
+        let mut tree = Vector<SemanticNode>();
+        let mut i = 0;
+        while (i < slots.Count) {
+            let panel = slots[i].Content();
+            let clip = scale.Pixels(Position(panel.Root()));
+            // Clip in place before moving the visible nodes in order.
+            // Removing the first element repeatedly shifts the whole tail.
+            let mut branch = Semantics(panel, scale);
+            foreach (item in branch) {
+                item.Bounds = item.Bounds.Intersect(clip);
+                item.Focused = i == active && item.Focused;
+            }
+            foreach (item in branch) {
+                if (!item.Bounds.Empty()) { tree.Add(item); }
+            }
+            i += 1;
+        }
+        return tree;
+    }
+}

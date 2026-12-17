@@ -1,0 +1,346 @@
+module Options;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+[ThreadBound]
+public class Row {
+    public Button Select;
+    public Setting Kind;
+    string name;
+    string value;
+    public Row(Panel form) {
+        Select = ActionButton(form, "");
+        Select.CustomPaint(true);
+        Kind = Setting.Size;
+        name = ""; value = "";
+    }
+    public mut void Describe(Setting setting, Profile profile, bool gate) {
+        Kind = setting;
+        let locked = setting == Setting.Speech || setting == Setting.Video ||
+            setting == Setting.Audio || setting == Setting.Network ||
+            (gate && (setting == Setting.Keys || setting == Setting.Language ||
+                setting == Setting.Time || setting == Setting.Zone || setting == Setting.Quiet));
+        name = Name(setting, profile.Portuguese);
+        value = gate && setting == Setting.Keys ? "US" : Value(setting, profile);
+        Select.SetText($"{name}   {value}");
+        Select.Enable(!locked);
+    }
+    public mut void ClockValue(int sample, Profile profile) {
+        let pt = profile.Portuguese;
+        if (Kind == Setting.Time && sample >= 0) {
+            let time = ClockText(sample % 86400 / 60, profile);
+            value = $"{value}   {time}";
+        }
+        if (sample < 0) {
+            value = Dual(pt, "Unavailable", "Indisponível");
+            Select.Enable(false);
+        }
+        if (Kind == Setting.Zone && sample >= 86400) {
+            name = Dual(pt, "Clock offset", "Ajuste de hora");
+            let delta = profile.Offset;
+            let n = delta < 0 ? 0 - delta : delta;
+            let sign = delta < 0 ? "-" : "+";
+            value = $"{sign}{Digits(n / 4)}:{Digits(n % 4 * 15)}";
+        }
+        Select.SetText($"{name}   {value}");
+    }
+    public void PaintRow(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        let box = scale.Pixels(Position(Select.View()));
+        let active = Focused(Select.View()) || Select.Pressed();
+        let pad = scale.Edge(12);
+        canvas.Rounded(box, scale.Edge(6), active ? theme.Selected : theme.Paper);
+        let y = (box.Top + box.Bottom - font.Height()) / 2;
+        let w = box.Right - box.Left - 2 * pad;
+        let label = font.Elide(value.Copy(), w / 2);
+        let x = box.Right - pad - font.Width(label.Copy());
+        let caption = font.Elide(name.Copy(), x - box.Left - pad * 2);
+        font.Draw(ref canvas, box.Left + pad, y, caption, theme.Ink);
+        font.Draw(ref canvas, x, y, label, theme.Accent);
+    }
+}
+
+[ThreadBound]
+public class Navigation {
+    public Button Display;
+    public Button Input;
+    public Button Access;
+    public Button Region;
+    public Button Devices;
+    public Button Prev;
+    public Button Next;
+    public Label Title;
+    Label Heading;
+    public Navigation(Panel panel) {
+        Display = ActionButton(panel, "");
+        Input = ActionButton(panel, "");
+        Access = ActionButton(panel, "");
+        Region = ActionButton(panel, "");
+        Devices = ActionButton(panel, "");
+        Prev = ActionButton(panel, "<");
+        Next = ActionButton(panel, ">");
+        Title = Label(panel, "");
+        Heading = Label(panel, "");
+    }
+    public void Update(Section section, bool pt, bool rail) {
+        Display.SetText(Subject(Section.Display, pt)); Display.Mark(section == Section.Display);
+        Input.SetText(Subject(Section.Input, pt)); Input.Mark(section == Section.Input);
+        Access.SetText(Subject(Section.Access, pt)); Access.Mark(section == Section.Access);
+        Region.SetText(Subject(Section.Region, pt)); Region.Mark(section == Section.Region);
+        Devices.SetText(Subject(Section.Devices, pt)); Devices.Mark(section == Section.Devices);
+        Title.SetText(Subject(section, pt));
+        Heading.SetText(rail ? Dual(pt, "Settings", "Ajustes") : "");
+        Heading.Place(Rect(20, 16, 186, 58));
+        Prev.Show(!rail); Next.Show(!rail);
+        let mut top = 72;
+        foreach (button in [Display, Input, Access, Region, Devices]) {
+            button.Show(rail);
+            button.Place(Rect(16, top, 200, top + 41));
+            top += 50;
+        }
+    }
+    public Section Choose(Control hit, Section before) {
+        if (hit == Display.View()) { return Section.Display; }
+        if (hit == Input.View()) { return Section.Input; }
+        if (hit == Access.View()) { return Section.Access; }
+        if (hit == Region.View()) { return Section.Region; }
+        if (hit == Devices.View()) { return Section.Devices; }
+        let back = hit == Prev.View();
+        if (!back && hit != Next.View()) { return before; }
+        if (before == Section.Display) { return back ? Section.Devices : Section.Input; }
+        if (before == Section.Input) { return back ? Section.Display : Section.Access; }
+        if (before == Section.Access) { return back ? Section.Input : Section.Region; }
+        if (before == Section.Region) { return back ? Section.Access : Section.Devices; }
+        return back ? Section.Region : Section.Display;
+    }
+}
+
+[ThreadBound]
+public class Settings {
+    public Panel Form;
+    public Navigation Nav;
+    public Row First;
+    public Row Second;
+    public Row Third;
+    public Button Scope;
+    public Button Defaults;
+    public Button Reload;
+    public Button Apply;
+    public Label Note;
+    public Label Status;
+    public Profile Edit;
+    public int Version;
+    public int Clock;
+    public Section Page;
+    public bool Login;
+    bool operator;
+    int original;
+    int width;
+    int height;
+    OptionAction intent;
+
+    public Settings() {
+        let panel = Panel("Settings");
+        Form = panel; Nav = Navigation(panel);
+        First = Row(panel); Second = Row(panel); Third = Row(panel);
+        Scope = ActionButton(panel, ""); Defaults = ActionButton(panel, "");
+        Reload = ActionButton(panel, ""); Apply = ActionButton(panel, "");
+        Note = Label(panel, ""); Status = Label(panel, "");
+        Edit = Profile(0); Version = -1; Clock = 0; Page = Section.Display;
+        original = 0; Login = false; operator = false;
+        width = 760; height = 500; intent = OptionAction.None;
+        First.Select.Focus();
+    }
+    public bool Dirty() => Edit.Bits() != original;
+    public mut OptionAction Take() {
+        let result = intent; intent = OptionAction.None;
+        return result;
+    }
+    public mut void Loaded(int values, int version, bool admin, bool login) {
+        Edit = Profile(values); Version = version; original = values;
+        operator = admin; Login = login;
+        Layout();
+        Message(login ? "Sign-in screen" : "My desktop", login ? "Tela de entrada" : "Minha área de trabalho");
+    }
+    public mut bool UpdateClock(int sample) {
+        let same = Clock == sample || (Clock >= 0 && sample >= 0 && Clock / 60 == sample / 60);
+        Clock = sample;
+        if (same || Page != Section.Region) { return false; }
+        Layout();
+        return true;
+    }
+    public void Message(string en, string pt) { Status.SetText(Dual(Edit.Portuguese, en, pt)); }
+    mut void Fields(Setting first, Setting second, Setting third) {
+        First.Describe(first, Edit, Login);
+        Second.Describe(second, Edit, Login);
+        Third.Describe(third, Edit, Login);
+    }
+    mut void Layout() {
+        if (Page == Section.Display) { Fields(Setting.Size, Setting.Contrast, Setting.Zoom); }
+        if (Page == Section.Input) { Fields(Setting.Keys, Setting.Pointer, Setting.Primary); }
+        if (Page == Section.Access) { Fields(Setting.Reader, Setting.Quiet, Setting.Speech); }
+        if (Page == Section.Region) {
+            Fields(Setting.Language, Setting.Time, Setting.Zone);
+            Second.ClockValue(Clock, Edit);
+            Third.ClockValue(Clock, Edit);
+        }
+        if (Page == Section.Devices) { Fields(Setting.Video, Setting.Audio, Setting.Network); }
+        let w = width;
+        let h = height;
+        let rail = w >= 606 && h >= 410;
+        let compact = h < 336 || w < 528;
+        let pt = Edit.Portuguese;
+        Nav.Update(Page, pt, rail);
+        let local = Page == Section.Region && Clock >= 86400;
+        Note.SetText(compact ? "" : (local ? Dual(pt, "Firmware gives local time. Adjust in 15 minute steps.",
+            "Hora local do sistema. Ajuste em passos de 15 minutos.") : Tip(Page, pt)));
+        Scope.Show(operator);
+        Scope.Mark(Login);
+        if (compact) {
+            Scope.SetText(Login ? Dual(pt, "Mine", "Pessoal") : Dual(pt, "Sign-in", "Entrada"));
+        } else {
+            Scope.SetText(Login ? Dual(pt, "My settings", "Meus ajustes") : Dual(pt, "Edit sign-in", "Editar entrada"));
+        }
+        Defaults.SetText(Dual(pt, "Reset", "Padrão"));
+        Reload.SetText(Dual(pt, "Reload", "Reler"));
+        Apply.SetText(Dual(pt, "Apply", "Aplicar"));
+        Apply.Mark(Dirty()); Apply.Enable(Version >= 0 && Dirty());
+        let margin = compact ? 8 : 16;
+        let gap = compact ? 6 : 12;
+        let left = rail ? 222 : margin;
+        let size = compact ? 35 : 42;
+        let top = compact ? 50 : 72;
+        let row = compact ? 39 : (rail ? 60 : 46);
+        let right = w - margin;
+        let bottom = h - margin;
+        let action = bottom - size;
+        let unit = (w - 2 * margin + 4) / 4;
+        let button = unit < 104 ? unit - 4 : 100;
+        let mut rules = Constraints(Form);
+        let apply = Apply.View();
+        rules.Pin(apply, Edge.Right, margin);
+        rules.Pin(apply, Edge.Bottom, margin);
+        rules.Width(apply, button); rules.Height(apply, size);
+        let reload = Reload.View();
+        rules.SameRow(reload, apply); rules.Width(reload, button);
+        rules.Equal(reload, Edge.Right, apply, Edge.Left, -4);
+        let reset = Defaults.View();
+        rules.SameRow(reset, reload); rules.Width(reset, button);
+        rules.Equal(reset, Edge.Right, reload, Edge.Left, -4);
+        rules.Place(Rect(0, 0, w, h));
+        let room = w - margin - 3 * (button + 4) - 8;
+        Scope.Place(Rect(margin, action, compact ? margin + button : (room < 188 ? room : 188), bottom));
+        Nav.Prev.Place(Rect(margin, margin, margin + 44, margin + size));
+        Nav.Next.Place(Rect(right - 44, margin, right, margin + size));
+        Nav.Title.Place(Rect(rail ? left + 2 : left + 58, margin, right - 50, margin + size));
+        First.Select.Place(Rect(left, top, right, top + row - gap));
+        Second.Select.Place(Rect(left, top + row, right, top + 2 * row - gap));
+        Third.Select.Place(Rect(left, top + 2 * row, right, top + 3 * row - gap));
+        Note.Place(Rect(left, top + 3 * row, right, top + 3 * row + 40));
+        Status.Place(Rect(margin, action - 36, right, action - 2));
+    }
+    public mut void Arrange(int w, int h) {
+        width = w < 318 ? 318 : w; height = h < 246 ? 246 : h;
+        Layout();
+    }
+    public mut void Select(Section section) {
+        Page = section;
+        Layout();
+        if (section == Section.Devices || (section == Section.Region && Login)) { Reload.Focus(); }
+        else if (section == Section.Input && Login) { Second.Select.Focus(); }
+        else { First.Select.Focus(); }
+    }
+    public mut void Adjust(Setting which, int direction) {
+        if (which == Setting.Keys) { if (!Login) { intent = OptionAction.Keyboard; } return; }
+        if (Login && (which == Setting.Quiet || which == Setting.Language ||
+            which == Setting.Time || which == Setting.Zone)) { return; }
+        Edit.Change(which, direction);
+        Layout();
+        if (Dirty()) { Message(Login ? "Apply to sign-in screen" : "Apply to my desktop",
+                               Login ? "Aplicar à tela de entrada" : "Aplicar aos meus apps"); }
+        else { Message("No changes", "Sem alterações"); }
+    }
+    mut void Dispatch() {
+        let root = Form.Root();
+        let hit = TakeAction(root);
+        if (hit == root) { return; }
+        if (hit == First.Select.View()) { Adjust(First.Kind, 1); }
+        else if (hit == Second.Select.View()) { Adjust(Second.Kind, 1); }
+        else if (hit == Third.Select.View()) { Adjust(Third.Kind, 1); }
+        else if (hit == Apply.View()) { intent = OptionAction.Apply; }
+        else if (hit == Reload.View()) { intent = OptionAction.Load; }
+        else if (hit == Defaults.View()) {
+            Edit = Profile(0); Layout();
+            Message("Apply to reset settings", "Aplique para restaurar os padrões");
+        } else if (hit == Scope.View()) {
+            if (Dirty()) { Message("Apply or reload first", "Aplique ou releia antes"); }
+            else if (operator) { intent = OptionAction.Switch; }
+        } else { Select(Nav.Choose(hit, Page)); }
+    }
+    public mut void KeyPress(int key) {
+        if (key == 27) { intent = OptionAction.Close; return; }
+        if (key == 339) { Apply.Click(); }
+        else if (key == 2 || key == 6) {
+            let direction = key == 2 ? -1 : 1;
+            if (Focused(First.Select.View())) { Adjust(First.Kind, direction); }
+            else if (Focused(Second.Select.View())) { Adjust(Second.Kind, direction); }
+            else if (Focused(Third.Select.View())) { Adjust(Third.Kind, direction); }
+            else { Select(Nav.Choose(key == 2 ? Nav.Prev.View() : Nav.Next.View(), Page)); }
+        } else { Key(Form, key); }
+        Dispatch();
+    }
+    public mut void Text(string key) {
+        if (key == "d" || key == "D") { Select(Section.Display); }
+        if (key == "i" || key == "I") { Select(Section.Input); }
+        if (key == "a" || key == "A") { Select(Section.Access); }
+        if (key == "l" || key == "L") { Select(Section.Region); }
+        if (key == "v" || key == "V") { Select(Section.Devices); }
+        if (key == "p" || key == "P") { Scope.Click(); }
+        if (key == "r" || key == "R") { Reload.Click(); }
+        if (key == " ") { KeyPress(32); }
+        Dispatch();
+    }
+    public mut void Point(Scale scale, int x, int y, bool down) {
+        Pointer(Form, scale, x, y, down);
+        Dispatch();
+    }
+    public void Draw(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        canvas.Clear(theme.Surface);
+        if (width >= 606 && height >= 410) {
+            let mut top = 72;
+            if (Page == Section.Input) { top += 50; }
+            if (Page == Section.Access) { top += 100; }
+            if (Page == Section.Region) { top += 150; }
+            if (Page == Section.Devices) { top += 200; }
+            canvas.Rounded(scale.Pixels(Rect(6, top + 2, 11, top + 39)), scale.Edge(2), theme.Accent);
+        }
+        First.PaintRow(ref canvas, ref font, scale, theme);
+        Second.PaintRow(ref canvas, ref font, scale, theme);
+        Third.PaintRow(ref canvas, ref font, scale, theme);
+        Paint(Form, ref canvas, ref font, scale, theme);
+    }
+    public void Blur() { CancelInput(Form); }
+    public void Close() { Form.Close(); }
+}

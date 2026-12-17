@@ -1,0 +1,130 @@
+module Port;
+
+// Check the complete encoded revision, including optional annotations.
+// Pack eight bytes per word to keep the snapshot close to the file size
+// on both x64 hosts. Clear unused bytes in the last partial word.
+void CaptureBlock(long address, int size, ref Vector<long> words) {
+    unsafe {
+        let p = (byte*)address;
+        let mut j = size;
+        while (j % 8 != 0) { *(p + j) = (byte)0; j += 1; }
+        let q = (long*)address;
+        let mut i = 0;
+        while (i < j / 8) { words.Add(*(q + i)); i += 1; }
+    }
+}
+class SourceFile : Drop {
+    public long Handle;
+    public SourceFile(string path) {
+        if (path == "" || path.Utf8Bytes().Count > 4000) { fail HostError.Invalid; }
+        Handle = OpenRead(path);
+        if (Handle == -1) { fail HostError.Read; }
+    }
+    mut void Drop() { if (Handle != -1) { Finish(Handle, false); } }
+}
+
+// Read in bounded blocks, including a final EOF check. A file which grows
+// while being read cannot cause an unbounded allocation.
+public int ReadRevision(string path, int limit, ref Vector<long> words) {
+    if (words.Count != 0 || limit <= 0 || limit > 67108864) { fail HostError.Invalid; }
+    let source = SourceFile(path);
+    let buffer = Buffer(65536);
+    let mut size = 0;
+    while (true) {
+        let mut used = 0;
+        while (used < 65536) {
+            let n = ReadBlock(source.Handle, buffer.Data + used, 65536 - used);
+            if (n < 0 || n > limit - size) { fail HostError.Read; }
+            if (n == 0) { break; }
+            size += n;
+            used += n;
+        }
+        CaptureBlock(buffer.Data, used, ref words);
+        if (used < 65536) { return size; }
+    }
+}
+
+// Create a sibling with exclusive access. Until the final rename succeeds
+// no operation can truncate or modify the last complete drawing.
+public class StagedFile : Drop {
+    string destination;
+    string temporary;
+    long stream;
+    long revisionLock;
+    bool published;
+    bool failed;
+
+    public StagedFile(string path) {
+        if (path == "" || path.Utf8Bytes().Count > 4000) { fail HostError.Invalid; }
+        let pid = Process();
+        let mut attempt = 0;
+        let mut file: long = -1;
+        let mut stage = "";
+        while (attempt < 8 && file == -1) {
+            stage = $"{path}.slurb-{pid}-{attempt}.tmp";
+            file = Exclusive(stage.Copy());
+            attempt += 1;
+        }
+        if (file == -1) { fail HostError.Create; }
+        destination = path;
+        temporary = stage;
+        stream = file;
+        revisionLock = -1;
+        published = false;
+        failed = false;
+    }
+    public mut bool Write(in Vector<byte> data) {
+        let mut unused = Vector<long>();
+        return Stream(in data, false, ref unused);
+    }
+    public mut bool WriteRevision(in Vector<byte> data, ref Vector<long> words) {
+        if (words.Count != 0) { fail HostError.Invalid; }
+        return Stream(in data, true, ref words);
+    }
+    mut bool Stream(in Vector<byte> data, bool capture, ref Vector<long> words) {
+        if (stream == -1 || failed) { return false; }
+        let bytes = Buffer(65536);
+        let mut pos = 0;
+        while (pos < data.Count) {
+            let n = data.Count - pos > 65536 ? 65536 : data.Count - pos;
+            unsafe {
+                let ptr = (byte*)bytes.Data;
+                let mut i = 0;
+                while (i < n) { *(ptr + i) = data[pos + i].Copy(); i += 1; }
+            }
+            if (!AppendBlock(stream, bytes.Data, n)) {
+                failed = true;
+                return false;
+            }
+            if (capture) { CaptureBlock(bytes.Data, n, ref words); }
+            pos += n;
+        }
+        return true;
+    }
+    public mut bool Seal() {
+        if (failed || published) { return false; }
+        if (stream != -1) {
+            failed = !Finish(stream, true);
+            stream = -1;
+        }
+        return !failed;
+    }
+    // Hold the guard until this staging object is dropped, including on
+    // comparison failure. A new destination uses the no-replace rename.
+    public mut bool Guard() {
+        if (!Seal() || revisionLock != -1) { return false; }
+        revisionLock = LockRevision(destination.Copy());
+        return revisionLock != -1;
+    }
+    public mut bool Commit(bool replace) {
+        if (!Seal() || replace != (revisionLock != -1)) { return false; }
+        published = Publish(temporary.Copy(), destination.Copy(), replace);
+        failed = !published;
+        return published;
+    }
+    mut void Drop() {
+        if (revisionLock != -1) { Finish(revisionLock, false); }
+        if (stream != -1) { Finish(stream, false); }
+        if (!published) { Abandon(temporary.Copy()); }
+    }
+}

@@ -72,6 +72,9 @@ import Processes.Collect;
 import Processes.WaitEvent;
 import Processes.Execute;
 import Storage.Mount;
+import Storage.Active;
+import Storage.Scrub;
+import Storage.Scan;
 import Storage.ReadAt;
 import Storage.StartRead;
 import Storage.AdvanceRead;
@@ -639,6 +642,53 @@ int QueueChecks() {
     return 0;
 }
 
+// Exercise an interrupted multi-sector scan without any background job.
+// The same file is used below for mount recovery and fault isolation.
+int ScanChecks(int id, int size) {
+    let block = Active(id % Entries());
+    let parts = (size - InlineSize() + 497) / 498;
+    let bad = Get32(13540);
+    let inspected = Get32(13536);
+    let reads = Get32(13520);
+    Set32(13532, block);
+    Scrub();
+    if (Get32(Scan()) != block + 1 || Get32(13520) != reads + 1) { return 1; }
+    // A request in progress owns the controller and sector buffer.
+    Set32(35132, 1); Scrub(); Set32(35132, 0);
+    if (Get32(13520) != reads + 1 || Get32(Scan() + 8) != 0) { return 2; }
+    let mut i = 0;
+    while (i < parts - 1) {
+        Scrub();
+        i += 1;
+        if (Get32(13520) != reads + 1 + i || Get32(Scan() + 8) != i) { return 3; }
+    }
+    let last = Get32(Scan() + 12) - 1;
+    if (last < 0 || ReadPart(last) != 0) { return 4; }
+    let original = Fetch(36352 + 12);
+    Put(36352 + 12, original ^ 1);
+    if (WritePart(last) != 0) { return 5; }
+    Scrub();
+    if (Get32(Scan()) != 0 || Get32(13540) != bad + 1 || Get32(13536) != inspected + 1) { return 6; }
+    if (ReadPart(last) != 0) { return 7; }
+    Put(36352 + 12, original);
+    if (WritePart(last) != 0 || ReadFile(id) != size) { return 8; }
+    Set32(13532, block);
+    i = 0;
+    while (i <= parts) { Scrub(); i += 1; }
+    if (Get32(Scan()) != 0 || Get32(13540) != bad + 1 || Get32(13536) != inspected + 2) { return 9; }
+    // Advance to a new generation. Start checking the previous one while
+    // the next replacement is about to reuse that inactive block.
+    if (Record(0, 2, Stage(), size, 0, 0, 0) != 0 || Active(id % Entries()) == block) { return 10; }
+    Set32(13532, block);
+    Scrub(); Scrub();
+    if (Get32(Scan()) != block + 1) { return 11; }
+    if (Record(0, 2, Stage(), size, 0, 0, 0) != 0 || Get32(Scan()) != 0) { return 12; }
+    Set32(13532, block);
+    Scrub();
+    if (Get32(Scan()) == 0 || Mount() != 0 || Get32(Scan()) != 0) { return 13; }
+    return ReadFile(id) == size && Get32(13540) == bad + 1 ? 0 : 14;
+}
+
 int KernelMain() {
     if (Chain() != 0 || Chain() != 0) { return 35; }
     if (ProbePages() != 0) { return 1; }
@@ -734,6 +784,8 @@ int KernelMain() {
         if (Fetch(Stage() + i) != i % 251) { return 21; }
         i += 1;
     }
+    let scan = ScanChecks(large, size);
+    if (scan != 0) { return 240 + scan; }
     Put(Stage() + size - 1, 255);
     if (Record(0, 2, Stage(), size, 0, 0, 0) != 0 || ReadFile(large) != size || Fetch(Stage() + size - 1) != 255) { return 22; }
     let viewer = Spawn(0, NextJob());

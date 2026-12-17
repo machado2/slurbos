@@ -1,0 +1,224 @@
+module Desk;
+import Modal.Workspace;
+import Modal.Buffer;
+import Modal.EditStep;
+import Modal.Index;
+import Modal.Commands;
+import Modal.Mode;
+import Modal.EditAction;
+import Modal.Key;
+import Modal.Layout;
+import Modal.Draw;
+import Port.Event;
+import Port.Signal;
+import User.Get;
+import User.Set;
+import User.Close;
+import User.Wait;
+import User.Present;
+import User.Screen;
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+import User.DesktopRequest;
+import Grant.CommitBytes;
+import Grant.Staging;
+import Documents.TextFile;
+import Documents.Preview;
+import Documents.DraftChoice;
+import Documents.Journal;
+import Documents.CheckpointTimer;
+import User.Ticks;
+import Documents.TextError;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.Scale;
+import Gui.Theme;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+import Gui.TextArea;
+import Keymaps.Translate;
+import Keymaps.VisibleKey;
+import Keymaps.JoinAccent;
+
+bool Existing(ref Workspace w, string path, int handle, int version, bool readOnly, bool split) {
+    let file = Load(handle, version);
+    return w.Open(Buffer(path, handle, version, readOnly, file), split);
+}
+
+bool OpenBuffer(ref Workspace w, string path, bool readOnly, bool split) {
+    if (w.Count() >= 4) { w.Message("Four buffers open. Close one first"); return false; }
+    if (!PutName(path.Copy())) { w.Message("Invalid file name"); return false; }
+    let handle = DesktopRequest(readOnly ? 71 : 70);
+    if (handle == -12 && !readOnly) {
+        let opened = w.Open(Buffer(path, -1, 0, false, TextFile()), split);
+        w.Message("New file");
+        return opened;
+    }
+    if (handle < 0) { w.Message(handle == -11 ? "File not found" : Problem(handle)); return false; }
+    let version = ReadWord(20);
+    let loaded = try Existing(ref w, path, handle, version, readOnly, split);
+    if (match loaded { Ok(ok) => ok, Err(_) => false }) { return true; }
+    Close(handle);
+    w.Message("Open failed. Check UTF-8, size and access.");
+    return false;
+}
+
+bool WriteBuffer(ref Workspace w, bool saveAs, string name) {
+    let i = w.Current;
+    let bytes = w.Files[i].Source.Encode();
+    let fresh = saveAs || w.Files[i].Handle < 0;
+    let mut handle = w.Files[i].Handle;
+    let mut version = w.Files[i].Version;
+    if (fresh) {
+        if (!PutName(name.Copy())) { w.Message("Invalid file name"); return false; }
+        handle = DesktopRequest(72);
+        if (handle < 0) {
+            w.Message(handle == -8 ? "Name already exists. Use :w NAME" : Problem(handle)); return false;
+        }
+        version = ReadWord(20);
+    }
+    let result = CommitBytes(handle, in bytes, version);
+    DesktopRequest(result == bytes.Count ? 91 : (result == -8 ? 92 : 93));
+    if (result != bytes.Count) {
+        if (fresh) { Close(handle); }
+        if (result == -8) { w.Message("Changed elsewhere. Use :w NAME to keep both"); }
+        else if (result == -10) { w.Message("Access revoked. Use :w NAME to keep your edits"); }
+        else { w.Message("Write failed. Your edits are still here"); }
+        return false;
+    }
+    w.Published(handle, version + 1, name);
+    return true;
+}
+
+void EditorKey(ref Workspace w, int key) {
+    if (!w.Active()) { return; }
+    Key(ref w, key);
+    let action = w.Action();
+    if (action == EditAction.Write || action == EditAction.WriteQuit || action == EditAction.NewName) {
+        let fresh = action == EditAction.NewName;
+        let path = fresh ? w.Input.Argument.Copy() : w.Files[w.Current].Name.Copy();
+        let result = try WriteBuffer(ref w, fresh, path);
+        if (match result { Ok(ok) => ok, Err(_) => false }) {
+            if (action == EditAction.WriteQuit) { w.Close(false); }
+        } else if (w.Input.Status == "") { w.Message("Write failed. Check size and free space"); }
+    }
+    if (action == EditAction.Open || action == EditAction.View || action == EditAction.Split) {
+        let path = w.Input.Argument.Copy();
+        OpenBuffer(ref w, path, action == EditAction.View, action == EditAction.Split);
+    }
+    let mut old = w.Released();
+    while (old >= 0) { ReleaseFile(old); old = w.Released(); }
+}
+
+void EditorEvent(ref Workspace w, Event event) {
+    if (event.Kind == Signal.Text) {
+        foreach (ch in event.Text.Scalars()) { EditorKey(ref w, (int)ch); }
+    }
+    if (event.Kind == Signal.Key) {
+        let key = event.Code;
+        if (key >= 321 && key <= 346) { EditorKey(ref w, key == 323 ? 27 : key - 320); }
+        else if (key < 128) { EditorKey(ref w, key); }
+    }
+}
+
+// Console mode owns the display directly. There is no desktop process,
+// surface channel, toolkit window or input focus dependency.
+void CopyScreen(int address, in Image source) {
+    let pixels = source.Words();
+    unsafe {
+        let base = (uint*)((long)134217728 * 4096 + address);
+        let mut i = 0;
+        while (i < 1024 * 768) {
+            *(base + i) = pixels[i].Copy() & (uint)0xffffff;
+            i += 1;
+        }
+    }
+}
+int ConsoleEdit() {
+    let name = NameAt(24);
+    let readOnly = Get(1) == 1;
+    let layout = Get(2);
+    if (Screen() != 1024 * 65536 + 768) { return 1; }
+    let mut w = Workspace();
+    let mut preview = Preview();
+    let mut timer = CheckpointTimer();
+    if (!OpenBuffer(ref w, name, readOnly, false)) { return 2; }
+    let frame = Reserve(768);
+    if (frame < 0 || Commit(frame, 768) != 0) { return 3; }
+    let mut canvas = Canvas(Image(1024, 768, 1024));
+    let preferences = DesktopRequest(85) >= 0 ? ReadWord(0) : 0;
+    let mut scale = Scale(100 + (preferences & 7) * 25);
+    let mut font = Font(scale.Edge(18));
+    let mut contrast = (preferences & 8) != 0;
+    let mut accent = 0;
+    let mut dirty = true;
+    while (w.Active()) {
+        if (InspectModal(ref w, ref preview) != 0) { dirty = true; }
+        if (dirty) {
+            if (preview.Visible()) { preview.Draw(ref canvas, ref font, scale, Theme(contrast, 18)); }
+            else { Draw(ref w, ref canvas, ref font, scale, Theme(contrast, 18)); }
+            CopyScreen(frame, canvas.View());
+            if (Present(0, 0, 1024, 768, frame) != 0) { return 4; }
+            dirty = false;
+        }
+        let index = PendingModal(in w);
+        let delay = timer.Next(index, index < 0 ? 0 : Ticks());
+        let event = delay == 0 ? 0 : Wait(delay);
+        if (event < 0) { return 5; }
+        if (event == 0 && index >= 0) { timer.Reset(); dirty = CheckpointModal(ref w, index); continue; }
+        if (preview.Visible() && (event >> 28) == 2) {
+            preview.Point(scale, event & 1023, (event >> 10) & 1023, ((event >> 20) & 1) != 0);
+            ChooseModal(ref w, ref preview);
+            dirty = true;
+            continue;
+        }
+        if ((event >> 28) != 1) { continue; }
+        let key = event & 255;
+        let flags = (event >> 8) & 15;
+        dirty = true;
+        if ((flags & 5) == 5 && key == 8) { contrast = !contrast; continue; }
+        if ((flags & 5) == 5 && key == 9) {
+            scale = Scale(scale.Percent() >= 200 ? 100 : scale.Percent() + 25);
+            font = Font(scale.Edge(18)); continue;
+        }
+        if (preview.Visible()) {
+            let code = key < 32 || key == 137 ? key : Translate(layout, key, flags);
+            preview.KeyPress(code == 4 ? 324 : code);
+            ChooseModal(ref w, ref preview);
+            continue;
+        }
+        if (accent != 0 && (key == 27 || key == 8)) { accent = 0; w.Message(""); continue; }
+        if (key < 32 || (key >= 127 && key <= 137) || key == 147 || key == 148) {
+            let special = key == 147 ? 1 : (key == 148 ? 5 : key);
+            accent = 0; EditorKey(ref w, special == 3 ? 27 : special);
+            continue;
+        }
+        let value = Translate(layout, key, flags);
+        if (value < 0) {
+            if (accent == 0 - value) { accent = 0; EditorKey(ref w, VisibleKey(value)); }
+            else { accent = 0 - value; w.Message($"Accent  {(char)VisibleKey(value)}"); }
+        } else if (value != 0) {
+            if (accent == 0) { EditorKey(ref w, value); }
+            else {
+                let combined = JoinAccent(layout, value, accent);
+                if (value == 32 || combined == 0) { EditorKey(ref w, VisibleKey(0 - accent)); }
+                if (value != 32) { EditorKey(ref w, combined == 0 ? value : combined); }
+                accent = 0;
+            }
+        }
+    }
+    preview.Close();
+    return Unmap(frame, 768);
+}

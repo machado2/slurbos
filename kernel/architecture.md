@@ -73,3 +73,5 @@ Use the hosted adapters for deterministic scenarios. Record the fixture revision
 | Does an optimization pay for itself? | Same build and workload with the feature enabled and disabled | CPU, memory, I/O, latency distribution, storage saved and worst observed regression |
 
 Set acceptance budgets before examining results. Record hardware or VM settings, build, input, warm-up, repetitions and raw observations. Keep the simpler implementation when a more complex design cannot show a useful gain. A required protection boundary must remain in place even when it costs time.
+
+The [first desktop measurements](../desktop/responsiveness.md) record the budget, input samples, I/O and results on a single virtual CPU. The [block tests](tests/response/blocks.slurb) compare private and shared application data on isolated hosted volumes.

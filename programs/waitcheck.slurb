@@ -1,4 +1,6 @@
 module WaitCheck;
+import User.TryPass;
+import User.Share;
 import User.Ticks;
 import User.ThreadId;
 import User.CpuId;
@@ -103,11 +105,18 @@ int Main() {
     }
     Set(0, 99);
     if (SendFor(channel, 1, 0) != -6 || SendFor(channel, 1, 2) != -6) { return 9; }
+    let reply = Channel();
+    let sender = Share(reply, 2);
+    if (sender < 0 || TryPass(channel, 1, sender) != -6 || TryPass(0, 1, sender) != -1) { return 12; }
     i = 0;
     while (i < 4) {
         if (ReceiveFor(channel, 0) != 1 || Get(0) != i) { return 10; }
         i += 1;
     }
     if (ReceiveFor(channel, 0) != -6) { return 11; }
+    if (TryPass(channel, 0, sender) != 0 || Close(sender) != -1) { return 13; }
+    let moved = ReceiveFor(channel, 0);
+    if (moved <= 0 || (moved & 255) != 0 || TryPass(moved >> 8, 0, 0) != 0) { return 14; }
+    if (ReceiveFor(reply, 0) != 0 || Close(moved >> 8) != 0 || Close(reply) != 0) { return 15; }
     return Close(channel);
 }

@@ -1,0 +1,86 @@
+module Port;
+import Graphics.Rect;
+import Graphics.Image;
+extern "native" int XSync(long link, int discard);
+extern "native" int XResizeWindow(long link, long window, int width, int height);
+
+public void SendPoint(Peer peer, int x, int y, bool down) {
+    let e = Buffer(192);
+    unsafe {
+        let link = Connect();
+        let p = (long*)e.Data;
+        let a = (int*)e.Data;
+        *p = down ? 4 : 5;
+        *(p + 3) = link;
+        *(p + 4) = peer.Handle();
+        *(p + 5) = XDefaultRootWindow(link);
+        *(a + 16) = x;
+        *(a + 17) = y;
+        *(a + 20) = down ? 0 : 256;
+        *(a + 21) = 1;
+        *(a + 22) = 1;
+        let ok = XSendEvent(link, peer.Handle(), 0, 0, e.Data);
+        XSync(link, 0);
+        Disconnect(link);
+        if (ok == 0) { fail HostError.Read; }
+    }
+}
+public void SendVisibility(Peer peer, bool visible) {
+    let e = Buffer(192);
+    unsafe {
+        let link = Connect();
+        let p = (long*)e.Data;
+        *p = visible ? 19 : 18;
+        *(p + 3) = link;
+        *(p + 4) = peer.Handle();
+        *(p + 5) = peer.Handle();
+        let ok = XSendEvent(link, peer.Handle(), 0, 0, e.Data);
+        XSync(link, 0);
+        Disconnect(link);
+        if (ok == 0) { fail HostError.Read; }
+    }
+}
+public void SendResize(Peer peer, int width, int height) {
+    unsafe {
+        let link = Connect();
+        XResizeWindow(link, peer.Handle(), width, height);
+        XSync(link, 0);
+        Disconnect(link);
+    }
+}
+
+extern "native" int clock_gettime(int kind, long record);
+public long Micros() {
+    let value = Buffer(16);
+    unsafe {
+        if (clock_gettime(1, value.Data) != 0) { fail HostError.Read; }
+        let data = (long*)value.Data;
+        return *data * 1000000 + *(data + 1) / 1000;
+    }
+}
+
+extern "native" int XKeysymToKeycode(long link, long symbol);
+void SendKeySymbol(Peer peer, int symbol) {
+    let e = Buffer(192);
+    unsafe {
+        let link = Connect();
+        let p = (long*)e.Data;
+        let a = (int*)e.Data;
+        *p = 2;
+        *(p + 3) = link;
+        *(p + 4) = peer.Handle();
+        *(p + 5) = XDefaultRootWindow(link);
+        let code = XKeysymToKeycode(link, symbol) & 255;
+        *(a + 21) = code;
+        *(a + 22) = 1;
+        let ok = code != 0 && XSendEvent(link, peer.Handle(), 0, 0, e.Data) != 0;
+        XSync(link, 0);
+        Disconnect(link);
+        if (!ok) { fail HostError.Read; }
+    }
+}
+public void SendDown(Peer peer) { SendKeySymbol(peer, 0xff54); }
+public string SendText(Peer peer) {
+    SendKeySymbol(peer, 97);
+    return "a";
+}

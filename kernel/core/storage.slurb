@@ -1,7 +1,7 @@
 module Storage;
 import Platform.Fetch;
 import Platform.Put;
-import Platform.Write;
+import Console.Emit;
 import Platform.BlockRead;
 import Platform.DiskField;
 import Platform.BlockWrite;
@@ -15,6 +15,11 @@ import Platform.WritePart;
 import Channel.DigestBlock;
 import Breaks.Cancelled;
 import Channel.Request;
+import Access.ResetVolume;
+import Applications.ResetDiscovery;
+import Applications.Invalidate;
+import Accounts.Detach;
+import Access.Moved;
 
 // Each entry has two 512-byte generations. Both versions store the
 // sequence, birth and path length at offsets 4, 8 and 12, kind at 15,
@@ -42,6 +47,19 @@ int Set32(int a, int n) {
 }
 int Stage() => 0x50100000;
 int Size(int a) => Get32(a + 500);
+// Four formerly unused, checksummed header bytes store a release.
+// A legacy executable's generation is its first release. Renaming
+// keeps it and installing a replacement creates a fresh release.
+int Release(int a) {
+    let stamp = Fetch(a + 13) | (Fetch(a + 14) << 8) | (Fetch(a + 508) << 16) | (Fetch(a + 509) << 24);
+    return stamp == 0 ? Get32(a + 4) : stamp;
+}
+int MarkRelease(int a, int release) {
+    Put(a + 13, release & 255);
+    Put(a + 14, (release >> 8) & 255);
+    Put(a + 508, (release >> 16) & 255);
+    return Put(a + 509, (release >> 24) & 255);
+}
 int Area(int block) {
     return block < 16 ? 16384 + block * 512 : 0x50e00000 + block * 512;
 }
@@ -76,7 +94,7 @@ int TakeSector() {
 // Validate each continuation before exposing its payload. The block,
 // sequence and ordinal bind a sector to exactly one position. Cache new
 // links only after the entire generation has passed validation.
-int Parts(int header, int block, int mode) {
+int Parts(int header, int block) {
     let size = Size(header);
     let seq = Get32(header + 4);
     let mut sector = Get32(header + 504);
@@ -85,32 +103,25 @@ int Parts(int header, int block, int mode) {
     let a = 36352;
     while (offset < size) {
         if (sector < 1 || sector > Sectors()) { return -1; }
-        if (mode == 0 && Get32(Link(sector)) != 0) { return -1; }
+        if (Get32(Link(sector)) != 0) { return -1; }
         Set32(13520, Get32(13520) + 1);
         if (ReadPart(sector - 1) != 0 || Get32(a) != seq || Get32(a + 4) != index * Blocks() + block) { return -1; }
         if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return -1; }
         let next = Get32(a + 8);
         if (next < 0 || next > Sectors()) { return -1; }
-        if (mode == 0) {
-            Set32(0x51200000 + index * 4, sector);
-        } else {
-            if (Get32(Link(sector)) != next + 1) { return -1; }
-        }
+        Set32(0x51200000 + index * 4, sector);
         sector = next;
         offset += 498;
         index += 1;
     }
     if (sector != 0) { return -1; }
-    if (mode == 0) {
-        while (index > 0) {
-            index -= 1;
-            let item = Get32(0x51200000 + index * 4);
-            Set32(Link(item), sector + 1);
-            sector = item;
-        }
-        Set32(Chain(block), sector);
+    while (index > 0) {
+        index -= 1;
+        let item = Get32(0x51200000 + index * 4);
+        Set32(Link(item), sector + 1);
+        sector = item;
     }
-    return 0;
+    return Set32(Chain(block), sector);
 }
 // The original ledger stores just a balance. RCP1 keeps eight receipts
 // alongside the balance, still inside the same checksummed header.
@@ -133,16 +144,23 @@ int ValidBalance(int a) {
     }
     return 1;
 }
-int Valid(int a, int block, int mode) {
-    if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > FileLimit() || Fetch(a + 15) > 3) { return 0; }
-    if (Fetch(a + 15) == 2 && Size(a) > 4194304) { return 0; }
+int ValidHeader(int a) {
+    if (Get32(a) != Magic() || Fetch(a + 12) > PathLimit() || Size(a) < 0 || Size(a) > FileLimit() || Fetch(a + 15) > 7) { return 0; }
+    if (Fetch(a + 15) == 2 && (Size(a) > 4194304 || Release(a) < 1 || Release(a) > Get32(a + 4))) { return 0; }
+    if (Fetch(a + 15) == 4 && (Size(a) < 176 || Size(a) > 16384)) { return 0; }
+    if (Fetch(a + 15) == 5 && (Size(a) < 33 || Size(a) > 4194304)) { return 0; }
+    if (Fetch(a + 15) == 7 && Size(a) != 12) { return 0; }
+    if (Fetch(a + 15) == 6 && (Size(a) < 24 || Size(a) > 65560)) { return 0; }
     if (Fetch(a + 15) == 1 && ValidBalance(a) != 1) { return 0; }
     if ((Fetch(a + 12) == 0 || Fetch(a + 15) == 3) && Size(a) != 0) { return 0; }
     let seq = Get32(a + 4);
     if (seq <= 0 || seq > LastSequence() || Get32(a + 8) < 1 || Get32(a + 8) > seq) { return 0; }
     if (Request(a, 0, 0) != Fetch(a + 510) + Fetch(a + 511) * 256) { return 0; }
-    if (Parts(a, block, mode) != 0) { return 0; }
     return seq;
+}
+int Valid(int a, int block) {
+    let seq = ValidHeader(a);
+    return seq > 0 && Parts(a, block) == 0 ? seq : 0;
 }
 // Reserve and write the inactive generation, tail first. The active
 // generation remains pinned until the header has been flushed.
@@ -214,18 +232,47 @@ int Flush() {
     Set32(13528, Get32(13528) + 1);
     return FlushDisk();
 }
-// Background scrub: the shell advances it by one block per command. It
-// rereads a block from the device and checks its CRC. 13532 holds the next
-// block, 13536 the blocks checked and 13540 the damaged blocks found.
+// Scrub one sector per visit. Mount still validates entire generations
+// before publishing any links. The cursor in the mount cache records
+// block + 1, sequence, ordinal, sector and number of remaining sectors.
+// It never keeps a pointer into the shared device buffers between visits.
+int Scan() => 0x50040f20;
+int Damage() {
+    Set32(Scan(), 0);
+    return Set32(13540, Get32(13540) + 1);
+}
+int ScrubPart() {
+    let r = Scan();
+    let block = Get32(r) - 1;
+    let sector = Get32(r + 12);
+    let index = Get32(r + 8);
+    if (sector < 1 || sector > Sectors()) { return Damage(); }
+    Set32(13520, Get32(13520) + 1);
+    // CheckPart reads the generation at +4, saved from the original header.
+    if (ReadPart(sector - 1) != 0 || CheckPart(r, block, index, sector) != 0) { return Damage(); }
+    let next = Get32(36352 + 8);
+    let remaining = Get32(r + 16) - 1;
+    if (remaining == 0) {
+        if (next != 0) { return Damage(); }
+        return Set32(r, 0);
+    }
+    Set32(r + 8, index + 1);
+    Set32(r + 12, next);
+    return Set32(r + 16, remaining);
+}
+// 13532 holds the next header, 13536 the headers inspected and 13540
+// the number of damaged headers or chains observed.
 int Scrub() {
     // Never force a pending transfer to drain for background work.
     if (Fetch(13320) != 0 || Get32(35132) != 0 || ChangePhase() != 0) { return 0; }
+    let r = Scan();
+    if (Get32(r) != 0) { return ScrubPart(); }
     let block = Get32(13532) % Blocks();
     Set32(13532, block + 1);
     // Never DMA into the live directory. Even an all-zero read is
     // damage when the active cached generation was nonempty.
     Set32(13520, Get32(13520) + 1);
-    if (Inspect(block) != 0) { return Set32(13540, Get32(13540) + 1); }
+    if (Inspect(block) != 0) { return Damage(); }
     let a = 35840;
     let mut used = Active(block / 2) == block && Get32(Area(block)) != 0 ? 1 : 0;
     let mut i = 0;
@@ -234,11 +281,23 @@ int Scrub() {
         i += 1;
     }
     Set32(13536, Get32(13536) + 1);
-    if (used == 1 && Valid(a, block, 2) == 0) { Set32(13540, Get32(13540) + 1); }
-    return 0;
+    if (used == 0) { return 0; }
+    let seq = ValidHeader(a);
+    if (seq == 0) { return Damage(); }
+    let sector = Get32(a + 504);
+    if (Size(a) <= InlineSize()) { return sector == 0 ? 0 : Damage(); }
+    if (sector < 1 || sector > Sectors() || sector != Get32(Chain(block))) { return Damage(); }
+    Set32(r, block + 1);
+    Set32(r + 4, seq);
+    Set32(r + 8, 0);
+    Set32(r + 12, sector);
+    return Set32(r + 16, (Size(a) - InlineSize() + 497) / 498);
 }
 int Mount() {
     if (ChangePhase() != 0) { return -1; }
+    ResetVolume();
+    ResetDiscovery();
+    Detach();
     Put(13320, 1);
     let mut clear = Link(1);
     let end = Link(Sectors() + 1);
@@ -249,8 +308,8 @@ int Mount() {
     while (slot < Entries()) {
         let block = slot * 2;
         if (ReadBlock(block) != 0 || ReadBlock(block + 1) != 0) { return -1; }
-        let left = Valid(Area(block), block, 0);
-        let right = Valid(Area(block + 1), block + 1, 0);
+        let left = Valid(Area(block), block);
+        let right = Valid(Area(block + 1), block + 1);
         if (left == 0 && right == 0) {
             // A fresh sector pair is all zero. Never treat two damaged
             // generations as a free slot.
@@ -489,7 +548,8 @@ int Truncate(int id, int size) {
     return Publish(old + 16, Fetch(old + 12), 0, 0, -1, 5, id, size);
 }
 // Kind 4 publishes a tombstone, 5 shortens an ordinary file and 6
-// renames a file within its slot. Interrupt -1 selects an in-scheduler
+// renames a file within its slot and 7 replaces its entire contents.
+// Interrupt -1 selects an in-scheduler
 // call with a direct digest. Positive interrupts are crash test steps.
 // Build only the inactive header. Return its block number or a
 // negative status. No operation here submits disk I/O. The inline
@@ -500,18 +560,29 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     if (Fetch(13320) != 0) { return -4; }
     if (n < 1 || n > PathLimit() || first < 0) { return -3; }
     let original = source >= 0 ? OpenId(source) : -1;
-    if (source >= 0 && original < 0) { return -1; }
+    if (source >= 0 && (original < 0 || Fetch(original + 15) >= 4)) { return -1; }
     if (op == 6 && (original < 0 || (Fetch(original + 15) != 0 && Fetch(original + 15) != 2) ||
         added != 0 || begin != 0 || Find(first, n) >= 0)) { return -3; }
-    let kind = op == 6 ? Fetch(original + 15) : (op == 5 ? 0 : op);
-    let remove = kind == 4 ? 1 : 0;
+    if (op == 7 && (original < 0 || begin != 0 || data != Stage())) { return -3; }
+    // 8 is a private data transaction, 9 archives executable bytes,
+    // 10 retires a private record, 11 stores an editor recovery copy.
+    // 12 stores desktop preferences. These operations are privileged.
+    if (op < 0 || op > 12 || (op >= 8 && source >= 0)) { return -3; }
+    let kind = op >= 8 ? (op == 10 ? 0 : (op > 10 ? op - 5 : op - 4)) :
+        (op == 6 ? Fetch(original + 15) : (op == 5 || op == 7 || op == 4 ? 0 : op));
+    let remove = op == 4 || op == 10 ? 1 : 0;
     if (first > 127 - n && (original < 0 || first != original + 16)) { return -3; }
     if (Path(first, n) == 0) { return -3; }
     let previous = original < 0 ? 0 : Size(original);
     if (begin < 0 || begin > previous || added < 0 || added > 4194304 || added > FileLimit() - begin) { return -3; }
     if (added > 0 && data != Stage() && data != WriteBuffer() && (data < 0 || data > 127 - added)) { return -3; }
-    let size = op == 5 ? begin : (begin + added > previous ? begin + added : previous);
-    if (kind < 0 || kind > 4 || (kind == 2 && size > 4194304)) { return -3; }
+    let merged = begin + added > previous ? begin + added : previous;
+    let size = op == 5 ? begin : (op == 7 ? added : merged);
+    if (kind < 0 || kind > 7 || (kind == 2 && size > 4194304)) { return -3; }
+    if (kind == 4 && (size < 176 || size > 16384)) { return -3; }
+    if (kind == 5 && (size < 33 || size > 4194304)) { return -3; }
+    if (kind == 7 && size != 12) { return -3; }
+    if (kind == 6 && (size < 24 || size > 65560)) { return -3; }
     if ((kind == 1 && size != 4 && size != 104) || (kind == 3 && size != 0)) { return -3; }
     // A path copy uses the old file only as its input. Only an
     // identity-based in-place write names the old header itself.
@@ -524,6 +595,10 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     }
     let old = Area(Active(slot));
     if (!fresh) {
+        let prior = Fetch(old + 15);
+        if (prior >= 4 || op >= 8) {
+            if (op == 10 ? prior < 4 : (op == 9 || kind != prior)) { return -3; }
+        }
         if (Fetch(old + 15) == 1 && kind != 1) { return -3; }
         if (Fetch(old + 15) == 3) {
             if (remove == 0 || Children(first, n, 0) != 0) { return -3; }
@@ -532,6 +607,9 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
     let seq = Get32(old + 4) + 1;
     if (seq > LastSequence()) { return -2; }
     let block = Active(slot) ^ 1;
+    // Publishing can reclaim this inactive generation before the next
+    // scrub visit. Leave the new generation for its own header check.
+    if (Get32(Scan()) == block + 1) { Set32(Scan(), 0); }
     let a = Area(block);
     let mut i = 0;
     while (i < 512) { Put(a + i, 0); i += 1; }
@@ -542,6 +620,7 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
         Put(a + 12, n);
         Set32(a + 500, size);
         Put(a + 15, kind);
+        if (kind == 2) { MarkRelease(a, op == 6 ? Release(original) : seq); }
         i = 0;
         while (i < n) { Put(a + 16 + i, Fetch(first + i)); i += 1; }
         i = 0;
@@ -553,9 +632,22 @@ int PrepareHeader(int first, int n, int data, int added, int op, int source, int
 }
 int Publish(int first, int n, int data, int added, int interrupt, int op, int source, int begin) {
     let block = PrepareHeader(first, n, data, added, op, source, begin);
+    return PublishHeader(block, data, added, interrupt, op, source, begin, 0);
+}
+// A rollback republishes the exact archived entry with its earlier
+// release number in the same generation as the executable bytes.
+int CommitRelease(int first, int n, int size, int interrupt, int release) {
+    let block = PrepareHeader(first, n, Stage(), size, 2, -1, 0);
+    return PublishHeader(block, Stage(), size, interrupt, 2, -1, 0, release);
+}
+int PublishHeader(int block, int data, int added, int interrupt, int op, int source, int begin, int release) {
     if (block < 0) { return 0 - block; }
     let slot = block / 2;
     let a = Area(block);
+    if (release != 0) {
+        if (op != 2 || release < 1 || release >= Get32(a + 4)) { return 3; }
+        MarkRelease(a, release);
+    }
     let size = Size(a);
     if (interrupt == 1) { return 6; }
     let outcome = WriteChain(a, block, Size(a), data, source, begin, added);
@@ -572,6 +664,8 @@ int Publish(int first, int n, int data, int added, int interrupt, int op, int so
         return 5;
     }
     Put(Bank(slot), block & 1);
+    Invalidate();
+    if (op == 6 && Fetch(a + 15) == 2) { Moved(source, Get32(a + 4) - 1, Get32(a + 4)); }
     return interrupt == 4 ? 5 : 0;
 }
 // A single controller owns the active replacement. The FIFO keeps
@@ -603,6 +697,16 @@ int StartRange(int id, int begin, int added, int trim, int data) {
     let block = PrepareHeader(old + 16, Fetch(old + 12), data, added, trim == 1 ? 5 : 0, id, begin);
     if (block < 0) { return 0 - block; }
     return StartReplacement(block, id, id, begin, added, data);
+}
+// The file queue owns Stage here. Check the expected generation at the
+// head of the queue, even if earlier writers were pending at submission.
+int StartReplace(int id, int count, int expected) {
+    let old = OpenId(id);
+    if (old < 0 || Fetch(old + 15) != 0 || expected <= 0 || count < 0 || count > FileLimit()) { return 3; }
+    if (Get32(old + 4) != expected) { return 8; }
+    let block = PrepareHeader(old + 16, Fetch(old + 12), Stage(), count, 7, id, 0);
+    if (block < 0) { return 0 - block; }
+    return StartReplacement(block, id, id, 0, count, Stage());
 }
 // Copy between already granted files in one transaction. Build a fresh
 // generation of the destination, retaining its identity and path. The
@@ -792,8 +896,8 @@ int AdvanceModify(int cancelled) {
 }
 int Show(int first, int length) {
     let mut i = 0;
-    while (i < length) { Write(Fetch(first + i)); i += 1; }
-    return Write(10);
+    while (i < length) { Emit(Fetch(first + i)); i += 1; }
+    return Emit(10);
 }
 // Paths are relative to the volume root. Reject aliases and require
 // every parent to be a live directory.
@@ -835,11 +939,11 @@ int Children(int first, int n, int list) {
             let prefix = n == 0 ? 0 : n + 1;
             let mut i = prefix;
             while (i < length && Fetch(a + 16 + i) != 47) { i += 1; }
-            if (i == length) {
+            if (i == length && Fetch(a + 15) < 6) {
                 if (Fetch(a + 15) == 3) {
                     i = prefix;
-                    while (i < length) { Write(Fetch(a + 16 + i)); i += 1; }
-                    Write(47); Write(10);
+                    while (i < length) { Emit(Fetch(a + 16 + i)); i += 1; }
+                    Emit(47); Emit(10);
                 } else { Show(a + 16 + prefix, length - prefix); }
             }
         }
@@ -867,6 +971,7 @@ int CompareFiles(int left, int right) {
     let a = OpenId(left);
     let b = OpenId(right);
     if (a < 0 || b < 0) { return Failure("not found\n"); }
+    if (Fetch(a + 15) >= 4 || Fetch(b + 15) >= 4) { return Failure("reserved file\n"); }
     if (Fetch(a + 15) == 3 || Fetch(b + 15) == 3) { return Failure("directory\n"); }
     let size = Size(a);
     if (size != Size(b)) { return Print("different\n"); }
@@ -932,7 +1037,7 @@ int FileParts(int op, int first, int n, int second, int count2) {
     if (a < 0) { return ResultMessage(1); }
     let kind = Fetch(a + 15);
     if (kind == 3) { return Failure("directory\n"); }
-    if (kind == 1) { return Failure("reserved file\n"); }
+    if (kind == 1 || kind >= 4) { return Failure("reserved file\n"); }
     let size = Size(a);
     if (op == 11 || op == 12) {
         let dest = Resolve(second, count2);
@@ -951,11 +1056,11 @@ int FileParts(int op, int first, int n, int second, int count2) {
         let mut j = 0;
         while (j < count) {
             if (j % 64 == 0 && Cancelled() == 1) { return -1; }
-            Write(Fetch(Stage() + j));
+            Emit(Fetch(Stage() + j));
             j += 1;
         }
         pos += count;
-        if (pos == size && Fetch(Stage() + count - 1) != 10) { Write(10); }
+        if (pos == size && Fetch(Stage() + count - 1) != 10) { Emit(10); }
     }
     return 0;
 }

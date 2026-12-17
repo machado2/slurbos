@@ -1,0 +1,52 @@
+module Studio;
+import Gui.Button;
+import Gui.TextField;
+import Gui.Theme;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+
+int ChooseInDraw(Vector<string> args) {
+    let mut host = Desktop();
+    let mut windows = Vector<Pane>();
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    let owner = windows[0].Host.Copy();
+    let key = args[1] == "save" ? 339 : (args[1] == "export" ? 325 : 335);
+    PressKey(ref host, ref windows, owner, key);
+    if (windows[0].App.Prompts.Count != 1) { return 201; }
+    let original = args[2].Copy();
+    windows[0].App.Prompts[0].FileName.SetText(original.Copy());
+    if (!windows[0].App.Prompts[0].Browse.Click()) { return 202; }
+    Dispatch(ref host, ref windows, Event(owner.Handle(), Signal.Paint, 0, 0, 0), false);
+    if (windows[0].Work.Browsers.Count != 1 || !windows[0].App.Prompts[0].Picking ||
+        windows[0].App.Prompts[0].Browse.Click()) { return 203; }
+    // An outstanding host dialog must never freeze sibling editors.
+    Dot(ref host, ref windows, 1, 125);
+    if (!windows[1].App.Doc.Dirty()) { return 204; }
+    if (args[1] == "abort") {
+        // The private portal accepts this request and stays connected.
+        // Escape in the owner cancels the outstanding request.
+        Timer.Sleep(400);
+        Shortcut(ref host, ref windows, owner, 27);
+    }
+    while (Busy(in windows)) { NextEvent(ref host, ref windows, false); }
+    if (windows.Count != 2 || windows[0].App.Prompts.Count != 1 || windows[0].App.Prompts[0].Picking ||
+        windows[0].App.Path != "" || windows[0].App.Doc.Dirty()) { return 205; }
+    let typed = windows[0].App.Prompts[0].Path();
+    let failed = windows[0].App.Prompts[0].Message == "Cannot browse. Enter a path.";
+    if (failed && typed != original) { return 206; }
+    let result = failed ? "<unavailable>" : typed.Copy();
+    PressKey(ref host, ref windows, owner, 27);
+    if (windows[0].App.Prompts.Count != 0) { return 207; }
+    Remove(ref host, ref windows, 1);
+    Remove(ref host, ref windows, 0);
+    if (args.Count == 4) { return result == args[3] ? 0 : 208; }
+    Print($"{result}\n");
+    return 0;
+}

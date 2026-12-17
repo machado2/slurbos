@@ -1,0 +1,108 @@
+module CheckEditor;
+import Documents.Editor;
+import Documents.Book;
+import Documents.Tools;
+import Documents.Page;
+import Documents.Revision;
+import Documents.TextFile;
+import Documents.Journal;
+import Documents.Preview;
+import Documents.DraftChoice;
+import Documents.RecoverEditor;
+import Documents.Request;
+import Documents.TextError;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Theme;
+import Gui.TextArea;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut e = Editor();
+    e.Arrange(780, 540);
+    e.Text("João", false);
+    e.KeyPress(13); e.Text("ação", false);
+    if (!e.Tabs.Dirty() || e.Field.Text() != "João\nação") { return 1; }
+    e.KeyPress(339);
+    if (e.Take() != Request.SaveAs) { return 2; }
+    let snapshot = e.Field.Text();
+    e.Pick(true);
+    e.Text("!", false);
+    e.KeyPress(334);
+    if (!e.Tabs.Waiting || e.Tabs.Count() != 1 || e.Select(0)) { return 3; }
+    e.Published("a.txt", 6, 39, snapshot);
+    if (!e.Tabs.Dirty() || e.Tabs.Handle() != 6 || e.Tabs.Version() != 39 || e.Tabs.Waiting) { return 4; }
+    e.KeyPress(346);
+    if (e.Tabs.Dirty() || e.Field.Cursor() != 9) { return 5; }
+    e.KeyPress(345);
+    if (!e.Tabs.Dirty() || e.Field.Text() != "João\nação!") { return 6; }
+    let mut file = TextFile();
+    file.Content = "Original";
+    if (!e.Add("b.txt", 7, 58, true, file) || e.Tabs.Count() != 2 || e.Tabs.Dirty()) { return 7; }
+    e.KeyPress(321); e.Text("no", false); e.KeyPress(127); e.KeyPress(339);
+    if (e.Tabs.Dirty() || e.Take() != Request.None || e.Field.Selected() != "Original") { return 8; }
+    e.KeyPress(323);
+    if (e.Take() != Request.Copy) { return 9; }
+    e.KeyPress(467);
+    if (e.Take() != Request.SaveAs) { return 10; }
+    e.Published("other", 8, 97, e.Field.Text());
+    if (e.Tabs.Released() != 7 || e.Tabs.Released() != -1 || e.Field.IsReadOnly()) { return 11; }
+    e.Text("Copy", false);
+    if (!e.Select(0) || !e.Tabs.Dirty() || e.Field.Cursor() != 10) { return 12; }
+    e.KeyPress(339);
+    if (e.Take() != Request.Save || e.Tabs.Version() != 39) { return 13; }
+    e.CloseTab(true);
+    if (!e.Tabs.Confirming || e.Tabs.Count() != 2) { return 14; }
+    e.KeyPress(27);
+    if (e.Tabs.Confirming || !e.Tabs.Dirty() || e.Tabs.Count() != 2 || !e.Select(1) || e.Field.Text() != "Copy") { return 15; }
+    e.Arrange(400, 280);
+    let mut canvas = Canvas(Image(800, 560, 800));
+    let mut font = Font(36);
+    e.Draw(ref canvas, ref font, Scale(200), Theme(true, 18));
+    e.CloseTab(false);
+    e.Point(Scale(200), 108, 124, true);
+    e.Point(Scale(200), 108, 124, false);
+    if (e.Tabs.Confirming || e.Tabs.Count() != 1 || e.Tabs.Released() != 8 || e.Tabs.Handle() != 6) { return 16; }
+    e.KeyPress(346);
+    e.CloseTab(true);
+    if (e.Tabs.Dirty() || e.Take() != Request.Close) { return 17; }
+    let mut data = TextFile();
+    data.Content = "Recovery in São Paulo";
+    let mut p = Preview();
+    p.Show("a.txt", data, 36, e.Tabs.Version());
+    if (!p.Changed || !p.Visible()) { return 20; }
+    p.Draw(ref canvas, ref font, Scale(200), Theme(false, 18));
+    p.Point(Scale(200), 108, 495, true);
+    p.Point(Scale(200), 108, 495, false);
+    if (p.Choice != DraftChoice.Restore) { return 21; }
+    RecoverEditor(ref e, p.Take(), p.Version);
+    if (p.Visible()) { return 22; }
+    p.Show("a.txt", TextFile(), 38, 38);
+    p.KeyPress(13);
+    if (p.Choice != DraftChoice.Later || p.Changed) { return 23; }
+    p.Take();
+    p.Show("a.txt", TextFile(), 36, 36);
+    p.KeyPress(324);
+    if (p.Choice != DraftChoice.Discard) { return 24; }
+    p.Close();
+    if (!e.Tabs.Dirty() || e.Tabs.Version() != 36 || !e.Tabs.Pages[0].Draft.Current() ||
+        e.Field.Text() != "Recovery in São Paulo") { return 18; }
+    e.KeyPress(346);
+    if (e.Tabs.Dirty() || !e.Tabs.Pages[0].Draft.Pending || e.Field.Text() != "João\nação") { return 19; }
+    e.Close();
+    return 0;
+}

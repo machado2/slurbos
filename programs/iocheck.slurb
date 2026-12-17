@@ -11,9 +11,39 @@ import User.Set;
 import User.Get;
 import User.Yield;
 import User.Close;
+import User.ReplaceFile;
+import User.FileVersion;
+import User.FileSize;
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+import User.Poke;
+
+// A zero-length scratch file also exercises the all-or-nothing page
+// transfer. Invalid last pages and stale writers preserve the old file.
+int Publish() {
+    let before = FileVersion(2);
+    let base = Reserve(2);
+    if (before <= 0 || base < 0 || Commit(base, 1) != 0) { return 20; }
+    Poke(base, 65);
+    Poke(base + 4095, 66);
+    if (ReplaceFile(2, base + 1, 1, before) != -3 || ReplaceFile(2, base, 4097, before) != -3 ||
+        FileSize(2) != 0 || FileVersion(2) != before) { return 21; }
+    if (Commit(base + 4096, 1) != 0) { return 22; }
+    Poke(base + 4096, 67);
+    if (ReplaceFile(2, base, 4097, before) != 4097 || FileSize(2) != 4097 ||
+        ReadAt(2, 4095, 2) != 2 || Get(0) != 66 || Get(1) != 67) { return 23; }
+    if (ReplaceFile(2, base, 1, before) != -8 || FileSize(2) != 4097 ||
+        FileVersion(2) != before + 1) { return 24; }
+    if (ReplaceFile(2, base, 1, before + 1) != 1 || FileSize(2) != 1 ||
+        ReadAt(2, 0, 3) != 1 || Get(0) != 65) { return 25; }
+    if (ReplaceFile(2, base, 0, before + 2) != 0 || FileSize(2) != 0) { return 26; }
+    return Unmap(base, 2);
+}
 
 // runrw iocheck FILE replaces FILE with "OK". Use a scratch file.
 int Main() {
+    if (FileSize(2) == 0) { let result = Publish(); if (result != 0) { return result; } }
     if (PollFile(0) != -1 || WaitFile(-1) != -1 || CancelFile(4) != -1) { return 1; }
     let mut i = 0;
     while (i < 4096) { Set(i, i % 251); i += 1; }

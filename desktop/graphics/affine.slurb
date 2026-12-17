@@ -1,0 +1,91 @@
+module Graphics;
+
+// Affine maps use column vectors. The operations in a chain act in
+// reading order. Angles are radians in a right/down drawing space.
+double Absolute(double n) => n < 0.0 ? 0.0 - n : n;
+double Length2D(double x, double y) {
+    let ax = Absolute(x);
+    let ay = Absolute(y);
+    let large = ax > ay ? ax : ay;
+    if (large == 0.0) { return 0.0; }
+    let r = (ax > ay ? ay : ax) / large;
+    let square = 1.0 + r * r;
+    let mut root = 1.0;
+    let mut i = 0;
+    while (i < 5) { root = (root + square / root) * 0.5; i += 1; }
+    return root * large;
+}
+double Sine(double angle) {
+    let pi = 3.141592653589793;
+    let turn = pi * 2.0;
+    let mut x = angle - (double)(int)(angle / turn) * turn;
+    if (x > pi) { x = x - turn; }
+    if (x < 0.0 - pi) { x = x + turn; }
+    if (x > pi * 0.5) { x = pi - x; }
+    if (x < 0.0 - pi * 0.5) { x = 0.0 - pi - x; }
+    let mut term = x;
+    let mut total = x;
+    let mut i = 2;
+    while (i <= 20) {
+        term = (0.0 - term) * x * x / (double)(i * (i + 1));
+        total = total + term;
+        i += 2;
+    }
+    return total;
+}
+
+public class Affine : Copy {
+    double xx; double xy; double yx; double yy; double tx; double ty;
+    public Affine() {
+        xx = 1.0; xy = 0.0; yx = 0.0; yy = 1.0; tx = 0.0; ty = 0.0;
+    }
+    public double X(double x, double y) => xx * x + yx * y + tx;
+    public double Y(double x, double y) => xy * x + yy * y + ty;
+    public double Determinant() => xx * yy - xy * yx;
+    public Affine Then(Affine next) {
+        let mut m = Affine();
+        m.xx = next.xx * xx + next.yx * xy;
+        m.xy = next.xy * xx + next.yy * xy;
+        m.yx = next.xx * yx + next.yx * yy;
+        m.yy = next.xy * yx + next.yy * yy;
+        m.tx = next.X(tx, ty);
+        m.ty = next.Y(tx, ty);
+        if (!InRange(m.xx) || !InRange(m.xy) || !InRange(m.yx) ||
+            !InRange(m.yy) || !InRange(m.tx) || !InRange(m.ty)) { fail GraphicsError.BadTransform; }
+        return m;
+    }
+    public Affine Shift(double x, double y) {
+        let mut t = Affine();
+        t.tx = x; t.ty = y;
+        return Then(t);
+    }
+    public Affine Stretch(double x, double y) {
+        let mut t = Affine();
+        t.xx = x; t.yy = y;
+        return Then(t);
+    }
+    public Affine Shear(double x, double y) {
+        let mut t = Affine();
+        t.yx = x; t.xy = y;
+        return Then(t);
+    }
+    public Affine Rotate(double radians) {
+        if (!InRange(radians)) { fail GraphicsError.BadTransform; }
+        let mut t = Affine();
+        t.xx = Sine(radians + 1.5707963267948966);
+        t.yy = t.xx;
+        t.xy = Sine(radians);
+        t.yx = 0.0 - t.xy;
+        return Then(t);
+    }
+    public Affine Inverse() {
+        let determinant = Determinant();
+        if (!(Absolute(determinant) > 0.000000000001)) { fail GraphicsError.BadTransform; }
+        let mut t = Affine();
+        t.xx = yy / determinant; t.xy = (0.0 - xy) / determinant;
+        t.yx = (0.0 - yx) / determinant; t.yy = xx / determinant;
+        t.tx = (yx * ty - yy * tx) / determinant;
+        t.ty = (xy * tx - xx * ty) / determinant;
+        return t;
+    }
+}

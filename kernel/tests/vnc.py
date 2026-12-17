@@ -58,6 +58,14 @@ class Vnc:
         if shift:
             self.socket.sendall(struct.pack(">BBxxI", 4, 0, SHIFT))
 
+    def control(self, key, shift=False):
+        left_ctrl = 0xffe3
+        self.socket.sendall(struct.pack(">BBxxI", 4, 1, left_ctrl))
+        try:
+            self.key(ord(key), shift=shift)
+        finally:
+            self.socket.sendall(struct.pack(">BBxxI", 4, 0, left_ctrl))
+
     def press(self, code):
         """A key in the console's codes, with Shift where it needs one."""
         if code == 137:

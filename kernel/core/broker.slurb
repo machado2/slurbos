@@ -1,0 +1,981 @@
+module Broker;
+import Accounts.Subject;
+import Accounts.Home;
+import Session.Normalize;
+import Access.Selection;
+import Access.ReleaseLocal;
+import Access.DiscardFresh;
+import Access.Local;
+import Access.Withdraw;
+import Access.Belongs;
+import Access.Current;
+import Access.Review;
+import Access.Row;
+import Access.Limit;
+import Access.Locate;
+import Access.CancelProposal;
+import Access.Propose;
+import Access.Confirm;
+import Access.AttachImage;
+import Access.Unbind;
+import Access.Available;
+import Access.ReadCode;
+import Storage.Payload;
+import Processes.Launch;
+import Loader.Twin;
+import Applications.Eligible;
+import Applications.Roots;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Active;
+import Storage.Entries;
+import Storage.Area;
+import Storage.Below;
+import Storage.OpenId;
+import Storage.Resolve;
+import Storage.Size;
+import Storage.Path;
+import Storage.PathLimit;
+import Storage.Stage;
+import Storage.Publish;
+import Storage.ChangePhase;
+import Platform.Info;
+import Platform.Speaker;
+import Platform.Clock;
+import Waits.Elapsed;
+import Processes.Terminate;
+import Processes.Held;
+import Platform.Extent;
+import Platform.Slots;
+import Platform.Put;
+import Platform.Fetch;
+import Memory.BlockSize;
+import Memory.Allocate;
+import Memory.BlockPage;
+import Memory.FreeBlock;
+import Platform.FrameRead;
+import Platform.FrameWrite;
+import Processes.Translate;
+import Processes.Record;
+import Processes.State;
+import Processes.Spawn;
+import Processes.Grant;
+import Processes.GrantFile;
+import Processes.Entry;
+import Processes.Ticket;
+import Processes.Stamp;
+import Jobs.LinkPeer;
+import Processes.Lookup;
+import Processes.Poke;
+import Processes.Peek;
+import Processes.Spare;
+import Processes.Allow;
+import Processes.Resume;
+import Processes.Collect;
+import Jobs.Space;
+import Waits.Node;
+import Queues.Ready;
+import Tty.TerminalOwner;
+import Tty.Connect;
+import Tty.Command;
+import Recovery.Draft;
+import Preferences.Change;
+import Preferences.Pending;
+import Preferences.ReadProfile;
+import Tty.Hidden;
+import Tty.Cancel;
+import Tty.Signalled;
+import Tty.ResetTerminal;
+
+// Only the session launcher can start a desktop utility. Multiple roles
+// use the same immutable image, each in its own process. The display
+// channel alone conveys neither a role nor a right to inspect files.
+// 1024 rows before the clipboard. Offsets hold subject, picker client,
+// active picker, queued ticket (or cancellation), operation and busy flag.
+int StateAt(int p) => 0x515b5000 + p * 32;
+int Clear(int p) {
+    let i = StateAt(p);
+    let mut j = 0;
+    while (j < 32) { Set32(i + j, 0); j += 4; }
+    return 0;
+}
+int Owner() => Get32(35628) - 1;
+int Role(int p) {
+    let owner = Owner();
+    if (p < 0 || p >= Slots() || owner < 0 || owner >= Slots() || Subject() == 0 ||
+        Get32(StateAt(p)) != Subject() || State(p) == 0 || State(p) == 4 ||
+        (Get32(Record(p) + 4) != 37 && Get32(Record(p) + 4) != 32) || Lookup(owner, 0, 5, 2) < 0 ||
+        Get32(Record(owner) + 36) != Get32(Record(p) + 36)) { return -1; }
+    return Lookup(p, 0, 7, 1);
+}
+int Notice(int p) => Subject() > 0 && (Get32(StateAt(p) + 12) != 0 || Signalled(p) == 1) ? 1 : 0;
+int ResumeDesktop(int owner) {
+    let mut i = 0;
+    while (i < Get32(35120)) {
+        if (Member(owner, i) == 1 && Notice(i) == 1) { Resume(i); }
+        i += 1;
+    }
+    return 0;
+}
+int Depart(int p) {
+    CancelProposal(p);
+    if (Get32(Clip() + 28) == p + 1) { DisconnectSpeech(); }
+    if (p == TerminalOwner()) { Cancel(p, 1); }
+    if (Get32(Clip() + 16) == p + 1) { Set32(Clip() + 16, 0); }
+    let mut i = 0;
+    while (i < Get32(35120)) {
+        if (Get32(StateAt(i) + 24) == p + 1) {
+            Set32(StateAt(i) + 24, 0);
+            Set32(StateAt(i) + 28, 0);
+        }
+        i += 1;
+    }
+    let state = StateAt(p);
+    let client = Get32(state + 4) - 1;
+    let child = Get32(state + 8) - 1;
+    let pending = Get32(state + 12);
+    if (pending > 0) { ReleaseLocal(pending, p); }
+    if (client >= 0 && Get32(StateAt(client) + 8) == p + 1) {
+        Set32(StateAt(client) + 8, 0);
+        Set32(StateAt(client) + 12, -1);
+        Resume(client);
+    }
+    if (child >= 0 && Get32(StateAt(child) + 4) == p + 1) {
+        Set32(StateAt(child) + 4, 0);
+        Set32(StateAt(child) + 12, -1);
+        Resume(child);
+    }
+    return Clear(p);
+}
+// A desktop drawing and its private encoder are a single task in
+// the launcher. Neither can list a directory or create a file. The
+// encoder has no display port. Each addressed write requires the
+// editor to delegate its own, still-live picker grant exactly once.
+int Writer(int p) => Get32(Record(p) + 4) == 32 && Lookup(p, 0, 7, 1) == 15 ? 1 : 0;
+int PairDrawing(int editor, int writer) {
+    if (editor < 0 || writer < 0 || editor == writer || Subject() == 0 ||
+        Grant(editor, 0, 7, 1, 14) != 0 || Grant(writer, 0, 7, 1, 15) != 0) { return -1; }
+    Clear(editor); Clear(writer);
+    Set32(StateAt(editor), Subject());
+    Set32(StateAt(writer), Subject());
+    Set32(StateAt(editor) + 24, writer + 1);
+    Set32(StateAt(writer) + 24, editor + 1);
+    return 0;
+}
+int Drawing(int owner) {
+    if (Info(2) != 3 || owner < 0 || owner != Owner() || Subject() == 0) { return -1; }
+    let port = Lookup(owner, 0, 5, 2);
+    if (port < 0 || Lookup(owner, 2, 2, 1) != port) { return -1; }
+    if (Space(owner) == 0) { return -2; }
+    let job = Get32(Record(owner) + 36);
+    return StartDrawing(Spawn(32, job), job, port);
+}
+int StartDrawing(int editor, int job, int port) {
+    let writer = Spawn(32, job);
+    if (PairDrawing(editor, writer) != 0 || Enroll(editor) < 0 ||
+        Grant(editor, 3, 2, 2, port) != 0 || Grant(editor, 1, 1, 2, 0) != 0 ||
+        LinkPeer(editor, writer, 8) != 0) {
+        if (editor >= 0) { Collect(editor); }
+        if (writer >= 0) { Collect(writer); }
+        return -3;
+    }
+    Poke(editor, 0, 83);
+    Poke(writer, 0, 87);
+    let pages = Extent() / 3;
+    Allow(editor, pages * 2 < 24576 ? pages * 2 : 24576);
+    Allow(writer, pages < 8192 ? pages : 8192);
+    Set32(Node(editor) + 40, 1);
+    Ready(writer);
+    Ready(editor);
+    return editor;
+}
+int Delegate(int editor) {
+    let writer = Get32(StateAt(editor) + 24) - 1;
+    let handle = Peek(editor, 0);
+    if (Role(editor) != 14 || Role(writer) != 15 || Get32(StateAt(writer) + 24) != editor + 1 ||
+        Get32(StateAt(writer) + 28) != 0 || handle < 1 || handle > 15) { return -1; }
+    let object = Lookup(editor, handle, 3, 2);
+    if (object < 0) { return object; }
+    let ticket = Ticket(Entry(editor, handle));
+    if (ticket <= 0 || Local(ticket) != editor + 1) { return -1; }
+    return Set32(StateAt(writer) + 28, ticket);
+}
+int Borrow(int writer) {
+    let editor = Get32(StateAt(writer) + 24) - 1;
+    let ticket = Get32(StateAt(writer) + 28);
+    if (Role(writer) != 15 || Role(editor) != 14 || Get32(StateAt(editor) + 24) != writer + 1 ||
+        ticket <= 0) { return -1; }
+    Set32(StateAt(writer) + 28, 0);
+    let r = Locate(ticket);
+    if (r < 0 || Local(ticket) != editor + 1 || Belongs(r, Subject(), -1) == 0 ||
+        Get32(r + 24) != 14 || (Get32(r + 16) & 2) == 0) { return -10; }
+    let id = Get32(r + 12);
+    let handle = Spare(writer);
+    if (Inside(OpenId(id)) != 1 || handle < 1 || Grant(writer, handle, 3, 2, id) != 0) { return -10; }
+    // Only the editor owns the ticket. Dropping this derived handle
+    // cannot revoke the original or turn the borrow into a transferable grant.
+    Stamp(Entry(writer, handle), ticket);
+    return handle;
+}
+int FileClient(int p) {
+    let role = Role(p);
+    return role == 6 || role == 9 || role == 14 ? 1 : 0;
+}
+int Utility(int owner, int role, int client) {
+    if (Info(2) != 3 || owner < 0 || Owner() != owner || Subject() == 0 ||
+        role < 5 || (role > 12 && role != 16) || ((role == 11 || role == 12) && FileClient(client) == 0)) { return -1; }
+    let port = Lookup(owner, 0, 5, 2);
+    if (port < 0 || Lookup(owner, 2, 2, 1) != port) { return -1; }
+    if (role == 9 && TerminalOwner() >= 0 && Role(TerminalOwner()) == 9) {
+        Bring(TerminalOwner());
+        return TerminalOwner();
+    }
+    if (Space(owner) == 0) { return -2; }
+    let child = Spawn(37, Get32(Record(owner) + 36));
+    if (child < 0) { return -3; }
+    Clear(child);
+    if (Enroll(child) < 0 || Grant(child, 3, 2, 2, port) != 0 || Grant(child, 0, 7, 1, role) != 0) {
+        Collect(child);
+        return -3;
+    }
+    if (role == 9 && Connect(child) != 0) { Collect(child); return -2; }
+    let state = StateAt(child);
+    Set32(state, Subject());
+    if (client >= 0) {
+        Set32(state + 4, client + 1);
+        Set32(StateAt(client) + 8, child + 1);
+    }
+    Poke(child, 0, role);
+    let pages = Extent() / 3 * 2;
+    Allow(child, pages < 16384 ? pages : 16384);
+    Set32(Node(child) + 40, 1);
+    Ready(child);
+    return child;
+}
+
+int Input(int p, int offset) {
+    let high = Peek(p, offset + 3);
+    if (high > 127) { return -1; }
+    return Peek(p, offset) | (Peek(p, offset + 1) << 8) |
+        (Peek(p, offset + 2) << 16) | (high << 24);
+}
+int Output(int p, int offset, int n) {
+    Poke(p, offset, n & 255);
+    Poke(p, offset + 1, (n >> 8) & 255);
+    Poke(p, offset + 2, (n >> 16) & 255);
+    return Poke(p, offset + 3, (n >> 24) & 127);
+}
+int Describe(int p, int offset, int a, int from) {
+    let n = Fetch(a + 12) - from;
+    Poke(p, offset, n);
+    let mut i = 0;
+    while (i < n) { Poke(p, offset + 1 + i, Fetch(a + 16 + from + i)); i += 1; }
+    return 0;
+}
+int Leaf(int a) {
+    let mut n = Fetch(a + 12);
+    while (n > 0 && Fetch(a + 15 + n) != 47) { n -= 1; }
+    return n;
+}
+int Inside(int a) {
+    let root = Home(Subject());
+    if (root < 0 || a < 0) { return 0; }
+    if (root > 0 && Below(a, root + 16, Fetch(root + 12)) == 0) { return 0; }
+    return Path(a + 16, Fetch(a + 12));
+}
+int Directory(int id) {
+    if (id == 0) { return Home(Subject()); }
+    let a = OpenId(id);
+    return Inside(a) == 1 && Fetch(a + 15) == 3 ? a : -1;
+}
+int List(int p) {
+    let dir = Directory(Input(p, 0));
+    let mut slot = Input(p, 4);
+    if (dir < 0 || slot < 0 || Fetch(13320) != 0) { return -1; }
+    let n = dir == 0 ? 0 : Fetch(dir + 12);
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        let kind = Fetch(a + 15);
+        if (Fetch(a + 12) > 0 && (kind == 0 || kind == 3) && Below(a, dir + 16, n) == 1 &&
+            Leaf(a) == (n == 0 ? 0 : n + 1) && Inside(a) == 1) {
+            Output(p, 8, Get32(a + 8) * Entries() + slot);
+            Output(p, 12, kind);
+            Output(p, 16, Size(a));
+            Output(p, 20, Get32(a + 4));
+            Describe(p, 24, a, Leaf(a));
+            return slot + 1;
+        }
+        slot += 1;
+    }
+    return 0;
+}
+// The parent must be a directory in this account. A new name is a
+// single component. Neither creation nor Save As replaces an old entry.
+int Create(int p, int folder) {
+    if (Get32(35132) != 0 || ChangePhase() != 0) { return -6; }
+    let dir = Directory(Input(p, 0));
+    if (dir < 0) { return -1; }
+    let n = dir == 0 ? 0 : Fetch(dir + 12);
+    let length = Peek(p, 24);
+    let first = n > 0 ? n + 1 : 0;
+    let total = first + length;
+    if (length == 0 || total > PathLimit()) { return -3; }
+    let mut i = 0;
+    while (i < n) { Put(i, Fetch(dir + 16 + i)); i += 1; }
+    if (n > 0) { Put(n, 47); }
+    i = 0;
+    while (i < length) {
+        let b = Peek(p, 25 + i);
+        if (b == 47 || b == 92 || b < 32 || b == 127) { return -3; }
+        Put(first + i, b);
+        i += 1;
+    }
+    if (Path(0, total) == 0) { return -3; }
+    if (Resolve(0, total) >= 0) { return -8; }
+    if (Publish(0, total, Stage(), 0, -1, folder == 1 ? 3 : 0, -1, 0) != 0) { return -4; }
+    return Resolve(0, total);
+}
+
+int Free(int client) {
+    let state = StateAt(client);
+    return Get32(state + 8) == 0 && Get32(state + 12) == 0 && Get32(state + 20) == 0 ? 1 : 0;
+}
+int Recipient(int picker, int launch) {
+    let direct = Get32(StateAt(picker) + 4) - 1;
+    if (direct >= 0) {
+        if (FileClient(direct) == 0 || Get32(StateAt(direct) + 8) != picker + 1) { return -1; }
+        return direct;
+    }
+    if (Role(picker) != 5) { return -1; }
+    if (launch == 0) {
+        let mut p = 0;
+        while (p < Get32(35120)) {
+            if (Role(p) == 6 && Free(p) == 1) { return p; }
+            p += 1;
+        }
+    }
+    return Utility(Owner(), 6, -1);
+}
+// Publish a decision into a single-entry inbox. The destination might
+// be asleep or executing on another CPU. Only its own Receive operation
+// can allocate a handle and modify the destination's message page.
+int Offer(int picker, int client, int id, int rights, int saving) {
+    let a = OpenId(id);
+    let state = StateAt(client);
+    let role = Role(client);
+    if (Inside(a) != 1 || FileClient(client) == 0 || Get32(state + 12) != 0 ||
+        (Get32(state + 8) != 0 && Get32(state + 8) != picker + 1)) { return -1; }
+    let ticket = Selection(Subject(), client, role, id, rights);
+    if (ticket < 1) { return -4; }
+    let prior = Get32(StateAt(picker) + 4) - 1;
+    if (prior >= 0 && prior != client && Get32(StateAt(prior) + 8) == picker + 1) {
+        Set32(StateAt(prior) + 8, 0);
+        Set32(StateAt(prior) + 12, -11);
+        Resume(prior);
+    }
+    Set32(StateAt(picker) + 4, 0);
+    Set32(state + 8, 0);
+    Set32(state + 12, ticket);
+    Set32(state + 16, saving);
+    Resume(client);
+    if (Role(picker) == 5) { Bring(client); }
+    return 0;
+}
+int Choose(int p, int launch, int rights) {
+    let id = Input(p, 8);
+    let a = OpenId(id);
+    if (Inside(a) != 1 || Fetch(a + 15) != 0 || Get32(a + 4) != Input(p, 20)) { return -8; }
+    let prior = Get32(StateAt(p) + 4) - 1;
+    if ((Role(p) == 5 && launch == 2) || (Role(p) == 11 && Role(prior) == 14)) {
+        // Never replace an open drawing or lose edits made while
+        // the chooser was visible. Open a separate isolated instance.
+        let target = Drawing(Owner());
+        if (target < 0) { return target; }
+        let result = Offer(p, target, id, rights, 0);
+        if (result != 0) {
+            let writer = Get32(StateAt(target) + 24) - 1;
+            Terminate(target, -1); Collect(target);
+            if (writer >= 0) { Terminate(writer, -1); Collect(writer); }
+        }
+        return result;
+    }
+    let client = Recipient(p, launch);
+    if (client < 0) { return client; }
+    return Offer(p, client, id, rights, 0);
+}
+// The editor may regain focus while its open picker is still visible.
+// Detach only that exact pair. A delivered choice has already won the race.
+int CancelOpen(int p) {
+    let state = StateAt(p);
+    let child = Get32(state + 8) - 1;
+    if (Role(child) != 11 || Get32(StateAt(child) + 4) != p + 1 || Get32(state + 12) != 0) { return -1; }
+    Set32(state + 8, 0);
+    Set32(state + 12, -1);
+    Set32(StateAt(child) + 4, 0);
+    Set32(StateAt(child) + 12, -1);
+    Resume(child);
+    return 0;
+}
+int Receive(int p) {
+    let state = StateAt(p);
+    let ticket = Get32(state + 12);
+    if (ticket == 0) { return 0; }
+    Set32(state + 12, 0);
+    if (ticket < 0) { return ticket; }
+    let r = Locate(ticket);
+    if (r < 0 || Local(ticket) != p + 1 || Belongs(r, Subject(), -1) == 0) { return -10; }
+    let id = Get32(r + 12);
+    let rights = Get32(r + 16);
+    let a = OpenId(id);
+    let handle = Spare(p);
+    // A second writer may have replaced even an empty file before the
+    // scheduled client gets its turn. Never silently accept a new version.
+    let expected = Get32(r + 28);
+    if (Inside(a) != 1 || Get32(a + 4) != (expected < 0 ? -expected : expected) ||
+        handle < 1 || GrantFile(p, handle, rights, id, ticket) != 0) {
+        ReleaseLocal(ticket, p);
+        return -10;
+    }
+    Output(p, 4, Get32(state + 16));
+    Output(p, 12, rights);
+    Output(p, 20, Get32(a + 4));
+    Describe(p, 24, a, Leaf(a));
+    return handle;
+}
+
+
+// A session grant is a separate, explicit action from opening a file.
+// Only the built-in Permissions client can inspect installed entry points
+// and prepare a confirmation. Nothing from its message is used on commit.
+// A desktop entry requests the display transport only. An application
+// cannot obtain a system role by copying this declaration into its bytes.
+int DisplayEntry(int image, int size) {
+    if (size >= 112 && Get32(image) == 0x33584c53) {
+        // An unverified catalog hint. OpenInstalled also requires the
+        // resolved image to carry the live protocol declaration.
+        return Get32(image + 28) == 0x32343653 && Get32(image + 100) == 1 ? 1 : 0;
+    }
+    return size >= 40 && Get32(image) == 0x31584c53 && Get32(image + 8) == 0 &&
+        Fetch(image + 32) == 235 && Fetch(image + 33) == 6 && Get32(image + 34) == 0x49554c53 &&
+        Fetch(image + 38) == 1 && Fetch(image + 39) == 0 ? 1 : 0;
+}
+int OpenInstalled(int p) {
+    let owner = Owner();
+    let user = Subject();
+    let id = Input(p, 8);
+    let a = OpenId(id);
+    if (Info(2) != 3 || owner < 0 || user < 1) { return -1; }
+    if (Available() != 1) { return -6; }
+    if (Eligible(user, id, Roots(user)) != 1 || Get32(a + 4) != Input(p, 20) ||
+        DisplayEntry(Payload(a), Size(a)) == 0) { return -8; }
+    let port = Lookup(owner, 0, 5, 2);
+    if (port < 0 || Lookup(owner, 2, 2, 1) != port) { return -1; }
+    if (Space(owner) == 0) { return -2; }
+    let bytes = ReadCode(id);
+    if (DisplayEntry(Stage(), bytes) == 0 || Get32(Stage()) != 0x31584c53) { return -12; }
+    let job = Get32(Record(owner) + 36);
+    let twin = Twin(1, Stage());
+    let child = Launch(1, Stage(), bytes, twin, job);
+    if (child < 0) { return -12; }
+    let key = AttachImage(child, user, id, bytes);
+    if (key < 1 || Grant(child, 15, 6, 3, key) != 0) {
+        if (key > 0) { Unbind(child, key); }
+        Collect(child);
+        return -4;
+    }
+    // Only an exact byte match with the built-in editor gets its private
+    // worker and trusted chooser integration. All other display clients
+    // start with just a send endpoint and their own settings handle.
+    if (twin == 32) {
+        let draw = StartDrawing(child, job, port);
+        return draw < 0 ? -12 : 0;
+    }
+    if (Enroll(child) < 0 || Grant(child, 3, 2, 2, port) != 0) {
+        Collect(child);
+        return -12;
+    }
+    let pages = Extent() / 3 * 2;
+    Allow(child, pages < 16384 ? pages : 16384);
+    Set32(Node(child) + 40, 1);
+    Ready(child);
+    return 0;
+}
+
+int Candidates(int p, int graphical) {
+    let user = Subject();
+    let prefix = Roots(user);
+    let mut slot = Input(p, 4);
+    if (slot < 0 || prefix < 1 || Fetch(13320) != 0) { return -1; }
+    while (slot < Entries()) {
+        let a = Area(Active(slot));
+        if (Fetch(a + 12) > 0 && Fetch(a + 15) == 2) {
+            let id = Get32(a + 8) * Entries() + slot;
+            if ((graphical == 0 || DisplayEntry(Payload(a), Size(a)) == 1) && Eligible(user, id, prefix) == 1) {
+                Output(p, 8, id);
+                Output(p, 20, Get32(a + 4));
+                Describe(p, 24, a, 0);
+                return slot + 1;
+            }
+        }
+        slot += 1;
+    }
+    return 0;
+}
+int RequestAccess(int p) {
+    CancelProposal(p);
+    let program = Input(p, 0);
+    let target = Input(p, 8);
+    let kind = Input(p, 12);
+    let rights = Input(p, 16);
+    let user = Subject();
+    let a = OpenId(target);
+    if (Inside(a) != 1 || (kind != 0 && kind != 3) || Fetch(a + 15) != kind ||
+        Eligible(user, program, Roots(user)) != 1) { return -8; }
+    let result = Propose(p, user, program, Input(p, 4), target, Input(p, 20), rights);
+    if (result < 0) { return result; }
+    Describe(p, 24, a, 0);
+    Describe(p, 160, OpenId(program), 0);
+    return result;
+}
+
+int Decisions(int p) {
+    let mut i = Input(p, 4);
+    if (i < 0) { return -1; }
+    while (i < Limit()) {
+        let r = Row(i);
+        if (Belongs(r, Subject(), -1) == 1) {
+            let c = Get32(r + 8);
+            let app = OpenId(Get32(c + 4));
+            let a = OpenId(Get32(r + 12));
+            Output(p, 8, Get32(r));
+            Output(p, 12, Get32(r + 16));
+            Output(p, 16, Get32(r + 24));
+            // New files may shadow a provider whose old object still
+            // exists. Check the resolved graph when the file queue is free.
+            let mut status = a >= 0 && Current(c) == 1 ? 1 : 0;
+            if (status == 1 && Get32(c + 16) < 0) { status = Available() == 1 ? Review(c) : 2; }
+            Output(p, 20, status);
+            Poke(p, 24, 0);
+            Poke(p, 160, 0);
+            if (a >= 0) { Describe(p, 24, a, 0); }
+            if (app >= 0) { Describe(p, 160, app, 0); }
+            return i + 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// One bounded, private clipboard for this desktop session. Copy into
+// supervisor pages before publishing, with no retained client mapping.
+// A failed copy preserves the old selection. Paste creates a new copy.
+int Clip() => 0x515bd000;
+int ClearClipboard() {
+    let held = Get32(Clip());
+    Set32(Clip(), 0);
+    Set32(Clip() + 4, 0);
+    Set32(Clip() + 8, 0);
+    if (held > 0) { FreeBlock(held - 1); }
+    return 0;
+}
+int Clipboard(int p, int paste) {
+    let address = Input(p, 0);
+    let limit = Input(p, 4);
+    if (address < 0 || address % 4096 != 0 || limit < 1 || limit > 65536 ||
+        address > 2147483647 - limit) { return -3; }
+    let job = Get32(Record(p) + 36);
+    if (paste != 0 && (Get32(Clip()) <= 0 || Get32(Clip() + 4) != Subject() ||
+        Get32(Clip() + 8) != job)) { return 0; }
+    let block = paste == 1 ? Get32(Clip()) - 1 : Allocate(limit);
+    if (block < 0) { return -4; }
+    let size = BlockSize(block);
+    if (size > limit) { return -3; }
+    let mut i = 0;
+    while (i < size) {
+        let n = size - i < 4096 ? size - i : 4096;
+        let frame = Translate(p, address + i, n, paste);
+        if (frame < 0) {
+            if (paste == 0) { FreeBlock(block); }
+            return -1;
+        }
+        let page = BlockPage(block, i);
+        let mut j = 0;
+        while (j < n) {
+            if (paste == 0) { FrameWrite(page, j, FrameRead(frame, j)); }
+            else { FrameWrite(frame, j, FrameRead(page, j)); }
+            j += 1;
+        }
+        i += n;
+    }
+    if (paste == 0) {
+        ClearClipboard();
+        Set32(Clip() + 4, Subject());
+        Set32(Clip() + 8, job);
+        Set32(Clip(), block + 1);
+    }
+    return size;
+}
+
+// A drop is authorized by the compositor at the release position.
+// Identify both processes by their event channels, not the window title
+// or a caller-supplied process number. An ambiguous receiver is refused.
+int Client(int owner, int handle) {
+    let channel = Lookup(owner, handle, 2, 2);
+    if (channel < 0) { return -1; }
+    let mut result = -1;
+    let mut p = 0;
+    while (p < Get32(35120)) {
+        if (p != owner && State(p) != 0 && State(p) != 4 && Get32(Record(p) + 36) == Get32(Record(owner) + 36)) {
+            let mut h = 1;
+            while (h < 16) {
+                if (Lookup(p, h, 2, 1) == channel) {
+                    if (result >= 0 && result != p) { return -1; }
+                    result = p;
+                }
+                h += 1;
+            }
+        }
+        p += 1;
+    }
+    return result;
+}
+int ReleaseOver(int owner) {
+    let from = Client(owner, Peek(owner, 0));
+    let to = Client(owner, Peek(owner, 1));
+    if (Role(from) != 5 || Role(to) != 6) { return -1; }
+    let serial = Get32(Clip() + 12) + 1;
+    if (serial > 0xffffff) { return -1; }
+    Set32(Clip() + 12, serial);
+    Set32(StateAt(from) + 24, to + 1);
+    Set32(StateAt(from) + 28, serial);
+    return serial;
+}
+int Transfer(int p) {
+    let state = StateAt(p);
+    let client = Get32(state + 24) - 1;
+    if (client < 0 || Get32(state + 28) != Input(p, 0)) { return -1; }
+    Set32(state + 24, 0);
+    Set32(state + 28, 0);
+    if (Role(client) != 6 || Free(client) == 0) { return -6; }
+    let id = Input(p, 8);
+    let a = OpenId(id);
+    if (Inside(a) == 0 || Fetch(a + 15) != 0 || Get32(a + 4) != Input(p, 20)) { return -8; }
+    return Offer(p, client, id, Peek(p, 4) == 1 ? 1 : 3, 0);
+}
+
+// Deliver a bounded FIFO of fixed event codes to this desktop only.
+// No file names, input text or client-supplied messages cross this path.
+// The compositor owns history. Oldest pending events give way under load.
+int Inbox() => Clip() + 32;
+int ClearEvents() {
+    let mut i = 0;
+    while (i < 80) { Set32(Inbox() + i, 0); i += 4; }
+    return 0;
+}
+bool OwnEvents(int owner) => Get32(Inbox()) == Subject() && Get32(Inbox() + 4) == owner + 1;
+int Announce(int code) {
+    let owner = Owner();
+    if (owner < 0 || Subject() <= 0) { return -1; }
+    if (!OwnEvents(owner)) {
+        ClearEvents();
+        Set32(Inbox(), Subject());
+        Set32(Inbox() + 4, owner + 1);
+    }
+    let at = Get32(Inbox() + 8);
+    let count = Get32(Inbox() + 12);
+    Set32(Inbox() + 16 + ((at + count) % 16) * 4, code);
+    if (count == 16) { Set32(Inbox() + 8, (at + 1) % 16); }
+    else { Set32(Inbox() + 12, count + 1); }
+    Resume(owner);
+    return 0;
+}
+int NextEvent(int owner) {
+    if (!OwnEvents(owner)) { return ClearEvents(); }
+    let count = Get32(Inbox() + 12);
+    if (count == 0) { return 0; }
+    let at = Get32(Inbox() + 8);
+    let p = Inbox() + 16 + at * 4;
+    let code = Get32(p);
+    Set32(p, 0);
+    Set32(Inbox() + 8, (at + 1) % 16);
+    Set32(Inbox() + 12, count - 1);
+    return code;
+}
+
+// Return the matching local window index to the display owner. The
+// channel map is sampled when the compositor services the notification.
+int DisplayNotice() => Subject() > 0 && (Get32(Clip() + 16) != 0 || Get32(Pending()) != 0 ||
+    Get32(Inbox() + 12) > 0) ? 1 : 0;
+int Bring(int client) {
+    let owner = Owner();
+    if (owner >= 0) {
+        Set32(Clip() + 16, client + 1);
+        Resume(owner);
+    }
+    return 0;
+}
+int MatchWindow(int owner) {
+    let client = Get32(Clip() + 16) - 1;
+    Set32(Clip() + 16, 0);
+    if (client < 0) { return 0; }
+    let mut i = 0;
+    while (i < 8) {
+        if (Client(owner, Peek(owner, i)) == client) { return i + 1; }
+        i += 1;
+    }
+    return 0;
+}
+// Only the session compositor can enable output. The bridge has no
+// read primitive. A lock or compositor exit cancels pending speech.
+int DisconnectSpeech() {
+    if (Get32(Clip() + 28) != 0) { Speaker(-2, 0); }
+    return Set32(Clip() + 28, 0);
+}
+int Speak(int p, int op) {
+    if (p != Owner() || Lookup(p, 0, 5, 2) < 0) { return -1; }
+    if (op == 89) { return DisconnectSpeech(); }
+    if (Subject() <= 0) { return -1; }
+    if (op == 87) {
+        if (Speaker(-1, 0) != 0) { return -1; }
+        Set32(Clip() + 28, p + 1);
+        return 0;
+    }
+    let n = Peek(p, 0);
+    if (Get32(Clip() + 28) != p + 1 || n < 0 || n > 220) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        let b = Peek(p, i + 1);
+        if (Speaker(i, b < 32 || b == 127 ? 32 : b) != 0) { return -1; }
+        i += 1;
+    }
+    return Speaker(-2, n);
+}
+
+int ResetDesktop() {
+    ClearEvents();
+    DisconnectSpeech();
+    ResetTerminal();
+    ClearClipboard();
+    Set32(Pending(), 0);
+    Set32(Clip() + 12, 0);
+    Set32(Clip() + 20, 0);
+    return Set32(Clip() + 16, 0);
+}
+
+// An app keeps its serial for its entire life. The task view sends
+// the serial back with the requested action. A reused process slot must
+// never turn an old Close or Stop action into a request for a new app.
+int Serial(int p) => 0x515be000 + p * 4;
+int Requested(int p) => 0x515bf000 + p * 4;
+int Enroll(int p) {
+    let n = Get32(Clip() + 20);
+    if (n >= 2147483646) { return -1; }
+    Set32(Clip() + 20, n + 1);
+    Set32(Serial(p), n + 1);
+    return Set32(Requested(p), 0);
+}
+int Member(int owner, int p) {
+    if (p < 0 || p >= Get32(35120) || p == owner || State(p) == 0 || State(p) == 4 || Hidden(p) == 1 || Writer(p) == 1) { return 0; }
+    return Get32(Record(p) + 36) == Get32(Record(owner) + 36) && Get32(Serial(p)) > 0 ? 1 : 0;
+}
+int PendingClose(int p) {
+    let began = Get32(Requested(p));
+    if (began == 0) { return 0; }
+    return Elapsed(Clock(), began - 1) >= 300 ? 2 : 1;
+}
+int Windows(int owner, int p) {
+    let mut mask = 0;
+    let mut i = 0;
+    while (i < 8) {
+        if (Client(owner, Peek(owner, 64 + i)) == p) { mask = mask | (1 << i); }
+        i += 1;
+    }
+    return mask;
+}
+int TaskControl(int owner, int op) {
+    if (op == 53) {
+        let who = Client(owner, Peek(owner, 0));
+        if (Member(owner, who) == 0) { return -1; }
+        return Set32(Requested(who), 0);
+    }
+    if (op == 50) {
+        let mut i = Input(owner, 4);
+        if (i < 0) { return -1; }
+        while (i < Get32(35120) && Member(owner, i) == 0) { i += 1; }
+        if (i >= Get32(35120)) { return 0; }
+        let a = Record(i);
+        let role = Role(i);
+        Output(owner, 8, i);
+        Output(owner, 12, Get32(Serial(i)));
+        Output(owner, 16, Get32(a + 4));
+        Output(owner, 20, role > 0 ? role : 0);
+        Output(owner, 24, Held(i));
+        Output(owner, 28, Get32(a + 20) & 0x7fffffff);
+        Output(owner, 32, State(i));
+        Output(owner, 36, PendingClose(i));
+        return i + 1;
+    }
+    let p = Input(owner, 8);
+    if (Member(owner, p) == 0 || Get32(Serial(p)) != Input(owner, 12)) { return -1; }
+    if (op == 51) {
+        if (Get32(Requested(p)) == 0) { Set32(Requested(p), (Clock() & 0x3fffffff) + 1); }
+        return Windows(owner, p);
+    }
+    if (op != 52 || PendingClose(p) != 2) { return -1; }
+    Terminate(p, -9);
+    return 0;
+}
+
+// DesktopRequest is a role-checked supervisor call. A client gets a
+// choice or cancellation. Only Files and the trusted pickers can list.
+// The boot editor and the terminal run as the signed-in user's command
+// interface. Resolve typed names relative to that session's directory.
+// The graphical Text process cannot call this interface.
+int TypedFile(int p, int op) {
+    if (Get32(35132) != 0 || ChangePhase() != 0) { return -6; }
+    let n = Normalize(p, 25, Peek(p, 24), 0);
+    if (n <= 0 || Path(0, n) == 0) { return -3; }
+    let mut id = Resolve(0, n);
+    if (op == 72) {
+        if (id >= 0) { return -8; }
+        if (Publish(0, n, Stage(), 0, -1, 0, -1, 0) != 0) { return -4; }
+        id = Resolve(0, n);
+    }
+    if (id < 0) { return op == 70 ? -12 : -11; }
+    let a = OpenId(id);
+    if (Inside(a) != 1 || Fetch(a + 15) != 0) { return -1; }
+    let rights = op == 71 ? 1 : 3;
+    let handle = Spare(p);
+    if (handle < 1) { return -4; }
+    let ticket = Selection(Subject(), p, 9, id, rights);
+    if (ticket <= 0) { return -4; }
+    if (GrantFile(p, handle, rights, id, ticket) != 0) {
+        ReleaseLocal(ticket, p);
+        return -1;
+    }
+    Output(p, 8, id);
+    Output(p, 20, Get32(a + 4));
+    return handle;
+}
+
+int DesktopRequest(int p, int op) {
+    if (op >= 87 && op <= 89) { return Speak(p, op); }
+    if (op == 86 && ((p == Owner() && Lookup(p, 0, 5, 2) >= 0) || Role(p) == 7)) {
+        return Info(5);
+    }
+    if (op == 85 && p == Owner()) {
+        if (Lookup(p, 0, 5, 2) >= 0) { return ReadProfile(p, 1); }
+        if (Lookup(p, 0, 7, 1) == 13 && Get32(Record(p) + 4) == 37 &&
+            Get32(StateAt(p)) == Subject() && Subject() != 0) { return ReadProfile(p, 0); }
+        return -1;
+    }
+    if (op >= 70 && op <= 76) {
+        let local = p == Owner() && Lookup(p, 0, 7, 1) == 13 && Get32(Record(p) + 4) == 37;
+        if (Subject() == 0 || Get32(StateAt(p)) != Subject()) { return -1; }
+        let terminal = p == TerminalOwner() && Role(p) == 9;
+        if (op >= 73) { return local || terminal || Role(p) == 6 ? Draft(p, op) : -1; }
+        if (!local && !terminal) { return -1; }
+        return TypedFile(p, op);
+    }
+    if (p == Owner() && Lookup(p, 0, 5, 2) >= 0 && Subject() > 0) {
+        if (op == 40) { return ReleaseOver(p); }
+        if (op >= 50 && op <= 53) { return TaskControl(p, op); }
+        if (op == 41) { return MatchWindow(p); }
+        if (op == 90) { return NextEvent(p); }
+        return -1;
+    }
+    let role = Role(p);
+    if (role < 0) {
+        if (op == 22 && Subject() == 0) { return 0; }
+        if (op == 61 && Subject() == 0 && TerminalOwner() == p) { return -6; }
+        return -1;
+    }
+    if (op >= 90 && op <= 96) {
+        if (role == 6 && op >= 91 && op <= 94) { return Announce(op - 90); }
+        if (role == 9 && op >= 91 && p == TerminalOwner()) { return Announce(op - 86); }
+        return -1;
+    }
+    if (role == 7 && op >= 80 && op <= 84) {
+        let result = Change(p, op);
+        if (result >= 0 && Get32(Pending()) != 0) { Resume(Owner()); }
+        return result;
+    }
+    if (role == 5 || role == 11 || role == 12) {
+        if (role != 5 && Get32(StateAt(p) + 4) == 0) { return -10; }
+        if (op == 10) { return List(p); }
+        if (op == 18 && role == 5) { return Transfer(p); }
+        if ((op == 34 || op == 35) && role == 5) { return Choose(p, 2, op == 34 ? 3 : 1); }
+        if (op == 11 && role == 5) { return Create(p, 0); }
+        if (op == 12 && role != 11) { return Create(p, 1); }
+        if (op >= 13 && op <= 16 && role != 12 && (op <= 14 || role == 5)) {
+            return Choose(p, op >= 15 ? 1 : 0, (op & 1) == 1 ? 3 : 1);
+        }
+        if (op == 17 && role == 12) {
+            let client = Recipient(p, 0);
+            if (client < 0) { return -1; }
+            let id = Create(p, 0);
+            if (id < 0) { return id; }
+            let offered = Offer(p, client, id, 3, 1);
+            if (offered != 0) { DiscardFresh(id); }
+            else if (Role(client) == 14) {
+                // A drawing or PNG is never a valid empty document. Only
+                // this fresh creation can be undone on a failed first save.
+                let r = Locate(Get32(StateAt(client) + 12));
+                Set32(r + 28, -Get32(r + 28));
+            }
+            return offered;
+        }
+    }
+    if (role == 9 && op >= 60) { return Command(p, op); }
+    if (role == 15 && op == 28) { return Borrow(p); }
+    if (role == 14 && op == 36) { return CancelOpen(p); }
+    if (role == 14 && op == 27) { return Delegate(p); }
+    if (role == 14 && op == 29) {
+        let next = Drawing(Owner());
+        return next < 0 ? next : 0;
+    }
+    if (role == 6 || role == 9 || role == 14) {
+        if (op == 20 || op == 21 || (role == 14 && (op == 32 || op == 33))) {
+            if (Get32(StateAt(p) + 8) != 0 || Notice(p) != 0 || (op == 20 && Free(p) != 1)) { return -6; }
+            let child = Utility(Owner(), op == 20 ? 11 : 12, p);
+            if (child < 0) { return child; }
+            if (role == 14) {
+                // A single suggested leaf is a hint to the trusted picker.
+                // The client supplies no folder, location or target handle.
+                Poke(child, 1, op);
+                if (op != 20) {
+                    let count = Peek(p, 24);
+                    let mut i = 0;
+                    while (count <= 127 && i <= count) {
+                        Poke(child, 24 + i, Peek(p, 24 + i));
+                        i += 1;
+                    }
+                }
+            }
+            return 0;
+        }
+        if (op == 22) { return Receive(p); }
+        if (role == 14) { return -1; }
+        if (op == 25 || op == 26) { return Clipboard(p, op - 25); }
+        if (op == 23 || op == 24) { return Set32(StateAt(p) + 20, 24 - op); }
+    }
+    if (role == 16) {
+        if (op == 37) { return Candidates(p, 1); }
+        if (op == 43) { return OpenInstalled(p); }
+        return -1;
+    }
+    if (role == 10) {
+        if (op == 10) { return List(p); }
+        if (op == 37) { return Candidates(p, 0); }
+        if (op == 38) { return RequestAccess(p); }
+        if (op == 39) { return Confirm(p, Subject()); }
+        if (op == 42) { return CancelProposal(p); }
+        if (op == 30) { return Decisions(p); }
+        if (op == 31) {
+            let result = Withdraw(Subject(), Input(p, 8));
+            if (result > 0) { Announce(11); }
+            return result;
+        }
+    }
+    return -1;
+}

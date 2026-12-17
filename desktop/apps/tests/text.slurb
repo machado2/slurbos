@@ -1,0 +1,48 @@
+module Port;
+import Graphics.Rect;
+import Graphics.Image;
+
+bool Accents() {
+    let marks: Vector<int> = [768, 769, 770, 771, 776, 807, 778, 772, 774, 775, 780, 779, 808, 806];
+    let letters: Vector<int> = [97, 101, 79, 110, 117, 67, 97, 85, 71, 73, 100, 111, 69, 83];
+    let expected = "àéÔñüÇåŪĞİďőĘȘ";
+    let mut pending = 0;
+    let mut i = 0;
+    foreach (ch in expected.Scalars()) {
+        let accent = Event(2, Signal.Dead, 0, 0, marks[i].Copy());
+        if (Decode(2, accent, ref pending).Kind != Signal.Ignore) { return false; }
+        let typed = Decode(2, Character(2, letters[i].Copy()), ref pending);
+        if (typed.Text != $"{ch}" || pending != 0 || typed.Code != (int)ch) { return false; }
+        Decode(2, accent, ref pending);
+        if (Decode(2, Character(2, 32), ref pending).Code != Spacing(marks[i].Copy())) { return false; }
+        i += 1;
+    }
+    if (i != marks.Count) { return false; }
+    Decode(2, Event(2, Signal.Dead, 0, 0, 769), ref pending);
+    let fallback = Decode(2, Character(2, 120), ref pending);
+    return fallback.Text == "´x" && fallback.Code == 0 && pending == 0;
+}
+
+public bool CheckText() {
+    if (!Accents()) { return false; }
+    let mut first = 0;
+    let mut second = 0;
+    let high = Event(1, Signal.Unit16, 0, 0, 0xd834);
+    let low = Event(1, Signal.Unit16, 0, 0, 0xdd1e);
+    let tilde = Event(2, Signal.Dead, 0, 0, 771);
+    if (Decode(1, high, ref first).Kind != Signal.Ignore) { return false; }
+    if (Decode(2, tilde, ref second).Kind != Signal.Ignore) { return false; }
+    let note = Decode(1, low, ref first);
+    let a = Decode(2, Character(2, 97), ref second);
+    if (note.Text != "𝄞" || a.Text != "ã" || first != 0 || second != 0) { return false; }
+    Decode(1, high, ref first);
+    Decode(1, Event(1, Signal.Blur, 0, 0, 0), ref first);
+    if (Decode(1, low, ref first).Kind != Signal.Ignore) { return false; }
+    Decode(2, tilde, ref second);
+    if (Decode(2, Character(2, 32), ref second).Code != 126) { return false; }
+    Decode(2, Event(2, Signal.Dead, 0, 0, 807), ref second);
+    if (Decode(2, Character(2, 99), ref second).Text != "ç") { return false; }
+    Decode(2, tilde, ref second);
+    Decode(2, Event(2, Signal.Key, 0, 0, 27), ref second);
+    return Decode(2, Character(2, 97), ref second).Text == "a";
+}

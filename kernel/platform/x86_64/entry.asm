@@ -30,10 +30,14 @@ bad_map: db "fatal: GetMemoryMap",10,0
 bad_exit: db "fatal: ExitBootServices",10,0
 bad_cpu: db "fatal: CPU exception",10,0
 bad_math: db "fatal: arithmetic or bounds",10,0
+align 4
+wall_ticks: dd -1                      ; hundredths of a second since midnight
+wall_local: dd 0                       ; nonzero if firmware omitted the zone
 bad_keys: db "fatal: keyboard controller",10,0
 
 section .bss
 alignb 16
+clock_sample: resb 16
 image_handle: resq 1
 services: resq 1
 gop: resq 1
@@ -69,6 +73,53 @@ efi_main:
     mov [image_handle],rcx
     mov rax,[rdx+96]
     mov [services],rax
+    ; Read the firmware clock once while the loader still owns the map.
+    ; EFI_TIME defines UTC = local time + TimeZone (UEFI 2.10, 8.3.1).
+    mov rax,[rdx+88]                    ; RuntimeServices
+    test rax,rax
+    jz .clock_done
+    mov rax,[rax+24]                    ; GetTime
+    test rax,rax
+    jz .clock_done
+    lea rcx,[clock_sample]
+    xor edx,edx
+    call rax
+    test rax,rax
+    jnz .clock_done
+    movzx eax,byte [clock_sample+4]
+    movzx ecx,byte [clock_sample+5]
+    movzx edx,byte [clock_sample+6]
+    cmp eax,23
+    ja .clock_done
+    cmp ecx,59
+    ja .clock_done
+    cmp edx,59
+    ja .clock_done
+    imul eax,eax,60
+    add eax,ecx
+    movsx ecx,word [clock_sample+12]
+    cmp ecx,2047
+    jne .known_zone
+    mov dword [wall_local],86400        ; preserve local time, mark unspecified
+    xor ecx,ecx
+.known_zone:
+    cmp ecx,-1440
+    jl .clock_done
+    cmp ecx,1440
+    jg .clock_done
+    add eax,ecx
+    jns .positive
+    add eax,1440
+.positive:
+    cmp eax,1440
+    jl .within_day
+    sub eax,1440
+.within_day:
+    imul eax,eax,60
+    add eax,edx
+    imul eax,eax,100
+    mov [wall_ticks],eax
+.clock_done:
     call serial_init
     lea rsi,[loader]
     call log
@@ -607,6 +658,7 @@ font:
 %include "handoff.inc"
 
 %include "paging.inc"
+%include "speaker.inc"
 %include "traps.inc"
 %include "ata.inc"
 %include "smp.inc"

@@ -1,0 +1,133 @@
+module Options;
+
+public enum Section { Display, Input, Access, Region, Devices }
+public enum Setting { Size, Contrast, Zoom, Keys, Pointer, Primary, Reader, Quiet, Speech, Language, Time, Zone, Video, Audio, Network }
+public enum OptionAction { None, Apply, Load, Switch, Keyboard, Close }
+
+public class Profile : Copy {
+    public int Size;
+    public bool Contrast;
+    public bool Large;
+    public bool Right;
+    public int Zoom;
+    public int Reader;
+    public bool Portuguese;
+    public bool Twelve;
+    public int Offset;
+    public bool Quiet;
+    public Profile(int bits) {
+        Size = bits & 7;
+        Contrast = (bits & 8) != 0;
+        Large = (bits & 16) != 0;
+        Right = (bits & 32) != 0;
+        Zoom = (bits >> 6) & 3;
+        Reader = (bits >> 8) & 3;
+        Portuguese = (bits & 1024) != 0;
+        Twelve = (bits & 2048) != 0;
+        let zone = (bits >> 12) & 127;
+        Offset = zone >= 64 ? zone - 128 : zone;
+        Quiet = (bits & 524288) != 0;
+    }
+    public int Bits() {
+        return Size | (Contrast ? 8 : 0) | (Large ? 16 : 0) | (Right ? 32 : 0) |
+            (Zoom << 6) | (Reader << 8) | (Portuguese ? 1024 : 0) | (Twelve ? 2048 : 0) |
+            ((Offset & 127) << 12) | (Quiet ? 524288 : 0);
+    }
+    public int Percent() => 100 + Size * 25;
+    public mut void Change(Setting which, int direction) {
+        if (which == Setting.Size) { Size = (Size + direction + 5) % 5; }
+        if (which == Setting.Contrast) { Contrast = !Contrast; }
+        if (which == Setting.Zoom) { Zoom = (Zoom + direction + 3) % 3; }
+        if (which == Setting.Pointer) { Large = !Large; }
+        if (which == Setting.Primary) { Right = !Right; }
+        if (which == Setting.Reader) { Reader = (Reader + direction + 4) % 4; }
+        if (which == Setting.Quiet) { Quiet = !Quiet; }
+        if (which == Setting.Language) { Portuguese = !Portuguese; }
+        if (which == Setting.Time) { Twelve = !Twelve; }
+        if (which == Setting.Zone) {
+            Offset += direction;
+            if (Offset > 56) { Offset = -48; }
+            if (Offset < -48) { Offset = 56; }
+        }
+    }
+}
+
+string Dual(bool pt, string english, string brazilian) => pt ? brazilian : english;
+string Digits(int n) => n >= 10 ? $"{n}" : $"0{n}";
+public string ZoneName(int delta) {
+    if (delta == 0) { return "UTC"; }
+    let sign = delta < 0 ? "-" : "+";
+    let n = delta < 0 ? 0 - delta : delta;
+    return $"UTC{sign}{Digits(n / 4)}:{Digits(n % 4 * 15)}";
+}
+public string ClockText(int minute, Profile profile) {
+    let m = (minute + 1440 + profile.Offset * 15) % 1440;
+    let hour = m / 60;
+    let mins = Digits(m % 60);
+    if (!profile.Twelve) { return $"{Digits(hour)}:{mins}"; }
+    let suffix = hour < 12 ? "AM" : "PM";
+    return $"{(hour + 11) % 12 + 1}:{mins} {suffix}";
+}
+
+string Subject(Section section, bool pt) {
+    if (section == Section.Display) { return Dual(pt, "Display", "Tela"); }
+    if (section == Section.Input) { return Dual(pt, "Input", "Entrada"); }
+    if (section == Section.Access) { return Dual(pt, "Accessibility", "Acessibilidade"); }
+    if (section == Section.Region) { return Dual(pt, "Language & time", "Idioma e hora"); }
+    return Dual(pt, "Devices", "Dispositivos");
+}
+string Name(Setting field, bool pt) {
+    if (field == Setting.Size) { return Dual(pt, "Interface size", "Tamanho da interface"); }
+    if (field == Setting.Contrast) { return Dual(pt, "High contrast", "Alto contraste"); }
+    if (field == Setting.Zoom) { return Dual(pt, "Magnifier", "Lupa"); }
+    if (field == Setting.Keys) { return Dual(pt, "Keyboard", "Teclado"); }
+    if (field == Setting.Pointer) { return Dual(pt, "Pointer size", "Tamanho do ponteiro"); }
+    if (field == Setting.Primary) { return Dual(pt, "Primary button", "Botão principal"); }
+    if (field == Setting.Reader) { return Dual(pt, "Screen reader", "Leitor de tela"); }
+    if (field == Setting.Quiet) { return Dual(pt, "Do not disturb", "Não perturbe"); }
+    if (field == Setting.Speech) { return Dual(pt, "Reader output", "Saída do leitor"); }
+    if (field == Setting.Language) { return Dual(pt, "Settings language", "Idioma dos ajustes"); }
+    if (field == Setting.Time) { return Dual(pt, "Clock", "Relógio"); }
+    if (field == Setting.Zone) { return Dual(pt, "Time zone", "Fuso horário"); }
+    if (field == Setting.Video) { return Dual(pt, "Display", "Tela"); }
+    if (field == Setting.Audio) { return Dual(pt, "Audio", "Áudio"); }
+    return Dual(pt, "Network", "Rede");
+}
+string Yes(bool on, bool pt) => on ? Dual(pt, "On", "Ativo") : Dual(pt, "Off", "Inativo");
+string Value(Setting field, Profile p) {
+    let pt = p.Portuguese;
+    if (field == Setting.Size) { return $"{p.Percent()}%"; }
+    if (field == Setting.Contrast) { return Yes(p.Contrast, pt); }
+    if (field == Setting.Zoom) { return p.Zoom == 0 ? Yes(false, pt) : $"{p.Zoom + 1}×"; }
+    if (field == Setting.Keys) { return Dual(pt, "Choose layout", "Escolher layout"); }
+    if (field == Setting.Pointer) { return p.Large ? Dual(pt, "Large", "Grande") : "Normal"; }
+    if (field == Setting.Primary) { return p.Right ? Dual(pt, "Right", "Direito") : Dual(pt, "Left", "Esquerdo"); }
+    if (field == Setting.Reader) {
+        if (p.Reader == 1) { return Dual(pt, "Words", "Palavras"); }
+        if (p.Reader == 2) { return Dual(pt, "Characters", "Caracteres"); }
+        return p.Reader == 3 ? Dual(pt, "Controls", "Controles") : Yes(false, pt);
+    }
+    if (field == Setting.Quiet) { return Yes(p.Quiet, pt); }
+    if (field == Setting.Speech) { return Dual(pt, "Captions", "Legendas"); }
+    if (field == Setting.Language) { return pt ? "Português" : "English"; }
+    if (field == Setting.Time) { return p.Twelve ? "12 h" : "24 h"; }
+    if (field == Setting.Zone) { return ZoneName(p.Offset); }
+    if (field == Setting.Video) { return "1024 × 768"; }
+    if (field == Setting.Audio) { return Dual(pt, "No output", "Sem saída"); }
+    return Dual(pt, "Offline", "Desconectada");
+}
+string Tip(Section section, bool pt) {
+    if (section == Section.Display) {
+        return Dual(pt, "Size changes app layouts. Magnifier follows the pointer.", "O tamanho ajusta os controles. A lupa segue o ponteiro.");
+    }
+    if (section == Section.Input) {
+        return Dual(pt, "Choose among 30 layouts. Ctrl+Space switches layouts.", "Escolha entre 30 layouts. Ctrl+Espaço alterna os layouts.");
+    }
+    if (section == Section.Region) {
+        return Dual(pt, "Adjust the UTC offset in steps of 15 minutes.", "Ajuste a diferença em relação ao UTC em passos de 15 minutos.");
+    }
+    if (section == Section.Access) {
+        return Dual(pt, "Choose what the reader announces while you type.", "Escolha o que o leitor anuncia durante a digitação.");
+    }
+    return Dual(pt, "Audio and network services are unavailable on this image.", "Esta imagem ainda não dispõe de serviços de áudio e rede.");
+}

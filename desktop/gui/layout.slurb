@@ -1,0 +1,67 @@
+module Gui;
+import Graphics.Rect;
+
+// One column gives a stack. An item per column gives a row. Calculate
+// tracks using shared edges, so odd widths never lose a pixel between
+// children. Validate all children before changing any of their bounds.
+[ThreadBound]
+public class Grid {
+    Control owner;
+    int columns;
+    Vector<Control> children;
+    public Grid(Panel panel, int count) {
+        if (count < 1 || count > 1024) { fail GuiError.InvalidLayout; }
+        owner = panel.Root();
+        columns = count;
+        children = Vector<Control>();
+    }
+    public mut void Add(Control child) {
+        let all = nodes.Lock();
+        let i = Lookup(in all, child);
+        if (all[i].Owner != owner || all[i].Kind == Role.Panel || all[i].Kind == Role.Command) {
+            fail GuiError.ForeignControl;
+        }
+        foreach (prior in children) { if (prior == child) { fail GuiError.InvalidLayout; } }
+        children.Add(child);
+    }
+    public int Height(Theme theme) {
+        if (children.Count == 0) { return 0; }
+        return ((children.Count + columns - 1) / columns) * (theme.MinimumHeight() + 8) - 8;
+    }
+    public void Place(Rect area, Theme theme) {
+        let available = (long)area.Right - area.Left + 8;
+        if (available < columns * 40 || (long)area.Bottom - area.Top < Height(theme)) { fail GuiError.InvalidLayout; }
+        let mut all = nodes.Lock();
+        let mut indices = Vector<int>();
+        foreach (child in children) { indices.Add(Lookup(in all, child.Copy())); }
+        let mut i = 0;
+        while (i < children.Count) {
+            let col = i % columns;
+            let left = (int)((long)area.Left + available * col / columns);
+            let right = (int)((long)area.Left + available * (col + 1) / columns - 8);
+            let top = area.Top + i / columns * (theme.MinimumHeight() + 8);
+            let item = all.GetMut(indices[i].Copy());
+            item.Bounds = Rect(left, top, right, top + theme.MinimumHeight());
+            i += 1;
+        }
+    }
+}
+
+public Rect Position(Control child) => Bounds(child);
+public void PlaceBefore(Control child, Control sibling) {
+    if (child == sibling) { return; }
+    let mut all = nodes.Lock();
+    let from = Lookup(in all, child);
+    let to = Lookup(in all, sibling);
+    if (all[from].Owner != all[to].Owner) { fail GuiError.ForeignControl; }
+    let later = all.RemoveAt(from);
+    let n = all.Count;
+    let position = from < to ? to - 1 : to;
+    all.Add(later);
+    let mut i = position;
+    while (i < n) {
+        let tail = all.RemoveAt(position);
+        all.Add(tail);
+        i += 1;
+    }
+}

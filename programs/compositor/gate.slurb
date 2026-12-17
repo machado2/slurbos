@@ -1,0 +1,245 @@
+// Only a compositor with the desktop launch port can use negative
+// OpenApp requests. Keep the code outside the channel scratch page
+// until submission. Never draw it, even briefly, or put it in a title.
+// 3400 gate state, 3404 number of users, 3408 selection, 3412 length,
+// 3416 refusal, 3420 name length, 3424 restart, 3428 pressed button,
+// 3440..3463 account name, 3488..3551 temporary input.
+bool Locked(int c) => UiLoad(c + 3400) != 0;
+int Users(int c) => UiLoad(c + 3404);
+int ClearCredential(int c) {
+    let mut i = 0;
+    while (i < 64) { Poke(c + 3488 + i, 0); Set(768 + i, 0); i += 1; }
+    UiStore(c + 3412, 0);
+    return UiStore(c + 3416, 0);
+}
+int SelectAccount(int c, int choice) {
+    ClearCredential(c);
+    Set(0, choice);
+    let n = OpenApp(-5);
+    if (n < 1 || n > 24) { return -1; }
+    let mut i = 0;
+    while (i < n) { Poke(c + 3440 + i, Get(1 + i)); i += 1; }
+    UiStore(c + 3420, n);
+    return UiStore(c + 3408, choice);
+}
+int Accounts(int c) {
+    let answer = OpenApp(-1);
+    if (answer < 0) { return -1; }
+    let n = answer / 256;
+    let active = answer & 255;
+    UiStore(c + 3404, n);
+    if (n == 0) { return 0; }
+    if (active == 0) { UiStore(c + 3400, 1); UiStore(c + 3148, 0); }
+    return SelectAccount(c, active > 0 ? active : 1);
+}
+// Quarter steps from 100% through 200%. Draw and hit-test the very
+// same edges. At 175% the subtitle yields its space to the code field.
+int GateScale(int c) => 4 + (Style(c) & 7);
+int GateSpan(int q, int v) => (v * q + 2) / 4;
+int GateX(int q, int x) => GateSpan(q, x) + 512 - 128 * q;
+int GateY(int q, int y) => GateSpan(q, y) + 384 - 97 * q;
+int GateField(int q) => q > 6 ? 329 : 316;
+int GateCode(int q) => q > 6 ? 405 : 406;
+int GateButton(int q) => q > 6 ? 486 : 500;
+int GateArea(int s, int c, int y, int h) {
+    let q = GateScale(c);
+    return Compose(s, c, GateX(q, 314), GateY(q, y), GateSpan(q, 396), GateSpan(q, h));
+}
+int GateFill(int s, int q, int x, int y, int w, int h, int colour) {
+    return UiFill(s, GateX(q, x), GateY(q, y), GateSpan(q, x + w) - GateSpan(q, x),
+                  GateSpan(q, y + h) - GateSpan(q, y), colour);
+}
+int GateTile(int s, int q, int x, int y, int w, int h, int color) {
+    GateFill(s, q, x + 3, y, w - 6, h, color);
+    GateFill(s, q, x + 1, y + 1, w - 2, h - 2, color);
+    return GateFill(s, q, x, y + 3, w, h - 6, color);
+}
+// Glyphs are sampled from Slurb's boot face at the requested size.
+// Calls are clipped just like the rest of the panel.
+int ScaledGlyph(int s, int x, int y, int q, int code, int colour) {
+    if (code <= 32 || code >= 127) { return 0; }
+    if (q == 4) { return UiGlyph(s, x, y, code, colour); }
+    let font = UiFont();
+    let mut row = 0;
+    while (row < 16) {
+        let at = (code - 32) * 32 + row * 2;
+        let bits = UiHex(TextByte(font, at)) * 16 + UiHex(TextByte(font, at + 1));
+        let mut column = 0;
+        while (bits != 0 && column < 8) {
+            if ((bits & (128 >> column)) != 0) {
+                let left = GateSpan(q, column);
+                let top = GateSpan(q, row);
+                UiFill(s, x + left, y + top, GateSpan(q, column + 1) - left, GateSpan(q, row + 1) - top, colour);
+            }
+            column += 1;
+        }
+        row += 1;
+    }
+    return 0;
+}
+int ScaledLabel(int s, int x, int y, int q, string caption, int at, int count, int colour) {
+    let n = at == 0 ? TextLength(caption) : count;
+    if (x >= UiLoad(s + 536) || x + q * 2 * n <= UiLoad(s + 528) ||
+        y >= UiLoad(s + 540) || y + q * 4 <= UiLoad(s + 532)) { return 0; }
+    UiCover(s, x, y, x + 2 * q * n, y + 4 * q);
+    let mut i = 0;
+    while (i < n) {
+        let ch = at == 0 ? TextByte(caption, i) : Peek(at + i);
+        ScaledGlyph(s, x + i * q * 2, y, q, ch, colour);
+        i += 1;
+    }
+    return 0;
+}
+int GateText(int s, int q, int x, int y, string caption, int colour) {
+    return ScaledLabel(s, GateX(q, x), GateY(q, y), q, caption, 0, 0, colour);
+}
+int Emblem(int s, int q, int left, int top) {
+    GateTile(s, q, left, top, 48, 48, 0x09675f);
+    GateFill(s, q, left + 13, top + 10, 22, 5, 0xffffff);
+    GateFill(s, q, left + 13, top + 10, 5, 17, 0xffffff);
+    GateFill(s, q, left + 13, top + 22, 22, 5, 0xa2ebd9);
+    GateFill(s, q, left + 30, top + 22, 5, 16, 0xa2ebd9);
+    return GateFill(s, q, left + 13, top + 33, 22, 5, 0xa2ebd9);
+}
+int GateScreen(int s, int c) {
+    let single = UiLoad(c + 3400) == 2;
+    let q = GateScale(c);
+    let short = q > 6;
+    let top = short ? 214 : 169;
+    let field = GateField(q);
+    let code = GateCode(q);
+    let button = GateButton(q);
+    let errorY = short ? 458 : 466;
+    UiFill(s, 0, 0, 1024, 768, 0x213e55);
+    UiFill(s, 0, 516, 1024, 252, 0x1a344a);
+    UiFill(s, 0, 514, 1024, 2, 0x417079);
+    GateTile(s, q, 287, top + 6, 460, short ? 350 : 438, 0x122c40);
+    GateTile(s, q, 282, top, 460, short ? 350 : 438, 0xf6f9fa);
+    Emblem(s, q, 316, short ? 228 : 201);
+    ScaledLabel(s, GateX(q, 384), GateY(q, short ? 236 : 196), 2 * q, single ? "Desktop locked" : "Sign in", 0, 0, 0x183449);
+    if (!short) { GateText(s, q, 386, 234, "SlurbOS    /    Local session", 0x465e72); }
+    GateFill(s, q, 316, short ? 286 : 271, 392, 1, 0xd1dce4);
+    GateText(s, q, 316, field - 24, "Account", 0x3a5167);
+    GateTile(s, q, 316, field, 392, 44, 0xe1ebf0);
+    if (!single && Users(c) > 1) {
+        GateTile(s, q, 320, field + 4, 36, 36, 0xffffff);
+        GateTile(s, q, 668, field + 4, 36, 36, 0xffffff);
+        GateText(s, q, 334, field + 14, "<", 0x10685e);
+        GateText(s, q, 682, field + 14, ">", 0x10685e);
+        GateText(s, q, 562, field - 24, "Tab  Switch user", 0x465e72);
+    }
+    let name = UiLoad(c + 3420);
+    ScaledLabel(s, GateX(q, 512 - name * 4), GateY(q, field + 14), q, "", c + 3440, name, 0x102d44);
+    GateText(s, q, 316, code - 24, "Temporary code", 0x3a5167);
+    GateTile(s, q, 316, code, 392, 46, 0x0a756b);
+    GateTile(s, q, 318, code + 2, 388, 42, 0xffffff);
+    let n = UiLoad(c + 3412);
+    let mut i = 0;
+    while (i < n) { GateFill(s, q, 330 + i * 5, code + 20, 3, 5, 0x142e42); i += 1; }
+    GateFill(s, q, 330 + n * 5, code + 12, 2, 22, 0x0a756b);
+    let error = UiLoad(c + 3416);
+    if (error > 0) {
+        GateText(s, q, 316, errorY, error == 1 ? "Code not accepted. Try again." : "Use at most 64 characters.", 0x9e3521);
+    } else { GateText(s, q, 316, errorY, "Use the code you set at the console.", 0x516779); }
+    GateTile(s, q, 316, button, 392, 46, UiLoad(c + 3428) == 1 ? 0x03554c : 0x0a7167);
+    GateText(s, q, 424, button + 15, single ? "Enter   Unlock desktop" : "Enter      Sign in", 0xffffff);
+    return GateText(s, q, 316, short ? 541 : 566, single ? "Esc  Clear code" : "Esc  Return to the locked console", 0x465e72);
+}
+int EnterGate(int s, int c, int logout) {
+    if (logout == 1 && LiveWindows(c) != 0) {
+        UiStore(c + 3164, 4);
+        return RefreshBar(s, c);
+    }
+    let result = OpenApp(logout == 1 ? -3 : -2);
+    if (result < 1) {
+        UiStore(c + 3164, result == -2 ? 4 : 3);
+        return RefreshBar(s, c);
+    }
+    UiStore(c + 3148, 0);
+    UiStore(c + 3104, 0);
+    UiStore(c + 3156, 0);
+    ClearCredential(c);
+    UiStore(c + 3400, 2);
+    ReadStyle(s, c, 0);
+    if (logout == 1) {
+        UiStore(c + 3424, 1);
+        UiStore(c + 3160, 1);
+    }
+    return Compose(s, c, 0, 0, 1024, 768);
+}
+int SubmitCode(int s, int c) {
+    let n = UiLoad(c + 3412);
+    let bad = UiLoad(c + 3416) == 2;
+    if (bad) { ClearCredential(c); }
+    Set(0, UiLoad(c + 3408));
+    Set(1, bad ? 0 : n);
+    let mut i = 0;
+    while (i < 64) { Set(768 + i, Peek(c + 3488 + i)); i += 1; }
+    let result = OpenApp(-4);
+    ClearCredential(c);
+    if (result < 1) {
+        UiStore(c + 3416, 1);
+        return GateArea(s, c, 404, 81);
+    }
+    if (UiLoad(c + 3400) == 1) {
+        UiStore(c + 3424, 1);
+        return UiStore(c + 3160, 1);
+    }
+    UiStore(c + 3400, 0);
+    ReadStyle(s, c, 0);
+    SampleClock(s, c, 1);
+    UiStore(c + 3120, 0);
+    UiStore(c + 3192, 0);
+    return Compose(s, c, 0, 0, 1024, 768);
+}
+int GateKey(int s, int c, int key) {
+    if (key == 10 || key == 13) { return SubmitCode(s, c); }
+    if (key == 27 && UiLoad(c + 3400) == 1) { ClearCredential(c); return UiStore(c + 3160, 1); }
+    if (key == 27 || key == 21) { ClearCredential(c); }
+    if (UiLoad(c + 3400) == 1 && (key == 9 || key == 14 || key == 16 || key == 137)) {
+        let count = Users(c);
+        let delta = key == 16 || key == 137 ? count - 1 : 1;
+        SelectAccount(c, (UiLoad(c + 3408) - 1 + delta) % count + 1);
+        return GateArea(s, c, 315, 170);
+    }
+    let n = UiLoad(c + 3412);
+    if (key == 8 || key == 127) {
+        if (UiLoad(c + 3416) == 2) { UiStore(c + 3416, 0); }
+        else if (n > 0) { UiStore(c + 3412, n - 1); Poke(c + 3488 + n - 1, 0); }
+    } else if (key >= 32 && key <= 126) {
+        if (n < 64) {
+            Poke(c + 3488 + n, key);
+            UiStore(c + 3412, n + 1);
+            UiStore(c + 3416, 0);
+        } else { UiStore(c + 3416, 2); }
+    }
+    return GateArea(s, c, 404, 81);
+}
+int GatePointer(int s, int c, int x, int y, int buttons, int was) {
+    let q = GateScale(c);
+    let button = GateButton(q);
+    let field = GateField(q);
+    let hit = x >= GateX(q, 316) && x < GateX(q, 708) && y >= GateY(q, button) && y < GateY(q, button + 46);
+    if ((buttons & 1) != 0 && (was & 1) == 0) {
+        if (hit) { UiStore(c + 3428, 1); return GateArea(s, c, button, 46); }
+        if (y >= GateY(q, field + 4) && y < GateY(q, field + 40)) {
+            if (x >= GateX(q, 320) && x < GateX(q, 356)) { return GateKey(s, c, 16); }
+            if (x >= GateX(q, 668) && x < GateX(q, 704)) { return GateKey(s, c, 14); }
+        }
+    }
+    if ((buttons & 1) == 0 && UiLoad(c + 3428) == 1) {
+        UiStore(c + 3428, 0);
+        GateArea(s, c, button, 46);
+        if (hit) { return SubmitCode(s, c); }
+    }
+    return 0;
+}
+int IdentityPanel(int s, int c) {
+    Tile(s, 758, 432, 248, 143, 0x1b3046);
+    Tile(s, 754, 426, 248, 143, 0xf5f8fb);
+    UiBytes(s, 778, 446, c + 3440, UiLoad(c + 3420), 0x172d40);
+    Tile(s, 770, 474, 216, 34, 0xe2f2ef);
+    UiText(s, 784, 483, "L    Lock desktop", 0x075d54);
+    Tile(s, 770, 516, 216, 34, 0xe1ebf1);
+    return UiText(s, 784, 525, "Q    Sign out", 0x19344d);
+}

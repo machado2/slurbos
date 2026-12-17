@@ -1,0 +1,268 @@
+module Graphics;
+
+// Filtering operates on bytes, before unpacking sub-byte samples or
+// reducing sixteen-bit components. A pass has its own previous row.
+int PngPaeth(int left, int above, int corner) {
+    let a = above - corner;
+    let b = left - corner;
+    let c = a + b;
+    let x = a < 0 ? -a : a;
+    let y = b < 0 ? -b : b;
+    let z = c < 0 ? -c : c;
+    if (x <= y && x <= z) { return left; }
+    return y <= z ? above : corner;
+}
+int PngSample(in Vector<byte> row, int index, int depth) {
+    if (depth == 8) { return (int)row[index].Copy(); }
+    if (depth == 16) { return 256 * (int)row[index * 2].Copy() + (int)row[index * 2 + 1].Copy(); }
+    let bit = index * depth;
+    return ((int)row[bit >> 3].Copy() >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+}
+int PngByte(int value, int depth) {
+    if (depth == 8) { return value; }
+    let maximum = (1 << depth) - 1;
+    return (value * 255 + maximum / 2) / maximum;
+}
+
+class PngGrid : Copy {
+    public int X;
+    public int Y;
+    public int StepX;
+    public int StepY;
+    public PngGrid(int x, int y, int dx, int dy) { X = x; Y = y; StepX = dx; StepY = dy; }
+}
+
+class PngFormat : Copy {
+    public int Width;
+    public int Height;
+    public int Depth;
+    public int Mode;
+    public int Channels;
+    public int Interlace;
+    int keyRed;
+    int keyGreen;
+    int keyBlue;
+    public PngFormat(in Vector<byte> header, int limit) {
+        let w = Word(in header, 0);
+        let h = Word(in header, 4);
+        if (w == (uint)0 || w > (uint)16384 || h == (uint)0 || h > (uint)16384 ||
+            w * h > (uint)limit) { fail GraphicsError.BadImage; }
+        Width = (int)w; Height = (int)h;
+        Depth = (int)header[8].Copy();
+        Mode = (int)header[9].Copy();
+        Interlace = (int)header[12].Copy();
+        if (header[10] != (byte)0 || header[11] != (byte)0 || Interlace > 1 ||
+            (Mode != 0 && Mode != 2 && Mode != 3 && Mode != 4 && Mode != 6) ||
+            (Depth != 1 && Depth != 2 && Depth != 4 && Depth != 8 && Depth != 16) ||
+            (Depth < 8 && Mode != 0 && Mode != 3) || (Mode == 3 && Depth == 16)) {
+            fail GraphicsError.BadImage;
+        }
+        Channels = Mode == 6 ? 4 : (Mode == 2 ? 3 : (Mode == 4 ? 2 : 1));
+        keyRed = -1; keyGreen = -1; keyBlue = -1;
+    }
+    public mut void ColorKey(in Vector<byte> values) {
+        if (Mode == 3 || values.Count == 0) { return; }
+        keyRed = PngSample(in values, 0, 16);
+        if (Mode == 2) {
+            keyGreen = PngSample(in values, 1, 16);
+            keyBlue = PngSample(in values, 2, 16);
+        }
+        if (Max(keyRed, Max(keyGreen, keyBlue)) >= (1 << Depth)) { fail GraphicsError.BadImage; }
+    }
+    uint Pixel(in Vector<byte> row, int x, in Vector<byte> palette, in Vector<byte> alpha) {
+        let index = x * Channels;
+        let first = PngSample(in row, index, Depth);
+        if (Mode == 3) {
+            let i = first * 3;
+            if (i >= palette.Count) { fail GraphicsError.BadImage; }
+            let a = first < alpha.Count ? (int)alpha[first].Copy() : 255;
+            return Rgba((int)palette[i].Copy(), (int)palette[i + 1].Copy(), (int)palette[i + 2].Copy(), a);
+        }
+        // Compare tRNS in the original precision, including low bits.
+        let red = PngByte(first, Depth);
+        if (Mode == 0 || Mode == 4) {
+            if (first == keyRed) { return (uint)0; }
+            let a = Mode == 4 ? PngByte(PngSample(in row, index + 1, Depth), Depth) : 255;
+            return Rgba(red, red, red, a);
+        }
+        let green = PngSample(in row, index + 1, Depth);
+        let blue = PngSample(in row, index + 2, Depth);
+        if (first == keyRed && green == keyGreen && blue == keyBlue) { return (uint)0; }
+        let a = Mode == 6 ? PngByte(PngSample(in row, index + 3, Depth), Depth) : 255;
+        return Rgba(red, PngByte(green, Depth), PngByte(blue, Depth), a);
+    }
+    public void Pass(ref Image image, ref Inflater stream, in Vector<ulong> data,
+                     in Vector<byte> palette, in Vector<byte> alpha, PngGrid grid) {
+        let x0 = grid.X; let y0 = grid.Y; let dx = grid.StepX; let dy = grid.StepY;
+        if (x0 >= Width || y0 >= Height) { return; }
+        let columns = (Width - x0 + dx - 1) / dx;
+        let length = (columns * Channels * Depth + 7) / 8;
+        let step = (Channels * Depth + 7) / 8;
+        let mut previous = Vector<byte>();
+        let mut current = Vector<byte>();
+        previous.Reserve(length); current.Reserve(length);
+        while (previous.Count < length) { previous.Add((byte)0); current.Add((byte)0); }
+        let mut y = y0;
+        while (y < Height) {
+            let filter = stream.Next(in data);
+            if (filter > 4) { fail GraphicsError.BadImage; }
+            let mut i = 0;
+            while (i < length) {
+                let left = i >= step ? (int)current[i - step].Copy() : 0;
+                let up = (int)previous[i].Copy();
+                let mut value = stream.Next(in data);
+                if (filter == 1) { value += left; }
+                if (filter == 2) { value += up; }
+                if (filter == 3) { value += (left + up) / 2; }
+                if (filter == 4) {
+                    let corner = i >= step ? (int)previous[i - step].Copy() : 0;
+                    value += PngPaeth(left, up, corner);
+                }
+                current.Set(i, (byte)(value & 255));
+                i += 1;
+            }
+            let mut x = 0;
+            while (x < columns) {
+                image.Store(x0 + x * dx, y, Pixel(in current, x, in palette, in alpha));
+                x += 1;
+            }
+            let swap = previous;
+            previous = current;
+            current = swap;
+            y += dy;
+        }
+    }
+}
+
+// A single image. Ancillary metadata is skipped after checking its
+// framing and CRC. Animated files require a separate frame-aware importer.
+public class PngReader {
+    int length;
+    int limit;
+    int at;
+    int offset;
+    int size;
+    int stage;
+    uint word;
+    uint tag;
+    Crc32 crc;
+    Vector<byte> header;
+    Vector<byte> palette;
+    Vector<byte> alpha;
+    bool transparency;
+    Vector<ulong> data;
+    int bytes;
+    ulong pending;
+    public PngReader(int total, int maxPixels) {
+        if (total < 57 || total > DrawingByteLimit() || maxPixels < 1) { fail GraphicsError.BadImage; }
+        length = total; limit = Min(4194304, maxPixels);
+        at = 0; offset = -8; size = 0; stage = 0;
+        word = (uint)0; tag = (uint)0; crc = Crc32();
+        header = Vector<byte>(); palette = Vector<byte>(); alpha = Vector<byte>(); transparency = false;
+        data = Vector<ulong>(); bytes = 0; pending = (ulong)0;
+    }
+    mut void CheckTag() {
+        if (stage == 0) {
+            if (tag != (uint)0x49484452 || size != 13) { fail GraphicsError.BadImage; }
+            return;
+        }
+        let mode = (int)header[9].Copy();
+        if (tag == (uint)0x49444154) {
+            if (stage > 2 || (mode == 3 && palette.Count == 0)) { fail GraphicsError.BadImage; }
+            stage = 2;
+            return;
+        }
+        if (stage == 2) { stage = 3; }
+        if (tag == (uint)0x49454e44) {
+            if (stage != 3 || size != 0) { fail GraphicsError.BadImage; }
+            return;
+        }
+        if (tag == (uint)0x504c5445) {
+            if (stage != 1 || palette.Count > 0 || transparency || mode == 0 || mode == 4 ||
+                size == 0 || size > 768 || size % 3 != 0 ||
+                (mode == 3 && size / 3 > (1 << (int)header[8].Copy()))) { fail GraphicsError.BadImage; }
+            return;
+        }
+        if (tag == (uint)0x74524e53) {
+            if (stage != 1 || transparency || (mode == 0 && size != 2) || (mode == 2 && size != 6) ||
+                (mode == 3 && (palette.Count == 0 || size > palette.Count / 3)) || mode == 4 || mode == 6) {
+                fail GraphicsError.BadImage;
+            }
+            transparency = true;
+            return;
+        }
+        if (!Annotation(tag) || (tag & (uint)0x2000) != (uint)0 ||
+            tag == (uint)0x6163544c || tag == (uint)0x6663544c || tag == (uint)0x66644154) {
+            fail GraphicsError.BadImage;
+        }
+    }
+    mut void Content(byte value) {
+        if (stage == 0) { header.Add(value); }
+        else if (tag == (uint)0x504c5445) { palette.Add(value); }
+        else if (tag == (uint)0x74524e53) { alpha.Add(value); }
+        else if (stage == 2) {
+            pending = pending | ((ulong)value << (ulong)((bytes & 7) * 8));
+            bytes += 1;
+            if ((bytes & 7) == 0) { data.Add(pending); pending = (ulong)0; }
+        }
+    }
+    public mut void Put(byte value) {
+        if (at == length || stage == 4) { fail GraphicsError.BadImage; }
+        word = ((word & (uint)0xffffff) << 8) | (uint)value;
+        at += 1;
+        if (at <= 8) {
+            if ((at == 4 && word != (uint)0x89504e47) || (at == 8 && word != (uint)0x0d0a1a0a)) {
+                fail GraphicsError.BadImage;
+            }
+            return;
+        }
+        if (offset == -5) {
+            if (length - at < 8 || word > (uint)(length - at - 8)) { fail GraphicsError.BadImage; }
+            size = (int)word;
+        }
+        if (offset >= -4 && offset < size) { crc.Put(value); }
+        if (offset == -1) { tag = word; CheckTag(); }
+        if (offset >= 0 && offset < size) { Content(value); }
+        offset += 1;
+        if (offset == size + 4) {
+            if (crc.Value() != word) { fail GraphicsError.BadImage; }
+            if (stage == 0) {
+                // Check dimensions and the legal depth/colour combinations
+                // before interpreting a palette or accepting image data.
+                let format = PngFormat(header, limit);
+                stage = 1;
+            } else if (tag == (uint)0x49454e44) { stage = 4; }
+            offset = -8;
+            crc.Reset();
+        }
+    }
+    public mut Image Finish() {
+        if (at != length || stage != 4) { fail GraphicsError.BadImage; }
+        stage = 5;
+        if ((bytes & 7) != 0) { data.Add(pending); }
+        let mut format = PngFormat(header, limit);
+        format.ColorKey(alpha);
+        let mut stream = Inflater(data, bytes);
+        let mut image = Image(format.Width, format.Height, format.Width);
+        if (format.Interlace == 0) {
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(0, 0, 1, 1));
+        } else {
+            // Adam7. Empty passes consume no scanline or filter byte.
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(0, 0, 8, 8));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(4, 0, 8, 8));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(0, 4, 4, 8));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(2, 0, 4, 4));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(0, 2, 2, 4));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(1, 0, 2, 2));
+            format.Pass(ref image, ref stream, data, palette, alpha, PngGrid(0, 1, 1, 2));
+        }
+        stream.Finish(data);
+        return image;
+    }
+}
+
+public Image DecodePng(in Vector<byte> data, int maxPixels) {
+    let mut reader = PngReader(data.Count, maxPixels);
+    foreach (b in data) { reader.Put(b); }
+    return reader.Finish();
+}

@@ -11,6 +11,7 @@ import Platform.Collect;
 import Platform.CpuId;
 import Platform.WorkCpu;
 import Processes.Execute;
+import Console.Capturing;
 import Digest.Compute;
 import Memory.Count;
 import Storage.Get32;
@@ -136,6 +137,9 @@ int IpcBench() {
     return 0;
 }
 int DigestBlock(int a) {
+    // The terminal is already inside the scheduler. Run the same pure
+    // calculation locally instead of nesting a second foreground job.
+    if (Capturing() == 1) { return Request(a, 0, 0); }
     let crc = Request(a, 1, 0);
     // A pure computation is safe to retry. Disk writes are never retried.
     return crc < 0 ? Request(a, 1, 0) : crc;

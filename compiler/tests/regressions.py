@@ -503,26 +503,74 @@ class Feed : Source<int> { public Feed() {} public int Read() => 7; }
 
 
 def compiler_tables(work):
+    # The GUI utilities exposed this in the exports pass when two imports
+    # with the same short name were both beyond byte 46340.
+    clash = b"module L;\n" + b" " * 50000 + b"import One.Press;\nimport Two.Press;\n"
+    header = b"int Press(int value) "
+    contracts = b"".join(b"#class " + owner + b".Press %d\n" % len(header) + header
+                        for owner in (b"One", b"Two"))
+    for prefix in (b"", b"#exports\n", contracts, contracts + b"#exports\n"):
+        result = run(work, build.SLURB, data=prefix + clash, must_pass=False)
+        expect("Late duplicate import " + ("typed " if prefix.startswith(b"#class") else "") +
+               ("exports" if prefix.endswith(b"#exports\n") else "emit"),
+               result.returncode == 1 and result.stderr.splitlines() ==
+               [b"3:12: duplicate function", b"2:50012: note: previous declaration"],
+               result.stderr[:160])
+    split = clash.replace(b"import Two", b"int A() { return Press(1); }\nmodule L;\nimport Two")
+    result = run(work, build.SLURB, data=contracts + split + b"int B() { return Press(2); }\n")
+    expect("Typed imports remain file-local",
+           re.findall(rb"^sl_refcall (\w+)\.Press,1", result.stdout, re.M) == [b"One", b"Two"],
+           result.stdout[-160:])
+
     # The last methods and the last closure formerly overlapped unrelated
     # type, module-storage and ownership tables. Exercise them together.
     rows = ["module Large;", "static let Sentinel: int = 17;"]
-    for i in range(32):
+    for i in range(128):
         rows.append(f"class C{i} {{ public C{i}() {{}}")
         rows += [f"public T Echo{k}<T>(T x) => x;" for k in range(23)]
         rows.append("}")
     rows += [f"int F{i}() {{ let f = () => {i}; return f(); }}" for i in range(1100)]
     rows += [f"int F{i}() => {i};" for i in range(1100, 1870)]
     rows += ["int Forward<T>(T x) => F1869();",
-             MAIN + " { let c = C31(); return c.Echo22(Forward(Sentinel)) - F1099(); }"]
+             MAIN + " { let c = C127(); return c.Echo22(Forward(Sentinel)) - F1099(); }"]
     source = "\n".join(rows).encode()
     compiled = run(work, build.SLURB, data=source, must_pass=False, timeout=100)
     expect("Dense function, method and closure tables", compiled.returncode == 0 and
-           compiled.stdout.count(b"; md function ") == 1872 + 768 and
-           b"sl_Large.C31.Echo22" in compiled.stdout and b"sl_Large.F1869" in compiled.stdout,
+           compiled.stdout.count(b"; md function ") == 1872 + 128 * 24 and
+           b"sl_Large.C127.Echo22" in compiled.stdout and b"sl_Large.F1869" in compiled.stdout,
            (compiled.returncode, compiled.stdout.count(b"; md function "), compiled.stderr[:130]))
     rejected = run(work, build.SLURB, data=source + b"\nint Extra() => 0;", must_pass=False)
     expect("Reject the first excess function", rejected.returncode == 1 and
            b"too many functions" in rejected.stderr, rejected.stderr[:130])
+    excess = run(work, build.SLURB, data=source + b"\nclass C128 { public C128() {} }", must_pass=False)
+    expect("Reject the first excess class", excess.returncode == 1 and
+           b"class limit" in excess.stderr, excess.stderr[:130])
+
+    # Execute through the last method and its generic witness. Keep classes
+    # in the old parameter/result ranges alive across dynamic dispatch.
+    p = package(work, "wide", ["wide.slurb"])
+    rows = ["module App;", "interface Score { int Value(); }",
+            "interface Apply<T> { T Read<U>(U item) where U : Score; }"]
+    for i in range(127):
+        rows.append(f"class C{i} : Score {{ public C{i}() {{}} public int Value() => {i}; }}")
+    rows.append("class C127 : Apply<int> { public C127() {}")
+    rows += [f"public int Pad{i}() => {i};" for i in range(22)]
+    rows += ["public int Read<V>(V item) where V : Score => item.Value() + Pad21(); }",
+             "int Use(in Apply<int> op) => op.Read(C32()) + op.Read(C40()) + op.Read(C64());",
+             "C126 Build() => C126();", MAIN + """ {
+    let op = C127();
+    let result = try Build();
+    let opt: C100? = Some(C100());
+    let value = match result { Ok(v) => v.Value(), Err(_) => -1 };
+    let other = opt?.Value() ?? -1;
+    Print($"{Use(in op)} {value} {other}\\n");
+    return 0;
+}"""]
+    put(p, "wide.slurb", "\n".join(rows))
+    run(p, *DRIVER, "build")
+    out = run(p, binary(p, "wide")).stdout
+    expect("High class IDs preserve interface dispatch, results and options",
+           out == b"199 126 100\n", out[:100])
 
 
 def transfer_contracts(work):

@@ -1,0 +1,67 @@
+module TestReader;
+import Gui.Panel;
+import Gui.Role;
+import Gui.Control;
+import Gui.Command;
+import Gui.Button;
+import Gui.CheckBox;
+import Gui.Slider;
+import Gui.Phase;
+import Gui.TextArea;
+import Gui.TextField;
+import Gui.Key;
+import Gui.InputText;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Modal.Index;
+import Graphics.Rect;
+import Reading.Voice;
+import Reading.FocusText;
+import Reading.Review;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let form = Panel("Text");
+    let area = TextArea(form, "Document");
+    let save = Button(form, "Save");
+    let flag = CheckBox(form, "Read only");
+    let scale = Scale(125);
+    area.Focus();
+    let mut voice = Voice(form);
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Update) != "Text. Document, editor. Ready") { return 1; }
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Update) != "") { return 2; }
+    foreach (letter in ["a", "ç", "ã", "o"]) {
+        InputText(form, letter, false);
+        if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Update) != "") { return 3; }
+    }
+    InputText(form, " ", false);
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Update) != "ação") { return 4; }
+    InputText(form, "e\u0301", false);
+    if (voice.Describe(form, scale, "Text", "Ready", 2, Review.Update) != "e\u0301") { return 5; }
+    Key(form, 8);
+    if (voice.Describe(form, scale, "Text", "Ready", 2, Review.Update) != "Deleted e\u0301") { return 6; }
+    area.SetText("João\nCafé");
+    area.Select(6, 6);
+    if (voice.Describe(form, scale, "Text", "Ready", 3, Review.Update) != "") { return 7; }
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Line) != "Café") { return 8; }
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Position) != "Line 2, column 2") { return 9; }
+    area.Select(4, 0);
+    if (voice.Describe(form, scale, "Text", "Ready", 1, Review.Selection) != "Selected João") { return 10; }
+    save.Focus();
+    if (voice.Describe(form, scale, "Text", "Ready", 3, Review.Update) != "Text. Save, button") { return 11; }
+    if (voice.Describe(form, scale, "Text", "Access denied", 3, Review.Update) != "Access denied") { return 12; }
+    if (voice.Describe(form, scale, "Text", "Access denied", 3, Review.Status) != "Access denied") { return 13; }
+    Key(form, 9);
+    flag.Check(true);
+    if (!voice.Describe(form, scale, "Text", "", 1, Review.Focus).Contains("checked")) { return 14; }
+    if (voice.Describe(form, scale, "Text", "secret", 0, Review.Status) != "") { return 15; }
+    if (voice.Field(form.Root(), "Test", "Field", FocusText("secret", 11, 3), "status", 1, Review.Line) != "") { return 16; }
+    let slider = Slider(form, "Opacity", 0, 100, 1);
+    slider.SetValue(50); slider.Focus();
+    if (!voice.Describe(form, scale, "Draw", "", 1, Review.Focus).Contains("Opacity, slider, 50, range 0 to 100")) { return 17; }
+    Key(form, 6);
+    if (!voice.Describe(form, scale, "Draw", "", 1, Review.Update).Contains("slider, 51")) { return 18; }
+    if (voice.Describe(form, scale, "Draw", "", 1, Review.Update) != "") { return 19; }
+    form.Close();
+    return 0;
+}

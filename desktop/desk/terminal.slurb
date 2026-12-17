@@ -1,0 +1,187 @@
+module Terminal;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.TextArea;
+import Gui.TextField;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+public enum Intent { None, Send, Interrupt, Copy, Paste }
+
+public class Recall {
+    Vector<string> lines;
+    int current;
+    string draft;
+    public Recall() {
+        lines = Vector<string>();
+        current = 0;
+        draft = "";
+    }
+    public mut void Replace(Vector<string> items) {
+        lines = items;
+        current = lines.Count;
+        draft = "";
+    }
+    public mut string Choose(int step, string previous) {
+        if (current == lines.Count) { draft = previous; }
+        if (current + step >= 0 && current + step <= lines.Count) { current += step; }
+        return current == lines.Count ? draft.Copy() : lines[current].Copy();
+    }
+}
+
+[ThreadBound]
+public class Prompt {
+    public Panel Form;
+    public TextArea Output;
+    public TextField Input;
+    public Label Status;
+    Label Marker;
+    Button Help;
+    Button Clear;
+    Button Stop;
+    Button Run;
+    public Recall Commands;
+    public bool Busy;
+    public bool More;
+    Intent pending;
+    public Prompt() {
+        let panel = Panel("Terminal");
+        Form = panel;
+        Output = TextArea(panel, "Shell output");
+        Output.SetReadOnly(true);
+        Output.SetWrap(true);
+        Input = TextField(panel, "Shell command");
+        Run = ActionButton(panel, "Run");
+        Help = ActionButton(panel, "Help");
+        Clear = ActionButton(panel, "Clear");
+        Stop = ActionButton(panel, "Stop");
+        Marker = Label(panel, ">");
+        Status = Label(panel, "Up and Down recall commands");
+        Commands = Recall(); Busy = false; More = false;
+        pending = Intent.None;
+        Stop.Enable(false);
+        Input.Focus();
+    }
+    public void Arrange(int width, int height) {
+        let w = width < 312 ? 312 : width;
+        let h = height < 198 ? 198 : height;
+        let small = w < 500;
+        let unit = small ? (w - 14) / 3 : 85;
+        let y = h - 48;
+        Help.Place(Rect(10, 8, 4 + unit, 42));
+        Clear.Place(Rect(10 + unit, 8, 4 + unit * 2, 42));
+        Stop.Place(Rect(10 + unit * 2, 8, 4 + unit * 3, 42));
+        if (small) { Status.Place(Rect(12, 47, w - 10, 75)); }
+        else { Status.Place(Rect(20 + unit * 3, 8, w - 10, 42)); }
+        Output.Place(Rect(10, small ? 80 : 50, w - 10, y - 8));
+        Marker.Place(Rect(10, y, 37, h - 10));
+        Input.Place(Rect(38, y, w - 100, h - 10));
+        Run.Place(Rect(w - 92, y, w - 10, h - 10));
+    }
+    public mut Intent Take() {
+        let action = pending;
+        pending = Intent.None;
+        return action;
+    }
+    public void Append(string value) {
+        let previous = Output.Text();
+        let full = $"{previous}{value}";
+        // Bound layout work on each repaint. Keep the newest complete
+        // clusters and make the start of a trimmed scrollback visible.
+        if (full.Utf8Bytes().Count <= 12288) { Output.SetText(full); return; }
+        let line = TextLine(full, 18);
+        let n = line.Count();
+        let keep = n > 8192 ? n - 8192 : 0;
+        let tail = line.Slice(keep, n);
+        Output.SetText(keep > 0 ? $"...\n{tail}" : tail.Copy());
+    }
+    public mut void Running(bool value) {
+        Busy = value;
+        Run.Enable(!Busy);
+        Stop.Enable(Busy || More);
+        Help.Enable(!Busy && !More);
+        Marker.SetText(More ? ".." : ">");
+        Status.SetText(Busy ? "Running    Ctrl+C to stop" : (More ? "Continue or press Ctrl+C" : "Up and Down recall commands"));
+        Input.Focus();
+    }
+    public mut void Submitted() {
+        Input.SetText("");
+        Running(true);
+    }
+    public mut void Reply(string value, bool more) {
+        if (More) { Append($".. {value}"); }
+        else { Append(value); }
+        More = more;
+        Running(false);
+    }
+    public mut void Dispatch() {
+        let root = Form.Root();
+        let hit = TakeAction(root);
+        if (hit == root) { return; }
+        if (hit == Clear.View()) { Output.SetText(""); }
+        else if (hit == Stop.View()) { pending = Intent.Interrupt; }
+        else if (hit == Run.View()) { pending = Intent.Send; }
+        else if (hit == Help.View()) {
+            if (Input.Text() == "") { Input.SetText("help"); pending = Intent.Send; }
+            else { Status.SetText("Finish this command first"); }
+        }
+        Input.Focus();
+    }
+    public mut void Text(string value, bool composition) {
+        if (!Focused(Input.View())) { return; }
+        if (!composition) {
+            foreach (b in value.Utf8Bytes()) {
+                if (b < 32 || b > 126) { Status.SetText("Use one line of ASCII here"); return; }
+            }
+            if (value.Utf8Bytes().Count > 127 || Input.Text().Utf8Bytes().Count >= 256) {
+                Status.SetText("Use up to 127 characters"); return;
+            }
+        }
+        InputText(Form, value, composition);
+    }
+    public mut void KeyPress(int code) {
+        let typing = Focused(Input.View());
+        if (code == 323 && (Busy || More)) { Stop.Click(); }
+        else if (code == 451 || (code == 323 && Focused(Output.View()))) { pending = Intent.Copy; return; }
+        else if (code == 470 || code == 342) { pending = Intent.Paste; return; }
+        else if (code == 13 && typing && !Busy) { Run.Click(); }
+        else if (typing && (code == 14 || code == 16)) {
+            let next = Commands.Choose(code == 16 ? -1 : 1, Input.Text());
+            Input.SetText(next);
+            return;
+        } else if (code == 27 && typing) { Input.SetText(""); return; }
+        else { Key(Form, code); }
+        Dispatch();
+    }
+    public mut void Point(Scale scale, int x, int y, bool down) {
+        Pointer(Form, scale, x, y, down);
+        Dispatch();
+    }
+    public void Draw(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        canvas.Clear(theme.Surface);
+        Paint(Form, ref canvas, ref font, scale, theme);
+    }
+    public void Blur() { CancelInput(Form); }
+    public void Close() { Form.Close(); }
+}

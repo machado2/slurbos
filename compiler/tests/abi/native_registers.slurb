@@ -1,0 +1,26 @@
+module Registers;
+extern "native" byte* calloc(ulong n, ulong width);
+extern "native" void free(byte* p);
+extern "native" int snprintf(byte* dest, ulong count, byte* format,
+    double x, double y, int a, int b, int c, int d);
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let fmt = "%.1f %.1f %d%d%d%d".Utf8Bytes();
+    let expected = "1.5 3.5 2340".Utf8Bytes();
+    unsafe {
+        let buf = calloc(80, 1);
+        if ((long)buf == 0) { return 1; }
+        let mut i = 0;
+        while (i < fmt.Count) { *(buf + i) = fmt[i]; i += 1; }
+        let n = snprintf(buf + 32, 48, buf, 1.5, 3.5, 2, 3, 4, 0);
+        let mut ok = n == expected.Count;
+        i = 0;
+        while (i < expected.Count) {
+            if (*(buf + 32 + i) != expected[i]) { ok = false; }
+            i += 1;
+        }
+        free(buf);
+        return ok ? 0 : 2;
+    }
+}

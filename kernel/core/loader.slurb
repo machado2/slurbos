@@ -113,16 +113,19 @@ int Named(int first, int n) {
     }
     return -1;
 }
-// The boot volume's program with the same header as an executable read
-// from elsewhere, or -1: a host can run only what it has a twin of.
+// The host can run only a linked twin of a complete checked image.
+// Header sums locate candidates. Only exact bytes identify a twin.
 int Twin(int kind, int base) {
     let count = Programs();
     let mut program = 0;
     while (program < count) {
         let at = Locate(program);
-        let mut i = 4;
-        while (i < 28 && Byte(0, at, i) == Byte(kind, base, i)) { i += 1; }
-        if (i == 28) { return program; }
+        let length = Length(program);
+        if (length == Word(kind, base, 4)) {
+            let mut i = 0;
+            while (i < length && Byte(0, at, i) == Byte(kind, base, i)) { i += 1; }
+            if (i == length) { return program; }
+        }
         program += 1;
     }
     return -1;

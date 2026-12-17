@@ -1,0 +1,62 @@
+module Overlay;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.Scale;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Control;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Priority;
+import Gui.Edge;
+import Gui.Paint;
+import Gui.Position;
+
+public Rect Arrange(Panel form, Control view, Control button, Control check, int width, int height) {
+    let theme = Theme(false, 18);
+    let mut layout = Constraints(form);
+    layout.Across(view, 0);
+    layout.Pin(view, Edge.Top, 0);
+    layout.Pin(view, Edge.Bottom, 46);
+    layout.Pin(button, Edge.Top, 14);
+    let compact = width < 224;
+    layout.Pin(button, Edge.Right, compact ? 6 : 14);
+    layout.Width(button, compact ? 66 : (width < 400 ? 78 : 88));
+    layout.Height(button, theme.MinimumHeight());
+    layout.Pin(check, Edge.Left, compact ? 6 : (width < 400 ? 10 : 16));
+    layout.Pin(check, Edge.Top, 14);
+    layout.Height(check, theme.MinimumHeight());
+    layout.Width(check, compact ? 116 : (width < 400 ? 120 : 144));
+    layout.Place(Rect(0, 0, width, height));
+    return Position(view);
+}
+
+public void Overlay(Panel form, ref Canvas frame, Scale ratio, Rect area, bool active, bool contrast) {
+    let theme = Theme(contrast, 18);
+    let mut face = Font(ratio.Edge(theme.TextSize));
+    if (area.Empty()) {
+        if (contrast) { frame.Clear(theme.Paper); }
+        face.Draw(ref frame, 8, 8, "Enlarge the window", theme.Ink);
+        return;
+    }
+    if (!active) {
+        frame.Fill(area, theme.Surface);
+        face.Draw(ref frame, ratio.Edge(18), area.Bottom / 2, "3D is off", theme.Dim);
+    }
+    let bounds = frame.View().Bounds();
+    frame.Fill(Rect(0, area.Bottom, bounds.Right, bounds.Bottom), theme.Paper);
+    frame.Fill(Rect(0, area.Bottom, bounds.Right, area.Bottom + 1), theme.Line);
+    // The native graphics selector moves to the right end of this strip in a narrow pane.
+    let width = ratio.Logical(bounds.Right);
+    let hint = width < 248 ? "Drag" : (width < 344 ? "Drag to turn" :
+               (width < 400 ? "Drag or use arrow keys" : "Drag to rotate or use the arrow keys"));
+    face.Draw(ref frame, ratio.Edge(16), area.Bottom + ratio.Edge(12), hint, theme.Ink);
+    Paint(form, ref frame, ref face, ratio, theme);
+}

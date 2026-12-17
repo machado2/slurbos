@@ -1,0 +1,125 @@
+module CheckPicker;
+import Keyboard.Picker;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Button;
+import Gui.Control;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Panel;
+import Gui.Theme;
+import Graphics.Scale;
+import Gui.Position;
+import Gui.Focused;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+
+void Click(ref Picker p, Button button) {
+    let area = Position(button.View());
+    let x = p.Ratio.Edge((area.Left + area.Right) / 2);
+    let y = p.Ratio.Edge((area.Top + area.Bottom) / 2);
+    p.Point(x, y, true);
+    p.Point(x, y, false);
+}
+
+int SearchAndCancel() {
+    let mut p = Picker(29);
+    p.Arrange(476, 545);
+    foreach (key in [66, 82, 65, 83, 73, 76]) { p.KeyPress(key, 1); }
+    if (p.Search.Text() != "BRASIL" || p.Selected() != 2) { return 10; }
+    p.KeyPress(120, 0);
+    if (p.Selected() != -1 || p.Accept.Click()) { return 11; }
+    p.KeyPress(13, 0);
+    if (p.Done) { return 12; }
+    p.KeyPress(8, 0);
+    if (p.Selected() != 2) { return 13; }
+    p.KeyPress(9, 0);
+    p.KeyPress(39, 0);
+    if (p.Sample.Text() != "") { return 14; }
+    p.KeyPress(27, 0);
+    if (p.Done || p.Sample.Text() != "") { return 15; }
+    p.KeyPress(91, 0);
+    p.Blur();
+    p.KeyPress(97, 0);
+    if (p.Sample.Text() != "a") { return 16; }
+    let clear = p.Clear;
+    Click(ref p, clear);
+    if (p.Sample.Text() != "" || !Focused(p.Sample.View())) { return 17; }
+    p.KeyPress(27, 0);
+    if (!p.Done || p.Applied) { return 18; }
+    p.Close();
+    return 0;
+}
+int Navigation() {
+    let mut p = Picker(-1);
+    p.Arrange(864, 600);
+    let next = p.Forward;
+    Click(ref p, next);
+    if (p.Selected() != 8) { return 20; }
+    let back = p.Back;
+    Click(ref p, back);
+    if (p.Selected() != 0) { return 21; }
+    p.Point(41, 195, true); p.Point(41, 195, false);
+    if (p.Selected() != 1 || !Focused(p.Sample.View())) { return 22; }
+    foreach (k in [39, 99, 39, 32, 39, 39, 39, 120]) { p.KeyPress(k, 0); }
+    if (p.Sample.Text() != "ç´´´x") { return 23; }
+    let mut canvas = Canvas(Image(864, 600, 864));
+    let mut font = Font(18);
+    p.Shift.Check(true); p.AltGr.Check(true);
+    foreach (w in [864, 740, 739, 390, 380]) {
+        foreach (h in [600, 496, 495, 420, 400]) {
+            p.Arrange(w, h);
+            p.Draw(ref canvas, ref font);
+        }
+    }
+    foreach (percent in [125, 150, 175, 200]) {
+        p.Ratio = Scale(percent);
+        p.Contrast = true;
+        let mut face = Font(p.Ratio.Edge(18));
+        p.Arrange(p.Ratio.Logical(864), p.Ratio.Logical(600));
+        p.Draw(ref canvas, ref face);
+        if (canvas.View().Words()[0] != (uint)0xff000000) { return 25; }
+        Click(ref p, next);
+        if (p.Selected() <= 1) { return 26; }
+        Click(ref p, back);
+        if (p.Selected() != 0) { return 27; }
+    }
+    p.Ratio = Scale(100); p.KeyPress(14, 0);
+    p.Arrange(390, 420);
+    let accept = p.Accept;
+    Click(ref p, accept);
+    if (!p.Done || !p.Applied || p.Selected() != 1) { return 24; }
+    p.Close();
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let first = SearchAndCancel();
+    if (first != 0) { return first; }
+    let second = Navigation();
+    if (second != 0) { return second; }
+    let mut p = Picker(0);
+    p.Arrange(864, 600);
+    if (p.Selected() != 0) { return 1; }
+    p.KeyPress(14, 0); p.KeyPress(14, 0);
+    if (p.Selected() != 2) { return 2; }
+    p.KeyPress(9, 0);
+    if (!Focused(p.Sample.View())) { return 3; }
+    foreach (key in [97, 59, 39, 97, 111]) { p.KeyPress(key, 0); }
+    if (p.Sample.Text() != "ação") { return 4; }
+    let mut canvas = Canvas(Image(864, 600, 864));
+    let mut font = Font(18);
+    p.Draw(ref canvas, ref font);
+    p.KeyPress(10, 0);
+    if (!p.Applied || !p.Done) { return 5; }
+    p.Close();
+    return 0;
+}

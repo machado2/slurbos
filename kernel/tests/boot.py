@@ -55,6 +55,9 @@ def transcript(log, expected=GOLDEN):
 
 
 def scenario(extra):
+    if extra == "offline":
+        import offline
+        return offline.scenario(True)
     if extra == "repl":
         return (HERE / "repl.in").read_text(encoding="ascii").splitlines(), (HERE / "repl.out").read_bytes()
     if extra:
@@ -217,7 +220,7 @@ def disk_session(folder, send, capture, second, smp, mib):
     # the callers of two jobs through handles they pass it. Two processes
     # that never call the kernel take half the time on two processors.
     steps += [("programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep "
-                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally slc"),
+                           "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch studio coffee viewer snapshot keyboard slc"),
               ("loader", "loader ok"), ("memcheck", "memory ok"), ("pagecheck", "paging ok"),
               ("vmstat", re.compile(r"4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n"
                                     r"available \d+ system reserve 64 pressure normal\n"
@@ -706,6 +709,530 @@ def form_session(folder, send, press, capture):
     print(f"VMware form passed. Evidence in {folder}")
 
 
+def studio_session(folder, send, capture, permissions=False):
+    """Exercise the linked class-based app through real guest input."""
+    import clients
+    import screen
+    from vnc import Vnc
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def result(before, suffix=b"\n> "):
+        deadline = monotonic() + 45
+        while monotonic() < deadline:
+            reply = log.read_bytes()[before:].replace(b"\r\n", b"\n")
+            if reply.endswith(suffix):
+                return reply.decode("ascii")
+            if reply.endswith(b"\n> "):
+                break
+            sleep(0.1)
+        capture(folder / "studio-failure.png")
+        raise AssertionError(f"{folder}: expected {suffix!r}, received {reply!r}")
+
+    def command(text):
+        before = log.stat().st_size
+        send(text)
+        return result(before)
+
+    def image(name):
+        path = folder / f"studio-{name}.png"
+        capture(path)
+        return screen.centred(*screen.read_png(path))[0]
+
+    def sample(name, x, y, value):
+        deadline = monotonic() + 25
+        while True:
+            pixels = image(name)
+            if pixels[y * 1024 + x] == value:
+                return pixels
+            if monotonic() > deadline:
+                raise AssertionError(f"{folder}: {name} pixel {x},{y} is {pixels[y*1024+x]:06x}, "
+                                     f"expected {value:06x}")
+            sleep(0.25)
+
+    def document_title(name, label, dirty=False):
+        from windows import Canvas
+        # Check the unsaved marker and the full old width so leftover
+        # letters from the previous name fail too.
+        viewer.pointer(320, 40, 0)  # keep the cursor off the measured letters
+        expected = Canvas(224, 16, 0x3060a0)
+        expected.write(0, 0, ("* " if dirty else "") + "Slurb Draw - " + label, 0xffffff)
+        deadline = monotonic() + 10
+        while True:
+            pixels = image(name)
+            title = [pixel for row in range(36, 52)
+                      for pixel in pixels[row * 1024 + 19:row * 1024 + 243]]
+            if title == expected.pixels:
+                return
+            if monotonic() > deadline:
+                raise AssertionError(f"{folder}: expected {label} in title after {name}")
+            sleep(0.25)
+
+    def click(x, y):
+        for point in ((x, y, 0), (x, y, 1), (x, y, 0), (110, 40, 0)):
+            viewer.pointer(*point)
+            sleep(0.18)
+
+    if permissions:
+        def expect(text, body=""):
+            actual = command(text)
+            assert actual == text + "\n" + body + "> ", (text, actual)
+
+        free = command("pages")
+        for text in ("mkdir art", "touch art/page", "touch other", "install studio"):
+            expect(text)
+        expect("allow edit studio art", "edit access for this session\n")
+        expect("permissions", "studio edit art/ [session]\n")
+        expect("launch edit studio other", "access denied\n")
+        expect("cp studio art/copy")
+        expect("launch edit art/copy art/page", "access denied\n")
+        expect("mv studio pad")
+        expect("permissions", "pad edit art/ [session]\n")
+        viewer = Vnc(VNC_PORT)
+        try:
+            before = log.stat().st_size
+            send("launch edit pad art/page")
+            result(before, b"studio ready\n")
+            sample("grant-empty", 556, 380, 0xffffff)
+            click(556, 380)
+            sample("grant-mark", 556, 380, 0x183242)
+            viewer.control("s")
+            result(before, b"studio saved drawing\n")
+            document_title("grant-saved", "Drawing.sdraw")
+            viewer.control("w")
+            assert result(before).endswith("studio saved drawing\n> ")
+            assert command("pages") == free
+            expect("revoke pad art", "access revoked\n")
+            expect("launch edit pad art/page", "access denied\n")
+            expect("allow read pad art/page", "read access for this session\n")
+            expect("launch edit pad art/page", "access denied\n")
+            before = log.stat().st_size
+            send("launch read pad art/page")
+            result(before, b"studio ready\n")
+            sample("grant-reopened", 556, 380, 0x183242)
+            viewer.control("s")
+            viewer.control("w")
+            assert result(before).endswith("studio opened drawing\nstudio ready\n> ")
+            assert command("pages") == free
+            expect("rm pad")
+            expect("mv art/copy pad")
+            expect("launch read pad art/page", "access denied\n")
+            expect("permissions", "<removed> read art/page [stale]\n")
+            expect("revoke all", "session grants revoked\n")
+            expect("permissions", "no session grants\n")
+
+            # The console operator provisions two fresh session users.
+            # The same installation and relative name must not share
+            # grants, document contents or private homes.
+            def identify(text, code, outcome):
+                mark = log.stat().st_size
+                send(text)
+                result(mark, b"Temporary code: ")
+                send(code)
+                if not text.startswith("login "):
+                    result(mark, b"Repeat code: ")
+                    send(code)
+                actual = result(mark)
+                assert actual.endswith(outcome + "\n> ") and code not in actual, actual
+
+            def toolbar(name, large):
+                from hashlib import sha256
+                # Reference pixels cover the app icon, title, tool icons
+                # and spacing, independent of ink, cursor or save status.
+                expected = ("1ea24cf0795ab99f3dcd8c4d0051aabb60fe0959f16c53f268298e5ed462084b" if large else
+                            "17d5c752413c06922dc30c316f6ab8dccbb21d1f5c67ebea749d27640d2d29bf")
+                deadline = monotonic() + 20
+                while True:
+                    pixels = image(name)
+                    actual = sha256(b"".join(pixels[1024*y+x].to_bytes(3, "big")
+                                             for y in range(58, 315) for x in range(19, 181))).hexdigest()
+                    if actual == expected:
+                        return
+                    if monotonic() > deadline:
+                        raise AssertionError((name, actual, expected))
+                    sleep(.25)
+
+            expect("mkdir Apps")
+            expect("mv pad Apps")
+            identify("setowner op", "7251", "session operator enabled")
+            identify("adduser ana", "1011", "local session account added")
+            identify("adduser bia", "3421", "local session account added")
+            expect("lock", "locked\n")
+            identify("login ana", "1011", "signed in as ana")
+            expect("mkdir art")
+            expect("touch art/page")
+            expect("allow edit /Apps/pad art", "edit access for this session\n")
+            before = log.stat().st_size
+            send("launch edit /Apps/pad art/page")
+            result(before, b"studio ready\n")
+            sample("ana-empty", 556, 380, 0xffffff)
+            click(556, 380)
+            sample("ana-ink", 556, 380, 0x183242)
+            viewer.control("s")
+            result(before, b"studio saved drawing\n")
+            document_title("ana-saved", "Drawing.sdraw")
+            for _ in range(4):
+                viewer.control("I", shift=True)
+                sleep(.2)
+            toolbar("ana-large", True)
+            viewer.control("w")
+            assert result(before).endswith("studio saved drawing\n> ")
+            expect("lock", "locked\n")
+            identify("login bia", "1011", "sign-in failed")
+            identify("login bia", "3421", "signed in as bia")
+            expect("mkdir art")
+            expect("touch art/page")
+            expect("permissions", "no session grants\n")
+            expect("launch edit /Apps/pad art/page", "access denied\n")
+            expect("cat ../ana/art/page", "invalid path or file kind\n")
+            expect("allow read /Apps/pad art/page", "read access for this session\n")
+            before = log.stat().st_size
+            send("launch read /Apps/pad art/page")
+            result(before, b"studio ready\n")
+            sample("bia-empty", 556, 380, 0xffffff)
+            toolbar("bia-normal", False)
+            viewer.control("w")
+            assert result(before).endswith("studio ready\n> ")
+            expect("logout", "signed out\n")
+            identify("login ana", "1011", "signed in as ana")
+            before = log.stat().st_size
+            send("launch edit /Apps/pad art/page")
+            result(before, b"studio ready\n")
+            toolbar("ana-private-size", True)
+            viewer.control("I", shift=True)
+            toolbar("ana-reset", False)
+            sample("ana-reopened", 556, 380, 0x183242)
+            viewer.control("w")
+            assert result(before).endswith("studio ready\n> ")
+            expect("logout", "signed out\n")
+            identify("login ana", "1011", "signed in as ana")
+            expect("launch edit /Apps/pad art/page", "access denied\n")
+            assert command("pages") == free
+        finally:
+            viewer.close()
+        send("halt")
+        wait_for(log, b"halted\n", 10)
+        print(f"VMware installed Draw, private settings, two users, folder grant, save worker, read-only reopen, revoke and stale grant passed. Evidence in {folder}")
+        return
+
+    assert command("touch page") == "touch page\n> "
+    assert command("touch empty") == "touch empty\n> "
+    assert command("runrw iocheck empty") == "runrw iocheck empty\n> "
+    assert command("cat empty") == "cat empty\nOK\n> "
+    assert command("touch output") == "touch output\n> "
+    assert command("touch copy") == "touch copy\n> "
+    assert command("touch backup") == "touch backup\n> "
+    for invalid in ("studio page page", "studio page empty", "studio page missing", "studio page copy extra",
+                    "studio page copy page", "studio page copy copy", "studio page copy empty"):
+        assert command(invalid) == invalid + "\ninvalid file grant\n> "
+    free = command("pages")
+    viewer = Vnc(VNC_PORT)
+    try:
+        for reopen in (False, True):
+            before = log.stat().st_size
+            launch = "studio page copy backup" if reopen else "studio page output"
+            send(launch)
+            reply = result(before, b"studio ready\n")
+            assert reply == launch + "\n" + ("studio opened drawing\n" if reopen else "") + "studio ready\n", reply
+            viewer.pointer(514, 382)
+            sleep(0.25)
+            viewer.pointer(110, 40)
+            sleep(0.3)
+            if not reopen:
+                clients.check(sample("new", 556, 380, 0xffffff), "export")
+                for _ in range(4):
+                    viewer.control("I", shift=True)
+                    sleep(.18)
+                for name, target in (("enlarged", "export200"), ("normal", "export")):
+                    if name == "normal":
+                        viewer.control("I", shift=True)
+                    deadline = monotonic() + 30
+                    while True:
+                        try:
+                            clients.check(image(name), target)
+                            break
+                        except AssertionError:
+                            if monotonic() > deadline or log.read_bytes().endswith(b"> "):
+                                raise
+                            sleep(.25)
+                viewer.press(ord("l"))
+                for point in ((416, 310, 0), (416, 310, 1), (696, 450, 1), (696, 450, 0)):
+                    viewer.pointer(*point)
+                    sleep(0.18)
+                sample("line", 556, 380, 0x183242)
+                viewer.control("z")
+                sample("undo", 556, 380, 0xffffff)
+                viewer.control("y")
+                sample("redo", 556, 380, 0x183242)
+                # A pending close must be cancellable from the keyboard.
+                viewer.control("w")
+                sample("close", 400, 300, 0xa9afb4)
+                viewer.press(27)
+                sample("cancelled", 556, 380, 0x183242)
+
+                # A second window is a scratch page. It shares a process
+                # but must never inherit any grants from the first page.
+                click(662, 84)  # New
+                sample("scratch", 556, 380, 0xffffff)
+                viewer.control("k")
+                sample("original", 556, 380, 0x183242)
+                viewer.control("k")
+                sample("returned", 556, 380, 0xffffff)
+                click(556, 380)
+                sample("pencil", 556, 380, 0x183242)
+                viewer.control("s")
+                viewer.control("e")
+                viewer.control("z")
+                sample("scratch-undo", 556, 380, 0xffffff)
+                viewer.control("w")
+                sample("resumed", 556, 380, 0x183242)
+                assert b"studio saved" not in log.read_bytes()[before:]
+                assert b"studio exported" not in log.read_bytes()[before:]
+
+                # Zoom expands the page across a former patch of desktop.
+                viewer.press(ord("+"))
+                sample("zoom", 245, 270, 0xffffff)
+                viewer.press(ord("0"))
+                sample("actual", 556, 380, 0x183242)
+                viewer.press(ord("e"))
+                click(556, 380)
+                sample("erase", 556, 380, 0xffffff)
+                viewer.control("z")
+                sample("restored", 556, 380, 0x183242)
+                exporting = monotonic()
+                viewer.control("e")
+                result(before, b"studio exported png\n")
+                print(f"Guest PNG returned after {monotonic() - exporting:.2f} s")
+                sleep(0.35)
+                image("exported")
+                saving = monotonic()
+                viewer.control("s")
+                result(before, b"studio saved drawing\n")
+                print(f"Guest save returned after {monotonic() - saving:.2f} s")
+                sleep(0.4)
+                image("saved")
+            else:
+                sample("reopened", 556, 380, 0x183242)
+                viewer.control("e")
+                result(before, b"studio exported png\n")
+                sleep(0.3)
+                # Copy uses only the explicitly supplied alternate. Cancel
+                # once, then accept and edit the copy in the same window.
+                click(744, 85)
+                sample("copy-dialog", 400, 300, 0xa9afb4)
+                viewer.press(27)
+                sample("copy-cancelled", 556, 380, 0x183242)
+                document_title("original-title", "Drawing.sdraw")
+                assert b"studio saved" not in log.read_bytes()[before:]
+                click(744, 85)
+                sample("copy-retry", 400, 300, 0xa9afb4)
+                viewer.press(13)
+                result(before, b"studio saved copy\n")
+                sample("copy", 556, 380, 0x183242)
+                document_title("copy-title", "Copy.sdraw")
+                click(516, 453)
+                sample("copy-edited", 516, 453, 0x183242)
+                document_title("dirty-title", "Copy.sdraw", dirty=True)
+                viewer.control("s")
+                result(before, b"studio saved drawing\n")
+                document_title("saved-title", "Copy.sdraw")
+                sleep(0.35)
+            viewer.control("w")
+            reply = result(before)
+            assert reply.endswith("windows 0, studio 0\n> "), reply
+            if not reopen:
+                assert command("cp page proof") == "cp page proof\n> "
+                assert command("studio page output") == "studio page output\ninvalid file grant\n> "
+                assert command("cmp copy output") == "cmp copy output\ndifferent\n> "
+            else:
+                assert command("cmp copy output") == "cmp copy output\nequal\n> "
+                assert command("cmp backup proof") == "cmp backup proof\ndifferent\n> "
+            assert command("cmp page proof") == "cmp page proof\nequal\n> "
+            assert command("pages") == free
+        before = log.stat().st_size
+        send("studio backup")
+        result(before, b"studio ready\n")
+        sample("copy-reopened", 516, 453, 0x183242)
+        sample("copy-line", 556, 380, 0x183242)
+        viewer.control("w")
+        assert result(before).endswith("windows 0, studio 0\n> ")
+        assert command("pages") == free
+
+        # Exercise the same controls and version 2 file on the guest.
+        # The center of the drawing moves when the layer panel docks.
+        assert command("touch layers") == "touch layers\n> "
+        assert command("touch merged") == "touch merged\n> "
+        assert command("touch alpha") == "touch alpha\n> "
+        for opened in (False, True):
+            before = log.stat().st_size
+            send("studio layers alpha" if opened else "studio layers merged")
+            response = result(before, b"studio ready\n")
+            assert ("studio opened drawing\n" in response) == opened, response
+            viewer.control("L", shift=True)
+            sleep(.5)
+            if not opened:
+                click(880, 142)  # Add above Background
+                document_title("layer-added", "Drawing.sdraw", dirty=True)
+                click(469, 400)
+                sample("layer-ink", 469, 400, 0x183242)
+                # Move a captured thumb, preview the result, then cancel
+                # without closing Layers. A second drag commits one edit.
+                for discard in (True, False):
+                    for x, buttons in ((989, 0), (989, 1), (760, 1)):
+                        viewer.pointer(x, 622, buttons)
+                        sleep(.18)
+                    sample("layer-clear-preview", 469, 400, 0xffffff)
+                    viewer.pointer(875, 622, 1)
+                    sample("layer-half-preview", 469, 400, 0x8b98a0)
+                    if discard:
+                        viewer.press(27)
+                        sample("layer-cancel-preview", 469, 400, 0x183242)
+                    viewer.pointer(875, 622, 0)
+                    sleep(.25)
+                    if not discard:
+                        sample("layer-half", 469, 400, 0x8b98a0)
+                        viewer.control("z")
+                    sample("layer-drag-reset", 469, 400, 0x183242)
+                click(867, 658)  # 95% over white paper
+            sample("layer-reopened" if opened else "layer-opacity", 469, 400, 0x243d4c)
+            click(767, 193)  # the eye on the top layer
+            sample("layer-hidden", 469, 400, 0xffffff)
+            viewer.control("z")
+            sample("layer-visible", 469, 400, 0x243d4c)
+            if not opened:
+                viewer.control("s")
+                result(before, b"studio saved drawing\n")
+                viewer.control("e")
+                result(before, b"studio exported png\n")
+            else:
+                click(767, 245)  # remove white paper from the export
+                document_title("layer-alpha", "Drawing.sdraw", dirty=True)
+                viewer.control("e")
+                result(before, b"studio exported png\n")
+                viewer.control("z")
+            document_title("layer-clean", "Drawing.sdraw")
+            viewer.control("w")
+            assert result(before).endswith("windows 0, studio 0\n> ")
+            assert command("pages") == free
+        assert command("cmp layers merged") == "cmp layers merged\ndifferent\n> "
+        assert command("cmp merged alpha") == "cmp merged alpha\ndifferent\n> "
+
+        # Five 640 x 432 layers exceed the single shared-block limit.
+        # Undo immediately after submitting the save. On completion the
+        # live page must stay dirty. Redo returns to the saved revision.
+        for opened in (False, True):
+            before = log.stat().st_size
+            send("studio layers")
+            result(before, b"studio ready\n")
+            viewer.control("L", shift=True)
+            sleep(.45)
+            if not opened:
+                for _ in range(3):
+                    click(880, 142)
+                click(529, 425)
+                sample("multi-block-ink", 529, 425, 0x183242)
+                viewer.control("s")
+                viewer.control("z")
+                sample("multi-block-undo", 529, 425, 0xffffff)
+                result(before, b"studio saved drawing\n")
+                document_title("multi-block-dirty", "Drawing.sdraw", dirty=True)
+                viewer.control("y")
+            sample("multi-block-reopened" if opened else "multi-block-redo", 529, 425, 0x183242)
+            document_title("multi-block-clean", "Drawing.sdraw")
+            viewer.control("w")
+            assert result(before).endswith("windows 0, studio 0\n> ")
+            assert command("pages") == free
+    finally:
+        viewer.close()
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware multi-window drawing, canceled close, zoom, undo, redo, layered snapshots, PNG export, Save As and reopen passed. Evidence in {folder}")
+
+
+def draw_session(folder, send, capture):
+    """Draw, switch focus, crash a neighbor, save and reopen in one guest."""
+    import sketch
+    import screen
+    import windows
+    from vnc import Vnc
+    log = folder / "COM1.log"
+    wait_for(log, MARK + b"> ", 120)
+
+    def command(text, output=""):
+        before = log.stat().st_size
+        send(text)
+        wait_for(log, b"\n> ", 30, after=before + len(text))
+        reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+        if reply != f"{text}\n{output}> ":
+            raise AssertionError(f"{text} returned {reply!r}")
+
+    def shown(name, want):
+        deadline = monotonic() + 30
+        while True:
+            path = folder / f"draw-{name}.png"
+            capture(path)
+            width, height, pixels = screen.read_png(path)
+            inner, _ = screen.centred(width, height, pixels)
+            wrong = [i for i in range(len(inner)) if inner[i] != want[i]]
+            if not wrong:
+                return
+            if monotonic() > deadline:
+                at = wrong[0]
+                raise AssertionError(f"{path.name} differs at {at % screen.WIDTH},{at // screen.WIDTH} "
+                                     f"({inner[at]:06x}, expected {want[at]:06x}), {len(wrong)} pixels")
+            sleep(0.2)
+
+    command("touch page")
+    command("touch temp")
+    viewer = Vnc(VNC_PORT)
+
+    def events(sequence):
+        for kind, *args in sequence:
+            if kind == "p":
+                viewer.pointer(*args)
+            elif args[0] == windows.SWITCH:
+                viewer.control("k")
+            else:
+                viewer.press(args[0])
+            sleep(0.15)
+
+    try:
+        for reopen in (False, True):
+            before = log.stat().st_size
+            send("draw page temp")
+            viewer.pointer(511, 383)
+            sleep(0.3)
+            viewer.pointer(512, 384)
+            initial = windows.Compositor()
+            initial.windows[0] = windows.Window(sketch.Sketch(sketch.ink() if reopen else set()), 80, 80)
+            shown("load" if reopen else "new", initial.frame())
+            events(sketch.FOCUS)
+            if not reopen:
+                events(windows.keys("l") + sketch.STROKE)
+                shown("line", sketch.reference(sketch.ink(), "Line", "Unsaved", True, (541, 415)))
+                events(sketch.CRASH)
+                shown("crash", sketch.reference(sketch.ink(), "Line", "Unsaved"))
+                events(windows.keys("s"))
+                shown("saved", sketch.reference(sketch.ink(), "Line", "Saved"))
+            else:
+                shown("reopened", sketch.reference(sketch.ink(), neighbor=True, pointer=(142, 91)))
+            events(windows.click(749, 93))
+            if reopen:
+                events(windows.click(689, 333))
+            wait_for(log, b"\n> ", 30, after=before + 15)
+            reply = log.read_bytes()[before:].replace(b"\r\n", b"\n").decode("ascii")
+            status = "0" if reopen else r"-\d+"
+            action = "opened" if reopen else "saved"
+            if not re.fullmatch(rf"draw page temp\n{action} drawing\nwindows 0, draw 0, tally {status}\n> ", reply):
+                raise AssertionError(reply)
+            command("cmp page temp", "equal\n")
+    finally:
+        viewer.close()
+    send("halt")
+    wait_for(log, b"halted\n", 10)
+    print(f"VMware drawing, crash recovery, save and reopen passed. Evidence in {folder}")
+
+
 def windows_session(folder, send, press, capture):
     """The form and the tally in the compositor's windows through VMware's
     VNC server: focus follows clicks and keys reach only the focused
@@ -806,7 +1333,7 @@ def invalid_swap_session(folder, send):
     (folder / "invalid-marker.log").write_bytes(out)
 
 
-def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False):
+def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False, *, experiment=None):
     runner = binary("vmrun", "VMware/VMware Workstation")
     cli = binary("vmcli", "VMware/VMware Workstation")
     vmx = folder / "SlurbOS.vmx"
@@ -826,11 +1353,15 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
         run(cli, vmx, "MKS", "captureScreenshot", path)
 
     config = re.sub(r'memsize = "[0-9]+"', f'memsize = "{MEMORY}"', vmx.read_text())
-    if extra in ("paint", "form", "windows"):
+    if extra in ("paint", "form", "windows", "draw", "studio", "permissions", "clients", "workspace", "preview", "desktop", "signin", "desk", "installed", "reader", "speech", "notifications", "picker", "enlargement", "terminal", "modal", "recovery", "preferences"):
         # Pointer input arrives through the built-in VNC server, on this
         # machine only.
         config += (f'RemoteDisplay.vnc.enabled = "TRUE"\nRemoteDisplay.vnc.port = "{VNC_PORT}"\n'
                    'RemoteDisplay.vnc.ip = "127.0.0.1"\n')
+    if extra == "speech":
+        import speech_session
+        pipe, additions = speech_session.configure(folder)
+        config += additions
     vmx.write_text(config)
     if smp:
         config = config.replace('numvcpus = "1"', f'numvcpus = "{smp}"')
@@ -853,16 +1384,69 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
             before = sha256(medium.read_bytes()).digest()
         run(runner, "-T", "ws", "start", vmx, "nogui")
         try:
-            if paging:
+            if experiment is not None:
+                experiment(folder, send, capture)
+            elif paging:
                 (invalid_swap_session if i else paging_session)(folder, send)
             elif interrupt:
                 interrupt_session(folder, send, press, capture, smp)
+            elif extra == "lifecycle":
+                import lifecycle
+                lifecycle.exercise(folder, send, wait_for, MARK, i == 1, disk_mib)
             elif extra == "screen":
                 screen_session(folder, send, press, capture)
             elif extra == "paint":
                 paint_session(folder, send, press, capture)
             elif extra == "form":
                 form_session(folder, send, press, capture)
+            elif extra == "preferences":
+                import preferences_session
+                preferences_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1, disk)
+            elif extra == "modal":
+                import modal
+                modal.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1, disk)
+            elif extra == "terminal":
+                import terminal_session
+                terminal_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "recovery":
+                import recovery
+                recovery.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "speech":
+                speech_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, pipe)
+            elif extra == "picker":
+                import picker
+                picker.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1)
+            elif extra == "enlargement":
+                import enlargement
+                enlargement.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "notifications":
+                import notifications
+                notifications.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "reader":
+                import reader_session
+                reader_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "installed":
+                import installed
+                installed.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "desk":
+                import desk
+                desk.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "signin":
+                import signin
+                signin.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra == "desktop":
+                import desktop_session
+                desktop_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1)
+            elif extra in ("workspace", "preview"):
+                import workspace
+                workspace.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, extra == "preview")
+            elif extra == "clients":
+                import clients
+                clients.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
+            elif extra in ("studio", "permissions"):
+                studio_session(folder, send, capture, extra == "permissions")
+            elif extra == "draw":
+                draw_session(folder, send, capture)
             elif extra == "windows":
                 windows_session(folder, send, press, capture)
             elif disk:
@@ -871,13 +1455,17 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 exercise(folder, "VMware", send, capture, extra)
         finally:
             run(runner, "-T", "ws", "stop", vmx, "hard")
+        if extra == "lifecycle":
+            lifecycle.verify_disk(folder, i == 1, disk_mib)
+        if disk and extra == "picker":
+            picker.verify_disk(folder, disk_mib)
         if disk or paging:
             (folder / "COM1.log").rename(folder / f"COM1-{i}.log")
     if paging:
         if sha256(medium.read_bytes()).digest() != before:
             raise AssertionError("modified a disk with an invalid swap extent")
         print(f"VMware paging and invalid extent checks passed in {folder}")
-    if disk and not interrupt:
+    if disk and not interrupt and extra not in ("desktop", "modal", "preferences", "picker", "lifecycle"):
         print(f"VMware disk, reboot, timer, page and isolation probes passed in {folder}")
 
 
@@ -922,10 +1510,31 @@ if __name__ == "__main__":
     parser.add_argument("engine", choices=("vmware", "virtualbox"))
     parser.add_argument("--iso", type=Path, default=ISO, help="test a specific SlurbOS build")
     parser.add_argument("--extra", action="store_true", help="check editing, overflow and scrolling")
+    parser.add_argument("--lifecycle", action="store_true", help="test release state and reboot on a fresh --disk")
+    parser.add_argument("--offline", action="store_true", help="run offline applications and incompatible library checks")
     parser.add_argument("--repl", action="store_true", help="check the Slurb command and expression session")
     parser.add_argument("--screen", action="store_true", help="show the test picture and compare a screenshot")
     parser.add_argument("--paint", action="store_true", help="paint with the pointer through VNC")
     parser.add_argument("--form", action="store_true", help="fill in the toolkit's form through VNC")
+    parser.add_argument("--preferences", action="store_true", help="test per-user settings and the screen magnifier, with optional --disk restart")
+    parser.add_argument("--modal", action="store_true", help="compare console and Terminal editing, with optional --disk reboot")
+    parser.add_argument("--terminal", action="store_true", help="run the Slurb shell in Terminal")
+    parser.add_argument("--recovery", action="store_true", help="check Tasks with the separate stalled client image")
+    parser.add_argument("--speech", action="store_true", help="test opt-in speech over a private local pipe without playback")
+    parser.add_argument("--picker", action="store_true", help="exercise Draw's trusted file picker, optionally across a reboot")
+    parser.add_argument("--enlargement", action="store_true", help="operate Draw and a 3D viewer side by side at 200 percent")
+    parser.add_argument("--notifications", action="store_true", help="check alerts, quiet mode and screen-reader navigation")
+    parser.add_argument("--reader", action="store_true", help="use the desktop reader, Text and Terminal with only the keyboard")
+    parser.add_argument("--installed", action="store_true", help="launch installed desktop applications and verify private settings")
+    parser.add_argument("--desk", action="store_true", help="check Files, the trusted picker, Text and revocation")
+    parser.add_argument("--signin", action="store_true", help="sign in, lock and switch SlurbOS sessions")
+    parser.add_argument("--desktop", action="store_true", help="launch, arrange and reopen apps in one session")
+    parser.add_argument("--workspace", action="store_true", help="exercise two apps in the split workspace")
+    parser.add_argument("--preview", action="store_true", help="paint the texture of an independent live 3D preview")
+    parser.add_argument("--clients", action="store_true", help="check off-screen rendering, Coffee and the 3D viewer")
+    parser.add_argument("--permissions", action="store_true", help="exercise a protected Draw installation and session grants")
+    parser.add_argument("--studio", action="store_true", help="exercise the class-based drawing app through VNC")
+    parser.add_argument("--draw", action="store_true", help="save and reopen a pixel drawing through VNC")
     parser.add_argument("--windows", action="store_true", help="two programs in the compositor's windows through VNC")
     parser.add_argument("--interpreter", action="store_true", help="use VirtualBox's software engine")
     parser.add_argument("--swap-only", action="store_true", help="exercise a dedicated paging disk with the RAM filesystem")
@@ -941,12 +1550,21 @@ if __name__ == "__main__":
         parser.error("--swap-only needs VMware without --disk or --extra")
     if args.disk_mib and not args.disk:
         parser.error("--disk-mib requires --disk")
-    if args.screen + args.paint + args.form + args.windows:
-        if (args.screen + args.paint + args.form + args.windows > 1 or args.extra or args.repl or args.disk
-                or args.swap_only or args.engine != "vmware"):
-            parser.error("--screen, --paint, --form and --windows run alone, on vmware")
-        args.extra = ("screen" if args.screen else "paint" if args.paint else "form" if args.form
-                      else "windows")
+    graphical = [name for name in ("screen", "paint", "form", "windows", "draw", "studio", "permissions", "clients", "workspace", "preview", "desktop", "signin", "desk", "installed", "reader", "speech", "notifications", "picker", "enlargement", "terminal", "modal", "recovery", "preferences")
+                 if getattr(args, name)]
+    if graphical:
+        if (len(graphical) > 1 or args.extra or args.repl or (args.disk and graphical not in (["desktop"], ["modal"], ["preferences"], ["picker"]))
+                or args.swap_only or args.interrupt or args.engine != "vmware"):
+            parser.error("choose one graphical test, alone, on vmware")
+        args.extra = graphical[0]
+    if args.lifecycle:
+        if args.extra or args.repl or not args.disk or args.swap_only or args.interrupt:
+            parser.error("--lifecycle needs a dedicated --disk session")
+        args.extra = "lifecycle"
+    if args.offline:
+        if args.extra or args.disk or args.swap_only or args.repl:
+            parser.error("--offline runs a separate diskless session")
+        args.extra = "offline"
     if args.repl:
         if args.extra or args.disk or args.swap_only:
             parser.error("--repl runs a separate diskless session")
@@ -959,7 +1577,7 @@ if __name__ == "__main__":
         parser.error("--smp requires --disk")
     if args.interrupt and not args.disk:
         parser.error("--interrupt requires --disk")
-    if args.disk and (args.engine != "vmware" or args.extra):
+    if args.disk and (args.engine != "vmware" or (args.extra and args.extra not in ("desktop", "modal", "preferences", "picker", "lifecycle"))):
         parser.error("--disk requires vmware without --extra")
     if not args.iso.is_file():
         parser.error(f"missing ISO {args.iso}")

@@ -1,0 +1,324 @@
+module Documents;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.TextArea;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+public enum Request { None, Open, Save, SaveAs, Close, Copy, Cut, Paste }
+
+// Actions convey intent. The editor never needs a path lookup, a file
+// listing, or even a connection to the desktop to edit a document.
+[ThreadBound]
+public class Tools {
+    public Button NewPage;
+    public Button Open;
+    public Button Save;
+    public Button As;
+    public Button Undo;
+    public Button Redo;
+    public Button Close;
+    public Button Discard;
+    public Button Cancel;
+    public Vector<Button> Tabs;
+    public Tools(Panel form) {
+        let mut tabs = Vector<Button>();
+        let mut i = 0;
+        while (i < 4) { tabs.Add(ActionButton(form, "")); i += 1; }
+        Tabs = tabs;
+        NewPage = ActionButton(form, "New");
+        Open = ActionButton(form, "Open");
+        Save = ActionButton(form, "Save");
+        As = ActionButton(form, "Save as");
+        Undo = ActionButton(form, "Undo");
+        Redo = ActionButton(form, "Redo");
+        Close = ActionButton(form, "Close");
+        Discard = ActionButton(form, "Discard");
+        Cancel = ActionButton(form, "Cancel");
+    }
+    public void Place(int width, int count) {
+        let narrow = width < 566;
+        let mut i = 0;
+        foreach (tab in Tabs) {
+            if (i < count) {
+                let available = width - 12;
+                tab.Place(Rect(8 + i * available / count, 8, 4 + (i + 1) * available / count, 42));
+            }
+            i += 1;
+        }
+        let unit = (width - 12) / (narrow ? 4 : 7);
+        NewPage.Place(Rect(8, 50, 4 + unit, 84));
+        Open.Place(Rect(8 + unit, 50, 4 + unit * 2, 84));
+        Save.Place(Rect(8 + unit * 2, 50, 4 + unit * 3, 84));
+        As.Place(Rect(8 + unit * 3, 50, 4 + unit * 4, 84));
+        let left = narrow ? 8 : 8 + unit * 4;
+        let top = narrow ? 90 : 50;
+        Undo.Place(Rect(left, top, left + unit - 4, top + 34));
+        Redo.Place(Rect(left + unit, top, left + unit * 2 - 4, top + 34));
+        Close.Place(Rect(left + unit * 2, top, left + unit * 3 - 4, top + 34));
+        Discard.Place(Rect(8, 50, 112, 84));
+        Cancel.Place(Rect(120, 50, 222, 84));
+    }
+}
+
+[ThreadBound]
+public class Editor {
+    public Panel Form;
+    public TextArea Field;
+    public Label Status;
+    Tools actions;
+    public Book Tabs;
+    int width;
+    int height;
+    bool exiting;
+    Request intent;
+    public Editor() {
+        let form = Panel("Text");
+        let tools = Tools(form);
+        let field = TextArea(form, "Document");
+        field.SetWrap(true);
+        field.Focus();
+        Form = form; Field = field; actions = tools;
+        Status = Label(form, "UTF-8");
+        Tabs = Book(); width = 800; height = 560; exiting = false;
+        intent = Request.None;
+    }
+    public mut Request Take() {
+        let action = intent;
+        intent = Request.None;
+        return action;
+    }
+    public void Message(string value) { Status.SetText(value); }
+    void Report() {
+        if (Tabs.Confirming) { Message($"Discard changes to {Tabs.Name()}?"); }
+        else if (Tabs.Waiting) { Message("Choose a file or cancel in Files"); }
+        else if (Tabs.ReadOnly()) { Message("Read only   ·   Save as to edit a copy"); }
+        else if (Tabs.Dirty()) { Message(DirtyStatus(false)); }
+        else { Message("UTF-8"); }
+    }
+    void Refresh() {
+        let compact = width < 566;
+        let enabled = !Tabs.Waiting && !Tabs.Confirming;
+        let top = compact && !Tabs.Confirming ? 132 : 92;
+        actions.Place(width, Tabs.Count());
+        let mut i = 0;
+        foreach (tab in actions.Tabs) {
+            tab.Show(i < Tabs.Count());
+            if (i < Tabs.Count()) {
+                tab.SetText(Tabs.Title(i));
+                tab.Mark(i == Tabs.Active());
+                tab.Enable(enabled);
+            }
+            i += 1;
+        }
+        foreach (button in [actions.NewPage, actions.Open, actions.Save, actions.As, actions.Undo, actions.Redo, actions.Close]) {
+            button.Show(!Tabs.Confirming);
+        }
+        actions.NewPage.Enable(Tabs.CanOpen());
+        actions.Open.Enable(Tabs.CanOpen());
+        actions.As.Enable(enabled);
+        actions.Save.Enable(enabled && !Tabs.ReadOnly());
+        actions.Undo.Enable(!Tabs.Confirming && Tabs.CanUndo());
+        actions.Redo.Enable(!Tabs.Confirming && Tabs.CanRedo());
+        actions.Close.Enable(enabled);
+        actions.Discard.Show(Tabs.Confirming);
+        actions.Cancel.Show(Tabs.Confirming);
+        Field.SetReadOnly(Tabs.Confirming || Tabs.ReadOnly());
+        Field.Place(Rect(8, top, width - 8, height - 39));
+        Status.Place(Rect(10, height - 36, width - 8, height - 2));
+    }
+    public mut void Arrange(int w, int h) {
+        width = w < 300 ? 300 : w; height = h < 224 ? 224 : h;
+        Refresh(); Report();
+    }
+    public void Draw(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        canvas.Clear(theme.Surface);
+        Paint(Form, ref canvas, ref font, scale, theme);
+        if (Tabs.Pages[Tabs.Active()].Draft.Current()) {
+            let bottom = canvas.View().Height();
+            canvas.Fill(Rect(0, bottom - scale.Edge(34), scale.Edge(4), bottom - scale.Edge(5)), theme.Accent);
+        }
+    }
+    mut void Switch(int index) {
+        Tabs.Select(index, Field);
+        Refresh(); Report();
+    }
+    public mut bool Select(int index) {
+        if (Tabs.Waiting || Tabs.Confirming || index < 0 || index >= Tabs.Count()) { return false; }
+        Switch(index);
+        return true;
+    }
+    public mut bool Add(string name, int handle, int version, bool readOnly, TextFile file) {
+        if (!Tabs.CanOpen()) { return false; }
+        Tabs.Add(name, handle, version, readOnly, file);
+        Switch(Tabs.Active());
+        return true;
+    }
+    public mut void NewTab() {
+        if (!Tabs.CanOpen()) { Message("Close a tab first"); return; }
+        Tabs.NewTab();
+        Switch(Tabs.Active());
+    }
+    public mut void Pick(bool pending) {
+        Tabs.Waiting = pending;
+        Refresh(); Report();
+        if (!pending) { Field.Focus(); }
+    }
+    public mut void Published(string name, int handle, int version, string snapshot) {
+        Tabs.Published(name, handle, version, snapshot);
+        Pick(false);
+        if (!Tabs.Dirty()) { Message($"Saved {Tabs.Name()}"); }
+    }
+    mut void RemoveTab() {
+        Tabs.RemoveTab();
+        Switch(Tabs.Active());
+    }
+    public mut void CloseTab(bool all) {
+        if (Tabs.Waiting || Tabs.Confirming) { Report(); return; }
+        exiting = all;
+        if (all) {
+            // Inspect every tab before closing any. Cancel retains the
+            // open documents and every grant that has not been discarded.
+            let i = Tabs.FirstDirty();
+            if (i == Tabs.Count()) { intent = Request.Close; return; }
+            Switch(i);
+        }
+        if (Tabs.Dirty()) {
+            Tabs.Confirming = true; Refresh(); Report();
+            actions.Cancel.Focus();
+        } else { RemoveTab(); }
+    }
+    mut void Respond(bool discard) {
+        Tabs.Confirming = false;
+        if (discard) {
+            RemoveTab();
+            if (exiting) { CloseTab(true); }
+        } else {
+            exiting = false;
+            Refresh(); Report();
+            Field.Focus();
+        }
+    }
+    mut void Recall(bool redo) {
+        Tabs.Recall(Field, redo);
+        Refresh(); Report();
+    }
+    mut void Dispatch() {
+        let root = Form.Root();
+        let hit = TakeAction(root);
+        if (hit == root) { return; }
+        if (Tabs.Confirming) {
+            if (hit == actions.Discard.View() || hit == actions.Cancel.View()) {
+                Respond(hit == actions.Discard.View());
+            }
+            return;
+        }
+        if (hit == actions.Undo.View()) { Recall(false); }
+        else if (hit == actions.Redo.View()) { Recall(true); }
+        else if (Tabs.Waiting) { Report(); }
+        else if (hit == actions.NewPage.View()) { NewTab(); }
+        else if (hit == actions.Open.View()) { intent = Request.Open; }
+        else if (hit == actions.As.View()) { intent = Request.SaveAs; }
+        else if (hit == actions.Save.View()) {
+            if (Tabs.Handle() < 0) { intent = Request.SaveAs; }
+            else { intent = Request.Save; }
+        }
+        else if (hit == actions.Close.View()) { CloseTab(false); }
+        else {
+            let mut i = 0;
+            let mut index = -1;
+            foreach (tab in actions.Tabs) {
+                if (tab.View() == hit) { index = i; }
+                i += 1;
+            }
+            if (index >= 0) { Select(index); }
+        }
+    }
+    mut void Check(Revision before) {
+        let changed = before.Value != Field.Text();
+        Tabs.Changed(Field, before);
+        if (changed) { Refresh(); Report(); }
+        Dispatch();
+    }
+    public mut void Text(string value, bool composition) {
+        if (Tabs.Confirming || Field.IsReadOnly() || !Focused(Field.View())) { return; }
+        if (!composition && Field.Text().Utf8Bytes().Count + value.Utf8Bytes().Count -
+            Field.Selected().Utf8Bytes().Count > TextLimit()) {
+            Message("Text exceeds 64 KiB"); return;
+        }
+        let before = Revision(Field);
+        InputText(Form, value, composition);
+        Check(before);
+    }
+    public mut void KeyPress(int code) {
+        if (Tabs.Confirming && code == 27) { Respond(false); return; }
+        if (Tabs.Confirming && code != 9 && code != 137 && code != 13 && code != 32) { return; }
+        if (code == 335) { actions.Open.Click(); }
+        else if (code == 334) { actions.NewPage.Click(); }
+        else if (code == 339) { actions.Save.Click(); }
+        else if (code == 467) { actions.As.Click(); }
+        else if (code == 346) { actions.Undo.Click(); }
+        else if (code == 345 || code == 474) { actions.Redo.Click(); }
+        else if (code == 324) { actions.Close.Click(); }
+        else if (code == 323 && Focused(Field.View())) { intent = Request.Copy; }
+        else if (code == 344 && Focused(Field.View()) && !Field.IsReadOnly()) { intent = Request.Cut; }
+        else if (code == 342 && Focused(Field.View()) && !Field.IsReadOnly()) { intent = Request.Paste; }
+        else if (code == 13 && Focused(Field.View())) { Text("\n", false); return; }
+        else {
+            let before = Revision(Field);
+            Key(Form, code);
+            Check(before);
+            return;
+        }
+        Dispatch();
+    }
+    public mut void Point(Scale scale, int x, int y, bool down) {
+        let before = Revision(Field);
+        Pointer(Form, scale, x, y, down);
+        Check(before);
+    }
+    public void Blur() { CancelInput(Form); }
+    public void Close() { Form.Close(); }
+}
+
+public void RecoverEditor(ref Editor editor, TextFile file, int version) {
+    let index = editor.Tabs.Active();
+    let page = editor.Tabs.Pages.GetMut(index);
+    page.Recover(editor.Field, file, version);
+    editor.Pick(false);
+}
+
+string DirtyStatus(bool draft) => draft ? "Unsaved changes   ·   Draft kept" : "Unsaved changes   ·   UTF-8";
+public bool DraftStored(in Editor editor) {
+    // An idle checkpoint must never hide an error, a revoked grant
+    // or a conflict awaiting Save as.
+    if (editor.Status.Text() != DirtyStatus(false)) { return false; }
+    editor.Message(DirtyStatus(true));
+    return true;
+}
+public string SpokenStatus(in Editor editor, bool detail) {
+    let value = editor.Status.Text();
+    if (!detail && (value == DirtyStatus(true) || value == DirtyStatus(false))) { return "Unsaved changes"; }
+    return value;
+}

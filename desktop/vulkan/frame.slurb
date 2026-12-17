@@ -1,0 +1,198 @@
+module Vulkan;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Rgba;
+import Graphics.Mesh;
+import Graphics.Vertex;
+import Graphics.Pipeline;
+import Graphics.Sampling;
+import Graphics.ImageSpec;
+import Graphics.ImageUse;
+import Graphics.PixelFormat;
+import Graphics.Provider;
+import Graphics.DeviceInfo;
+import Graphics.DrawOptions;
+import Graphics.DrawCall;
+import Graphics.RenderBatch;
+import Graphics.RenderDevice;
+import Graphics.GraphicsError;
+import Graphics.RenderFrame;
+
+// Layout of one draw in the shared upload buffer. Mesh.Bytes counts
+// 64-bit coordinates whereas the device fetches 32-bit coordinates.
+// The texture holds only the selected atlas region, tightly packed.
+class Section : Copy {
+    public int Vertices;
+    public int Indices;
+    public int Pixels;
+    public int End;
+    public int Width;
+    public int Height;
+    public long Texture;
+    public long Set;
+    public bool Linear;
+    public Section(int offset, in DrawCall item) {
+        let texels = item.Options.Texels;
+        let w = texels.Right - texels.Left;
+        let h = texels.Bottom - texels.Top;
+        let index = offset + 28 * item.Geometry.VertexCount();
+        let pixels = index + 4 * item.Geometry.IndexCount();
+        Width = w; Height = h;
+        Vertices = offset; Indices = index; Pixels = pixels;
+        End = pixels + w * h * 4;
+        Texture = 0; Set = 0; Linear = item.Options.Filter == Sampling.Bilinear;
+    }
+    public bool Suits(in DrawCall item) {
+        let region = item.Options.Texels;
+        return Width == region.Right - region.Left && Height == region.Bottom - region.Top &&
+            Indices - Vertices == 28 * item.Geometry.VertexCount() &&
+            Pixels - Indices == 4 * item.Geometry.IndexCount() &&
+            Linear == (item.Options.Filter == Sampling.Bilinear);
+    }
+}
+
+uint RgbaBytes(uint argb) =>
+    (argb & (uint)0xff00) | ((argb & (uint)255) << 16) |
+    ((argb >> 16) & (uint)255) | ((uint)255 << 24);
+
+void Geometry(in Mapping data, Section part, in DrawCall item) {
+    let color = RgbaBytes(item.Options.Tint);
+    let mut i = 0;
+    unsafe {
+        // Vulkan's positive-height viewport runs down the screen. Convert
+        // clip Y exactly once, without changing winding or UV conventions.
+        let vertex = (float*)(data.Data + part.Vertices);
+        let packed = (uint*)(data.Data + part.Vertices);
+        while (i < item.Geometry.VertexCount()) {
+            let p = item.Geometry.VertexAt(i);
+            let at = i * 7;
+            *(vertex + at) = (float)p.X;
+            *(vertex + at + 1) = (float)(-p.Y);
+            *(vertex + at + 2) = (float)p.Z;
+            *(vertex + at + 3) = (float)p.W;
+            *(vertex + at + 4) = (float)p.U;
+            *(vertex + at + 5) = (float)p.V;
+            *(packed + at + 6) = color;
+            i += 1;
+        }
+        let index = (int*)(data.Data + part.Indices);
+        i = 0;
+        while (i < item.Geometry.IndexCount()) {
+            *(index + i) = item.Geometry.IndexAt(i);
+            i += 1;
+        }
+    }
+}
+
+// Read from an ordinary CPU mirror, never from a write-combined Vulkan
+// mapping. The selected texels may have moved within a padded atlas.
+// Comparing every word also catches edits made at the same address.
+bool SameTexels(in Block mirror, Section part, in DrawCall item) {
+    let region = item.Options.Texels;
+    let words = item.Texture.Words();
+    let stride = item.Texture.Stride();
+    unsafe {
+        let last = (uint*)mirror.At(part.Pixels, part.End - part.Pixels);
+        let mut y = 0;
+        while (y < part.Height) {
+            let row = (region.Top + y) * stride + region.Left;
+            let mut x = 0;
+            while (x < part.Width) {
+                if (*(last + y * part.Width + x) != words[row + x]) { return false; }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    return true;
+}
+
+void Upload(in Mapping data, in Block mirror, bool remember, Section part, in DrawCall item) {
+    let region = item.Options.Texels;
+    let words = item.Texture.Words();
+    let stride = item.Texture.Stride();
+    unsafe {
+        let texture = (uint*)(data.Data + part.Pixels);
+        let last = (uint*)(remember ? mirror.At(part.Pixels, part.End - part.Pixels) : 0);
+        let mut y = 0;
+        while (y < part.Height) {
+            let row = (region.Top + y) * stride + region.Left;
+            let mut x = 0;
+            while (x < part.Width) {
+                let pixel = words[row + x].Copy();
+                *(texture + y * part.Width + x) = pixel;
+                if (remember) { *(last + y * part.Width + x) = pixel; }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+}
+
+Canvas Download(in Mapping readback, ImageSpec target) {
+    let w = target.Width();
+    let h = target.Height();
+    let stride = target.Stride();
+    let mut words = Vector<uint>();
+    words.Reserve(stride * h);
+    // Import visible rows in a single validated transfer to Graphics.
+    unsafe {
+        let pixels = (uint*)readback.Data;
+        let mut y = 0;
+        while (y < h) {
+            let offset = y * w;
+            let mut x = 0;
+            while (x < w) {
+                words.Add(*(pixels + offset + x));
+                x += 1;
+            }
+            while (x < stride) { words.Add((uint)0); x += 1; }
+            y += 1;
+        }
+    }
+    let mut result = Canvas(Image(w, h, stride, words));
+    result.Invalidate(target.Bounds());
+    return result;
+}
+
+long Framebuffer(in Session gpu, ref Resources keep, long pass, ImageSpec target,
+                 long color, long depth) {
+    let views = Block(16);
+    views.H(0, color); views.H(8, depth);
+    let info = Info(37, 64);
+    info.H(24, pass); info.I(32, 2); info.H(40, views.Data);
+    info.I(48, target.Width()); info.I(52, target.Height()); info.I(56, 1);
+    return Create(in gpu, ref keep, "Framebuffer", info);
+}
+
+long Pool(in Session gpu, ref Resources keep, int count) {
+    let size = Block(8);
+    size.I(0, 1); size.I(4, count);
+    let info = Info(33, 40);
+    info.I(20, count); info.I(24, 1); info.H(32, size.Data);
+    return Create(in gpu, ref keep, "DescriptorPool", info);
+}
+
+long DescribeTexture(in Session gpu, long pool, long layout, long sampler, long view) {
+    let binding = Block(8);
+    binding.H(0, layout);
+    let info = Info(34, 40);
+    info.H(16, pool); info.I(24, 1); info.H(32, binding.Data);
+    let set = Block(8);
+    unsafe {
+        let allocate = (native fn(long, long, long) -> int)gpu.Proc("vkAllocateDescriptorSets");
+        Check(allocate(gpu.Device, info.Data, set.Data));
+    }
+    let source = Block(24);
+    source.H(0, sampler); source.H(8, view); source.I(16, 5);
+    let write = Info(35, 64);
+    write.H(16, set.Handle(0)); write.I(32, 1); write.I(36, 1);
+    write.H(40, source.Data);
+    unsafe {
+        let update = (native fn(long, int, long, int, long) -> void)gpu.Proc("vkUpdateDescriptorSets");
+        update(gpu.Device, 1, write.Data, 0, 0);
+    }
+    return set.Handle(0);
+}

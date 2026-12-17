@@ -1,0 +1,167 @@
+module Documents;
+import Gui.TextArea;
+import Gui.Panel;
+import Gui.Control;
+
+public class Revision {
+    public string Value;
+    public int Anchor;
+    public int Cursor;
+    public Revision(TextArea field) {
+        Value = field.Text();
+        Anchor = field.Anchor();
+        Cursor = field.Cursor();
+    }
+    public void Show(TextArea field) {
+        field.SetText(Value.Copy());
+        field.Select(Anchor, Cursor);
+    }
+}
+
+// Source handles are opaque resources supplied by the trusted picker.
+// Page switches never implicitly acquire a file or publish changes.
+public class Page {
+    public TextFile Source;
+    public string Name;
+    public int Handle;
+    public int Version;
+    public bool ReadOnly;
+    public string Saved;
+    public Journal Draft;
+    public int Anchor;
+    public int Cursor;
+    public Vector<Revision> Undo;
+    public Vector<Revision> Redo;
+    public Page(string name, int handle, int version, bool readOnly, TextFile file) {
+        Name = name; Handle = handle; Version = version;
+        ReadOnly = readOnly;
+        Draft = Journal(handle >= 0 && !readOnly);
+        Saved = file.Content.Copy(); Source = file;
+        Anchor = 0; Cursor = 0;
+        Undo = Vector<Revision>(); Redo = Vector<Revision>();
+    }
+    mut void Push(Revision item) {
+        if (Undo.Count >= 16) { Undo.RemoveAt(0); }
+        Undo.Add(item);
+    }
+    public bool Dirty() => Saved != Source.Content;
+    public void Show(TextArea field) {
+        field.SetReadOnly(ReadOnly);
+        field.SetText(Source.Content.Copy());
+        field.Select(Anchor, Cursor);
+        field.Focus();
+    }
+    public mut void Changed(TextArea field, Revision before) {
+        let text = field.Text();
+        if (before.Value != text) {
+            Push(before);
+            Redo = Vector<Revision>();
+            Source.Content = text;
+            Draft.Changed(Dirty());
+        }
+        Anchor = field.Anchor(); Cursor = field.Cursor();
+    }
+    public mut void Recover(TextArea field, TextFile file, int version) {
+        if (ReadOnly || Handle < 0) { return; }
+        Push(Revision(field)); Redo = Vector<Revision>();
+        Source = file; Version = version;
+        Anchor = 0; Cursor = 0;
+        Show(field);
+        Draft.Recorded(true, true);
+        if (!Dirty()) { Draft.Changed(false); }
+    }
+    public mut void Recall(TextArea field, bool redo) {
+        if (ReadOnly || (redo ? Redo.Count : Undo.Count) == 0) { return; }
+        if (redo) {
+            Push(Revision(field));
+            let item = Redo.RemoveAt(Redo.Count - 1);
+            item.Show(field);
+        } else {
+            Redo.Add(Revision(field));
+            let item = Undo.RemoveAt(Undo.Count - 1);
+            item.Show(field);
+        }
+        Source.Content = field.Text();
+        Draft.Changed(Dirty());
+        Anchor = field.Anchor(); Cursor = field.Cursor();
+        field.Focus();
+    }
+}
+
+
+public class Book {
+    public Vector<Page> Pages;
+    int current;
+    int next;
+    Vector<int> closed;
+    public bool Waiting;
+    public bool Confirming;
+    public Book() {
+        Pages = Vector<Page>();
+        Pages.Add(Page("Untitled", -1, 0, false, TextFile()));
+        current = 0; next = 2;
+        closed = Vector<int>();
+        Confirming = false; Waiting = false;
+    }
+    public int Count() => Pages.Count;
+    public int Active() => current;
+    public bool Dirty() => Pages[current].Dirty();
+    public bool ReadOnly() => Pages[current].ReadOnly;
+    public bool CanUndo() => Pages[current].Undo.Count > 0;
+    public bool CanRedo() => Pages[current].Redo.Count > 0;
+    public int Handle() => Pages[current].Handle;
+    public int Version() => Pages[current].Version;
+    public string Name() => Pages[current].Name.Copy();
+    public Vector<byte> Encode() => Pages[current].Source.Encode();
+    public bool CanOpen() => !Confirming && !Waiting && Pages.Count < 4;
+    public mut int Released() => closed.Count == 0 ? -1 : closed.RemoveAt(0);
+    public string Title(int index) {
+        let label = Pages[index].Name.Copy();
+        return Pages[index].Dirty() ? $"* {label}" : label.Copy();
+    }
+    public mut void Select(int index, TextArea field) {
+        current = index;
+        Pages[current].Show(field);
+    }
+    public mut void Add(string name, int handle, int version, bool readOnly, TextFile file) {
+        if (Pages.Count == 1 && Handle() < 0 && !Dirty() && Pages[0].Source.Content == "" &&
+            !CanUndo() && !CanRedo()) { Pages.RemoveAt(0); }
+        Pages.Add(Page(name, handle, version, readOnly, file));
+        current = Pages.Count - 1;
+    }
+    public mut void NewTab() {
+        Pages.Add(Page($"Untitled {next}", -1, 0, false, TextFile()));
+        current = Pages.Count - 1;
+        next += 1;
+    }
+    public mut void Published(string name, int handle, int version, string snapshot) {
+        if (Handle() >= 0 && Handle() != handle) { closed.Add(Handle()); }
+        let page = Pages.GetMut(current);
+        if (page.Handle != handle) { page.Draft = Journal(false); }
+        page.Handle = handle;
+        page.Version = version;
+        page.Saved = snapshot;
+        page.Draft.Changed(page.Dirty());
+        page.Name = name;
+        page.ReadOnly = false;
+    }
+    public mut void RemoveTab() {
+        if (Handle() >= 0) { closed.Add(Handle()); }
+        Pages.RemoveAt(current);
+        if (Pages.Count == 0) { Pages.Add(Page("Untitled", -1, 0, false, TextFile())); }
+        if (current >= Pages.Count) { current = Pages.Count - 1; }
+    }
+    public int FirstDirty() {
+        let mut i = 0;
+        while (i < Pages.Count && !Pages[i].Dirty()) { i += 1; }
+        return i;
+    }
+    public mut void Recall(TextArea field, bool redo) {
+        let page = Pages.GetMut(current);
+        page.Recall(field, redo);
+    }
+    public mut void Changed(TextArea field, Revision before) {
+        let page = Pages.GetMut(current);
+        page.Changed(field, before);
+    }
+}

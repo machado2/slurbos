@@ -1,0 +1,141 @@
+module Preview;
+import Graphics.Image;
+import Graphics.Rect;
+import User.Wait;
+import User.Share;
+import User.Close;
+import User.TryPass;
+import User.Receive;
+import User.Shared;
+import User.MapShared;
+import User.Unmap;
+import User.MemoryInfo;
+import User.Set;
+import User.Get;
+
+// The launcher supplies complementary rights only in workspace preview.
+// Check before opening any other channels, since free slots are reusable.
+bool Granted(int handle, int rights) {
+    let test = Share(handle, rights);
+    if (test < 0) { return false; }
+    Close(test);
+    return true;
+}
+int Pages(int width, int height) {
+    if (width < 1 || height < 1 || width > 16384 || height > 16384 || width * height > 349525) { return 0; }
+    return (width * height + 1023) / 1024;
+}
+
+// Publish an immutable snapshot. Row padding, history, file grants and
+// document metadata are private to the editor. The only remaining right
+// at publication is the read-only handle in the outgoing message.
+bool Publish(in Image page) {
+    let w = page.Width();
+    let h = page.Height();
+    let count = Pages(w, h);
+    if (count == 0) { return false; }
+    let storage = Shared(count);
+    if (storage < 0) { return false; }
+    let offset = MapShared(storage);
+    if (offset < 0) { Close(storage); return false; }
+    let pixels = page.Words();
+    let stride = page.Stride();
+    unsafe {
+        let out = (uint*)((long)134217728 * 4096 + offset);
+        let mut y = 0;
+        while (y < h) {
+            let mut x = 0;
+            while (x < w) {
+                // Preview protocol 1 transfers opaque RGB. Composite
+                // transparent page samples over paper, never the grid.
+                let pixel = pixels[y * stride + x].Copy();
+                let missing = (uint)255 - (pixel >> 24);
+                *(out + y * w + x) = (pixel + missing * (uint)0x010101) | (uint)0xff000000;
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    if (Unmap(offset, count) != 0) { Close(storage); return false; }
+    let copy = Share(storage, 1);
+    Close(storage);
+    if (copy < 0) { return false; }
+    Set(0, 1);
+    Set(1, w & 255); Set(2, w >> 8);
+    Set(3, h & 255); Set(4, h >> 8);
+    if (TryPass(6, 5, copy) == 0) { return true; }
+    Close(copy);
+    return false;
+}
+
+// One outstanding snapshot bounds the memory used by a paused viewer.
+// After an acknowledgement the editor offers its newest revision, which
+// may be several edits or an undo away from the last one sent.
+public enum Update { Input, Consumed, Closed }
+public bool Publishing() => Granted(6, 2) && Granted(7, 1);
+public void StopPublishing() { Close(7); Close(6); }
+public Update Pump(long version, in Image page, ref long sent, ref bool busy) {
+    if (!*busy && *sent != version) {
+        if (!Publish(page)) { return Update.Closed; }
+        *sent = version;
+        *busy = true;
+    }
+    if (Wait(0) != 0x70000007) { return Update.Input; }
+    let reply = Receive(7);
+    if (reply > 255) { Close(reply >> 8); }
+    if (reply != 0 || !*busy) { return Update.Closed; }
+    *busy = false;
+    return Update.Consumed;
+}
+
+// Width and height arrive in the message, independent of the image. The
+// guest application is single-threaded. MapShared is the sole operation
+// that can change its mapping count between the two MemoryInfo calls.
+bool ReadPixels(int handle, ref Image image) {
+    let w = Get(1) + Get(2) * 256;
+    let h = Get(3) + Get(4) * 256;
+    let pages = Pages(w, h);
+    if (Get(0) != 1 || pages == 0 || Granted(handle, 3)) { return false; }
+    let before = MemoryInfo(3);
+    let mapped = MapShared(handle);
+    if (mapped < 0) { return false; }
+    let actual = MemoryInfo(3) - before;
+    if (actual != pages) { Unmap(mapped, actual); return false; }
+    let mut result = Image(w, h, w);
+    unsafe {
+        let src = (uint*)((long)134217728 * 4096 + mapped);
+        let mut y = 0;
+        while (y < h) {
+            let mut x = 0;
+            while (x < w) {
+                result.Store(x, y, *(src + y * w + x) | ((uint)255 << 24));
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    if (Unmap(mapped, pages) != 0) { return false; }
+    *image = result;
+    return true;
+}
+
+public class Subscription : Drop {
+    bool live;
+    public Subscription() { live = Granted(6, 1) && Granted(7, 2); }
+    public bool Linked() => live;
+    public bool Ready() => live && Wait(-1) == 0x70000006;
+    public mut bool Take(ref Image page) {
+        if (!live) { return false; }
+        let reply = Receive(6);
+        if (reply < 256) { End(); return false; }
+        let handle = reply >> 8;
+        let ok = (reply & 255) == 5 && ReadPixels(handle, ref page);
+        Close(handle);
+        if (!ok || TryPass(7, 0, 0) != 0) { End(); }
+        return ok;
+    }
+    mut void End() {
+        if (live) { live = false; Close(6); Close(7); }
+    }
+    mut void Drop() { End(); }
+}

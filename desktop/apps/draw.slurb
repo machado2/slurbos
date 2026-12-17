@@ -1,0 +1,61 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+
+// The native probe can pause an operation on its worker thread.
+void BeforeFileIO() {}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "--help") {
+        Print("Usage  draw [--contrast] [drawing.sdraw | drawing.png | drawing.ppm]\n");
+        return 0;
+    }
+    let mut contrast = false;
+    let mut path = "";
+    foreach (arg in args) {
+        if (arg == "--contrast") { contrast = true; }
+        else if (path == "") { path = arg.Copy(); }
+        else { Print("Usage  draw [--contrast] [drawing.sdraw | drawing.png | drawing.ppm]\n"); return 64; }
+    }
+    let mut desktop = Desktop();
+    let mut windows = Vector<Pane>();
+    let theme = Theme(contrast, 18);
+    Add(ref desktop, ref windows, path, theme, true);
+    while (windows.Count > 0) {
+        NextEvent(ref desktop, ref windows, true);
+    }
+    return 0;
+}

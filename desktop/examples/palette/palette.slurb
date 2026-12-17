@@ -1,0 +1,78 @@
+module Palette;
+import Swatches.Pigment;
+import Swatches.Teal;
+import Swatches.Coral;
+import Swatches.Indigo;
+import Gui.Panel;
+import Gui.Placement;
+import Gui.Control;
+import Gui.RadioGroup;
+import Gui.RadioButton;
+import Gui.Button;
+import Gui.Label;
+import Gui.Command;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Position;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Windowing.Window;
+import Windowing.Presenter;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let panel = Panel("Palette");
+    let title = Label(panel, "Base color");
+    let colors = RadioGroup(panel);
+    let teal = colors.Add("Teal");
+    let coral = colors.Add("Coral");
+    let indigo = colors.Add("Indigo");
+    let code = Label(panel, Teal().Code);
+    teal.OnSelect(() => { code.SetText(Teal().Code); });
+    coral.OnSelect(() => { code.SetText(Coral().Code); });
+    indigo.OnSelect(() => { code.SetText(Indigo().Code); });
+    teal.Focus();
+
+    let mut layout = Constraints(panel);
+    layout.MinimumSize(300, 210);
+    let heading = title.View();
+    layout.Pin(heading, Edge.Top, 12);
+    layout.Pin(heading, Edge.Left, 20);
+    layout.Width(heading, 120);
+    layout.Height(heading, 30);
+    layout.Below(teal.View(), heading, 8);
+    layout.Below(coral.View(), teal.View(), 6);
+    layout.Below(indigo.View(), coral.View(), 6);
+    foreach (option in [teal, coral, indigo]) {
+        let button = option.View();
+        layout.Pin(button, Edge.Left, 16);
+        layout.Width(button, 116);
+        layout.Height(button, 36);
+    }
+    let label = code.View();
+    layout.Pin(label, Edge.Left, 152);
+    layout.Pin(label, Edge.Right, 20);
+    layout.Height(label, 30);
+    layout.Pin(label, Edge.Bottom, 12);
+
+    let mut window = Window(panel, layout, 420, 240);
+    window.OnBackground((frame, scale, theme) => {
+        let bounds = Position(code.View());
+        let area = Rect(bounds.Left, 20, bounds.Right, bounds.Top - 8);
+        let paint = coral.IsSelected() ? Coral() : (indigo.IsSelected() ? Indigo() : Teal());
+        paint.Sample(ref frame, scale, area);
+    });
+    let mut views = Presenter(Theme(false, 18));
+    views.Add(window);
+    views.Present();
+    panel.Close();
+    return 0;
+}

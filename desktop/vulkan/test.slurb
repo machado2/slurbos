@@ -1,0 +1,190 @@
+module Vulkan;
+import Graphics.SoftwareDevice;
+import Graphics.Fragment;
+import Graphics.RenderPass;
+import Graphics.DepthBuffer;
+import Graphics.RenderBatch;
+import Graphics.ImageSpec;
+import Graphics.PixelFormat;
+import Graphics.Rgba;
+import Graphics.Sampling;
+import Graphics.RenderFrame;
+import Graphics.ReferenceBatch;
+import Graphics.ReferenceGeometry;
+import Graphics.MatchesReference;
+import Graphics.DeviceStatus;
+import Graphics.Image;
+import Graphics.Mesh;
+import Graphics.Rect;
+import Graphics.Vertex;
+import Graphics.Pipeline;
+import Graphics.DrawOptions;
+
+bool CheckFrame(ref Card card, in RenderBatch batch, int tolerance) {
+    let mut cpu = SoftwareDevice(true);
+    let expected = RenderFrame(ref cpu, in batch);
+    let actual = RenderFrame(ref card, in batch);
+    if (actual.Damage() != actual.View().Bounds() || actual.Damage() != expected.Damage()) { return false; }
+    if (MatchesReference(expected.View(), actual.View(), tolerance)) { return true; }
+    let a = expected.View();
+    let b = actual.View();
+    let mut y = 0;
+    while (y < a.Height()) {
+        let mut x = 0;
+        while (x < a.Width()) {
+            if (a.Pixel(x, y) != b.Pixel(x, y)) {
+                Print($"Difference at {x} {y}, reference {a.Pixel(x, y)}, device {b.Pixel(x, y)}\n");
+                return false;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    return false;
+}
+
+RenderBatch Patch(int origin, int change, int pitch, bool flip, Sampling filter) {
+    let target = ImageSpec(8, 6, pitch, PixelFormat.Argb32);
+    let mut batch = RenderBatch(target, Rgba(17, 40, 28, 255));
+    let mut atlas = Image(6, 4, 9);
+    atlas.Paint(atlas.Bounds(), Rgba(100 + change, 22, 54, 255), true);
+    atlas.Store(origin, 1, Rgba(40, 170, 110, 255));
+    atlas.Store(origin + 1, 1, Rgba(210, 18, 73, 255));
+    atlas.Store(origin, 2, Rgba(10, 46, 200, 255));
+    atlas.Store(origin + 1, 2, Rgba(120 + change, 5, 67, 255));
+    let mut square = Mesh();
+    let u = flip ? 1.0 : 0.0;
+    square.Add(Vertex(-1.0, 1.0, 0.5, 1.0, u, 0.0));
+    square.Add(Vertex(-1.0,-1.0, 0.5, 1.0, u, 1.0));
+    square.Add(Vertex( 1.0,-1.0, 0.5, 1.0, 1.0 - u, 1.0));
+    square.Add(Vertex( 1.0, 1.0, 0.5, 1.0, 1.0 - u, 0.0));
+    square.Triangle(0, 1, 2);
+    square.Triangle(0, 2, 3);
+    let mut opt = DrawOptions(target.Bounds(), Rect(origin, 1, origin + 2, 3), Pipeline(!flip, true, true));
+    opt.Filter = filter;
+    batch.Draw(square, atlas, opt);
+    return batch;
+}
+
+int Reuse(ref Card gpu) {
+    let first = Patch(1, 0, 8, false, Sampling.Nearest);
+    if (!CheckFrame(ref gpu, first, 0)) { return 31; }
+    let cold = gpu.Costs();
+    if (cold.Reused || cold.UploadBytes != 152 || cold.SkippedTextureBytes != 0 ||
+        cold.RetainedBytes <= 0 || cold.RetainedBytes > BufferBudget()) { return 32; }
+    // Same texels with a new atlas origin, winding state, UVs and pitch.
+    let shifted = Patch(3, 0, 12, true, Sampling.Nearest);
+    if (!CheckFrame(ref gpu, shifted, 0)) { return 33; }
+    let warm = gpu.Costs();
+    if (!warm.Reused || warm.UploadBytes != 136 || warm.SkippedTextureBytes != 16 ||
+        warm.RetainedBytes != cold.RetainedBytes) { return 34; }
+    // A change at the last selected pixel must upload the new texture.
+    let changed = Patch(2, 1, 8, false, Sampling.Nearest);
+    if (!CheckFrame(ref gpu, changed, 0) || !gpu.Costs().Reused ||
+        gpu.Costs().UploadBytes != 152 || gpu.Costs().SkippedTextureBytes != 0) { return 35; }
+    if (!CheckFrame(ref gpu, changed, 0) || gpu.Costs().SkippedTextureBytes != 16) { return 36; }
+    let linear = Patch(1, 1, 8, false, Sampling.Bilinear);
+    if (!CheckFrame(ref gpu, linear, 3) || gpu.Costs().Reused) { return 37; }
+    let pair = ReferenceBatch(Sampling.Nearest);
+    if (!CheckFrame(ref gpu, pair, 1) || gpu.Costs().Reused) { return 38; }
+    if (!CheckFrame(ref gpu, pair, 1) || gpu.Costs().SkippedTextureBytes != 20) { return 39; }
+    gpu.Trim();
+    gpu.Trim();
+    if (!CheckFrame(ref gpu, pair, 1) || gpu.Costs().Reused || gpu.Costs().SkippedTextureBytes != 0) { return 40; }
+    Print("Buffer reuse, changed texels, filter, stride, multiple textures and release passed\n");
+    return 0;
+}
+
+int Compare(Card device) {
+    let mut gpu = device;
+    Print($"{gpu.Name()} (Vulkan type {gpu.Kind()}, vendor {gpu.Vendor()}, model {gpu.Model()}, driver {gpu.Driver()})\n");
+    let clear = RenderBatch(ImageSpec(7, 11, 12, PixelFormat.Argb32), Rgba(10, 40, 90, 192));
+    if (!CheckFrame(ref gpu, clear, 0)) { return 1; }
+    Print("Clear and padded rows passed\n");
+    let first = ReferenceBatch(Sampling.Nearest);
+    if (!CheckFrame(ref gpu, first, 1)) { return 2; }
+    Print("Nearest, depth and clipping passed\n");
+    let second = ReferenceBatch(Sampling.Bilinear);
+    if (!CheckFrame(ref gpu, second, 3)) { return 3; }
+    Print("Bilinear and blending passed\n");
+    let shapes = ReferenceGeometry();
+    if (!CheckFrame(ref gpu, shapes, 0)) { return 4; }
+    Print("Perspective, winding and near-plane clipping passed\n");
+    return Reuse(ref gpu);
+}
+
+int Offered() {
+    let mut session = Session();
+    session.Connect();
+    let list = session.Discover(true);
+    return list.Count;
+}
+
+int Inventory() {
+    return match try Offered() {
+        Ok(n) => n,
+        Err(e) => match e.As<Fault>() {
+            Some(Fault.Unavailable) => 0,
+            Some(Fault.NoAdapter) => 0,
+            Some(Fault.Native(code)) => code == -9 ? 0 : -1,
+            _ => -1
+        }
+    };
+}
+
+int Selection() {
+    let names = Adapters();
+    let mut engine = Acceleration();
+    engine.Select(Preference.Automatic, 0, names);
+    let reference = ReferenceGeometry();
+    let mut cpu = SoftwareDevice(true);
+    let expected = RenderFrame(ref cpu, reference);
+    if (names.Count == 0) {
+        if (engine.Status() == DeviceStatus.Ready) { return 5; }
+    } else if (engine.Status() != DeviceStatus.Ready || engine.Name() != names[0] || engine.Ordinal() != 0) {
+        return 6;
+    }
+    let mut i = 0;
+    while (i < names.Count) {
+        engine.Select(Preference.Manual, i, names);
+        if (engine.Status() != DeviceStatus.Ready || engine.Name() != names[i] || engine.Ordinal() != i) { return 7; }
+        let frame = engine.TryRender(reference);
+        if (match frame { Some(view) => !MatchesReference(expected.View(), view.View(), 0), None => true }) { return 8; }
+        if (!engine.UsedCard() || engine.Costs().ReadBytes == 0) { return 13; }
+        let large = RenderBatch(ImageSpec(4097, 1, 4100, PixelFormat.Argb32), Rgba(4, 12, 28, 255));
+        let oversized = engine.TryRender(large);
+        if (match oversized { Some(_) => true, None => false }) { return 14; }
+        if (engine.UsedCard() || engine.Costs().ReadBytes != 0 || engine.Status() != DeviceStatus.Ready) { return 15; }
+        let next = engine.TryRender(reference);
+        if (match next { Some(_) => false, None => true }) { return 16; }
+        if (!engine.UsedCard()) { return 17; }
+        engine.Retry(names);
+        if (engine.Status() != DeviceStatus.Ready || engine.Ordinal() != i) { return 9; }
+        i += 1;
+    }
+    engine.Select(Preference.Manual, names.Count, names);
+    if (engine.Status() == DeviceStatus.Ready) { return 10; }
+    engine.Select(Preference.Software, 0, names);
+    let software = engine.TryRender(reference);
+    if (match software { Some(_) => true, None => false }) { return 11; }
+    engine.Retry(names);
+    if (engine.Mode() != Preference.Automatic || (engine.Status() == DeviceStatus.Ready) != (names.Count > 0)) { return 18; }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let count = Inventory();
+    if (count < 0) { return 12; }
+    if (count == 0) { Print("No compatible Vulkan provider. Checking CPU selection.\n"); }
+    let mut i = 0;
+    while (i < count) {
+        let result = Compare(Card(true, i));
+        if (result != 0) { return result; }
+        i += 1;
+    }
+    let result = Selection();
+    if (result != 0) { return result; }
+    Print("Automatic, manual, retry and software selections passed\n");
+    return 0;
+}

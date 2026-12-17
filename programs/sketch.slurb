@@ -1,0 +1,88 @@
+module Sketch;
+
+// The freestanding drawing client uses the same compositor and input
+// protocol as Form. Only this client can touch the two file grants.
+int Main() {
+    let full = Get(0) == 1;
+    let link = UiConnect(3);
+    if (link < 0) { return 1; }
+    let s = UiOpenSized(link, "Slurb Draw", 680, 476, full ? 1020 : 896, full ? 732 : 640, 600);
+    if (s < 0) { return 1; }
+    let d = Book(s);
+    if (d < 0) { return 2; }
+    if (LoadPage(d) != 0) { Print("expected empty or 160 x 112 P6 file\n"); return 3; }
+    let pencil = UiButton(s, 8, 8, 74, "Pencil");
+    let line = UiButton(s, 90, 8, 60, "Line");
+    let erase = UiButton(s, 158, 8, 76, "Eraser");
+    let hand = UiButton(s, 242, 8, 54, "Pan");
+    let undo = UiButton(s, 306, 8, 60, "Undo");
+    let redo = UiButton(s, 374, 8, 60, "Redo");
+    let smaller = UiButton(s, 446, 8, 40, "-");
+    let larger = UiButton(s, 494, 8, 40, "+");
+    let save = UiButton(s, 546, 8, 70, "Save");
+    let scale = UiLabel(s, 564, 44, 110, "", 0x203848);
+    if (scale < 0 || Redraw(s, d, scale) != 0) { return 4; }
+    while (true) {
+        let e = UiDispatch(link);
+        let kind = e >> 28;
+        if (e < 0) { return 0; }
+        let mut key = kind == 1 ? e & 255 : 0;
+        if (key >= 65 && key <= 90) { key += 32; }
+        if (kind == 3) {
+            AbortStroke(d);
+            if (Dirty(d) == 0) { return 0; }
+            UiCancelClose(s);
+            UiStore(d + 68, 1);
+        }
+        if (kind == 4) { AbortStroke(d); Center(s, d); }
+        if (kind == 6 || (kind == 5 && (e & 1) == 0)) { AbortStroke(d); }
+        if (kind == 5 && (e & 1) == 1) { continue; }
+        let mut choice = -1;
+        if (UiLoad(d + 68) == 1) {
+            if (key == 100) { Print("discarded drawing\n"); return 0; }
+            if (key == 27) { UiStore(d + 68, 0); Print("close cancelled\n"); }
+            if (key != 115) { key = 0; }
+        } else {
+            let was = UiLoad(s + 36);
+            choice = UiHandle(s, e);
+            if (kind == 2) {
+                let down = (e & 1048576) != 0;
+                if (Dragging(d) != 0 || (down && (was & 1) == 0)) {
+                    Gesture(s, d, e & 1023, (e >> 10) & 1023, down);
+                }
+            }
+        }
+        if (key != 0 || choice >= 0) {
+            AbortStroke(d);
+            UiStore(d + 80, 0);
+            if (key == 112 || choice == pencil) { UiStore(d + 24, 1); }
+            if (key == 108 || choice == line) { UiStore(d + 24, 2); }
+            if (key == 101 || choice == erase) { UiStore(d + 24, 3); }
+            if (key == 104 || choice == hand) { UiStore(d + 24, 4); }
+            if (key == 122 || choice == undo) {
+                if (UiLoad(d + 12) > 0) { UiStore(d + 12, UiLoad(d + 12) - 1); }
+            }
+            if (key == 121 || choice == redo) {
+                if (UiLoad(d + 12) + 1 < UiLoad(d + 8)) { UiStore(d + 12, UiLoad(d + 12) + 1); }
+            }
+            if (key == 43 || key == 61 || choice == larger) { AdjustZoom(d, true); }
+            if (key == 45 || choice == smaller) { AdjustZoom(d, false); }
+            if (key == 91) { UiStore(d + 76, Bound(UiLoad(d + 76) - 1, 0, 9)); }
+            if (key == 93) { UiStore(d + 76, Bound(UiLoad(d + 76) + 1, 0, 9)); }
+            if (key == 102) { Center(s, d); }
+            if (key == 115 || choice == save) {
+                if (SavePage(d) == 0) {
+                    Print("saved drawing\n");
+                    if (UiLoad(d + 68) != 0) { return 0; }
+                    UiStore(d + 80, 1);
+                } else {
+                    Print("save failed\n");
+                    UiStore(d + 68, 0);
+                    UiStore(d + 80, 2);
+                }
+            }
+        }
+        if (Redraw(s, d, scale) != 0) { return 6; }
+    }
+    return 0;
+}

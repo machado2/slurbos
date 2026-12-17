@@ -1,0 +1,378 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Symbols.Icon;
+import Symbols.PrepareIcons;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+
+[ThreadBound]
+class Client {
+    public Panel Form;
+    public Tools Bar;
+    public Picture Doc;
+    public Scale Ratio;
+    public Scale Display;
+    public Theme Skin;
+    public string Name;
+    public string Status;
+    public string Path;
+    public Vector<Prompt> Prompts;
+    int WheelSteps;
+    public Rect Bounds;
+    public bool Small;
+    public bool BrushOpen;
+    bool picker;
+    public bool TrustedPicker;
+    bool dismissing;
+
+    public Client(Image image, string name, Theme theme) {
+        let w = Panel($"Slurb Draw - {name}");
+        let owner = w.Root();
+        w.OnClose(() => { Post(owner, Action.Close); });
+        Form = w;
+        Bar = Tools(w);
+        Doc = Picture(image);
+        Ratio = Scale(100);
+        Display = Scale(100);
+        Skin = theme;
+        Name = name;
+        Status = "";
+        Path = ""; Prompts = Vector<Prompt>(); WheelSteps = 0;
+        Bounds = Rect(0, 0, 0, 0);
+        Small = true; BrushOpen = false;
+        picker = true; TrustedPicker = false; dismissing = false;
+    }
+    public mut void DesktopFiles() {
+        picker = true;
+        TrustedPicker = true;
+        Bar.Files.OpenCommand.Enable(true);
+        Bar.Files.NewCommand.Enable(true);
+        Bar.Files.SaveAsCommand.Enable(true);
+        Bar.Files.SaveCommand.Enable(true);
+        Bar.Files.ExportCommand.Enable(true);
+        Status = "";
+    }
+    public mut void GrantedFile() {
+        picker = false;
+        Bar.Files.OpenCommand.Enable(false);
+        let alternate = Doc.Storage.CopyRevision > 0;
+        Bar.Files.SaveAsCommand.Enable(alternate);
+        if (alternate) {
+            Bar.OpenPage.SetText("Copy");
+            Bar.OpenPage.Use(Bar.Files.SaveAsCommand);
+        }
+        Bar.Files.SaveCommand.Enable(Path != "" && (!Doc.Storage.PngSource || alternate));
+        Bar.Files.ExportCommand.Enable(Doc.Storage.ExportRevision > 0);
+        Doc.LimitHistory(6);
+        if (Path == "") { Status = "Scratch drawing"; }
+    }
+    bool Interactive() {
+        if (!Small) { return true; }
+        return Prompts.Count > 0 && ((Bounds.Right >= 436 && Bounds.Bottom >= 222) || (Bounds.Right >= 236 && Bounds.Bottom >= 264));
+    }
+    public Panel Target() {
+        if (Prompts.Count > 0) { return Prompts[0].Modal.Form.Copy(); }
+        return Form;
+    }
+    public mut void Ask(Action kind) {
+        if (Prompts.Count > 0) { return; }
+        if (!picker && !LayerField(kind) && kind != Action.Close && !(kind == Action.SaveAs && Doc.Storage.CopyRevision > 0)) {
+            Status = "Launch studio with a document.";
+            return;
+        }
+        Bar.CloseMenus();
+        CloseBrush();
+        let mut initial = Path.Copy();
+        if (LayerField(kind)) {
+            let item = Doc.Book.Plan().Items[Doc.Book.Plan().Selected];
+            let n = item.Opacity;
+            initial = kind == Action.RenameLayer ? item.Name.Copy() : $"{n}";
+        }
+        if (Doc.Storage.PngSource && kind == Action.Close && !picker && Doc.Storage.CopyRevision == 0) { initial = ""; }
+        if (TrustedPicker && kind == Action.Close && initial == "") { initial = "Untitled"; }
+        let next = Prompt(Form, kind, initial, picker && !TrustedPicker);
+        Prompts.Add(next);
+        Target().ShowContent(Interactive());
+    }
+    public mut void Dismiss() {
+        if (Prompts.Count > 0) {
+            let modal = Prompts.RemoveAt(0);
+            modal.Modal.Dismiss();
+        }
+        if (Form.IsOpen()) { Form.CancelClose(); }
+    }
+    mut void CloseBrush() {
+        if (!BrushOpen) { return; }
+        BrushOpen = false;
+        Bar.ShowTools(true, true, false);
+        Bar.Brush.Mark(false);
+    }
+    public mut void LostFocus() {
+        CloseBrush();
+        Bar.CloseMenus();
+        dismissing = false;
+        CancelInput(Target());
+        Doc.Cancel();
+    }
+    public mut void Keyboard(int code) {
+        if (!Interactive()) {
+            if (code == 27 && Prompts.Count > 0) { Post(Form.Root(), Action.Cancel); }
+            return;
+        }
+        if (Prompts.Count == 0 && Bar.MenuInput(code)) { return; }
+        if (Bar.Layers.Open && Bar.Layers.Opacity.Captured()) {
+            if (code == 27) { Bar.Layers.Opacity.Cancel(); }
+            return;
+        }
+        if (code == 27 && Doc.Active()) { LostFocus(); return; }
+        if (code == 27 && Prompts.Count == 0 && BrushOpen) {
+            CloseBrush(); Bar.Brush.Focus(); return;
+        }
+        if (code == 27 && Prompts.Count == 0 && Bar.Layers.Open) {
+            Post(Form.Root(), Action.Layers);
+            return;
+        }
+        Key(Target(), code);
+    }
+    public mut void Text(string text, int code) {
+        if (!Interactive()) { return; }
+        if (Prompts.Count > 0) {
+            if (!InputText(Target(), text, false) && code == 32) { Key(Target(), 32); }
+        } else {
+            let key = code >= 97 && code <= 122 ? code - 32 : code;
+            Keyboard(key == 61 ? 43 : key);
+        }
+    }
+    public mut void Point(int x, int y, bool down) {
+        if (!Interactive()) { return; }
+        if (dismissing) { dismissing = down; return; }
+        if (down && Prompts.Count == 0 && Bar.MenuOpen()) {
+            let zoom = Bar.ZoomOptions.IsOpen();
+            let box = zoom ? Bar.ZoomBounds(Skin) : Bar.Files.Bounds(Skin);
+            let trigger = zoom ? Bar.Actual : Bar.Files.More;
+            if (!Ratio.Pixels(box).Contains(x, y) && !Ratio.Pixels(Position(trigger.View())).Contains(x, y)) {
+                // Dismissing a popup must not start a paint stroke.
+                CancelInput(Form);
+                Bar.CloseMenus();
+                trigger.Focus();
+                dismissing = true;
+                return;
+            }
+        }
+        if (down && Prompts.Count == 0 && Bar.Layers.Open && !Doc.Active() && !Bar.Layers.Opacity.Captured() &&
+            !Bar.MenuOpen() && Bar.Layers.Inset(Bounds, Skin) == 0 &&
+            Doc.View.Area.Contains(x, y) && !Ratio.Pixels(Bar.Layers.Bounds(Bounds, Skin, Bar.Area)).Contains(x, y)) {
+            Post(Form.Root(), Action.Layers);
+            dismissing = true;
+            return;
+        }
+        Pointer(Target(), Ratio, x, y, down);
+    }
+    public mut void Wheel(int x, int y, int delta) {
+        if (delta == 0 || Bar.MenuOpen() || BrushOpen || Prompts.Count != 0 || Small || Doc.Active()) { return; }
+        if (Bar.Layers.Open && Bar.Layers.Opacity.Captured()) { return; }
+        if (Bar.Layers.Open && Ratio.Pixels(Bar.Layers.Bounds(Bounds, Skin, Bar.Area)).Contains(x, y)) {
+            let next = Doc.Book.Plan().Selected + (delta > 0 ? 1 : -1);
+            Doc.ChangeLayer(LayerAction.Select, next, "");
+            return;
+        }
+        if (!Doc.View.Area.Contains(x, y)) { return; }
+        WheelSteps += delta;
+        while (WheelSteps >= 120 || WheelSteps <= -120) {
+            Doc.View.Step(WheelSteps > 0, x, y);
+            WheelSteps += WheelSteps > 0 ? -120 : 120;
+        }
+    }
+    public mut void Arrange(int width, int height, Scale display) {
+        ArrangeFor(width, height, display, display);
+    }
+    public mut void ArrangeFor(int width, int height, Scale display, Scale screen) {
+        let bounds = Rect(0, 0, display.Logical(width), display.Logical(height));
+        LostFocus();
+        let small = !FitsEditor(Skin, bounds);
+        if (Ratio.Percent() != display.Percent()) { Bar.DrawIcon = PrepareIcons(display); }
+        if (!small) {
+            Bar.Arrange(Form, bounds, Skin, false);
+            let area = display.Pixels(Position(Bar.Area.View()));
+            Doc.View.ArrangePage(area, display);
+            Bar.Layers.Sync(Bar.Layers.Bounds(bounds, Skin, Bar.Area), Skin, Doc.Book);
+        }
+        Bounds = bounds;
+        Ratio = display;
+        Display = screen;
+        Small = small;
+        Form.ShowContent(!small);
+        if (Prompts.Count > 0) { Target().ShowContent(Interactive()); }
+    }
+    public void Draw(ref Canvas c, ref Font face) {
+        c.Clear(Skin.Surface);
+        if (Small) {
+            if (Interactive()) { Prompts[0].Draw(ref c, ref face, Ratio, Skin, Bounds); }
+            else { face.Draw(ref c, Ratio.Edge(16), Ratio.Edge(16), "Enlarge the window", Skin.Ink); }
+            return;
+        }
+        let mode = Doc.View.MatchTools ? "Match tools" : "Actual pixels";
+        let name = $"Zoom options, {Doc.View.Zoom}%, {mode}";
+        if (Bar.Actual.Text() != name) { Bar.Actual.SetText(name); }
+        Bar.Undo.Enable(Doc.CanUndo());
+        Bar.Redo.Enable(Doc.CanRedo());
+        Board(ref c, Ratio, Skin, Doc);
+        if (StripLayout(Skin, Bounds)) {
+            StripContent(ref c, ref face, Ratio, Skin, Bar, Doc, BrushOpen, Status.Copy());
+        } else {
+            SidebarContent(ref c, ref face, Ratio, Skin, Bar, Doc);
+            HeaderContent(ref c, ref face, Ratio, Skin, Bar, Name.Copy(), Doc.Dirty());
+            FooterContent(ref c, ref face, Ratio, Skin, Bar, Doc, Status.Copy());
+        }
+        if (Bar.Layers.Open) {
+            let box = Bar.Layers.Bounds(Bounds, Skin, Bar.Area);
+            Bar.Layers.Sync(box, Skin, Doc.Book);
+            Bar.Layers.Draw(ref c, ref face, Ratio, Skin, box, Doc.Book);
+        }
+        Paint(Form, ref c, ref face, Ratio, Skin);
+        if (Prompts.Count > 0) { Prompts[0].Draw(ref c, ref face, Ratio, Skin, Bounds); }
+    }
+    // During capture only the board changes. Recreate its background
+    // as well as the preview so a move can expose the old page edge.
+    public Rect DrawMotion(ref Canvas c) {
+        let r = Doc.Redraw.Intersect(c.ClipBounds());
+        if (!r.Empty()) {
+            c.Save();
+            c.Clip(r);
+            Board(ref c, Ratio, Skin, Doc);
+            c.Restore();
+        }
+        return r;
+    }
+    public mut void Apply(in Intent task) {
+        let action = task.Kind;
+        if (Doc.Storage.Pending == 0) { Status = ""; }
+        if (action == Action.Stroke) {
+            if (BrushOpen) { return; }
+            let p = task.Point.Copy();
+            if (p.Kind == Phase.Begin) {
+                if (Bar.Layers.Open && Ratio.Pixels(Bar.Layers.Bounds(Bounds, Skin, Bar.Area)).Contains(p.X, p.Y)) { return; }
+                Doc.Begin(p.X, p.Y);
+                if (!Doc.Active() && Doc.Mode != Tool.Pan && Doc.View.Destination().Contains(p.X, p.Y)) {
+                    Status = "Show the layer or increase its opacity.";
+                }
+            }
+            if (p.Kind == Phase.Drag) { Doc.Drag(p.X, p.Y); }
+            if (p.Kind == Phase.End) { Doc.End(p.X, p.Y); }
+            if (p.Kind == Phase.Cancel) { Doc.Cancel(); }
+            return;
+        }
+        if (Doc.Active()) { Doc.Cancel(); }
+        if (action == Action.Brush && !Small && StripLayout(Skin, Bounds)) {
+            if (Bar.Layers.Open) { return; }
+            BrushOpen = !BrushOpen;
+            Bar.Arrange(Form, Bounds, Skin, BrushOpen);
+            if (BrushOpen) { Bar.Smaller.Focus(); } else { Bar.Brush.Focus(); }
+            return;
+        }
+        if (BrushOpen && action != Action.Smaller && action != Action.Larger) {
+            CloseBrush();
+            if (action == Action.Ink) { Bar.Brush.Focus(); }
+        }
+        if (action == Action.Layers && !Small) {
+            Bar.Layers.Open = !Bar.Layers.Open;
+            Bar.Arrange(Form, Bounds, Skin, false);
+            Doc.View.ArrangePage(Ratio.Pixels(Position(Bar.Area.View())), Ratio);
+            Bar.Layers.Sync(Bar.Layers.Bounds(Bounds, Skin, Bar.Area), Skin, Doc.Book);
+            Bar.Layers.Toggle.Focus();
+            return;
+        }
+        if (Bar.Layers.Open && !Small) {
+            if (LayerField(action)) { Ask(action); return; }
+            Bar.Layers.Edit(ref (Doc), Bar.Layers.Bounds(Bounds, Skin, Bar.Area), Skin, in task);
+        }
+        if (action == Action.Pen) { Doc.Mode = Tool.Pencil; }
+        if (action == Action.Line) { Doc.Mode = Tool.Line; }
+        if (action == Action.Erase) { Doc.Mode = Tool.Eraser; }
+        if (action == Action.Hand) { Doc.Mode = Tool.Pan; }
+        if (action == Action.Smaller) { Doc.Radius = Limit(Doc.Radius - 1, 0, 16); }
+        if (action == Action.Larger) { Doc.Radius = Limit(Doc.Radius + 1, 0, 16); }
+        if (action == Action.Ink) {
+            Doc.Color = task.Color;
+            if (Doc.Mode == Tool.Eraser || Doc.Mode == Tool.Pan) { Doc.Mode = Tool.Pencil; }
+        }
+        if (action == Action.Undo) { Doc.Undo(); }
+        if (action == Action.Redo) { Doc.Redo(); }
+        let x = Doc.View.CenterX();
+        let y = Doc.View.CenterY();
+        if (action == Action.ZoomIn || action == Action.ZoomOut) {
+            Doc.View.Step(action == Action.ZoomIn, x, y);
+        }
+        if (action == Action.Fit) { Doc.View.Fit(); }
+        if (action == Action.Actual || action == Action.Match) {
+            Doc.View.MatchTools = action == Action.Match;
+            Doc.View.ArrangePage(Doc.View.Area, Ratio);
+            Doc.View.SetZoom(100, x, y);
+            Doc.View.Center();
+            if (Doc.Storage.Pending == 0) { Status = Doc.View.MatchTools ? "Match tools" : "Actual pixels"; }
+        }
+    }
+    public mut Action Drain() {
+        let owner = Form.Root();
+        while (true) {
+            let task = Take(owner);
+            if (task.Kind == Action.Idle) { return Action.Idle; }
+            if (Prompts.Count > 0 && LayerField(Prompts[0].Purpose) &&
+                (task.Kind == Action.Accept || task.Kind == Action.Cancel)) {
+                let mut finish = task.Kind == Action.Cancel;
+                if (!finish) {
+                    let mut entry = Prompts.RemoveAt(0);
+                    finish = ApplyField(ref (Doc), ref entry);
+                    Prompts.Add(entry);
+                }
+                if (finish) { Dismiss(); }
+                continue;
+            }
+            if (task.Kind == Action.ZoomMenu && !Small) {
+                if (Doc.Active()) { Doc.Cancel(); }
+                CloseBrush();
+                if (Bar.ZoomOptions.IsOpen()) { Bar.ZoomOptions.Close(); Bar.Actual.Focus(); }
+                else { Bar.ZoomOptions.Open(Bar.ZoomBounds(Skin), Skin); }
+                continue;
+            }
+            if (task.Kind == Action.More) {
+                if (Doc.Active()) { Doc.Cancel(); }
+                CloseBrush();
+                Bar.Files.Toggle(Skin);
+                continue;
+            }
+            if (task.Kind != Action.Stroke && Bar.MenuOpen()) { Bar.CloseMenus(); }
+            if (task.Kind == Action.Close || task.Kind == Action.New || task.Kind == Action.Open ||
+                task.Kind == Action.Save || task.Kind == Action.SaveAs || task.Kind == Action.Export || task.Kind == Action.Accept || task.Kind == Action.Cancel ||
+                task.Kind == Action.Discard || task.Kind == Action.Browse) { return task.Kind; }
+            Apply(in task);
+        }
+        return Action.Idle;
+    }
+}

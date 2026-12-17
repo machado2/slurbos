@@ -1,0 +1,360 @@
+module Graphics;
+
+// Clip-space position and top-left texture coordinates.
+public class Vertex : Copy {
+    public double X;
+    public double Y;
+    public double Z;
+    public double W;
+    public double U;
+    public double V;
+    public Vertex(double x, double y, double z, double w, double u, double v) {
+        X = x; Y = y; Z = z; W = w; U = u; V = v;
+    }
+}
+
+public class Mesh : Clone {
+    Vector<Vertex> points;
+    Vector<int> indices;
+    public Mesh() { points = Vector<Vertex>(); indices = Vector<int>(); }
+    public mut void Add(Vertex p) {
+        points.Add(Checked(p));
+    }
+    public mut void Triangle(int a, int b, int c) {
+        if (a < 0 || b < 0 || c < 0 || a >= points.Count || b >= points.Count || c >= points.Count) {
+            fail GraphicsError.BadMesh;
+        }
+        indices.Add(a); indices.Add(b); indices.Add(c);
+    }
+    public int VertexCount() => points.Count;
+    public Vertex VertexAt(int i) => points[i].Copy();
+    public int IndexCount() => indices.Count;
+    public int IndexAt(int i) => indices[i].Copy();
+    public long Bytes() => (long)points.Count * 48 + (long)indices.Count * 4;
+    public Vertex At(int i) => points[indices[i].Copy()].Copy();
+    public Mesh Map(fn(Vertex) -> Vertex transform) {
+        let mut result = Mesh();
+        foreach (p in points) { result.Add(transform(p.Copy())); }
+        foreach (i in indices) { result.indices.Add(i.Copy()); }
+        return result;
+    }
+}
+
+public class DepthBuffer : Clone {
+    int width;
+    int height;
+    Vector<double> values;
+    public DepthBuffer(int w, int h) {
+        let count = StorageSize(w, h, w);
+        width = w; height = h;
+        values = Vector<double>();
+        values.Reserve(count);
+        while (values.Count < count) { values.Add(1.0); }
+    }
+    public Rect Bounds() => Rect(0, 0, width, height);
+    public mut void CopyFrom(in DepthBuffer next, Rect area) {
+        if (Bounds() != next.Bounds()) { fail GraphicsError.BadTarget; }
+        let r = Bounds().Intersect(area);
+        let mut y = r.Top;
+        while (y < r.Bottom) {
+            let mut x = r.Left;
+            while (x < r.Right) {
+                values.Set(y * width + x, next.Read(x, y));
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    public mut void Clear() {
+        let mut i = 0;
+        while (i < values.Count) { values.Set(i, 1.0); i += 1; }
+    }
+    public double Read(int x, int y) {
+        if (x < 0 || y < 0 || x >= width || y >= height) { fail GraphicsError.BadPixel; }
+        return values[y * width + x].Copy();
+    }
+    public mut void Write(int x, int y, double z) {
+        if (x < 0 || y < 0 || x >= width || y >= height ||
+            !(z >= 0.0 && z <= 1.0)) { fail GraphicsError.BadPixel; }
+        values.Set(y * width + x, z);
+    }
+}
+
+public class Pipeline : Copy {
+    public bool CullBack;
+    public bool TestDepth;
+    public bool WriteDepth;
+    public Pipeline(bool cull, bool test, bool write) {
+        CullBack = cull; TestDepth = test; WriteDepth = write;
+    }
+}
+
+// Software shaders are ordinary Slurb functions. Each fragment gets a
+// center sample, the interpolated coordinates and its depth in [0,1].
+public class Fragment : Copy {
+    public int X;
+    public int Y;
+    public double Z;
+    public double U;
+    public double V;
+    public uint Sample;
+    public Fragment(int x, int y, double z, double u, double v, uint sample) {
+        X = x; Y = y; Z = z; U = u; V = v; Sample = sample;
+    }
+}
+
+public class RenderPass {
+    public Rect Viewport;
+    public Rect Scissor;
+    public Pipeline State;
+    public fn(Vertex) -> Vertex Transform;
+    public fn(Fragment) -> uint Shade;
+    public bool ClearColor;
+    public uint Background;
+    public bool ClearDepth;
+    Rect texels;
+    Sampling filter;
+
+    // Attachments load by default and are stored together on success.
+    public RenderPass(Rect viewport, Rect scissor, Pipeline state,
+                      fn(Vertex) -> Vertex vertexStage, fn(Fragment) -> uint fragmentStage) {
+        Viewport = viewport; Scissor = scissor; State = state;
+        Transform = vertexStage; Shade = fragmentStage;
+        ClearColor = false; Background = (uint)0; ClearDepth = false;
+        texels = Rect(0, 0, 0, 0);
+        filter = Sampling.Nearest;
+    }
+    public mut void SampleFrom(Rect region, Sampling mode) {
+        if (region.Empty() || region.Left < 0 || region.Top < 0) { fail GraphicsError.BadImage; }
+        texels = region;
+        filter = mode;
+    }
+    public bool Linear() => filter == Sampling.Bilinear;
+    public void Validate(Rect bounds, Rect source) {
+        if (Viewport.Empty() || bounds.Intersect(Viewport) != Viewport) { fail GraphicsError.BadTarget; }
+        if (!texels.Empty() && texels.Intersect(source) != texels) { fail GraphicsError.BadImage; }
+        if (ClearColor) { CheckColor(Background); }
+    }
+    public Rect Texels(Rect source) {
+        if (texels.Empty()) { return source; }
+        return texels;
+    }
+}
+
+Vertex Checked(Vertex p) {
+    if (!InRange(p.X) || !InRange(p.Y) || !InRange(p.Z) ||
+        !InRange(p.W) || !InRange(p.U) || !InRange(p.V)) { fail GraphicsError.BadMesh; }
+    return p;
+}
+
+double Distance(Vertex p, int plane) {
+    if (plane == 0) { return p.W - 0.00000001; }
+    if (plane == 1) { return p.W + p.X; }
+    if (plane == 2) { return p.W - p.X; }
+    if (plane == 3) { return p.W + p.Y; }
+    if (plane == 4) { return p.W - p.Y; }
+    if (plane == 5) { return p.Z; }
+    return p.W - p.Z;
+}
+
+// Interpolate from the inside endpoint in either traversal direction.
+// Adjacent triangles then construct the same clipped edge.
+Vertex Crossing(Vertex a, Vertex b, double da, double db) {
+    let t = da / (da - db);
+    return Vertex(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t,
+                  a.Z + (b.Z - a.Z) * t, a.W + (b.W - a.W) * t,
+                  a.U + (b.U - a.U) * t, a.V + (b.V - a.V) * t);
+}
+
+Vector<Vertex> Cut(in Vector<Vertex> poly, int plane) {
+    let mut out = Vector<Vertex>();
+    let mut a = poly[poly.Count - 1].Copy();
+    let mut da = Distance(a, plane);
+    foreach (point in poly) {
+        let b = point.Copy();
+        let db = Distance(b, plane);
+        if (da < 0.0 && db > 0.0) { out.Add(Crossing(b, a, db, da)); }
+        if (da > 0.0 && db < 0.0) { out.Add(Crossing(a, b, da, db)); }
+        if (db >= 0.0) { out.Add(b); }
+        a = b; da = db;
+    }
+    return out;
+}
+
+// Quantize to 1/256 of a pixel for exact shared-edge coverage. The
+// largest supported viewport fits the cross products in a signed long.
+class Projected : Copy {
+    public int X;
+    public int Y;
+    public double Z;
+    public double Q;
+    public double U;
+    public double V;
+    public Projected(Vertex p, Rect r) {
+        let inv = 1.0 / p.W;
+        X = r.Left * 256 + (int)((1.0 + p.X * inv) * 128.0 * (double)(r.Right - r.Left) + 0.5);
+        Y = r.Top * 256 + (int)((1.0 - p.Y * inv) * 128.0 * (double)(r.Bottom - r.Top) + 0.5);
+        Z = p.Z * inv; Q = inv; U = p.U * inv; V = p.V * inv;
+    }
+}
+
+long Edge(Projected a, Projected b, int x, int y) =>
+    (long)(b.X - a.X) * (y - a.Y) - (long)(b.Y - a.Y) * (x - a.X);
+bool TopLeft(Projected a, Projected b) => a.Y > b.Y || (a.Y == b.Y && a.X < b.X);
+void Raster(ref Canvas dst, ref DepthBuffer depth, in Image texture, in RenderPass pass,
+            Projected a, Projected b, Projected c, bool reverse) {
+    let state = pass.State;
+    let area = Edge(a, b, c.X, c.Y);
+    if (area == 0 || (area > 0 && !reverse && state.CullBack)) { return; }
+    if (area < 0) {
+        Raster(ref dst, ref depth, texture, pass, a, c, b, true);
+        return;
+    }
+    let box = Rect(Min(a.X, Min(b.X, c.X)) / 256, Min(a.Y, Min(b.Y, c.Y)) / 256,
+                   (Max(a.X, Max(b.X, c.X)) + 255) / 256, (Max(a.Y, Max(b.Y, c.Y)) + 255) / 256);
+    let r = dst.ClipBounds().Intersect(box);
+    let texels = pass.Texels(texture.Bounds());
+    let filter = pass.Linear() ? Sampling.Bilinear : Sampling.Nearest;
+    let sampler = Sampler(texels, texture.Stride(), filter);
+    let texWidth = (double)(texels.Right - texels.Left);
+    let texHeight = (double)(texels.Bottom - texels.Top);
+    let pixels = texture.Words();
+    let ab = TopLeft(a, b); let bc = TopLeft(b, c); let ca = TopLeft(c, a);
+    if (r.Empty()) { return; }
+    // A step between adjacent pixel centers is exactly 256 fixed units.
+    // Evaluate two edge functions once and increment with integer deltas.
+    // Their sum with the third edge is the signed area everywhere.
+    let px = r.Left * 256 + 128;
+    let py = r.Top * 256 + 128;
+    let mut leftI = Edge(b, c, px, py);
+    let mut leftJ = Edge(c, a, px, py);
+    let di = (long)(b.Y - c.Y) * 256;
+    let dj = (long)(c.Y - a.Y) * 256;
+    let downI = (long)(c.X - b.X) * 256;
+    let downJ = (long)(a.X - c.X) * 256;
+    let mut y = r.Top;
+    while (y < r.Bottom) {
+        let mut x = r.Left;
+        let mut i = leftI;
+        let mut j = leftJ;
+        while (x < r.Right) {
+            let k = area - i - j;
+            if ((i > 0 || (i == 0 && bc)) && (j > 0 || (j == 0 && ca)) && (k > 0 || (k == 0 && ab))) {
+                let f = (double)i; let g = (double)j; let h = (double)k;
+                let z = (f * a.Z + g * b.Z + h * c.Z) / (double)area;
+                if (z >= 0.0 && z <= 1.0 && (!state.TestDepth || z < depth.Read(x, y))) {
+                    let q = f * a.Q + g * b.Q + h * c.Q;
+                    let u = (f * a.U + g * b.U + h * c.U) / q;
+                    let v = (f * a.V + g * b.V + h * c.V) / q;
+                    let sample = sampler.Sample(pixels, u * texWidth, v * texHeight);
+                    dst.Plot(x, y, pass.Shade(Fragment(x, y, z, u, v, sample)));
+                    if (state.WriteDepth) { depth.Write(x, y, z); }
+                }
+            }
+            i += di; j += dj;
+            x += 1;
+        }
+        leftI += downI; leftJ += downJ;
+        y += 1;
+    }
+}
+
+uint Modulate(uint color, uint tint) {
+    if (tint == ((uint)0xffffff | ((uint)255 << 24))) { return color; }
+    return Pack(Mul255(Component(color, 16), Component(tint, 16)),
+                Mul255(Component(color, 8), Component(tint, 8)),
+                Mul255(Component(color, 0), Component(tint, 0)), Component(color, 24));
+}
+
+// The software device completes synchronously. A returned sequence means
+// the caller may reuse the input resources. Presentation is separate.
+public class SoftwareDevice : RenderDevice {
+    bool enabled;
+    long sequence;
+    public SoftwareDevice(bool enable3D) { enabled = enable3D; sequence = 0; }
+    public DeviceInfo Capabilities() =>
+        DeviceInfo(Provider.Software, enabled, enabled, PixelFormat.Depth64, 16384, 16777216);
+    public bool Supports3D() => enabled;
+    public mut void Disconnect() { enabled = false; }
+    public mut long DrawIndexed(ref Canvas dst, ref DepthBuffer depth, Rect viewport,
+                                in Mesh mesh, in Image texture, Pipeline state) {
+        let pass = RenderPass(viewport, viewport, state, (p) => p, (f) => f.Sample);
+        return Submit(ref dst, ref depth, mesh, texture, pass);
+    }
+    public long Completed() => sequence;
+    public mut Canvas Render(in RenderBatch batch) {
+        batch.Validate(Capabilities());
+        let spec = batch.Target();
+        let mut color = Canvas(Image(spec.Width(), spec.Height(), spec.Stride()));
+        color.Clear(batch.Background());
+        let mut depth = DepthBuffer(spec.Width(), spec.Height());
+        let mut i = 0;
+        while (i < batch.Count()) {
+            let item = batch.At(i);
+            let options = item.Options.Clone();
+            let tint = options.Tint;
+            let mut pass = RenderPass(options.Viewport, options.Scissor, options.State,
+                                      (v) => v, (f) => Modulate(f.Sample, tint));
+            pass.SampleFrom(options.Texels, options.Filter);
+            // These private attachments cannot escape a failed batch.
+            // All draws, including overlapping models, share the depth buffer.
+            Encode(ref color, ref depth, item.Geometry, item.Texture, pass);
+            i += 1;
+        }
+        sequence += 1;
+        return color;
+    }
+    public mut long Submit(ref Canvas dst, ref DepthBuffer depth, in Mesh mesh,
+                           in Image texture, in RenderPass pass) {
+        if (!enabled) { fail GraphicsError.Unsupported; }
+        let bounds = depth.Bounds();
+        if (bounds != dst.View().Bounds()) { fail GraphicsError.BadTarget; }
+        pass.Validate(bounds, texture.Bounds());
+        let next = sequence + 1;
+        // A stage can fail. Publish neither attachment until both have
+        // finished. The caller's clip stack and pending damage survive.
+        let mut color = dst.Clone();
+        let mut z = depth.Clone();
+        color.Acknowledge();
+        let region = Encode(ref color, ref z, mesh, texture, pass);
+        dst.CopyFrom(color, color.Damage());
+        depth.CopyFrom(z, region);
+        sequence = next;
+        return sequence;
+    }
+    Rect Encode(ref Canvas color, ref DepthBuffer z, in Mesh mesh, in Image texture, in RenderPass pass) {
+        let viewport = pass.Viewport;
+        color.Save();
+        color.Clip(viewport.Intersect(pass.Scissor));
+        if (pass.ClearColor) { color.Clear(pass.Background); }
+        if (pass.ClearDepth) {
+            let clip = color.ClipBounds();
+            let mut y = clip.Top;
+            while (y < clip.Bottom) {
+                let mut x = clip.Left;
+                while (x < clip.Right) { z.Write(x, y, 1.0); x += 1; }
+                y += 1;
+            }
+        }
+        let mut i = 0;
+        while (i < mesh.IndexCount()) {
+            let mut poly = [Checked(pass.Transform(mesh.At(i))), Checked(pass.Transform(mesh.At(i + 1))),
+                            Checked(pass.Transform(mesh.At(i + 2)))];
+            let mut plane = 0;
+            while (plane < 7 && poly.Count >= 3) {
+                poly = Cut(poly, plane);
+                plane += 1;
+            }
+            let mut j = 2;
+            while (j < poly.Count) {
+                Raster(ref color, ref z, texture, pass, Projected(poly[0].Copy(), viewport),
+                       Projected(poly[j - 1].Copy(), viewport), Projected(poly[j].Copy(), viewport), false);
+                j += 1;
+            }
+            i += 3;
+        }
+        let region = color.ClipBounds();
+        color.Restore();
+        return region;
+    }
+}

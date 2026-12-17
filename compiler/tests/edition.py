@@ -700,6 +700,68 @@ def mapping():
     return len(rows), len(sections), len(fixtures)
 
 
+def platform_packages(root, driver):
+    """Only the active host adapter participates in the module graph."""
+    # conformance: packages
+    folder = root / "adapters"
+    folder.mkdir()
+    manifest = folder / "slurb.toml"
+    package = """[package]
+name = "platform-test"
+version = "0.1.0"
+[[target]]
+name = "probe"
+kind = "test"
+entry = "Probe.Main"
+sources = ["main.slurb"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+native = ["m"]
+"""
+    manifest.write_text(package)
+    (folder / "main.slurb").write_text("module Probe; import Adapter.Name;\n" + ENTRY +
+                                       ' { Print(Name()); return 0; }')
+    for host in ("windows", "linux"):
+        (folder / f"{host}.slurb").write_text(f'module Adapter; public string Name() => "{host}";')
+    selected = "windows" if WINDOWS else "linux"
+    other = "linux" if WINDOWS else "windows"
+    assert run([*driver, "test"], folder).stdout == selected.encode()
+    (folder / f"{other}.slurb").write_text("invalid unused source")
+    assert run([*driver, "test"], folder).stdout == selected.encode()
+    application = package.replace('kind = "test"', 'kind = "exe"')
+    for setting, subsystem in (("", 3), ("windowed = false", 3), ("windowed = true", 2)):
+        manifest.write_text(application.replace('entry =', setting + "\nentry ="))
+        run([*driver, "build"], folder)
+        program = target_file(folder, "probe")
+        if WINDOWS:
+            data = program.read_bytes()
+            pe = int.from_bytes(data[60:64], "little")
+            assert data[pe:pe + 4] == b"PE\0\0"
+            offset = pe + 24 + 68  # COFF header and PE32+ Subsystem
+            assert int.from_bytes(data[offset:offset + 2], "little") == subsystem
+            if subsystem == 2:
+                # A windowed program launched without any console handles
+                # can still write optional diagnostics and exit normally.
+                startup = subprocess.STARTUPINFO()
+                startup.dwFlags = subprocess.STARTF_USESTDHANDLES
+                startup.hStdInput = startup.hStdOutput = startup.hStdError = 0
+                subprocess.run([program], cwd=folder, startupinfo=startup, timeout=10, check=True)
+        assert run([program], folder).stdout == selected.encode()
+    for invalid in (package.replace("entry =", "windowed = true\nentry ="),
+                    application.replace("entry =", 'windowed = "yes"\nentry =')):
+        manifest.write_text(invalid)
+        assert b"expected windowed" in run([*driver, "check"], folder, 1).stderr
+    for original, bad in [(f"platform.{other}", "platform.other"),
+                          (f'"{other}.slurb"', '"typo.txt"'),
+                          ('native = ["m"]', 'native = ["-lbad option"]'),
+                          ('native = ["kernel32"]', 'unknown = true')]:
+        manifest.write_text(package.replace(original, bad))
+        assert b"probe: expected" in run([*driver, "check"], folder, 1).stderr
+
+
 def moved(root, driver):
     """A source file that moves between directories of its package keeps
     its module declaration: imports by qualified name still resolve and a
@@ -835,6 +897,24 @@ def literal_bits(root):
                     assert bits == expected, (compiler, kind, literal, bits, expected)
 
 
+def forwarded(root):
+    package = root / "forwarded"
+    package.mkdir()
+    fixture = Path(__file__).with_name("abi") / "native_forwarded.slurb"
+    (package / fixture.name).write_bytes(fixture.read_bytes())
+    (package / "slurb.toml").write_text("""[package]
+name = "forwarded"
+version = "0.1.0"
+[[target]]
+name = "forwarded"
+kind = "test"
+sources = ["native_forwarded.slurb"]
+entry = "Forwarded.Main"
+native = ["ole32"]
+""")
+    run([*DRIVER, "test", "--target", "forwarded"], package)
+
+
 def applications(root, cases):
     driver = DRIVER
     mapping()
@@ -843,6 +923,7 @@ def applications(root, cases):
     literal_bits(root)
     patterns.test((build.OUT / ("stage2" + build.EXE), build.SLURB))
     debug_lines(root, driver)
+    platform_packages(root, driver)
     moved(root, driver)
     steady(root, driver)
     across(root, driver)
@@ -996,11 +1077,13 @@ def applications(root, cases):
     assert result.stderr == b"Payloads.Rejected at line 42:10\n  at Payloads.Main\n", result.stderr
     # Windows has no FIFO in the file system to hold a reader back.
     if not WINDOWS:
-        os.mkfifo(root / "gate")
         source.write_bytes(cases[39])
         run([*driver, "build", source], root)
-        assert run([binary], root).stdout == b"read through\ntick 3\ntick 4\nio error 10 true true\n"
-        (root / "gate").unlink()
+        # A WSL checkout can be on a volume without named pipes. Keep
+        # the actual blocking-reader test on Linux's temporary filesystem.
+        with tempfile.TemporaryDirectory() as working:
+            os.mkfifo(Path(working) / "gate")
+            assert run([binary], working).stdout == b"read through\ntick 3\ntick 4\nio error 10 true true\n"
     source.write_bytes(cases[38])
     run([*driver, "build", source], root)
     result = run([binary], root, 7)
@@ -1028,6 +1111,16 @@ def applications(root, cases):
                       f'{ENTRY} {{ unsafe {{ let p = AtEnd; return p({values}); }} }}')
     run([*driver, "build", source], root)
     run([binary], root, 71)
+    if not WINDOWS:
+        # The final zero argument spills. Direct SysV imports must still
+        # supply the vector argument count in AL after preparing the stack.
+        source.write_bytes((Path(__file__).with_name("abi") / "native_registers.slurb").read_bytes())
+        run([*driver, "build", source], root)
+        run([binary], root)
+    else:
+        # Ole32 forwards COM initialization to the system implementation
+        # on current Windows. Both names must remain callable imports.
+        forwarded(root)
     # The C library differs: long is 32 bits wide on Windows, and msvcrt
     # names the process identifier _getpid.
     source.write_bytes(cases[35].replace(b"labs", b"_abs64").replace(b"getpid", b"_getpid") if WINDOWS

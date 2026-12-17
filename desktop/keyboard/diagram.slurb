@@ -1,0 +1,47 @@
+module Keyboard;
+import Graphics.Canvas;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Font;
+import Graphics.Image;
+import Graphics.Affine;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Theme;
+import Keymaps.KeyAt;
+import Keymaps.VisibleKey;
+
+// Physical keys stagger by row. Positions 47 and 48 are the extra
+// keys beside the Shift keys on ISO and Brazilian hardware.
+void Diagram(ref Canvas c, ref Font font, Rect area, Scale scale, Theme t, int layout, int layer, int last) {
+    let step = (area.Right - area.Left) * 2 / 27;
+    let stride = (area.Bottom - area.Top) / 4;
+    let h = stride > 46 ? 46 : stride;
+    let y0 = (area.Top + area.Bottom - h * 4) / 2;
+    let x0 = (area.Left + area.Right - step * 27 / 2) / 2;
+    let mut key = 0;
+    while (key < 49) {
+        let row = key < 13 ? 0 : (key < 26 ? 1 : (key < 37 ? 2 : 3));
+        let col = row == 0 ? key : (row == 1 ? key - 13 : (row == 2 ? key - 26 : key - 36));
+        let column = key == 47 ? 0 : (key == 48 ? 11 : col);
+        let x = x0 + step * column + step * (row == 0 ? 0 : (row == 1 ? 2 : 3)) / 4;
+        let y = y0 + row * h;
+        let value = KeyAt(layout, key, layer);
+        let chosen = last == key;
+        let edge = chosen || value < 0 ? t.Accent : t.Line;
+        let background = chosen ? t.Accent : (value < 0 ? t.Selected : t.Surface);
+        let right = x + step - 4;
+        let bottom = y + h - 4;
+        let box = scale.Pixels(Rect(x, y, right, bottom));
+        c.Rounded(box, scale.Edge(5), edge);
+        c.Rounded(scale.Pixels(Rect(x + 1, y + 1, right - 1, bottom - 1)), scale.Edge(4), background);
+        if (value != 0) {
+            let ch = (char)VisibleKey(value);
+            let label = $"{ch}";
+            let left = (box.Left + box.Right - font.Width(label.Copy())) / 2;
+            let top = (box.Top + box.Bottom - font.Height()) / 2;
+            font.Draw(ref c, left, top, label, chosen ? t.OnAccent : t.Ink);
+        }
+        key += 1;
+    }
+}

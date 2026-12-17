@@ -1,0 +1,11 @@
+module Swatch;
+import Ink.Color;
+
+int Init() => Print("Swatch ready\n");
+
+int Main() {
+    let color = Color(2);
+    if (color == 42) { return Print("swatch indigo\n"); }
+    if (color == 72) { return Print("swatch system\n"); }
+    return 2;
+}

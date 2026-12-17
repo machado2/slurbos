@@ -1,0 +1,10 @@
+module Viewer;
+import Graphics.Canvas;
+import Graphics.RenderBatch;
+import Graphics.SoftwareDevice;
+import Graphics.RenderFrame;
+
+Canvas SoftwareFrame(RenderBatch batch) {
+    let mut cpu = SoftwareDevice(true);
+    return RenderFrame(ref cpu, batch);
+}

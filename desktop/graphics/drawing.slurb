@@ -1,0 +1,307 @@
+module Graphics;
+
+// SLDR v1 and v2 require HEAD, LAYR and DONE in that order. Lowercase
+// initial letters mark opaque annotations which are safe to retain when
+// the pixels change. Reject unknown required chunks and extra layers.
+bool Annotation(uint tag) {
+    if (Component(tag, 24) < 97 || Component(tag, 24) > 122) { return false; }
+    let mut shift = 0;
+    while (shift < 24) {
+        let c = Component(tag, shift);
+        if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122)) { return false; }
+        shift += 8;
+    }
+    return true;
+}
+
+public class DrawingInfo : Clone {
+    Vector<byte> records;
+    Vector<int> starts;
+    public DrawingInfo() { records = Vector<byte>(); starts = Vector<int>(); }
+    public int Count() => starts.Count;
+    public int Size() => records.Count;
+    public uint Tag(int index) => Word(records, starts[index].Copy() + 4);
+    public Vector<byte> Data(int index) {
+        let begin = starts[index].Copy();
+        let n = (int)Word(records, begin);
+        let mut bytes = Vector<byte>();
+        while (bytes.Count < n) { bytes.Add(records[begin + 8 + bytes.Count].Copy()); }
+        return bytes;
+    }
+    public mut void Append(uint tag, in Vector<byte> data) {
+        if (!Annotation(tag)) { fail GraphicsError.BadImage; }
+        if (starts.Count >= 256 || data.Count > 65536 - records.Count - 12) { fail GraphicsError.Limit; }
+        let mut crc = Crc32();
+        let mut block = Vector<byte>();
+        let begin = Chunk(ref block, tag);
+        foreach (b in data) { block.Add(b); }
+        Seal(ref block, begin, ref crc);
+        starts.Add(records.Count);
+        foreach (b in block) { records.Add(b); }
+    }
+    public in Vector<byte> Encoded() => records;
+}
+
+// Runs are [length, red, green, blue]. Use raw RGB if runs would make
+// the payload larger. Row padding is never read or written to disk.
+int Run(in Image layer, int x, int y, uint color) {
+    let end = Min(layer.Width(), x + 255);
+    let mut i = x + 1;
+    while (i < end && layer.Pixel(i, y) == color) { i += 1; }
+    return i - x;
+}
+bool UseRuns(in Image layer, int channels) {
+    let raw = layer.Width() * layer.Height() * channels;
+    let mut size = 0;
+    let mut y = 0;
+    while (y < layer.Height()) {
+        let mut x = 0;
+        while (x < layer.Width()) {
+            let color = layer.Pixel(x, y);
+            x += Run(in layer, x, y, color);
+            size += channels + 1;
+            if (size >= raw) { return false; }
+        }
+        y += 1;
+    }
+    return true;
+}
+public Vector<byte> Sdraw(in Image layer, in DrawingInfo info) {
+    if (layer.Width() * layer.Height() > 4194304) { fail GraphicsError.Limit; }
+    let mut file = Vector<byte>();
+    let mut crc = Crc32();
+    Big(ref file, (uint)0x534c4452);
+    Big(ref file, (uint)0x0d0a1a0a);
+    let header = Chunk(ref file, (uint)0x48454144);
+    Big(ref file, (uint)1);
+    Big(ref file, (uint)layer.Width());
+    Big(ref file, (uint)layer.Height());
+    Big(ref file, (uint)0);
+    Seal(ref file, header, ref crc);
+    let pixels = Chunk(ref file, (uint)0x4c415952);
+    let runs = UseRuns(in layer, 3);
+    Big(ref file, (uint)1);
+    Big(ref file, (uint)(runs ? 2 : 1));
+    let mut y = 0;
+    while (y < layer.Height()) {
+        let mut x = 0;
+        while (x < layer.Width()) {
+            let color = layer.Pixel(x, y);
+            if (Component(color, 24) != 255) { fail GraphicsError.BadColor; }
+            let n = runs ? Run(in layer, x, y, color) : 1;
+            if (runs) { file.Add((byte)n); }
+            Triple(ref file, color);
+            x += n;
+        }
+        y += 1;
+    }
+    Seal(ref file, pixels, ref crc);
+    foreach (b in info.Encoded()) { file.Add(b); }
+    let end = Chunk(ref file, (uint)0x444f4e45);
+    Seal(ref file, end, ref crc);
+    return file;
+}
+
+// Feed the same reader from native file bytes or a SlurbOS read window.
+// A complete verified stream is required before the image can escape.
+public class DrawingReader {
+    int length;
+    int limit;
+    int at;
+    int stage;
+    int offset;
+    int size;
+    uint word;
+    uint tag;
+    Crc32 crc;
+    int width;
+    int height;
+    int encoding;
+    int pixel;
+    int run;
+    Vector<Image> output;
+    Vector<byte> content;
+    DrawingInfo notes;
+    int layerCount;
+    LayerReader decoder;
+    Vector<PixelLayer> layers;
+
+    public DrawingReader(int bytes, int maxPixels) {
+        if (bytes < 71 || bytes > DrawingByteLimit() || maxPixels <= 0) { fail GraphicsError.BadImage; }
+        length = bytes; limit = Min(maxPixels, 4194304);
+        at = 0; stage = 0; offset = -8; size = 0;
+        word = (uint)0; tag = (uint)0; crc = Crc32();
+        width = 0; height = 0; encoding = 0; pixel = 0; run = 1;
+        output = Vector<Image>(); content = Vector<byte>(); notes = DrawingInfo();
+        layerCount = 0; decoder = LayerReader(); layers = Vector<PixelLayer>();
+    }
+    void CheckChunk() {
+        if (stage == 0 && tag == (uint)0x48454144 && size == 16) { return; }
+        if (stage == 1 && tag == (uint)0x4c415952) {
+            if (layerCount == 0 && size >= 11 && size - 8 <= width * height * 3) { return; }
+            if (layerCount > 0 && size >= 28 && size <= width * height * 4 + 276) { return; }
+        }
+        if (stage == 2 && tag == (uint)0x444f4e45 && size == 0) { return; }
+        if (stage == 2 && Annotation(tag) && size <= 65536 - notes.Size() - 12) { return; }
+        fail GraphicsError.BadImage;
+    }
+    mut void LayerByte(byte b) {
+        if (offset < 8) {
+            if (offset == 3 && word != (uint)1) { fail GraphicsError.BadImage; }
+            if (offset == 7) {
+                if (word == (uint)1 && size == width * height * 3 + 8) { encoding = 1; }
+                else if (word == (uint)2 && size % 4 == 0) { encoding = 2; }
+                else { fail GraphicsError.BadImage; }
+                output.Add(Image(width, height, width));
+            }
+            return;
+        }
+        if (encoding == 1) {
+            if ((offset - 8) % 3 != 2) { return; }
+        } else {
+            if (offset % 4 == 0) {
+                run = (int)b;
+                if (run < 1 || run > width - pixel % width) { fail GraphicsError.BadImage; }
+            }
+            if (offset % 4 != 3) { return; }
+        }
+        if (pixel + run > width * height) { fail GraphicsError.BadImage; }
+        let color = word | (uint)0xff000000;
+        let layer = output.GetMut(0);
+        let mut n = 0;
+        while (n < run) {
+            layer.Store(pixel % width, pixel / width, color);
+            pixel += 1; n += 1;
+        }
+    }
+    mut void Complete() {
+        if (word != crc.Value()) { fail GraphicsError.BadImage; }
+        if (stage == 0) {
+            let w = Word(content, 4);
+            let h = Word(content, 8);
+            if (w == 0 || w > 16384 || h == 0 || h > 16384) { fail GraphicsError.BadImage; }
+            width = (int)w; height = (int)h;
+            let area = width * height;
+            if (area > limit) { fail GraphicsError.Limit; }
+            let version = Word(content, 0);
+            let count = Word(content, 12);
+            if (version == 1 && count == 0) {
+                if (length > 12648516) { fail GraphicsError.Limit; }
+            } else if (version == 2 && count > 0) {
+                if (count > (uint)DrawingLayerLimit(area) || count > (uint)(limit * 4 / area)) {
+                    fail GraphicsError.Limit;
+                }
+                layerCount = (int)count;
+            } else { fail GraphicsError.BadImage; }
+            stage = 1;
+        } else if (stage == 1 && layerCount == 0) {
+            if (pixel != width * height) { fail GraphicsError.BadImage; }
+            stage = 2;
+        } else if (stage == 1) {
+            let layer = decoder.Finish(width * height);
+            foreach (prior in layers) { if (prior.Id == layer.Id) { fail GraphicsError.BadImage; } }
+            layers.Add(layer);
+            decoder = LayerReader();
+            if (layers.Count == layerCount) { stage = 2; }
+        } else if (tag == (uint)0x444f4e45) { stage = 3; }
+        else { notes.Append(tag, content); }
+        content = Vector<byte>();
+        offset = -8;
+        crc.Reset();
+    }
+    public mut void Put(byte b) {
+        if (at >= length || stage == 3) { fail GraphicsError.BadImage; }
+        word = ((word & (uint)0xffffff) << 8) | (uint)b;
+        at += 1;
+        if (at <= 8) {
+            if ((at == 4 && word != (uint)0x534c4452) || (at == 8 && word != (uint)0x0d0a1a0a)) {
+                fail GraphicsError.BadImage;
+            }
+            return;
+        }
+        if (offset == -5) {
+            if (length - at < 8 || word > (uint)(length - at - 8)) { fail GraphicsError.BadImage; }
+            size = (int)word;
+        }
+        if (offset >= -4 && offset < size) { crc.Put(b); }
+        if (offset == -1) { tag = word; CheckChunk(); }
+        if (offset >= 0 && offset < size) {
+            if (stage == 1 && layerCount > 0) { decoder.Feed(offset, word, size, width, height); }
+            else if (stage == 1) { LayerByte(b); }
+            else { content.Add(b); }
+        }
+        offset += 1;
+        if (offset == size + 4) { Complete(); }
+    }
+    public bool Layered() => layerCount != 0;
+    // Require an explicit choice to take editable layers. The original
+    // single-image reader must never silently discard them on a resave.
+    public mut Vector<PixelLayer> FinishLayers(ref DrawingInfo info) {
+        if (at != length || stage != 3 || layerCount == 0 || layers.Count != layerCount) {
+            fail GraphicsError.BadImage;
+        }
+        let mut result = Vector<PixelLayer>();
+        while (layers.Count > 0) { result.Add(layers.RemoveAt(0)); }
+        *info = notes.Clone();
+        return result;
+    }
+    public mut Image Finish(ref DrawingInfo info) {
+        if (at != length || stage != 3 || output.Count != 1) { fail GraphicsError.BadImage; }
+        *info = notes.Clone();
+        return output.RemoveAt(0);
+    }
+}
+
+Image ReadLayer(string path, bool raster, ref DrawingInfo info) {
+    let bytes = File.ReadBytes(path);
+    if (raster && bytes.Count > 0 && bytes[0] == (byte)137) {
+        let mut png = PngReader(bytes.Count, 4194304);
+        foreach (b in bytes) { png.Put(b); }
+        return png.Finish();
+    }
+    if (raster && bytes.Count > 0 && bytes[0] == (byte)80) {
+        let mut ppm = PpmReader(bytes.Count);
+        foreach (b in bytes) { ppm.Put(b); }
+        return ppm.Finish();
+    }
+    let mut reader = DrawingReader(bytes.Count, 4194304);
+    foreach (b in bytes) { reader.Put(b); }
+    if (raster && reader.Layered()) {
+        let layers = reader.FinishLayers(ref info);
+        return FlattenLayers(in layers);
+    }
+    return reader.Finish(ref info);
+}
+
+public Image ReadSdraw(string path, ref DrawingInfo info) => ReadLayer(path, false, ref info);
+
+// Read-only consumers such as a texture viewer need only the pixels.
+// Editors retain DrawingInfo and use the strict document reader.
+public Image ReadRaster(string path) {
+    let mut ignored = DrawingInfo();
+    return ReadLayer(path, true, ref ignored);
+}
+
+// Recognize the format hint without normalizing the rest of a path.
+// Reading uses the actual file signature even when the suffix is absent.
+public string RasterExtension(string path) {
+    let mut suffix = "";
+    foreach (b in path.Utf8Bytes()) {
+        let code = (int)b;
+        if (code == 46) { suffix = "."; }
+        else if (suffix != "") {
+            let lower = code >= 65 && code <= 90 ? code + 32 : code;
+            if (lower < 97 || lower > 122 || suffix.Count >= 6) { suffix = ""; }
+            else { let ch = (char)lower; suffix = $"{suffix}{ch}"; }
+        }
+    }
+    return suffix == ".ppm" || suffix == ".png" || suffix == ".sdraw" ? suffix : "";
+}
+
+// For offline renders. Saving an editable document uses Sdraw and its metadata.
+public void WriteRaster(string path, in Image source) {
+    let suffix = RasterExtension(path.Copy());
+    if (suffix == ".png") { WritePng(path, in source); }
+    else if (suffix == ".ppm") { WritePpm(path, in source); }
+    else { fail GraphicsError.BadImage; }
+}

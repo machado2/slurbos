@@ -1,0 +1,152 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+extern "native" int XGetGeometry(long link, long window, long root, long x, long y,
+                                 long width, long height, long border, long depth);
+
+bool Sized(Peer peer, int scale) {
+    let storage = Buffer(32);
+    let pos = storage.Data;
+    unsafe {
+        let link = Connect();
+        let ok = XGetGeometry(link, peer.Handle(), pos, pos + 8, pos + 12,
+                              pos + 16, pos + 20, pos + 24, pos + 28);
+        Disconnect(link);
+        let result = (int*)pos;
+        return ok != 0 && *(result + 4) == (180 * scale + 50) / 100 &&
+               *(result + 5) == (80 * scale + 50) / 100;
+    }
+}
+int Parsed(string text) {
+    let data = Utf8(text);
+    return ResourcePercent(data.Data);
+}
+
+// Send only to hidden test peers. The test process uses its own Compose
+// file. Neither the host keymap nor the user's focused window is changed.
+bool ScaleShortcut(Peer peer) {
+    SyntheticKeys(peer, "i", true, false, 5);
+    return true;
+}
+void SendKeys(Peer peer, string keys, bool gain, bool lose) {
+    SyntheticKeys(peer, keys, gain, lose, 0);
+}
+void SyntheticKeys(Peer peer, string keys, bool gain, bool lose, int modifiers) {
+    let e = Buffer(192);
+    unsafe {
+        let link = Connect();
+        let p = (long*)e.Data;
+        let a = (int*)e.Data;
+        *(p + 3) = link;
+        *(p + 4) = peer.Handle();
+        let mut ok = true;
+        if (gain) {
+            *p = 9;
+            *(a + 11) = 3;
+            ok = XSendEvent(link, peer.Handle(), 0, 0, e.Data) != 0;
+        }
+        *p = 2;
+        *(p + 5) = XDefaultRootWindow(link);
+        *(a + 20) = modifiers;
+        *(a + 22) = 1;
+        foreach (ch in keys.Scalars()) {
+            let code = XKeysymToKeycode(link, (long)(int)ch) & 255;
+            *(a + 21) = code;
+            ok = ok && code != 0 && XSendEvent(link, peer.Handle(), 0, 0, e.Data) != 0;
+        }
+        if (lose) {
+            *p = 10;
+            *(a + 10) = 0;
+            *(a + 11) = 3;
+            ok = ok && XSendEvent(link, peer.Handle(), 0, 0, e.Data) != 0;
+        }
+        XSync(link, 0);
+        Disconnect(link);
+        if (!ok) { fail HostError.Read; }
+    }
+}
+
+bool SpotChecks() {
+    if (SupportsSpot(0) || PositionedStyle(0) || InputPosition(1, 0, Rect(1, 2, 2, 14))) { return false; }
+    let entries = Buffer(32);
+    let attributes = SpotAttributes(Rect(187, 48, 188, 79));
+    if (attributes.List == 0) { return false; }
+    unsafe {
+        let point = (short*)attributes.Point.Data;
+        if (*point != (short)187 || *(point + 1) != (short)79) { return false; }
+        let p = (long*)entries.Data;
+        *p = 1; *(p + 1) = entries.Data + 16;
+        *(p + 2) = 0x408; *(p + 3) = 0x404;
+        if (SupportsSpot(entries.Data)) { return false; }
+        *p = 2;
+        if (!SupportsSpot(entries.Data)) { return false; }
+        *p = 1025;
+        if (SupportsSpot(entries.Data)) { return false; }
+    }
+    return true;
+}
+
+bool Layouts() {
+    let options = "*=125,eDP-1=175,DP-1=100,DP-2=400,DP-3=50";
+    if (MonitorScale(options, "DP-1") != 100 || MonitorScale(options, "eDP-1") != 175 ||
+        MonitorScale(options, "HDMI-1") != 125 || MonitorScale(options, "DP-2") != 400 ||
+        MonitorScale(options, "DP-3") != 50 || MonitorScale("M=401,N=175", "M") != 0 ||
+        MonitorScale("D=49,D=0,D=½,D=1525,D=50a", "D") != 0 ||
+        MonitorScale("D=111111111111111111,D=145", "D") != 145 ||
+        MonitorScale("D-2=200", "D") != 0 || MonitorScale("*=200", "") != 0) { return false; }
+    // Two adjacent screens. The left one extends into negative root
+    // coordinates. The right one is primary. The stride includes padding.
+    let screens = Buffer(112);
+    let address = screens.Data;
+    unsafe {
+        let left = (int*)address;
+        let right = (int*)(address + 56);
+        *((long*)left) = 1; *((long*)right) = 2;
+        *(left + 5) = -1440; *(left + 7) = 1440; *(left + 8) = 960;
+        *(right + 2) = 1; *(right + 7) = 1920; *(right + 8) = 1080;
+    }
+    return BestMonitor(address, 2, Rect(-161, 30, 160, 200), true) == 1 &&
+           BestMonitor(address, 2, Rect(-160, 30, 160, 200), true) == -1 &&
+           BestMonitor(address, 2, Rect(-160, 30, 160, 200), false) == 2 &&
+           BestMonitor(address, 2, Rect(-160, 30, 161, 200), true) == 2 &&
+           BestMonitor(address, 2, Rect(-160, 960, 0, 1040), true) == 0 &&
+           BestMonitor(address, 2, Rect(-160, 957, 5, 1070), true) == 2 &&
+           BestMonitor(address, 257, Rect(0, 0, 8, 8), true) == 0;
+}
+
+int NativeKeys(ref Desktop desktop, Peer first, Peer other) {
+    if (!Layouts()) { return 14; }
+    if (!SpotChecks()) { return 15; }
+    if (desktop.PositionInput(first, Rect(22, 8, 23, 27))) {
+        Print("XIM accepted spot position.\n");
+    } else { Print("XIM uses host placement.\n"); }
+    let scale = desktop.ScalePercent(first);
+    if (!Sized(first, scale) || !Sized(other, desktop.ScalePercent(other))) { return 10; }
+    if (Parsed(" 120.00 ") != 125 || Parsed("119.5") != 124 || Parsed("192.000") != 200 ||
+        Parsed("144x") != 100 || Parsed("99..5") != 100 || Parsed("999999999999") != 100 ||
+        Parsed("0") != 100 || Parsed("") != 100 || Parsed("480") != 400) { return 11; }
+    let data = Buffer(12);
+    unsafe {
+        let codes = (int*)data.Data;
+        *codes = 97;
+        *(codes + 1) = 771;
+        *(codes + 2) = 119070;
+        if (Committed(1, in data, 3).Text != "a\u0303𝄞" ||
+            Committed(1, in data, 4).Kind != Signal.Ignore) { return 3; }
+        *(codes + 2) = 0xdc20;
+        if (Committed(1, in data, 3).Kind != Signal.Ignore) { return 4; }
+    }
+    SendKeys(first, "qe", true, false);
+    if (!ExpectInput(ref desktop, first, "é")) { return 5; }
+    SendKeys(first, "qm", false, false);
+    if (!ExpectInput(ref desktop, first, "ação €")) { return 6; }
+    SendKeys(first, "ql", false, false);
+    if (!ExpectInput(ref desktop, first, "0123456789012345678901234567890123456789")) { return 7; }
+    SendKeys(first, "q", false, true);
+    SendKeys(other, "e", true, true);
+    if (!ExpectInput(ref desktop, other, "e")) { return 8; }
+    SendKeys(first, "e", true, false);
+    if (!ExpectInput(ref desktop, first, "e")) { return 9; }
+    return 0;
+}

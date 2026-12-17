@@ -1,0 +1,112 @@
+module TestForms;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Label;
+import Gui.Choice;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Command;
+import Gui.MenuItem;
+import Gui.GuiError;
+import Gui.Role;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.SemanticNode;
+import Gui.Semantics;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.InputText;
+import Gui.CancelInput;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Priority;
+import Gui.Edge;
+import Gui.Position;
+import Gui.PlaceBefore;
+import Gui.Paint;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.Rgba;
+import Graphics.WritePpm;
+
+import Forms.Coffee;
+import Forms.Tally;
+
+int Check(int percent, bool enlarged) {
+    let scale = Scale(percent);
+    let theme = Theme(enlarged, enlarged ? 24 : 18);
+    let w = scale.Edge(400);
+    let h = scale.Edge(360);
+    let mut c = Canvas(Image(w, h, w + 1));
+    let mut font = Font(scale.Edge(theme.TextSize));
+    let form = Coffee();
+    form.Arrange(400, 360, theme);
+    let extra = Label(form.Form, "Optional");
+    PlaceBefore(extra.View(), form.Order.View());
+    Key(form.Form, 13);
+    if (form.Status.Text() != "Please enter a name.") { return 1; }
+    InputText(form.Form, "João", false);
+    Key(form.Form, 9);
+    Key(form.Form, 14);
+    Key(form.Form, 9);
+    Key(form.Form, 32);
+    Key(form.Form, 13);
+    if (form.Status.Text() != "João  /  Large  /  with milk") { return 2; }
+    extra.Remove();
+    let original = Position(form.Order.View());
+    let row = theme.MinimumHeight();
+    form.Arrange(230, 7 * row + 30, theme);
+    let text = Position(form.Name.View());
+    if (text.Bottom - text.Top != row || Position(form.Order.View()).Left < 16) { return 21; }
+    form.Arrange(208, 7 * (row - 8) + 24, theme);
+    let tight = Position(form.Order.View());
+    if (tight.Bottom - tight.Top != row - 8 || tight.Left != 16 ||
+        tight.Top - Position(form.Status.View()).Bottom != 4) { return 22; }
+    if (!enlarged) {
+        form.Arrange(200, 180, theme);
+        let button = Position(form.Cancel.View());
+        if (button.Bottom > 174 || button.Right > 188 || Position(form.Order.View()).Left < 12 ||
+            Position(form.Order.View()).Right + 8 != button.Left ||
+            Position(form.Milk.View()).Left < Position(form.Size.View()).Right + 4) { return 24; }
+        let scaled = Scale(200);
+        let mut large = Font(scaled.Edge(theme.TextSize));
+        form.Draw(ref c, ref large, scaled, theme);
+        let smallTally = Tally();
+        let mut smaller = Canvas(Image(300, 200, 301));
+        smallTally.Draw(ref smaller, ref large, scaled, theme);
+        smallTally.Form.Close();
+    }
+    form.Arrange(400, 360, theme);
+    if (Position(form.Order.View()) != original) { return 23; }
+    let denied = try form.Arrange(16, 16, theme);
+    if (match denied { Ok() => true, Err(_) => Position(form.Order.View()) != original }) { return 3; }
+    let box = scale.Pixels(original);
+    form.Status.SetText("");
+    Pointer(form.Form, scale, box.Left + 8, box.Top + 8, true);
+    Pointer(form.Form, scale, box.Left + 8, box.Top + 8, false);
+    if (form.Status.Text() != "João  /  Large  /  with milk") { return 4; }
+    form.Draw(ref c, ref font, scale, theme);
+    if (c.View().Pixel(box.Left + scale.Edge(8), box.Top + scale.Edge(8)) != theme.Accent) { return 5; }
+    if (c.View().Words()[w] != (uint)0) { return 6; }
+    let tally = Tally();
+    tally.Press("Q");
+    tally.Draw(ref c, ref font, scale, theme);
+    Key(form.Form, 27);
+    if (form.Form.IsOpen() || !tally.Form.IsOpen()) { return 7; }
+    tally.Form.RequestClose();
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let one = Check(100, false);
+    if (one != 0) { return one; }
+    let two = Check(125, false);
+    if (two != 0) { return two + 10; }
+    return Check(200, true);
+}

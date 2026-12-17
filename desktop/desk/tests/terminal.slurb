@@ -1,0 +1,65 @@
+module TestTerminal;
+import Terminal.Prompt;
+import Terminal.Recall;
+import Terminal.Intent;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Theme;
+import Gui.TextField;
+import Gui.TextArea;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut t = Prompt();
+    t.Arrange(760, 520);
+    let mut items = Vector<string>();
+    items.Add("cd docs"); items.Add("pwd");
+    t.Commands.Replace(items);
+    t.Text("echo hello", false);
+    t.KeyPress(16);
+    if (t.Input.Text() != "pwd") { return 1; }
+    t.KeyPress(16); t.KeyPress(16);
+    if (t.Input.Text() != "cd docs") { return 2; }
+    t.KeyPress(14); t.KeyPress(14);
+    if (t.Input.Text() != "echo hello") { return 3; }
+    t.KeyPress(13);
+    if (t.Take() != Intent.Send || t.Take() != Intent.None) { return 4; }
+    t.Submitted();
+    t.Text("pwd", false);
+    t.KeyPress(13);
+    if (t.Take() != Intent.None) { return 5; }
+    t.KeyPress(323);
+    if (t.Take() != Intent.Interrupt) { return 6; }
+    t.Reply("> echo hello\nhello\n", false);
+    if (t.Input.Text() != "pwd" || !t.Output.IsReadOnly()) { return 7; }
+    t.Arrange(336, 240);
+    let mut c = Canvas(Image(672, 480, 672));
+    let mut font = Font(36);
+    t.Draw(ref c, ref font, Scale(200), Theme(true, 18));
+    t.Point(Scale(200), 559, 401, true);
+    t.Point(Scale(200), 559, 401, false);
+    if (t.Take() != Intent.Send) { return 8; }
+    t.Submitted(); t.Reply("> {\n", true);
+    t.Text("x\ny", false);
+    if (t.Input.Text() != "" || !t.More) { return 9; }
+    t.KeyPress(323);
+    if (t.Take() != Intent.Interrupt) { return 10; }
+    t.Reply("^C\n", false);
+    if (!t.Output.Text().Contains(".. ^C")) { return 11; }
+    t.Close();
+    return 0;
+}

@@ -1,0 +1,13 @@
+module Forwarded;
+extern "native" int CoInitializeEx(long reserved, int model);
+extern "native" void CoUninitialize();
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    unsafe {
+        let status = CoInitializeEx(0, 2);
+        if (status < 0) { return 1; }
+        CoUninitialize();
+        return 0;
+    }
+}

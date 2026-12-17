@@ -1,0 +1,121 @@
+module Graphics;
+
+// Lossless P6 output with no font, window or external codec dependency.
+// Composite transparency over the specified opaque paper color.
+public string PpmHeader(in Image source) => $"P6\n{source.Width()} {source.Height()}\n255\n";
+public Vector<byte> Ppm(in Image source, uint paper) {
+    if (Component(paper, 24) != 255) { fail GraphicsError.BadColor; }
+    let header = PpmHeader(in source);
+    let mut data = Vector<byte>();
+    data.Reserve(header.Count + source.Width() * source.Height() * 3);
+    foreach (b in header.Utf8Bytes()) { data.Add(b); }
+    let mut y = 0;
+    while (y < source.Height()) {
+        let mut x = 0;
+        while (x < source.Width()) {
+            let color = Over(source.Pixel(x, y), paper);
+            data.Add((byte)Component(color, 16));
+            data.Add((byte)Component(color, 8));
+            data.Add((byte)Component(color, 0));
+            x += 1;
+        }
+        y += 1;
+    }
+    return data;
+}
+public void WritePpm(string path, in Image source) {
+    let bytes = Ppm(source, Rgba(255, 255, 255, 255));
+    File.WriteBytes(path, bytes);
+}
+
+// Incremental P6 decoder. The precise byte length lets us distinguish a
+// CRLF header ending from a CR followed by a first sample equal to LF.
+// No payload or comment needs to be retained while the input advances.
+public class PpmReader {
+    int length;
+    int at;
+    int number;
+    int field;
+    int width;
+    int height;
+    bool digits;
+    bool comment;
+    bool skipLf;
+    Vector<Image> output;
+    int red;
+    int green;
+    int part;
+    int pixel;
+
+    public PpmReader(int size) {
+        if (size < 14) { fail GraphicsError.BadImage; }
+        length = size;
+        at = 0; number = 0; field = 0; width = 0; height = 0;
+        digits = false; comment = false; skipLf = false;
+        output = Vector<Image>();
+        red = 0; green = 0; part = 0; pixel = 0;
+    }
+    public mut void Put(byte sample) {
+        if (at >= length) { fail GraphicsError.BadImage; }
+        at += 1;
+        let b = (int)sample;
+        if (at <= 2) {
+            if (b != (at == 1 ? 80 : 54)) { fail GraphicsError.BadImage; }
+            return;
+        }
+        if (skipLf) {
+            if (b != 10) { fail GraphicsError.BadImage; }
+            skipLf = false;
+            return;
+        }
+        if (field == 3) {
+            if (part == 0) { red = b; }
+            if (part == 1) { green = b; }
+            part += 1;
+            if (part == 3) {
+                let page = output.GetMut(0);
+                page.Store(pixel % width, pixel / width, Pack(red, green, b, 255));
+                pixel += 1;
+                part = 0;
+            }
+            return;
+        }
+        if (comment) { if (b == 10 || b == 13) { comment = false; } return; }
+        if (b >= 48 && b <= 57) {
+            if (at == 3) { fail GraphicsError.BadImage; }
+            digits = true;
+            number = number * 10 + b - 48;
+            if (number > 16384) { fail GraphicsError.BadImage; }
+            return;
+        }
+        comment = b == 35;
+        if (!comment && b != 32 && b != 9 && b != 10 && b != 13) { fail GraphicsError.BadImage; }
+        if (!digits) { return; }
+        if (number == 0) { fail GraphicsError.BadImage; }
+        if (field == 0) { width = number; }
+        if (field == 1) { height = number; }
+        if (field == 2) {
+            if (number != 255 || comment) { fail GraphicsError.BadImage; }
+            let size = width * height * 3;
+            skipLf = b == 13 && length - at == size + 1;
+            if (length - at != size && !skipLf) { fail GraphicsError.BadImage; }
+            output.Add(Image(width, height, width));
+        }
+        digits = false;
+        number = 0;
+        field += 1;
+    }
+    public mut Image Finish() {
+        if (at != length || output.Count != 1 || pixel != width * height || part != 0) {
+            fail GraphicsError.BadImage;
+        }
+        return output.RemoveAt(0);
+    }
+}
+
+public Image ReadPpm(string path) {
+    let bytes = File.ReadBytes(path);
+    let mut reader = PpmReader(bytes.Count);
+    foreach (b in bytes) { reader.Put(b); }
+    return reader.Finish();
+}

@@ -1,0 +1,134 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+extern "native" long SendMessageW(long window, int message, long w, long l);
+
+extern "native" long ImmCreateContext();
+extern "native" int ImmDestroyContext(long context);
+extern "native" int ImmGetCandidateWindow(long context, int index, long form);
+
+bool CheckCandidates() {
+    let caret = Rect(113, 72, 114, 99);
+    let form = CandidateForm(caret);
+    let copy = Buffer(32);
+    unsafe {
+        let data = (int*)form.Data;
+        if (*data != 0 || *(data + 1) != 128 || *(data + 2) != 113 || *(data + 3) != 99 ||
+            *(data + 4) != 113 || *(data + 5) != 72 || *(data + 6) != 114 || *(data + 7) != 99) { return false; }
+        // Use an isolated context. This leaves the desktop's selected
+        // input method and the currently focused application untouched.
+        let context = ImmCreateContext();
+        if (context == 0) { Print("IMM32 context unavailable.\n"); return true; }
+        let saved = ImmSetCandidateWindow(context, form.Data);
+        let read = ImmGetCandidateWindow(context, 0, copy.Data);
+        if (ImmDestroyContext(context) == 0 || saved == 0 || read == 0) { return false; }
+        let result = (int*)copy.Data;
+        let mut i = 0;
+        while (i < 8) {
+            if (*(data + i) != *(result + i)) { return false; }
+            i += 1;
+        }
+    }
+    Print("IMM32 candidate exclusion passed.\n");
+    return true;
+}
+
+bool ImeMessages(ref Desktop desktop, Peer first, Peer other) {
+    let units = Buffer(42);
+    unsafe {
+        let p = (ushort*)units.Data;
+        let mut i = 0;
+        while (i < 20) { *(p + i) = (ushort)97; i += 1; }
+        *(p + 9) = (ushort)0xd834;
+        *(p + 10) = (ushort)0xdd1e;
+        *(p + 19) = (ushort)0x0159;
+    }
+    let partial = FromUnits(first.Handle(), in units, 40, false);
+    let finalText = FromUnits(first.Handle(), in units, 40, true);
+    let expected = "aaaaaaaaa𝄞aaaaaaaař";
+    if (partial.Text != expected || finalText.Text != expected) { return false; }
+    let broken = try FromUnits(first.Handle(), in units, 20, true);
+    if (match broken { Ok(_) => true, Err(_) => false }) { return false; }
+    if (!PostInput(first.Handle(), partial)) { return false; }
+    let preview = desktop.Wait();
+    if (!first.Matches(preview) || preview.Kind != Signal.Compose || preview.Text != expected) { return false; }
+    unsafe { SendMessageW(first.Handle(), 0x10e, 0, 0); }
+    let cancelled = desktop.Wait();
+    if (!first.Matches(cancelled) || cancelled.Kind != Signal.Compose || cancelled.Text != "") { return false; }
+    if (!PostInput(first.Handle(), finalText)) { return false; }
+    if (!ExpectInput(ref desktop, first, expected)) { return false; }
+    // Different window, stale ticket and forged payload all fail closed.
+    if (ConsumeInput(other.Handle(), 1).Kind != Signal.Ignore ||
+        ConsumeInput(first.Handle(), 999999).Kind != Signal.Ignore) { return false; }
+    // Unconsumed preview must be reclaimed when its window closes.
+    let spare = desktop.Open("Temporary edit", 180, 80, false);
+    if (!PostInput(spare.Handle(), Event(spare.Handle(), Signal.Compose, 0, 0, 0))) { return false; }
+    desktop.Close(spare);
+    let messages = deliveries.Lock();
+    return messages.Count == 0;
+}
+
+bool ScaleShortcut(Peer peer) {
+    return PostInput(peer.Handle(), Event(peer.Handle(), Signal.Key, 0, 0, 457));
+}
+
+// Simulate three consecutive WM_DPICHANGED records in the hidden
+// window queue. Looking up the current DPI when dequeuing loses both
+// intermediate values. Include input to check the order of delivery.
+bool MonitorChanges(ref Desktop desktop, Peer first, Peer other) {
+    let system = desktop.DisplayPercent(first);
+    let sibling = desktop.DisplayPercent(other);
+    let size = desktop.Enlargement();
+    let firstDpi = system == 125 ? 192 : 120;
+    let secondDpi = system == 150 ? 96 : 144;
+    let before = DpiPercent(firstDpi * 100);
+    let after = DpiPercent(secondDpi * 100);
+    unsafe {
+        let handle = first.Handle();
+        let dpi = GetDpiForWindow(handle);
+        if (PostMessageW(handle, 32773, (long)firstDpi * 65537, 0) == 0 ||
+            PostMessageW(handle, 258, 246, 0) == 0 ||
+            PostMessageW(handle, 32773, (long)secondDpi * 65537, 0) == 0 ||
+            PostMessageW(handle, 32773, (long)dpi * 65537, 0) == 0) { return false; }
+    }
+    let moved = desktop.Wait();
+    if (!ValidScale(moved, first, before, size) || desktop.DisplayPercent(first) != before) { return false; }
+    let key = desktop.Wait();
+    if (key.Kind != Signal.Text || key.Text != "ö" || !first.Matches(key) ||
+        desktop.ScalePercent(first) != InterfacePercent(before, size)) { return false; }
+    if (!ValidScale(desktop.Wait(), first, after, size) || desktop.DisplayPercent(first) != after) { return false; }
+    if (!ValidScale(desktop.Wait(), first, system, size) || desktop.DisplayPercent(other) != sibling) { return false; }
+    // Override suppresses native events but releasing it uses the latest value.
+    desktop.SetDisplayPercent(first, 225);
+    if (system != 225 && !ValidScale(desktop.Poll(), first, 225, size)) { return false; }
+    unsafe { PostMessageW(first.Handle(), 32773, (long)firstDpi * 65537, 0); }
+    desktop.RequestClose(other);
+    let barrier = desktop.Wait();
+    if (barrier.Kind != Signal.Close || !other.Matches(barrier)) { return false; }
+    desktop.SetDisplayPercent(first, 0);
+    if (!ValidScale(desktop.Poll(), first, before, size)) { return false; }
+    unsafe { PostMessageW(first.Handle(), 32773, (long)GetDpiForWindow(first.Handle()) * 65537, 0); }
+    return ValidScale(desktop.Wait(), first, system, size);
+}
+
+int NativeKeys(ref Desktop desktop, Peer first, Peer other) {
+    unsafe {
+        if (SendMessageW(first.Handle(), 265, 65535, 0) != 1) { return 3; }
+        SendMessageW(first.Handle(), 265, 0x1d11e, 0);
+    }
+    if (!ExpectInput(ref desktop, first, "𝄞")) { return 4; }
+    unsafe {
+        PostMessageW(first.Handle(), 258, 0xd834, 0);
+        PostMessageW(other.Handle(), 258, 0xdd1e, 0);
+        PostMessageW(other.Handle(), 258, 233, 0);
+    }
+    if (!ExpectInput(ref desktop, other, "é")) { return 5; }
+    unsafe { PostMessageW(first.Handle(), 258, 0xdd1e, 0); }
+    if (!ExpectInput(ref desktop, first, "𝄞")) { return 6; }
+    unsafe { SendMessageW(other.Handle(), 646, 0x0159, 0); }
+    if (!ExpectInput(ref desktop, other, "ř")) { return 7; }
+    if (!ImeMessages(ref desktop, first, other)) { return 8; }
+    if (!MonitorChanges(ref desktop, first, other)) { return 14; }
+    if (!CheckCandidates() || desktop.PositionInput(other, Rect(9, 12, 10, 30))) { return 15; }
+    return 0;
+}

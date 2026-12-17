@@ -1,0 +1,21 @@
+module Vulkan;
+extern "native" long dlopen(long name, int flags);
+extern "native" long dlsym(long library, long name);
+extern "native" int dlclose(long library);
+
+long OpenLoader() {
+    let name = CString("libvulkan.so.1");
+    unsafe { return dlopen(name.Data, 2); }
+}
+long Lookup(long library, long name) { unsafe { return dlsym(library, name); } }
+void Unload(long library) { unsafe { dlclose(library); } }
+
+extern "native" int clock_gettime(int kind, long record);
+long Timestamp() {
+    let value = Block(16);
+    unsafe {
+        if (clock_gettime(1, value.Data) != 0) { return 0; }
+        let data = (long*)value.Data;
+        return *data * 1000000 + *(data + 1) / 1000;
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "desktop-examples"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+application = { path = "../application", target = "application" }
+
+[[target]]
+name = "greeting"
+kind = "exe"
+windowed = true
+entry = "Greeting.Main"
+sources = ["greeting.slurb", "show.slurb"]
+
+[[target]]
+name = "placement-test"
+kind = "exe"
+entry = "Greeting.Main"
+sources = ["greeting.slurb", "tests/placements.slurb"]

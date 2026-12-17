@@ -1,0 +1,451 @@
+module Port;
+import Graphics.Rect;
+import Graphics.Image;
+import Graphics.Scale;
+import Graphics.TextLine;
+
+// Properties use variants for both Get and GetAll. Only the registry
+// assigns Application.Id. Control values cannot be written through this
+// interface.
+bool Property(in AssistBus bus, in SpiItem item, in BusWriter outbox, string kind, string name) {
+    if (kind == SpiAccessible()) {
+        if (name == "Name") { outbox.Variant("s"); outbox.Text(item.Name.Copy()); }
+        else if (name == "Parent") { outbox.Variant("(so)"); item.ParentRef(in bus, in outbox); }
+        else if (name == "ChildCount") { outbox.Variant("i"); outbox.Number(item.Children.Count); }
+        else if (name == "Locale") { outbox.Variant("s"); outbox.Text("C"); }
+        else if (name == "Description" || name == "HelpText" || name == "AccessibleId") {
+            outbox.Variant("s");
+            outbox.Text(name == "Description" && item.RoleCode == 11 ? item.Value.Copy() : "");
+        } else if (name == "version") { outbox.Variant("u"); outbox.Unsigned(1); }
+        else { return false; }
+    } else if (kind == SpiApplication() && item.RoleCode == 75) {
+        if (name == "Id") { outbox.Variant("i"); outbox.Number(bus.ID); }
+        else if (name == "ToolkitName") { outbox.Variant("s"); outbox.Text("Slurb"); }
+        else if (name == "Version" || name == "ToolkitVersion") { outbox.Variant("s"); outbox.Text("0.1.0"); }
+        else if (name == "AtspiVersion") { outbox.Variant("s"); outbox.Text("2.1"); }
+        else if (name == "InterfaceVersion") { outbox.Variant("u"); outbox.Unsigned(1); }
+        else { return false; }
+    } else if (kind == SpiAction() && item.CanFocus() && name == "NActions") {
+        outbox.Variant("i"); outbox.Number(1);
+    } else if (kind == SpiValue() && item.RoleCode == 51) {
+        if (name == "Text") { outbox.Variant("s"); outbox.Text(item.Value.Copy()); }
+        else if (name == "CurrentValue") { outbox.Variant("d"); outbox.Real(item.Number); }
+        else if (name == "MinimumValue") { outbox.Variant("d"); outbox.Real(item.Minimum); }
+        else if (name == "MaximumValue") { outbox.Variant("d"); outbox.Real(item.Maximum); }
+        else if (name == "MinimumIncrement") { outbox.Variant("d"); outbox.Real(item.Increment); }
+        else { return false; }
+    } else if (kind == SpiText() && item.Editable() && name == "CharacterCount") {
+        outbox.Variant("i"); outbox.Number(item.Count());
+    } else if (kind == SpiText() && item.Editable() && name == "CaretOffset") {
+        outbox.Variant("i"); outbox.Number(item.Offset(item.Cursor));
+    } else { return false; }
+    outbox.End();
+    return true;
+}
+
+bool AllProperties(in AssistBus bus, in SpiItem item, in BusWriter outbox, string kind) {
+    let mut keys = Vector<string>();
+    if (kind == SpiAccessible()) {
+        keys = ["Name", "Parent", "ChildCount", "Locale", "Description", "HelpText", "AccessibleId", "version"];
+    } else if (kind == SpiApplication() && item.RoleCode == 75) {
+        keys = ["Id", "ToolkitName", "Version", "ToolkitVersion", "AtspiVersion", "InterfaceVersion"];
+    } else if (kind == SpiAction() && item.CanFocus()) { keys.Add("NActions"); }
+    else if (kind == SpiValue() && item.RoleCode == 51) {
+        keys = ["MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text"];
+    }
+    else if (kind == SpiText() && item.Editable()) { keys = ["CharacterCount", "CaretOffset"]; }
+    else if (kind != SpiComponent() || item.RoleCode == 75) { return false; }
+    outbox.Array("{sv}");
+    foreach (key in keys) {
+        outbox.Entry(); outbox.Text(key.Copy());
+        Property(in bus, in item, in outbox, kind.Copy(), key.Copy());
+        outbox.End();
+    }
+    outbox.End();
+    return true;
+}
+
+bool Properties(ref AssistBus bus, in SpiItem item, in BusMessage request, string method, in BusWriter outbox, ref Event event) {
+    if (method == "Get" && request.Matches("ss")) {
+        let reader = BusReader(in request);
+        let kind = reader.Name();
+        reader.Next();
+        return Property(in bus, in item, in outbox, kind, reader.Name());
+    }
+    if (method == "GetAll" && request.Matches("s")) {
+        let reader = BusReader(in request);
+        return AllProperties(in bus, in item, in outbox, reader.Name());
+    }
+    if (method == "Set" && request.Matches("ssv") && item.RoleCode == 51 && item.Enabled) {
+        let reader = BusReader(in request);
+        if (reader.Name() != SpiValue() || !reader.Next() || reader.Name() != "CurrentValue" ||
+            !reader.Next()) { return false; }
+        let real = reader.RealValue();
+        if (!(real >= (double)item.Minimum && real <= (double)item.Maximum) || (double)(int)real != real) {
+            return false;
+        }
+        let mut change = Event(item.Window, Signal.Assist, item.Child, 4, item.Serial);
+        change.Text = item.Value.Copy();
+        change.Anchor = (int)real;
+        *event = change;
+        return true;
+    }
+    if (method == "Set" && request.Matches("ssv") && item.RoleCode == 75) {
+        let reader = BusReader(in request);
+        if (reader.Name() != SpiApplication() || !reader.Next() || reader.Name() != "Id" || !reader.Next()) {
+            return false;
+        }
+        let id = reader.Id();
+        let sender = request.Field("sender");
+        if (id < 0 || (bus.Registry != "" && bus.Registry != sender)) { return false; }
+        bus.ID = id;
+        bus.Registry = sender;
+        return true;
+    }
+    return false;
+}
+
+bool Accessible(in AssistBus bus, in SpiItem item, in BusMessage request, string method, in BusWriter reply) {
+    if (method == "GetChildAtIndex" && request.Matches("i")) {
+        let reader = BusReader(in request);
+        let i = reader.Number();
+        if (i < 0 || i >= item.Children.Count) { return false; }
+        reply.Object(bus.Name.Copy(), item.Children[i].Copy());
+        return true;
+    }
+    if (!request.Matches("")) { return false; }
+    if (method == "GetChildren") {
+        reply.Array("(so)");
+        foreach (child in item.Children) { reply.Object(bus.Name.Copy(), child.Copy()); }
+        reply.End();
+    } else if (method == "GetRole") { reply.Unsigned(item.RoleCode); }
+    else if (method == "GetRoleName" || method == "GetLocalizedRoleName") { reply.Text(RoleName(item.RoleCode)); }
+    else if (method == "GetIndexInParent") { reply.Number(item.Index); }
+    else if (method == "GetState") { item.States(in reply); }
+    else if (method == "GetApplication") { reply.Object(bus.Name.Copy(), SpiRoot()); }
+    else if (method == "GetRelationSet") { item.Relations(in bus, in reply); }
+    else if (method == "GetAttributes") { reply.Array("{ss}"); reply.End(); }
+    else if (method == "GetInterfaces") { item.Interfaces(in reply); }
+    else { return false; }
+    return true;
+}
+
+void CacheItem(in AssistBus bus, in SpiItem item, in BusWriter reply) {
+    reply.Struct();
+    reply.Object(bus.Name.Copy(), item.Path.Copy());
+    reply.Object(bus.Name.Copy(), SpiRoot());
+    item.ParentRef(in bus, in reply);
+    reply.Number(item.Index); reply.Number(item.Children.Count);
+    item.Interfaces(in reply);
+    reply.Text(item.Name.Copy()); reply.Unsigned(item.RoleCode);
+    reply.Text(item.RoleCode == 11 ? item.Value.Copy() : "");
+    item.States(in reply);
+    reply.End();
+}
+
+void Cache(in AssistBus bus, in BusWriter reply) {
+    reply.Array("((so)(so)(so)iiassusau)");
+    let root = SpiItem(in bus, SpiRoot());
+    CacheItem(in bus, in root, in reply);
+    foreach (path in root.Children) {
+        let frame = SpiItem(in bus, path.Copy());
+        if (frame.RoleCode > 0) {
+            CacheItem(in bus, in frame, in reply);
+            foreach (entry in frame.Children) {
+                let item = SpiItem(in bus, entry.Copy());
+                if (item.RoleCode > 0) { CacheItem(in bus, in item, in reply); }
+            }
+        }
+    }
+    reply.End();
+}
+
+bool RequestFocus(in SpiItem item, ref Event event, int kind) {
+    if (!item.CanFocus() || !item.Enabled) { return false; }
+    *event = Event(item.Window, Signal.Assist, item.Child, kind, item.Serial);
+    return true;
+}
+bool Actions(in SpiItem item, in BusMessage request, string method, in BusWriter reply, ref Event event) {
+    if (!item.CanFocus()) { return false; }
+    if (method == "GetActions" && request.Matches("")) {
+        reply.Array("(sss)");
+        reply.Struct(); reply.Text(item.Action()); reply.Text(""); reply.Text(""); reply.End();
+        reply.End();
+        return true;
+    }
+    if (!request.Matches("i")) { return false; }
+    let reader = BusReader(in request);
+    let index = reader.Number();
+    if (method == "DoAction") {
+        let kind = item.Action() == "focus" ? 1 : 2;
+        reply.Boolean(index == 0 && RequestFocus(in item, ref event, kind));
+        return true;
+    }
+    if (index != 0) { return false; }
+    if (method == "GetName" || method == "GetLocalizedName") { reply.Text(item.Action()); }
+    else if (method == "GetDescription" || method == "GetKeyBinding") { reply.Text(""); }
+    else { return false; }
+    return true;
+}
+
+Rect Extent(long link, in SpiItem item, int kind) {
+    if (kind < 0 || kind > 2 || item.Window == 0) { fail HostError.Invalid; }
+    let mut area = item.Box;
+    let info = Buffer(256);
+    unsafe {
+        let p = (int*)info.Data;
+        if (item.Child == 0) {
+            if (XGetWindowAttributes(link, item.Window, info.Data) == 0) { fail HostError.Read; }
+            area = Rect(0, 0, *(p + 2), *(p + 3));
+        }
+        if (kind == 0) {
+            let root = XDefaultRootWindow(link);
+            if (XTranslateCoordinates(link, item.Window, root, 0, 0, info.Data, info.Data + 4, info.Data + 8) == 0) {
+                fail HostError.Read;
+            }
+            area = Rect(area.Left + *p, area.Top + *(p + 1), area.Right + *p, area.Bottom + *(p + 1));
+        }
+    }
+    return area;
+}
+
+bool Component(in AssistBus bus, in SpiItem item, in BusMessage request, string method,
+               in BusWriter reply, ref Event event) {
+    if (item.Window == 0) { return false; }
+    if (request.Matches("")) {
+        if (method == "GrabFocus") { reply.Boolean(RequestFocus(in item, ref event, 1)); }
+        else if (method == "GetLayer") { reply.Unsigned(item.Child == 0 ? 7 : 3); }
+        else if (method == "GetMDIZOrder") { reply.Basic(110, 0); }
+        else if (method == "GetAlpha") { reply.Basic(100, 4607182418800017408); }
+        else if (method == "GetSize") {
+            let box = Extent(bus.Link, in item, 1);
+            reply.Number(box.Right - box.Left); reply.Number(box.Bottom - box.Top);
+        } else { return false; }
+        return true;
+    }
+    if (request.Matches("u") && (method == "GetExtents" || method == "GetPosition")) {
+        let input = BusReader(in request);
+        let box = Extent(bus.Link, in item, input.CoordinateType());
+        let full = method == "GetExtents";
+        if (full) { reply.Struct(); }
+        reply.Number(box.Left); reply.Number(box.Top);
+        if (full) { reply.Number(box.Right - box.Left); reply.Number(box.Bottom - box.Top); reply.End(); }
+        return true;
+    }
+    if (request.Matches("iiu") && (method == "Contains" || method == "GetAccessibleAtPoint")) {
+        let input = BusReader(in request);
+        let x = input.Number(); input.Next();
+        let y = input.Number(); input.Next();
+        let kind = input.CoordinateType();
+        let box = Extent(bus.Link, in item, kind);
+        if (method == "Contains") { reply.Boolean(box.Contains(x, y)); return true; }
+        let mut i = item.Children.Count;
+        while (i > 0 && box.Contains(x, y)) {
+            i -= 1;
+            let child = SpiItem(in bus, item.Children[i].Copy());
+            if (child.Box.Contains(x - box.Left, y - box.Top)) {
+                reply.Object(bus.Name.Copy(), child.Path.Copy());
+                return true;
+            }
+        }
+        reply.Object("", "/org/a11y/atspi/null");
+        return true;
+    }
+    return false;
+}
+
+bool SelectRange(in SpiItem item, in TextLine line, int a, int b, ref Event event) {
+    let first = line.StopAtScalar(a);
+    let last = line.StopAtScalar(b);
+    if (!item.Enabled || first < 0 || last < 0) { return false; }
+    let mut change = Event(item.Window, Signal.Assist, item.Child, 3, item.Serial);
+    change.Text = item.Value.Copy();
+    change.Anchor = first; change.Cursor = last;
+    *event = change;
+    return true;
+}
+
+bool TextRequest(in SpiItem item, in BusMessage request, string method, in BusWriter reply, ref Event event) {
+    if (!item.Editable()) { return false; }
+    let line = TextLine(item.Value.Copy(), 20);
+    let count = line.ScalarOffset(line.Count());
+    let selected = item.Anchor != item.Cursor;
+    let cursor = line.ScalarOffset(item.Cursor);
+    if (method == "GetNSelections" && request.Matches("")) {
+        reply.Number(selected ? 1 : 0);
+        return true;
+    }
+    if (request.Matches("ii")) {
+        let args = BusReader(in request);
+        let first = args.Number(); args.Next();
+        let end = args.Number();
+        if (method == "GetText") {
+            let last = end == -1 ? count : end;
+            if (first < 0 || first > last || last > count) { return false; }
+            reply.Text(line.ScalarSlice(first, last));
+            return true;
+        }
+        if (method == "AddSelection") {
+            reply.Boolean(!selected && SelectRange(in item, in line, first, end, ref event));
+            return true;
+        }
+    }
+    if (request.Matches("i")) {
+        let input = BusReader(in request);
+        let index = input.Number();
+        if (method == "GetCharacterAtOffset") {
+            if (index < 0 || index >= count) { return false; }
+            let character = line.ScalarSlice(index, index + 1);
+            foreach (ch in character.Scalars()) { reply.Number((int)ch); }
+            return true;
+        }
+        if (method == "SetCaretOffset") {
+            reply.Boolean(SelectRange(in item, in line, index, index, ref event));
+            return true;
+        }
+        if (method == "RemoveSelection") {
+            reply.Boolean(index == 0 && selected && SelectRange(in item, in line, cursor, cursor, ref event));
+            return true;
+        }
+        if (method == "GetSelection" && index == 0 && selected) {
+            let anchor = line.ScalarOffset(item.Anchor);
+            reply.Number(anchor < cursor ? anchor : cursor);
+            reply.Number(anchor < cursor ? cursor : anchor);
+            return true;
+        }
+    }
+    if (method == "SetSelection" && request.Matches("iii")) {
+        let reader = BusReader(in request);
+        let ordinal = reader.Number(); reader.Next();
+        let startAt = reader.Number(); reader.Next();
+        reply.Boolean(ordinal == 0 && selected && SelectRange(in item, in line, startAt, reader.Number(), ref event));
+        return true;
+    }
+    return false;
+}
+
+bool DispatchRequest(ref AssistBus bus, in SpiItem item, in BusMessage request, in BusWriter reply, ref Event event) {
+    let kind = request.Field("interface");
+    let method = request.Field("member");
+    if (kind == SpiAccessible()) { return Accessible(in bus, in item, in request, method, in reply); }
+    if (kind == "org.freedesktop.DBus.Properties") {
+        return Properties(ref bus, in item, in request, method, in reply, ref event);
+    }
+    if (kind == SpiComponent()) { return Component(in bus, in item, in request, method, in reply, ref event); }
+    if (kind == SpiAction()) { return Actions(in item, in request, method, in reply, ref event); }
+    if (kind == SpiText()) { return TextRequest(in item, in request, method, in reply, ref event); }
+    if (kind == SpiApplication() && item.RoleCode == 75) {
+        if (method == "GetLocale" && request.Matches("u")) { reply.Text("C"); return true; }
+        if (method == "GetApplicationBusAddress" && request.Matches("")) { reply.Text(""); return true; }
+    }
+    if (kind == "org.freedesktop.DBus.Peer" && method == "Ping" && request.Matches("")) { return true; }
+    return false;
+}
+
+Event MethodCall(ref AssistBus bus, in BusMessage request) {
+    let channel = bus.Connection.Handle;
+    let mut event = Event(0, Signal.Ignore, 0, 0, 0);
+    let path = request.Field("path");
+    let result = request.Reply();
+    let writer = BusWriter(in result);
+    if (path == "/org/a11y/atspi/cache" && request.Field("interface") == "org.a11y.atspi.Cache" &&
+        request.Field("member") == "GetItems" && request.Matches("")) {
+        Cache(in bus, in writer);
+    } else {
+        let item = SpiItem(in bus, path);
+        if (item.RoleCode == 0) {
+            request.Reject(channel, "UnknownObject");
+            return event;
+        }
+        if (!DispatchRequest(ref bus, in item, in request, in writer, ref event)) {
+            request.Reject(channel, "UnknownMethod");
+            return Event(0, Signal.Ignore, 0, 0, 0);
+        }
+    }
+    if (!result.Send(channel)) { fail HostError.Read; }
+    return event;
+}
+
+// One bus message per turn. Give pending pointer and keyboard input a
+// turn after every request and let a rendering worker poll without delay.
+Event PumpBus(ref AssistBus bus, ref int fd, ref bool sending) {
+    let idle = Event(0, Signal.Idle, 0, 0, 0);
+    if (bus.FD < 0) { return idle; }
+    let channel = bus.Connection.Handle;
+    unsafe {
+        let transfer = (native fn(long, int) -> int)DBus("connection_read_write");
+        let pop = (native fn(long) -> long)DBus("connection_pop_message");
+        let writing = (native fn(long) -> int)DBus("connection_has_messages_to_send");
+        if (transfer(channel, 0) == 0) { bus.FD = -1; return idle; }
+        *fd = bus.FD;
+        *sending = writing(channel) != 0;
+        let request = BusMessage(pop(channel));
+        if (request.Handle == 0) { return idle; }
+        if (request.Kind() == 1) {
+            let outcome = try MethodCall(ref bus, in request);
+            return outcome catch (err) => {
+                request.Reject(channel, "InvalidArgs");
+                Event(0, Signal.Ignore, 0, 0, 0)
+            };
+        }
+        if (request.Kind() == 2 && request.Matches("(so)")) {
+            bus.Registry = request.Field("sender");
+        }
+    }
+    return Event(0, Signal.Ignore, 0, 0, 0);
+}
+
+Vector<SpiFrame> FramesFor(in Vector<Peer> peers) {
+    let trees = published.Lock();
+    let mut result = Vector<SpiFrame>();
+    foreach (peer in peers) {
+        let i = PublicationFor(in trees, peer.Handle());
+        if (i >= 0) { result.Add(SpiFrame(peer.Handle(), trees[i].Serial)); }
+    }
+    return result;
+}
+
+Event ServiceBus(long link, in Vector<Peer> peers, ref int fd, ref bool sending) {
+    let mut all = assistBuses.Lock();
+    let mut i = SpiIndex(in all, link);
+    if (i < 0) {
+        let initial = FramesFor(in peers);
+        if (initial.Count == 0) { return Event(0, Signal.Idle, 0, 0, 0); }
+        let mut bus = AssistBus(link);
+        bus.Frames = initial;
+        bus.Revision = Revision();
+        i = all.Count;
+        all.Add(bus);
+    }
+    let current = all.GetMut(i);
+    if (current.FD >= 0) {
+        // One connection can have multiple top-level windows.
+        SyncFrames(ref current, in peers);
+    }
+    return PumpBus(ref current, ref fd, ref sending);
+}
+
+Event BeforeX(long link, bool block, in Vector<Peer> peers) {
+    let mut fd = -1;
+    let mut sending = false;
+    let outcome = try ServiceBus(link, in peers, ref fd, ref sending);
+    let event = outcome catch (error) => {
+        // Loss of the optional service must leave normal input usable.
+        fd = -1;
+        Event(0, Signal.Idle, 0, 0, 0)
+    };
+    if (event.Kind == Signal.Assist) { return event; }
+    unsafe {
+        // Paint here tells ReadEvent to continue with XNextEvent.
+        if (XPending(link) > 0) { return Event(0, Signal.Paint, 0, 0, 0); }
+        if (!block || event.Kind == Signal.Ignore) { return event; }
+        if (fd < 0) { return Event(0, Signal.Paint, 0, 0, 0); }
+        let slots = Buffer(16);
+        let p = (int*)slots.Data;
+        *p = XConnectionNumber(link); *(p + 1) = 1;
+        *(p + 2) = fd; *(p + 3) = sending ? 5 : 1;
+        // Never hold a Slurb mutex while blocked on either socket.
+        poll(slots.Data, 2, -1);
+    }
+    return Event(0, Signal.Ignore, 0, 0, 0);
+}

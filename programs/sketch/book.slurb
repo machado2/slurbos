@@ -1,0 +1,168 @@
+// A small pixel book for the freestanding target. History is a ring of
+// completed images. A separate working image holds the current gesture.
+// Header 0 preview, 4 first slot, 8 count, 12 cursor, 16 next revision,
+// 20 saved revision, 24 tool, 28 dragging, 32 scale, 36/40 page origin,
+// 44/48 stroke point, 52/56 last pointer, 60/64 saved pan, 68 close
+// question, 72 file grant, 76 size, 80 status. Slots from 128 hold an
+// image and its revision. Only memory belonging to this app is used.
+int PaperWidth() => 160;
+int PaperHeight() => 112;
+int HistoryLimit() => 12;
+int Slot(int d, int index) => d + 128 + (UiLoad(d + 4) + index) % HistoryLimit() * 8;
+int Current(int d) => Slot(d, UiLoad(d + 12));
+int Committed(int d) => UiLoad(Current(d));
+int Dirty(int d) => UiLoad(Current(d) + 4) == UiLoad(d + 20) ? 0 : 1;
+int Mode(int d) => UiLoad(d + 24);
+int Dragging(int d) => UiLoad(d + 28);
+int Zoom(int d) => UiLoad(d + 32);
+int OriginX(int d) => UiLoad(d + 36) - 8192;
+int OriginY(int d) => UiLoad(d + 40) - 8192;
+int Span(int n, int percent) => (n * percent + 50) / 100;
+int Wide(int d) => Span(PaperWidth(), Zoom(d));
+int High(int d) => Span(PaperHeight(), Zoom(d));
+int PointX(int d, int x) => PageOffset(x, OriginX(d), PaperWidth(), Wide(d));
+int PointY(int d, int y) => PageOffset(y, OriginY(d), PaperHeight(), High(d));
+int Bound(int n, int lo, int hi) => n < lo ? lo : (n > hi ? hi : n);
+int Origin(int d, int x, int y) {
+    UiStore(d + 36, Bound(x, 9 - Wide(d), 1015) + 8192);
+    return UiStore(d + 40, Bound(y, 69 - High(d), 759) + 8192);
+}
+int Center(int s, int d) {
+    let x = UiLoad(s + 512) / 2;
+    let y = (UiLoad(s + 516) + 60) / 2;
+    UiStore(d + 52, x); UiStore(d + 56, y);
+    return Origin(d, x - Wide(d) / 2, y - High(d) / 2);
+}
+int AdjustZoom(int d, bool closer) {
+    let next = ZoomLevel(Zoom(d), closer);
+    let x = UiLoad(d + 52);
+    let y = UiLoad(d + 56);
+    let left = x - PageOffset(x, OriginX(d), Span(PaperWidth(), next), Wide(d));
+    let top = y - PageOffset(y, OriginY(d), Span(PaperHeight(), next), High(d));
+    UiStore(d + 32, next);
+    return Origin(d, left, top);
+}
+int Page() => UiImage(PaperWidth(), PaperHeight(), 4 * PaperWidth());
+int Book(int s) {
+    let d = UiAllocate(1);
+    if (d < 0) { return -1; }
+    let first = Page();
+    let preview = Page();
+    if (first < 0 || preview < 0) { return -1; }
+    UiFill(first, 0, 0, PaperWidth(), PaperHeight(), 0xffffff);
+    UiStore(d, preview);
+    UiStore(d + 8, 1);
+    UiStore(d + 16, 2);
+    UiStore(d + 20, 1);
+    UiStore(d + 24, 1);
+    UiStore(d + 32, 300);
+    UiStore(d + 76, 1);
+    UiStore(Current(d), first);
+    UiStore(Current(d) + 4, 1);
+    Center(s, d);
+    return d;
+}
+int Same(int a, int b) {
+    let size = PaperWidth() * PaperHeight() * 4;
+    let left = UiLoad(a);
+    let right = UiLoad(b);
+    let mut i = 0;
+    while (i < size) {
+        if (Peek(left + i) != Peek(right + i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+int Remember(int d) {
+    let preview = UiLoad(d);
+    if (Same(preview, Committed(d)) == 1) { return 0; }
+    let mut next = UiLoad(d + 12) + 1;
+    if (next == HistoryLimit()) {
+        UiStore(d + 4, (UiLoad(d + 4) + 1) % HistoryLimit());
+        next -= 1;
+    }
+    let slot = Slot(d, next);
+    let mut spare = UiLoad(slot);
+    if (spare == 0) {
+        spare = Page();
+        if (spare < 0) { return -1; }
+    }
+    // Swapping the two references commits a stroke without copying it.
+    UiStore(d, spare);
+    UiStore(slot, preview);
+    UiStore(slot + 4, UiLoad(d + 16));
+    UiStore(d + 16, UiLoad(d + 16) + 1);
+    UiStore(d + 12, next);
+    return UiStore(d + 8, next + 1);
+}
+int Stamp(int image, int x, int y, int radius, int colour) {
+    let mut dy = 0 - radius;
+    while (dy <= radius) {
+        let span = BrushSpan(radius, dy);
+        UiFill(image, x - span, y + dy, span * 2 + 1, 1, colour);
+        dy += 1;
+    }
+    return 0;
+}
+int Stroke(int d, int x0, int y0, int x1, int y1) {
+    let c = UiLoad(d);
+    let erase = Mode(d) == 3;
+    let colour = erase ? 0xffffff : 0x183242;
+    let radius = BrushSize(UiLoad(d + 76), erase);
+    let dx = x0 > x1 ? x0 - x1 : x1 - x0;
+    let dy = y0 > y1 ? y0 - y1 : y1 - y0;
+    let reverse = dx >= dy ? x0 > x1 : y0 > y1;
+    let first = reverse ? x1 : x0;
+    let top = reverse ? y1 : y0;
+    let last = reverse ? x0 : x1;
+    let bottom = reverse ? y0 : y1;
+    let steps = dx > dy ? dx : dy;
+    if (steps == 0) { return Stamp(c, first, top, radius, colour); }
+    let mut i = 0;
+    while (i <= steps) {
+        let a = (i * dx + steps / 2) / steps;
+        let b = (i * dy + steps / 2) / steps;
+        Stamp(c, first + (last < first ? 0 - a : a), top + (bottom < top ? 0 - b : b), radius, colour);
+        i += 1;
+    }
+    return 0;
+}
+int ResetPreview(int d) {
+    return UiBlit(UiLoad(d), 0, 0, Committed(d), 0, 0, PaperWidth(), PaperHeight());
+}
+int AbortStroke(int d) {
+    if (Dragging(d) != 0 && Mode(d) == 4) {
+        Origin(d, UiLoad(d + 60) - 8192, UiLoad(d + 64) - 8192);
+    }
+    return UiStore(d + 28, 0);
+}
+int Gesture(int s, int d, int x, int y, bool down) {
+    let mode = Mode(d);
+    if (Dragging(d) == 0) {
+        if (!down || x < 8 || x >= UiLoad(s + 512) - 8 || y < 68 || y >= UiLoad(s + 516) - 8) { return 0; }
+        let a = PointX(d, x);
+        let b = PointY(d, y);
+        if (mode != 4 && (a < 0 || b < 0 || a >= PaperWidth() || b >= PaperHeight())) { return 0; }
+        UiStore(d + 28, 1);
+        UiStore(d + 44, a + 8192); UiStore(d + 48, b + 8192);
+        UiStore(d + 52, x); UiStore(d + 56, y);
+        UiStore(d + 60, UiLoad(d + 36)); UiStore(d + 64, UiLoad(d + 40));
+        UiStore(d + 80, 0);
+        if (mode != 4) { ResetPreview(d); }
+    }
+    if (mode == 4) {
+        Origin(d, OriginX(d) + x - UiLoad(d + 52), OriginY(d) + y - UiLoad(d + 56));
+    } else {
+        let a = PointX(d, x);
+        let b = PointY(d, y);
+        if (mode == 2) { ResetPreview(d); }
+        Stroke(d, UiLoad(d + 44) - 8192, UiLoad(d + 48) - 8192, a, b);
+        if (mode != 2) { UiStore(d + 44, a + 8192); UiStore(d + 48, b + 8192); }
+    }
+    UiStore(d + 52, x); UiStore(d + 56, y);
+    if (!down) {
+        UiStore(d + 28, 0);
+        if (mode != 4 && Remember(d) < 0) { UiStore(d + 80, 3); }
+    }
+    return 1;
+}

@@ -1,0 +1,205 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Ppm;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+
+int Strokes() {
+    let mut a = Picture(Blank(96, 64));
+    let mut b = Picture(Blank(96, 64));
+    let white = Rgba(255, 255, 255, 255);
+    a.View.Arrange(Rect(0, 0, 96, 64), Scale(100));
+    b.View.Arrange(Rect(0, 0, 96, 64), Scale(100));
+    a.Begin(0, 0); a.End(95, 95);
+    b.Begin(0, 0);
+    let mut k = 1;
+    while (k < 95) { b.Drag(k, k); k += 1; }
+    b.End(95, 95);
+    if (a.Page().Words() != b.Page().Words() || a.Page().Pixel(63, 63) != a.Color) { return 1; }
+    if (!a.Dirty() || !a.CanUndo() || a.Active()) { return 2; }
+    a.Undo();
+    if (a.Dirty() || a.CanUndo() || !b.Dirty() || !a.CanRedo()) { return 3; }
+    a.Mode = Tool.Eraser;
+    a.Begin(5, 5); a.End(15, 15);
+    if (a.Dirty() || !a.CanRedo()) { return 4; }
+    a.Redo();
+    a.Begin(30, 30); a.End(30, 30);
+    if (a.Page().Pixel(30, 30) != white || a.Page().Pixel(10, 10) != a.Color) { return 5; }
+    a.Mode = Tool.Line;
+    a.Begin(0, 45); a.Drag(90, 45);
+    let mut frame = Canvas(Blank(96, 70));
+    a.Draw(ref frame);
+    if (frame.View().Pixel(65, 45) != a.Color || a.Page().Pixel(65, 45) != white) { return 6; }
+    a.Drag(0, 20);
+    a.Draw(ref frame);
+    if (frame.View().Pixel(65, 45) != white) { return 7; }
+    a.Cancel(); a.End(90, 45);
+    a.Undo();
+    if (a.Page().Words() != b.Page().Words()) { return 8; }
+    a.Begin(90, 1); a.End(-800, 1);
+    if (a.CanRedo() || a.Page().Pixel(0, 1) != a.Color) { return 9; }
+    return 0;
+}
+
+int CameraTests(int percent) {
+    let mut p = Picture(Blank(100, 80));
+    let display = Scale(percent);
+    let area = display.Pixels(Rect(30, 16, 500, 410));
+    p.View.Arrange(area, display);
+    let x = p.View.CenterX() + display.Edge(9);
+    let y = p.View.CenterY() - display.Edge(12);
+    let sx = p.View.X(x);
+    let sy = p.View.Y(y);
+    p.View.Step(true, x, y);
+    if (p.View.X(x) != sx || p.View.Y(y) != sy) { return 10; }
+    foreach (level in [50, 100, 125, 200, 800]) {
+        p.View.SetZoom(level.Copy(), x, y);
+        p.Mode = Tool.Pan;
+        p.Begin(x, y); p.End(x + 7, y - 3);
+        let dest = p.View.Destination();
+        p.Begin(x, y); p.Drag(x + 200, y + 100);
+        p.Cancel();
+        if (p.Dirty() || p.View.Destination() != dest) { return 11; }
+        let px = p.View.CenterX();
+        let py = p.View.CenterY();
+        let u = p.View.X(px);
+        let v = p.View.Y(py);
+        p.Mode = Tool.Pencil;
+        p.Radius = 0;
+        p.Begin(px, py); p.End(px, py);
+        if (p.Page().Pixel(u, v) != p.Color) { return 12; }
+        let mut frame = Canvas(Blank(area.Right + 1, area.Bottom + 1));
+        frame.Clear((uint)0);
+        p.Draw(ref frame);
+        if (frame.View().Pixel(px, py) != p.Color || frame.View().Pixel(px, area.Top - 1) != (uint)0) { return 13; }
+        p.Undo();
+    }
+    let previous = p.View.Destination();
+    let err = try p.View.Arrange(Rect(4, 4, 4, 200), display);
+    if (match err { Ok() => true, Err(_) => p.View.Destination() != previous }) { return 14; }
+    if (p.Dirty()) { return 15; }
+    return 0;
+}
+
+int Revisions() {
+    let mut p = Picture(Blank(12, 12));
+    p.View.Arrange(Rect(0, 0, 12, 12), Scale(100));
+    p.Begin(1, 1); p.End(3, 3);
+    let first = p.BeginSave();
+    let duplicate = try p.BeginSave();
+    if (match duplicate { Ok(_) => true, Err(_) => false }) { return 21; }
+    p.Begin(8, 9); p.End(8, 9);
+    p.FinishSave(first.Id, true);
+    if (!p.Dirty() || first.Layer.View().Pixel(8, 9) == p.Color) { return 22; }
+    p.Undo();
+    if (p.Dirty()) { return 23; }
+    p.Redo();
+    let second = p.BeginSave();
+    let stale = try p.FinishSave(first.Id, true);
+    if (match stale { Ok() => true, Err(_) => false }) { return 24; }
+    p.FinishSave(second.Id, false);
+    if (!p.Dirty()) { return 25; }
+    let third = p.BeginSave();
+    p.FinishSave(third.Id, true);
+    if (p.Dirty()) { return 26; }
+    let mut n = 0;
+    while (n < 56) {
+        p.Mode = n % 2 == 0 ? Tool.Eraser : Tool.Pencil;
+        p.Begin(1, 1); p.End(1, 1);
+        n += 1;
+    }
+    let mut steps = 0;
+    while (p.CanUndo()) { p.Undo(); steps += 1; }
+    if (steps != 47 || !p.Dirty()) { return 27; }
+    return 0;
+}
+
+int Layers() {
+    let mut p = Picture(Blank(30, 20));
+    p.View.Arrange(Rect(0, 0, 30, 20), Scale(100));
+    if (p.ChangeLayer(LayerAction.Remove, 0, "") || p.ChangeLayer(LayerAction.Move, 1, "") ||
+        p.ChangeLayer(LayerAction.Rename, 0, " ") || p.ChangeLayer(LayerAction.Opacity, 101, "") ||
+        p.Dirty()) { return 30; }
+    let red = Rgba(255, 0, 0, 255);
+    let blue = Rgba(0, 0, 255, 255);
+    p.Color = red;
+    p.Begin(2, 5); p.End(20, 5);
+    if (!p.ChangeLayer(LayerAction.Add, 0, "Ink") || p.Book.Plan().Selected != 1 ||
+        p.Book.Plan().Items.Count != 2 || p.Book.Sheet(1).View().Pixel(2, 5) != (uint)0) { return 31; }
+    p.Color = blue;
+    p.Begin(7, 1); p.Drag(7, 15);
+    if (p.ChangeLayer(LayerAction.Remove, 0, "")) { return 32; }
+    let mut screen = Canvas(Blank(30, 20));
+    p.Draw(ref screen);
+    if (screen.View().Pixel(7, 5) != blue || p.Page().Pixel(7, 5) != red) { return 33; }
+    p.End(7, 15);
+    if (p.Page().Pixel(7, 5) != blue || p.Book.Sheet(0).View().Pixel(7, 5) != red) { return 34; }
+    let stamp = p.Version();
+    p.PreviewOpacity(50);
+    p.Draw(ref screen);
+    if (screen.View().Pixel(7, 5) != Rgba(127, 0, 128, 255) || p.Page().Pixel(7, 5) != blue ||
+        p.Version() != stamp || p.Book.Plan().Items[1].Opacity != 100) { return 52; }
+    let original = p.BeginSave();
+    p.PreviewOpacity(0);
+    p.Draw(ref screen);
+    if (screen.View().Pixel(7, 5) != red || original.Sheets[1].Opacity != 100) { return 53; }
+    p.FinishSave(original.Id, true);
+    p.Cancel();
+    p.Draw(ref screen);
+    if (screen.View().Pixel(7, 5) != blue || p.PreviewingOpacity() || p.Dirty()) { return 54; }
+    if (!p.ChangeLayer(LayerAction.Opacity, 50, "") || p.Page().Pixel(7, 5) != Rgba(127, 0, 128, 255) ||
+        p.ChangeLayer(LayerAction.Opacity, 50, "")) { return 35; }
+    if (!p.ChangeLayer(LayerAction.Rename, 0, "Azul · ação")) { return 36; }
+    let save = p.BeginSave();
+    if (!p.ChangeLayer(LayerAction.Move, 0, "") || p.Page().Pixel(7, 5) != red ||
+        p.Book.Plan().Selected != 0) { return 37; }
+    p.FinishSave(save.Id, true);
+    if (!p.Dirty() || save.Sheets.Count != 2 || save.Sheets[1].Name != "Azul · ação" ||
+        save.Sheets[1].Opacity != 50 || save.Sheets[1].Pixels.Pixel(7, 5) != blue) { return 38; }
+    p.Undo();
+    if (p.Dirty() || !p.ChangeLayer(LayerAction.Select, 0, "") || p.Dirty() || !p.CanRedo()) { return 39; }
+    p.Redo();
+    if (p.Page().Pixel(7, 5) != red || !p.ChangeLayer(LayerAction.Move, 1, "")) { return 40; }
+    if (!p.ChangeLayer(LayerAction.Visibility, 0, "") || p.Page().Pixel(7, 5) != red) { return 41; }
+    p.Begin(1, 1);
+    if (p.Active()) { return 42; }
+    p.Undo();
+    p.Mode = Tool.Eraser;
+    p.Begin(7, 5); p.End(7, 5);
+    if (p.CanRedo() || p.Page().Pixel(7, 5) != red || p.Book.Sheet(1).View().Pixel(7, 5) != (uint)0) {
+        return 43;
+    }
+    if (!p.ChangeLayer(LayerAction.Remove, 0, "") || p.Book.Plan().Items.Count != 1) { return 44; }
+    p.Undo();
+    if (p.Book.Plan().Items.Count != 2 || p.Book.Plan().Items[1].Name != "Azul · ação" ||
+        p.Book.Sheet(1).View().Pixel(7, 14) != blue) { return 45; }
+    if (!p.ChangeLayer(LayerAction.Select, 0, "") || !p.ChangeLayer(LayerAction.Visibility, 0, "") ||
+        p.Page().Pixel(7, 5) != (uint)0 || p.Page().Pixel(7, 14) != Rgba(0, 0, 255, 128)) { return 46; }
+    let mut i = 0;
+    while (i < 64) {
+        if (!p.ChangeLayer(LayerAction.Rename, 0, $"Papel {i}")) { return 47; }
+        i += 1;
+    }
+    let mut steps = 0;
+    while (p.CanUndo()) { p.Undo(); steps += 1; }
+    if (steps != 47 || p.Page().Pixel(7, 14) != Rgba(0, 0, 255, 128)) { return 48; }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let strokes = Strokes();
+    if (strokes != 0) { return strokes; }
+    foreach (percent in [100, 125, 200]) {
+        let result = CameraTests(percent.Copy());
+        if (result != 0) { return result; }
+    }
+    let result = Revisions();
+    if (result != 0) { return result; }
+    return Layers();
+}

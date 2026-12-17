@@ -1,0 +1,155 @@
+// Each client has an inbound channel, a reply channel, and an ordered
+// event channel at 0, 4, 8. Head and count at 12 and 16 index 32 event
+// slots from 64. Flag 20 requests retirement and 24 holds the minor version.
+int Disconnect(int a) => UiStore(a + 20, 1);
+int Deliver(int a) {
+    while (UiLoad(a + 16) != 0 && UiLoad(a + 20) == 0) {
+        let head = UiLoad(a + 12);
+        let slot = a + 64 + head * 16;
+        let mut k = 0;
+        while (k < 15) {
+            Set(k, Peek(slot + k));
+            k += 1;
+        }
+        let status = SendFor(UiLoad(a + 8), 15, 0);
+        if (status == -6) { return 0; }
+        if (status != 0) { return Disconnect(a); }
+        UiStore(a + 12, (head + 1) % 32);
+        UiStore(a + 16, UiLoad(a + 16) - 1);
+    }
+    return 0;
+}
+
+// Only adjacent moves with identical button state and adjacent sizes
+// can replace each other. Never drop a key or a release in isolation.
+int Queue(int c, int i, int kind, int first, int second, int third) {
+    let a = Peer(c, i);
+    if (UiLoad(a + 20) != 0) { return 0; }
+    let head = UiLoad(a + 12);
+    let mut count = UiLoad(a + 16);
+    let generation = Field(c, i, 52);
+    if (count > 0 && (kind == 17 || kind == 18)) {
+        let last = a + 64 + ((head + count - 1) % 32) * 16;
+        if (Peek(last) == kind && Peek(last + 1) == i && UiLoad(last + 2) == generation && Peek(last + 10) == third) {
+            count -= 1;
+        }
+    }
+    if (count >= 32) { return Disconnect(a); }
+    let slot = a + 64 + ((head + count) % 32) * 16;
+    Poke(slot, kind);
+    Poke(slot + 1, i);
+    UiStore(slot + 2, generation);
+    Poke(slot + 6, first & 255);
+    Poke(slot + 7, first >> 8);
+    Poke(slot + 8, second & 255);
+    Poke(slot + 9, second >> 8);
+    Poke(slot + 10, third);
+    UiStore(slot + 11, Field(c, i, 64));
+    UiStore(a + 16, count + 1);
+    return Deliver(a);
+}
+
+// Restrict a transferred address to send only. TryPass also checks the
+// handle kind without stopping the compositor on a bad introduction.
+int Sender(int landed) {
+    if (landed <= 0) { return -1; }
+    let sender = Share(landed, 2);
+    Close(landed);
+    return sender;
+}
+
+int Admit(int c, int n) {
+    if (n < 0) {
+        Close(2);
+        return UiStore(c + 3124, 1);
+    }
+    let reply = Sender(n >> 8);
+    if (reply < 0) { return -1; }
+    let mut p = 0;
+    while (p < Clients() && UiLoad(Client(c, p)) != 0) { p += 1; }
+    if ((n & 255) != 3 || Get(0) != 1 || Get(1) != 1 || Get(2) > 3 || p == Clients()) {
+        return Close(reply);
+    }
+    let pipe = UiPipe();
+    if (pipe < 0) { return Close(reply); }
+    // Advertise the per-client surface limit in this placement mode.
+    Set(3, Workspace(c) && !Session(c) ? 1 : Windows());
+    UiShort(4, 1024);
+    UiShort(6, 768);
+    if (TryPass(reply, 8, pipe & 255) != 0) {
+        Close(pipe & 255);
+        Close(pipe >> 8);
+        return Close(reply);
+    }
+    let a = Client(c, p);
+    UiStore(a, pipe >> 8);
+    UiStore(a + 4, reply);
+    UiStore(a + 24, Get(2));
+    return 0;
+}
+
+// A well-behaved client has at most one outstanding synchronous request.
+// A full or dead reply port cannot delay the rest of the desktop.
+int Reply(int a, int length, int handle) {
+    if (TryPass(UiLoad(a + 4), length, handle) == 0) { return 0; }
+    if (handle > 0) { Close(handle); }
+    Disconnect(a);
+    return -1;
+}
+int Request(int s, int c, int p, int n) {
+    let a = Client(c, p);
+    if (n < 0) { return Disconnect(a); }
+    let landed = n >> 8;
+    if (UiLoad(a + 8) == 0 && (n & 255) == 1 && Get(0) == 2) {
+        let events = Sender(landed);
+        if (events < 0) { return Disconnect(a); }
+        if (TryPass(events, 1, 0) != 0) {
+            Close(events);
+            return Disconnect(a);
+        }
+        return UiStore(a + 8, events);
+    }
+    if (landed > 0) { Close(landed); return Disconnect(a); }
+    if (UiLoad(a + 8) == 0 || n == 0) { return Disconnect(a); }
+    let kind = Get(0);
+    if (kind == 3) { return CreateWindow(s, c, p, n); }
+    if (n < 6) { return Disconnect(a); }
+    let submission = kind == 4 && n == (UiLoad(a + 24) >= 1 ? 22 : 18);
+    let i = Get(1);
+    if (i >= Windows() || Open(c, i) == 0 || Field(c, i, 48) != p || UiReadWord(2) != Field(c, i, 52)) {
+        if (submission) { return Release(a, UiReadWord(10), 3); }
+        return 0;
+    }
+    if (kind == 8 && UiLoad(a + 24) >= 3) { return Cue(s, c, i, n); }
+    if (submission) { return Submit(s, c, i); }
+    if (kind == 5 && n == 6) { return Gone(s, c, i); }
+    if (kind == 6 && n == 6) {
+        UiStore(Record(c, i) + 88, 0);
+        if (GuestMenu(c)) {
+            Set(0, UiLoad(a + 8));
+            DesktopRequest(53);
+            if (TasksVisible(c)) { CloseTasks(s, c); }
+        }
+        return 0;
+    }
+    if (kind == 7 && n >= 7 && Get(6) <= 40 && n == 7 + Get(6)) { return RenameWindow(s, c, i); }
+    return Disconnect(a);
+}
+
+int Retire(int s, int c, int p) {
+    let a = Client(c, p);
+    let mut i = 0;
+    while (i < Windows()) {
+        if (Open(c, i) != 0 && Field(c, i, 48) == p) { Gone(s, c, i); }
+        i += 1;
+    }
+    Close(UiLoad(a));
+    Close(UiLoad(a + 4));
+    if (UiLoad(a + 8) != 0) { Close(UiLoad(a + 8)); }
+    i = 0;
+    while (i <= 24) {
+        UiStore(a + i, 0);
+        i += 4;
+    }
+    return 0;
+}

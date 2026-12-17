@@ -1,0 +1,37 @@
+module Notebook;
+import User.ReadPrivate;
+import User.WritePrivate;
+import User.Set;
+import User.Get;
+
+// An old format stores a single colour and the two characters "OK".
+// The example also writes private test markers that must stay behind.
+int Main() {
+    let n = ReadPrivate(15, 0);
+    if (n == 0) {
+        Set(4, 7);
+        if (WritePrivate(15, 0, 1) <= 0 || ReadPrivate(15, 1) != 0) { return 1; }
+        Set(4, 79); Set(5, 75);
+        if (WritePrivate(15, 1, 2) <= 0 || ReadPrivate(15, 2) != 0) { return 2; }
+        Set(4, 172);
+        if (WritePrivate(15, 2, 1) <= 0 || ReadPrivate(15, 3) != 0) { return 3; }
+        Set(4, 241);
+        if (WritePrivate(15, 3, 1) <= 0) { return 4; }
+        return Print("stored original notebook\n");
+    }
+    if (n != 1 || Get(4) != 7 || ReadPrivate(15, 1) != 2 || Get(4) != 79 || Get(5) != 75 ||
+        ReadPrivate(15, 4) >= 0) { return 5; }
+    let local = ReadPrivate(15, 3);
+    if (local != 0 && (local != 1 || Get(4) != 241)) { return 6; }
+    return Print("opened original notebook\n");
+}
+
+int Import() {
+    if (ReadPrivate(15, 4) != 1 || Get(4) != 7 ||
+        ReadPrivate(15, 5) != 2 || Get(4) != 79 || Get(5) != 75) { return 1; }
+    if (ReadPrivate(15, 0) < 0) { return 2; }
+    Set(4, 7);
+    if (WritePrivate(15, 0, 1) <= 0 || ReadPrivate(15, 1) < 0) { return 3; }
+    Set(4, 79); Set(5, 75);
+    return WritePrivate(15, 1, 2) > 0 ? 0 : 4;
+}

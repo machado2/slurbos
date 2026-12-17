@@ -1,0 +1,384 @@
+module Port;
+import Graphics.Rect;
+import Graphics.Image;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Gui.ChangeKind;
+import Gui.Role;
+
+string SpiRoot() => "/org/a11y/atspi/accessible/root";
+string SpiPath(int serial, int child) => $"/org/a11y/atspi/accessible/p{serial}_{child}";
+string SpiRegistry() => "org.a11y.atspi.Registry";
+string SpiAccessible() => "org.a11y.atspi.Accessible";
+string SpiApplication() => "org.a11y.atspi.Application";
+string SpiComponent() => "org.a11y.atspi.Component";
+string SpiAction() => "org.a11y.atspi.Action";
+string SpiValue() => "org.a11y.atspi.Value";
+string SpiText() => "org.a11y.atspi.Text";
+
+PrivateBus OpenSpi(long address) {
+    // Only connect to the local accessibility service, never a remote
+    // D-Bus transport supplied by a session setting.
+    if (address == 0) { return PrivateBus(0); }
+    unsafe {
+        let p = (byte*)address;
+        if (*p != (byte)117 || *(p + 1) != (byte)110 || *(p + 2) != (byte)105 ||
+            *(p + 3) != (byte)120 || *(p + 4) != (byte)58) { return PrivateBus(0); }
+        let mut i = 5;
+        while (*(p + i) != (byte)0) {
+            if (*(p + i) == (byte)59 || i >= 4096) { return PrivateBus(0); }
+            i += 1;
+        }
+        let open = (native fn(long, long) -> long)DBus("connection_open_private");
+        let channel = PrivateBus(open(address, 0));
+        if (channel.Handle != 0) {
+            let register = (native fn(long, long) -> int)DBus("bus_register");
+            if (register(channel.Handle, 0) == 0) { return PrivateBus(0); }
+        }
+        return channel;
+    }
+}
+PrivateBus ConnectSpi() {
+    let direct = Environment("AT_SPI_BUS_ADDRESS");
+    if (HostName(Environment("NO_AT_BRIDGE")) == "1" ||
+        (direct == 0 && Environment("DBUS_SESSION_BUS_ADDRESS") == 0)) { return PrivateBus(0); }
+    {
+        let mut library = busLibrary.Lock();
+        if (!library.Load("libdbus-1.so.3")) { return PrivateBus(0); }
+    }
+    if (direct != 0) { return OpenSpi(direct); }
+    unsafe {
+        let session = (native fn(int, long) -> long)DBus("bus_get_private");
+        let desktop = PrivateBus(session(0, 0));
+        if (desktop.Handle == 0) { return PrivateBus(0); }
+        let query = BusCall("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress");
+        if (query.Handle == 0) { return PrivateBus(0); }
+        let request = (native fn(long, long, int, long) -> long)DBus("connection_send_with_reply_and_block");
+        let answer = BusMessage(request(desktop.Handle, query.Handle, 350, 0));
+        if (answer.Handle == 0 || answer.Kind() != 2 || !answer.Matches("s")) { return PrivateBus(0); }
+        let address = BusReader(in answer);
+        return OpenSpi(address.Read(115));
+    }
+}
+class SpiFrame : Copy {
+    public long Window;
+    public int Serial;
+    public SpiFrame(long window, int serial) { Window = window; Serial = serial; }
+}
+class AssistBus {
+    public long Link;
+    public PrivateBus Connection;
+    public int FD;
+    public string Name;
+    public string Registry;
+    public int ID;
+    public long Revision;
+    public Vector<SpiFrame> Frames;
+    public AssistBus(long link) {
+        Link = link; Revision = 0; FD = -1; ID = -1; Name = ""; Registry = "";
+        Frames = Vector<SpiFrame>();
+        Connection = ConnectSpi();
+        let channel = Connection.Handle;
+        if (channel == 0) { return; }
+        let fd = Buffer(8);
+        unsafe {
+            let get = (native fn(long, long) -> int)DBus("connection_get_unix_fd");
+            let unique = (native fn(long) -> long)DBus("bus_get_unique_name");
+            if (get(channel, fd.Data) == 0) { return; }
+            Name = HostName(unique(channel));
+        }
+        if (Name == "") { return; }
+        let join = BusCall(SpiRegistry(), SpiRoot(), "org.a11y.atspi.Socket", "Embed");
+        let writer = BusWriter(in join);
+        writer.Object(Name.Copy(), SpiRoot());
+        if (join.Send(channel)) { unsafe { FD = *((int*)fd.Data); } }
+    }
+    public int Find(long window) {
+        let mut i = 0;
+        while (i < Frames.Count) {
+            if (Frames[i].Window == window) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+}
+
+static let assistBuses: Mutex<Vector<AssistBus>> = Mutex<Vector<AssistBus>>(Vector<AssistBus>());
+int SpiIndex(in Vector<AssistBus> all, long link) {
+    let mut i = 0;
+    while (i < all.Count) {
+        if (all[i].Link == link) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+void EndAssist(long link) {
+    let mut all = assistBuses.Lock();
+    let i = SpiIndex(in all, link);
+    if (i >= 0) { let old = all.RemoveAt(i); }
+}
+
+
+// Object paths contain the publication generation. A delayed request
+// for a replaced panel can never select the new control at that index.
+int SpiRole(Role kind) {
+    if (kind == Role.Button) { return 43; }
+    if (kind == Role.Check) { return 7; }
+    if (kind == Role.Radio) { return 44; }
+    if (kind == Role.Choice) { return 11; }
+    if (kind == Role.Slider) { return 51; }
+    if (kind == Role.Label) { return 29; }
+    if (kind == Role.Field) { return 79; }
+    if (kind == Role.Multiline) { return 61; }
+    if (kind == Role.MenuItem) { return 35; }
+    if (kind == Role.Canvas) { return 6; }
+    return 23;
+}
+string RoleName(int role) {
+    if (role == 43) { return "push button"; }
+    if (role == 7) { return "check box"; }
+    if (role == 44) { return "radio button"; }
+    if (role == 11) { return "combo box"; }
+    if (role == 51) { return "slider"; }
+    if (role == 29) { return "label"; }
+    if (role == 79) { return "entry"; }
+    if (role == 61) { return "text"; }
+    if (role == 35) { return "menu item"; }
+    if (role == 6) { return "canvas"; }
+    if (role == 23) { return "frame"; }
+    return "application";
+}
+class SpiItem {
+    public int RoleCode;
+    public string Name;
+    public string Value;
+    public Rect Box;
+    public int Cursor;
+    public int Anchor;
+    public int Minimum;
+    public int Maximum;
+    public int Increment;
+    public int Number;
+    public bool Enabled;
+    public bool ReadOnly;
+    public bool Focused;
+    public bool Checked;
+    public bool Primary;
+    public int Index;
+    public long Window;
+    public int Serial;
+    public int Child;
+    public string Path;
+    public string Parent;
+    public Vector<string> Children;
+    public string Label;
+    public Vector<string> Describes;
+    public SpiItem(in AssistBus bus, string path) {
+        RoleCode = 0; Name = ""; Value = ""; Box = Rect(0, 0, 0, 0);
+        Minimum = 0; Maximum = 0; Increment = 0; Number = 0;
+        Cursor = 0; Anchor = 0; Enabled = false; ReadOnly = false; Focused = false; Checked = false; Primary = false;
+        Index = -1; Window = 0; Serial = 0; Child = 0; Path = path.Copy(); Parent = "";
+        Children = Vector<string>(); Label = ""; Describes = Vector<string>();
+        if (path == SpiRoot()) {
+            RoleCode = 75; Name = "Slurb"; Enabled = true; Parent = SpiRoot();
+            foreach (frame in bus.Frames) { Children.Add(SpiPath(frame.Serial, 0)); }
+        } else {
+            let trees = published.Lock();
+            let mut f = 0;
+            while (f < bus.Frames.Count && RoleCode == 0) {
+                let frame = bus.Frames[f];
+                let index = PublicationFor(in trees, frame.Window);
+                if (index >= 0 && trees[index].Serial == frame.Serial) {
+                    let tree = trees[index].Tree;
+                    let mut j = 0;
+                    while (j < tree.Nodes.Count && path != SpiPath(frame.Serial, j)) { j += 1; }
+                    if (j < tree.Nodes.Count) {
+                        let node = tree.Nodes[j];
+                        Window = frame.Window; Serial = frame.Serial; Child = j;
+                        Index = j > 0 ? j - 1 : f;
+                        Parent = j > 0 ? SpiPath(Serial, 0) : SpiRoot();
+                        RoleCode = SpiRole(node.Kind);
+                        Name = node.Name.Copy(); Value = node.Value.Copy();
+                        Box = node.Bounds.Copy();
+                        Cursor = node.Cursor; Anchor = node.Anchor;
+                        Minimum = node.Minimum; Maximum = node.Maximum;
+                        Increment = node.Increment; Number = node.Number;
+                        Enabled = node.Enabled; ReadOnly = node.ReadOnly; Focused = node.Focused;
+                        Checked = node.Checked; Primary = node.IsDefault;
+                        let mut k = 1;
+                        while (k < tree.Nodes.Count) {
+                            if (j == 0) { Children.Add(SpiPath(Serial, k)); }
+                            if (node.NamedBy(tree.Nodes[k].Target())) { Label = SpiPath(Serial, k); }
+                            if (tree.Nodes[k].NamedBy(node.Target())) { Describes.Add(SpiPath(Serial, k)); }
+                            k += 1;
+                        }
+                    }
+                }
+                f += 1;
+            }
+        }
+    }
+    public bool CanFocus() => RoleCode != 0 && Child > 0 && RoleCode != 29;
+    public bool Editable() => RoleCode == 79 || RoleCode == 61;
+    public string Action() {
+        if (!CanFocus()) { return ""; }
+        if (RoleCode == 7) { return Checked ? "uncheck" : "check"; }
+        if (RoleCode == 44) { return "select"; }
+        if (RoleCode == 11) { return "next"; }
+        if (Editable() || RoleCode == 6 || RoleCode == 51) { return "focus"; }
+        return "click";
+    }
+    public int Count() {
+        let line = TextLine(Value.Copy(), 20);
+        return line.ScalarOffset(line.Count());
+    }
+    public int Offset(int cluster) => TextLine(Value.Copy(), 20).ScalarOffset(cluster);
+    public void States(in BusWriter reply) {
+        let mut flags = (1 << 30) | (1 << 25);
+        if (Enabled) { flags = flags | (1 << 8) | (1 << 24); }
+        if (Checked) { flags = flags | (1 << 4); }
+        if (CanFocus()) { flags = flags | (1 << 11); }
+        if (Focused) { flags = flags | (1 << 12); }
+        if (Editable()) { flags = flags | (ReadOnly ? 0 : 1 << 7) | (RoleCode == 79 ? 1 << 26 : 1 << 17); }
+        let high = (Primary ? 128 : 0) | (RoleCode == 7 || RoleCode == 44 ? 512 : 0) | (ReadOnly ? 2048 : 0);
+        reply.Array("u");
+        reply.Unsigned(flags);
+        reply.Unsigned(high);
+        reply.End();
+    }
+    public void Interfaces(in BusWriter reply) {
+        reply.Array("s");
+        reply.Text(SpiAccessible());
+        if (RoleCode == 75) { reply.Text(SpiApplication()); }
+        else { reply.Text(SpiComponent()); }
+        if (CanFocus()) { reply.Text(SpiAction()); }
+        if (Editable()) { reply.Text(SpiText()); }
+        if (RoleCode == 51) { reply.Text(SpiValue()); }
+        reply.End();
+    }
+    public void ParentRef(in AssistBus bus, in BusWriter reply) {
+        let registry = bus.Registry == "" ? SpiRegistry() : bus.Registry.Copy();
+        reply.Object(RoleCode == 75 ? registry : bus.Name.Copy(), Parent.Copy());
+    }
+    public void Relations(in AssistBus bus, in BusWriter reply) {
+        reply.Array("(ua(so))");
+        if (Label != "") {
+            reply.Struct(); reply.Unsigned(2); reply.Array("(so)");
+            reply.Object(bus.Name.Copy(), Label.Copy());
+            reply.End(); reply.End();
+        }
+        if (Describes.Count > 0) {
+            reply.Struct(); reply.Unsigned(1); reply.Array("(so)");
+            foreach (target in Describes) { reply.Object(bus.Name.Copy(), target.Copy()); }
+            reply.End(); reply.End();
+        }
+        reply.End();
+    }
+}
+
+
+// Send the standard AT-SPI event payload and an empty dictionary of
+// optional properties. No desktop lock is held while application code runs.
+void NotifyItem(in AssistBus bus, in SpiItem item, string signal, string detail, int number) {
+    let message = BusSignal(item.Path.Copy(), "org.a11y.atspi.Event.Object", signal.Copy());
+    let outbox = BusWriter(in message);
+    outbox.Text(detail.Copy()); outbox.Number(number); outbox.Number(0);
+    if (signal == "PropertyChange" && detail == "accessible-name") {
+        outbox.Variant("s"); outbox.Text(item.Name.Copy());
+    } else if (signal == "PropertyChange" && detail == "accessible-value") {
+        outbox.Variant("d"); outbox.Real(item.Number);
+    } else if (signal == "BoundsChanged") {
+        let box = Extent(bus.Link, in item, 0);
+        outbox.Variant("(iiii)");
+        outbox.Struct(); outbox.Number(box.Left); outbox.Number(box.Top);
+        outbox.Number(box.Right - box.Left); outbox.Number(box.Bottom - box.Top); outbox.End();
+    } else { outbox.Variant("i"); outbox.Number(0); }
+    outbox.End();
+    outbox.Array("{sv}"); outbox.End();
+    message.Send(bus.Connection.Handle);
+}
+
+void NotifyChange(long window, int child, ChangeKind kind) {
+    let all = assistBuses.Lock();
+    foreach (bus in all) {
+        if (bus.FD >= 0) {
+            let index = bus.Find(window);
+            if (index >= 0) {
+                let path = SpiPath(bus.Frames[index].Serial, child);
+                let item = SpiItem(bus, path);
+                if (item.RoleCode == 0) { return; }
+                if (kind == ChangeKind.State) {
+                    NotifyItem(bus, in item, "StateChanged", "enabled", item.Enabled ? 1 : 0);
+                    NotifyItem(bus, in item, "StateChanged", "sensitive", item.Enabled ? 1 : 0);
+                    if (item.Editable()) {
+                        NotifyItem(bus, in item, "StateChanged", "editable", item.ReadOnly ? 0 : 1);
+                        NotifyItem(bus, in item, "StateChanged", "read-only", item.ReadOnly ? 1 : 0);
+                    }
+                    if (item.RoleCode == 7 || item.RoleCode == 44) {
+                        NotifyItem(bus, in item, "StateChanged", "checked", item.Checked ? 1 : 0);
+                    }
+                    if (item.RoleCode == 43) {
+                        NotifyItem(bus, in item, "StateChanged", "is-default", item.Primary ? 1 : 0);
+                    }
+                } else if (kind == ChangeKind.Name) { NotifyItem(bus, in item, "PropertyChange", "accessible-name", 0); }
+                else if (kind == ChangeKind.Focus) { NotifyItem(bus, in item, "StateChanged", "focused", item.Focused ? 1 : 0); }
+                else if (kind == ChangeKind.Selection && item.Editable()) {
+                    NotifyItem(bus, in item, "TextCaretMoved", "", item.Offset(item.Cursor));
+                    NotifyItem(bus, in item, "TextSelectionChanged", "", 0);
+                } else if (kind == ChangeKind.Bounds) { NotifyItem(bus, in item, "BoundsChanged", "", 0); }
+                else if (kind == ChangeKind.Value && item.RoleCode == 51) {
+                    NotifyItem(bus, in item, "PropertyChange", "accessible-value", 0);
+                }
+                else if (kind == ChangeKind.Value) { NotifyItem(bus, in item, "VisibleDataChanged", "", 0); }
+                return;
+            }
+        }
+    }
+}
+
+void PropertyChanged(long window, int child, ChangeKind kind) {
+    let result = try NotifyChange(window, child, kind);
+    result catch (error) => {};
+}
+
+static let updates: Mutex<long> = Mutex<long>(0);
+long Revision() { let stamp = updates.Lock(); return *stamp; }
+void StructureChanged(long window) {
+    let mut stamp = updates.Lock();
+    *stamp += 1;
+}
+
+void FrameNotice(in AssistBus bus, int serial, int index, string detail) {
+    let message = BusSignal(SpiRoot(), "org.a11y.atspi.Event.Object", "ChildrenChanged");
+    let reply = BusWriter(in message);
+    reply.Text(detail); reply.Number(index); reply.Number(0);
+    reply.Variant("(so)"); reply.Object(bus.Name.Copy(), SpiPath(serial, 0)); reply.End();
+    reply.Array("{sv}"); reply.End();
+    message.Send(bus.Connection.Handle);
+}
+
+void SyncFrames(ref AssistBus bus, in Vector<Peer> peers) {
+    let stamp = Revision();
+    if (bus.Revision == stamp) { return; }
+    let frames = FramesFor(in peers);
+    let mut i = bus.Frames.Count;
+    while (i > 0) {
+        i -= 1;
+        let old = bus.Frames[i].Copy();
+        let mut exists = false;
+        foreach (frame in frames) {
+            if (frame.Serial == old.Serial) { exists = true; }
+        }
+        if (!exists) { FrameNotice(in bus, old.Serial, i, "remove"); }
+    }
+    i = 0;
+    foreach (frame in frames) {
+        let previous = bus.Find(frame.Window);
+        if (previous < 0 || bus.Frames[previous].Serial != frame.Serial) {
+            FrameNotice(in bus, frame.Serial, i, "add");
+        }
+        i += 1;
+    }
+    bus.Frames = frames;
+    bus.Revision = stamp;
+}

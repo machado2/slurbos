@@ -1,0 +1,167 @@
+module Vulkan;
+
+// This backend renders off screen. An instance, queue and memory types
+// suffice for this job. Never create a surface, swapchain or hidden window.
+class AdapterInfo : Copy {
+    public long Physical;
+    public int Family;
+    public int Kind;
+    public int Vendor;
+    public int Model;
+    public uint Driver;
+    public string Name;
+    public AdapterInfo(long gpu, int queue, in Block props) {
+        Physical = gpu; Family = queue;
+        Kind = props.Number(16); Vendor = props.Number(8); Model = props.Number(12);
+        Driver = props.Unsigned(4);
+        // Restrict driver-supplied labels to printable characters. Identity
+        // and capability checks use the properties and the current handle.
+        let mut text = "";
+        unsafe {
+            let bytes = (byte*)props.At(20, 256);
+            let mut i = 0;
+            while (i < 255 && *(bytes + i) != (byte)0) {
+                let value = (int)*(bytes + i);
+                if (value >= 32 && value < 127) { text = $"{text}{(char)value}"; }
+                i += 1;
+            }
+        }
+        Name = text == "" ? "Graphics device" : text;
+    }
+}
+
+class Session : Drop {
+    public long Library;
+    long instance;
+    public long Physical;
+    public long Device;
+    public int Family;
+    public long Queue;
+    public int Kind;
+    public int Vendor;
+    public int Model;
+    public uint Driver;
+    public string Name;
+    long releaseInstance;
+    long releaseDevice;
+    public Session() {
+        Library = 0; instance = 0; Physical = 0; Device = 0;
+        Family = -1; Queue = 0; Kind = 0; Vendor = 0; Model = 0; Driver = 0;
+        Name = "";
+        releaseInstance = 0; releaseDevice = 0;
+    }
+
+    public long Proc(string function) => Entry(Library, function);
+    public bool Hardware() => Kind == 1 || Kind == 2;
+    int GraphicsFamily(long gpu) {
+        let count = Block(4);
+        unsafe {
+            let list = (native fn(long, long, long) -> void)Proc("vkGetPhysicalDeviceQueueFamilyProperties");
+            list(gpu, count.Data, 0);
+            let n = count.Number(0);
+            if (n <= 0 || n > 256) { return -1; }
+            let props = Block(24 * n);
+            list(gpu, count.Data, props.Data);
+            let mut i = 0;
+            while (i < count.Number(0)) {
+                if ((props.Number(i * 24) & 1) != 0 && props.Number(i * 24 + 4) > 0) { return i; }
+                i += 1;
+            }
+        }
+        return -1;
+    }
+
+    int Features(long gpu, int format) {
+        let props = Block(12);
+        unsafe {
+            let get = (native fn(long, int, long) -> void)Proc("vkGetPhysicalDeviceFormatProperties");
+            get(gpu, format, props.Data);
+        }
+        return props.Number(4);
+    }
+
+    public Vector<AdapterInfo> Discover(bool allowSoftware) {
+        let mut result = Vector<AdapterInfo>();
+        let count = Block(4);
+        let props = Block(4096);
+        unsafe {
+            let list = (native fn(long, long, long) -> int)Proc("vkEnumeratePhysicalDevices");
+            let read = (native fn(long, long) -> void)Proc("vkGetPhysicalDeviceProperties");
+            Check(list(instance, count.Data, 0));
+            let n = count.Number(0);
+            if (n < 1 || n > 64) { fail Fault.NoAdapter; }
+            let all = Block(n * 8);
+            Check(list(instance, count.Data, all.Data));
+            let mut i = 0;
+            while (i < count.Number(0)) {
+                let gpu = all.Handle(i * 8);
+                read(gpu, props.Data);
+                let kind = props.Number(16);
+                let hardware = kind == 1 || kind == 2;
+                // BGRA8 must support sampling, linear filtering, rendering
+                // and blending. D32_SFLOAT must be a depth attachment.
+                if (hardware || (allowSoftware && kind == 4)) {
+                    let formats = Features(gpu, 44);
+                    if ((formats & 0x1181) == 0x1181 && (Features(gpu, 126) & 0x200) != 0) {
+                        let queue = GraphicsFamily(gpu);
+                        if (queue >= 0) { result.Add(AdapterInfo(gpu, queue, props)); }
+                    }
+                }
+                i += 1;
+            }
+        }
+        return result;
+    }
+
+    public mut void Connect() {
+        if (Library != 0) { fail Fault.Invalid; }
+        Library = OpenLoader();
+        if (Library == 0) { fail Fault.Unavailable; }
+        releaseInstance = Proc("vkDestroyInstance");
+        releaseDevice = Proc("vkDestroyDevice");
+        let info = Info(1, 64);
+        let output = Block(8);
+        unsafe {
+            let create = (native fn(long, long, long) -> int)Proc("vkCreateInstance");
+            Check(create(info.Data, 0, output.Data));
+        }
+        instance = output.Handle(0);
+    }
+    public mut void Open(bool allowSoftware, int ordinal) {
+        Connect();
+        let cards = Discover(allowSoftware);
+        if (ordinal < 0 || ordinal >= cards.Count) { fail Fault.NoAdapter; }
+        let chosen = cards[ordinal];
+        Kind = chosen.Kind; Family = chosen.Family; Physical = chosen.Physical;
+        Vendor = chosen.Vendor; Model = chosen.Model; Driver = chosen.Driver;
+        Name = chosen.Name.Copy();
+        let output = Block(8);
+        let priority = Block(4);
+        priority.F(0, 1.0);
+        let queue = Info(2, 40);
+        queue.I(20, Family); queue.I(24, 1); queue.H(32, priority.Data);
+        let device = Info(3, 72);
+        device.I(20, 1); device.H(24, queue.Data);
+        unsafe {
+            let create = (native fn(long, long, long, long) -> int)Proc("vkCreateDevice");
+            Check(create(Physical, device.Data, 0, output.Data));
+            Device = output.Handle(0);
+            let get = (native fn(long, int, int, long) -> void)Proc("vkGetDeviceQueue");
+            get(Device, Family, 0, output.Data);
+            Queue = output.Handle(0);
+        }
+    }
+    mut void Drop() {
+        unsafe {
+            if (Device != 0) {
+                let dispose = (native fn(long, long) -> void)releaseDevice;
+                dispose(Device, 0);
+            }
+            if (instance != 0) {
+                let dispose = (native fn(long, long) -> void)releaseInstance;
+                dispose(instance, 0);
+            }
+            if (Library != 0) { Unload(Library); }
+        }
+    }
+}

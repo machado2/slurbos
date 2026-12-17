@@ -1,0 +1,397 @@
+module Graphics;
+
+// Physical pixels. Rectangles exclude their right and bottom edges.
+// The software image stores premultiplied ARGB words, including for
+// opaque pixels. Only a display adapter strips the high byte.
+public enum GraphicsError {
+    BadExtent, BadPixel, BadColor, EmptyStack, Limit, BadMesh, BadTarget, Unsupported, BadImage, BadTransform, BadGradient, BadPath
+}
+
+// Bound coordinates for clipping, path construction and projection.
+// A NaN satisfies neither comparison.
+bool InRange(double x) => x >= -1000000.0 && x <= 1000000.0;
+
+int Min(int a, int b) => a < b ? a : b;
+int Max(int a, int b) => a > b ? a : b;
+
+public class Rect : Copy, Equatable {
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+
+    public Rect(int left, int top, int right, int bottom) {
+        Left = left; Top = top; Right = right; Bottom = bottom;
+    }
+    public bool Empty() => Left >= Right || Top >= Bottom;
+    public bool Contains(int x, int y) => x >= Left && y >= Top && x < Right && y < Bottom;
+    public Rect Intersect(Rect b) => Rect(Max(Left, b.Left), Max(Top, b.Top),
+                                         Min(Right, b.Right), Min(Bottom, b.Bottom));
+    public Rect Union(Rect b) {
+        if (Empty()) { return b; }
+        if (b.Empty()) { return Rect(Left, Top, Right, Bottom); }
+        return Rect(Min(Left, b.Left), Min(Top, b.Top), Max(Right, b.Right), Max(Bottom, b.Bottom));
+    }
+}
+
+int Mul255(int x, int a) => (x * a + 127) / 255;
+uint Pack(int r, int g, int b, int a) =>
+    ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | (uint)b;
+
+public uint Rgba(int r, int g, int b, int a) {
+    if (r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255 || a < 0 || a > 255) {
+        fail GraphicsError.BadColor;
+    }
+    return Pack(Mul255(r, a), Mul255(g, a), Mul255(b, a), a);
+}
+
+int Component(uint color, int shift) => (int)((color >> shift) & (uint)255);
+void CheckColor(uint c) {
+    let a = Component(c, 24);
+    if (a == 255) { return; }
+    if (Component(c, 16) > a || Component(c, 8) > a || Component(c, 0) > a) {
+        fail GraphicsError.BadColor;
+    }
+}
+
+uint Over(uint src, uint dst) {
+    let t = 255 - Component(src, 24);
+    if (t == 0) { return src; }
+    if (t == 255) { return dst; }
+    return Pack(Component(src, 16) + Mul255(Component(dst, 16), t),
+                Component(src, 8) + Mul255(Component(dst, 8), t),
+                Component(src, 0) + Mul255(Component(dst, 0), t),
+                255 - t + Mul255(Component(dst, 24), t));
+}
+
+int StorageSize(int width, int height, int stride) {
+    if (width <= 0 || height <= 0 || stride < width) { fail GraphicsError.BadExtent; }
+    if (stride > 16384 || height > 16384 || stride * height > 16777216) {
+        fail GraphicsError.Limit;
+    }
+    return stride * height;
+}
+
+public class Image : Clone {
+    int width;
+    int height;
+    int pitch;
+    Vector<uint> words;
+
+    // Stride counts pixels, including padding. Padding starts and stays zero.
+    public Image(int w, int h, int stride) {
+        let count = StorageSize(w, h, stride);
+        width = w; height = h; pitch = stride;
+        words = Vector<uint>();
+        words.Reserve(count);
+        while (words.Count < count) { words.Add((uint)0); }
+    }
+    // Transfer ownership of packed premultiplied pixels across a module
+    // boundary once. Validate padding as strictly as ordinary stores.
+    public Image(int w, int h, int stride, Vector<uint> initial) {
+        let count = StorageSize(w, h, stride);
+        if (initial.Count != count) { fail GraphicsError.BadImage; }
+        let mut i = 0;
+        while (i < count) {
+            let color = initial[i].Copy();
+            if (stride != w && i % stride >= w && color != (uint)0) { fail GraphicsError.BadImage; }
+            if ((color >> 24) != (uint)255) { CheckColor(color); }
+            i += 1;
+        }
+        width = w; height = h; pitch = stride;
+        words = initial;
+    }
+    public int Width() => width;
+    public int Height() => height;
+    public int Stride() => pitch;
+    public Rect Bounds() => Rect(0, 0, width, height);
+    public uint Pixel(int x, int y) {
+        if (x < 0 || y < 0 || x >= width || y >= height) { fail GraphicsError.BadPixel; }
+        return words[y * pitch + x].Copy();
+    }
+    public in Vector<uint> Words() => words;
+    public mut void Store(int x, int y, uint color) {
+        if (x < 0 || y < 0 || x >= width || y >= height) { fail GraphicsError.BadPixel; }
+        CheckColor(color);
+        words.Set(y * pitch + x, color);
+    }
+    // Bound the loops once. The inner copy needs no per-pixel clipping,
+    // color validation or damage union. Account only for samples with ink.
+    public mut Rect Composite(in Image source, Rect dst, Rect clip) {
+        let r = Bounds().Intersect(clip).Intersect(dst);
+        if (r.Empty()) { return Rect(0, 0, 0, 0); }
+        let w = (long)dst.Right - dst.Left;
+        let h = (long)dst.Bottom - dst.Top;
+        let pixels = source.Words();
+        let span = source.Width();
+        let rows = source.Height();
+        let pitchIn = source.Stride();
+        let mut left = r.Right;
+        let mut top = r.Bottom;
+        let mut right = r.Left;
+        let mut bottom = r.Top;
+        let mut y = r.Top;
+        while (y < r.Bottom) {
+            let v = (int)((((long)y - dst.Top) * 2 + 1) * rows / (2 * h));
+            let mut x = r.Left;
+            let mut pos = y * pitch + x;
+            while (x < r.Right) {
+                let u = (int)((((long)x - dst.Left) * 2 + 1) * span / (2 * w));
+                let sample = pixels[v * pitchIn + u].Copy();
+                if (sample != (uint)0) {
+                    let opaque = (sample >> 24) == (uint)255;
+                    words.Set(pos, opaque ? sample : Over(sample, words[pos].Copy()));
+                    if (x < left) { left = x; }
+                    if (x >= right) { right = x + 1; }
+                    if (y < top) { top = y; }
+                    bottom = y + 1;
+                }
+                pos += 1;
+                x += 1;
+            }
+            y += 1;
+        }
+        return Rect(left, top, right, bottom);
+    }
+    // Copy premultiplied words, including transparent ones. Check for
+    // complete misses before adding the origin to either source extent.
+    public mut Rect ReplacePixels(in Image source, int left, int top, Rect clip) {
+        let w = source.Width();
+        let h = source.Height();
+        if (left <= -w || top <= -h || left >= width || top >= height) { return Rect(0, 0, 0, 0); }
+        let r = Bounds().Intersect(clip).Intersect(Rect(left, top, left + w, top + h));
+        if (r.Empty()) { return r; }
+        let src = source.Words();
+        let stride = source.Stride();
+        let mut y = r.Top;
+        while (y < r.Bottom) {
+            let mut from = (y - top) * stride + (r.Left - left);
+            let mut dest = y * pitch + r.Left;
+            let end = y * pitch + r.Right;
+            while (dest < end) {
+                words.Set(dest, src[from].Copy());
+                dest += 1; from += 1;
+            }
+            y += 1;
+        }
+        return r;
+    }
+    // Compose equally sized layers in image space. Only the requested
+    // damage rectangle is touched while a brush is moving. The stored
+    // channels and alpha are premultiplied and scale together.
+    public mut void CompositeLayer(in Image source, Rect area, int opacity) {
+        if (source.Width() != width || source.Height() != height) { fail GraphicsError.BadExtent; }
+        if (opacity < 0 || opacity > 100) { fail GraphicsError.BadColor; }
+        if (opacity == 0) { return; }
+        let r = area.Intersect(Bounds());
+        let data = source.Words();
+        let stride = source.Stride();
+        let mut y = r.Top;
+        while (y < r.Bottom) {
+            let mut x = r.Left;
+            let mut at = y * pitch + x;
+            let mut from = y * stride + x;
+            while (x < r.Right) {
+                let mut pixel = data[from].Copy();
+                if (pixel != (uint)0) {
+                    if (opacity < 100) {
+                        pixel = Pack((Component(pixel, 16) * opacity + 50) / 100,
+                                     (Component(pixel, 8) * opacity + 50) / 100,
+                                     (Component(pixel, 0) * opacity + 50) / 100,
+                                     (Component(pixel, 24) * opacity + 50) / 100);
+                    }
+                    words.Set(at, (pixel >> 24) == (uint)255 ? pixel : Over(pixel, words[at].Copy()));
+                }
+                x += 1; at += 1; from += 1;
+            }
+            y += 1;
+        }
+    }
+    public mut void Paint(Rect area, uint color, bool replace) {
+        CheckColor(color);
+        let r = Bounds().Intersect(area);
+        let solid = replace || Component(color, 24) == 255;
+        let mut y = r.Top;
+        while (y < r.Bottom && r.Left < r.Right) {
+            let mut pos = y * pitch + r.Left;
+            let end = y * pitch + r.Right;
+            while (pos < end) {
+                let c = solid ? color : Over(color, words[pos].Copy());
+                words.Set(pos, c);
+                pos += 1;
+            }
+            y += 1;
+        }
+    }
+}
+
+// A canvas owns its off-screen target. The borrowed view can be used
+// as a texture or as a blit source until drawing on this canvas resumes.
+public class Canvas : Clone {
+    Image target;
+    Rect clip;
+    Rect damage;
+    Vector<Rect> saved;
+    Affine frame;
+    Vector<Affine> frames;
+
+    public Canvas(Image image) {
+        clip = image.Bounds();
+        damage = Rect(0, 0, 0, 0);
+        saved = Vector<Rect>();
+        frame = Affine();
+        frames = Vector<Affine>();
+        target = image;
+    }
+    public in Image View() => target;
+    public mut void CopyFrom(in Canvas next, Rect area) {
+        if (target.Bounds() != next.View().Bounds()) { fail GraphicsError.BadTarget; }
+        let r = target.ReplacePixels(next.View(), 0, 0, clip.Intersect(area));
+        if (!r.Empty()) { damage = damage.Union(r); }
+    }
+    public mut void CopyImage(in Image source, int x, int y) {
+        let r = target.ReplacePixels(in source, x, y, clip);
+        if (!r.Empty()) { damage = damage.Union(r); }
+    }
+    public Rect ClipBounds() => clip;
+    public Rect Damage() => damage;
+    public mut void Invalidate(Rect region) {
+        let changed = target.Bounds().Intersect(region);
+        if (!changed.Empty()) { damage = damage.Union(changed); }
+    }
+    public mut void Acknowledge() { damage = Rect(0, 0, 0, 0); }
+    // Raster operations and clips are always in device pixels. A path or
+    // transformed image maps its own local coordinates into this frame.
+    public Affine Transform() => frame;
+    public mut void SetTransform(Affine value) {
+        let candidate = value.Then(Affine());
+        candidate.Inverse();
+        frame = candidate;
+    }
+    public mut void Concat(Affine local) { SetTransform(local.Then(frame)); }
+    public mut void Save() {
+        saved.Add(clip);
+        frames.Add(frame);
+    }
+    public mut void Clip(Rect r) { clip = clip.Intersect(r); }
+    public mut void Restore() {
+        if (saved.Count == 0) { fail GraphicsError.EmptyStack; }
+        clip = saved.RemoveAt(saved.Count - 1);
+        frame = frames.RemoveAt(frames.Count - 1);
+    }
+    public mut void Clear(uint color) {
+        target.Paint(clip, color, true);
+        if (!clip.Empty()) { damage = damage.Union(clip); }
+    }
+    public mut void Fill(Rect box, uint color) {
+        let r = clip.Intersect(box);
+        if (r.Empty() || color == (uint)0) { return; }
+        target.Paint(r, color, false);
+        damage = damage.Union(r);
+    }
+    public mut void Outline(Rect r, uint color) {
+        if (r.Empty()) { return; }
+        Fill(Rect(r.Left, r.Top, r.Right, r.Top + 1), color);
+        if (r.Top + 1 == r.Bottom) { return; }
+        Fill(Rect(r.Left, r.Bottom - 1, r.Right, r.Bottom), color);
+        Fill(Rect(r.Left, r.Top + 1, r.Left + 1, r.Bottom - 1), color);
+        if (r.Left + 1 < r.Right) {
+            Fill(Rect(r.Right - 1, r.Top + 1, r.Right, r.Bottom - 1), color);
+        }
+    }
+    public mut void Plot(int x, int y, uint color) {
+        if (!clip.Contains(x, y) || color == (uint)0) { return; }
+        if ((color >> 24) == (uint)255) { target.Store(x, y, color); }
+        else {
+            CheckColor(color);
+            let blended = Over(color, target.Pixel(x, y));
+            target.Store(x, y, blended);
+        }
+        if (damage.Empty()) { damage = Rect(x, y, x + 1, y + 1); }
+        else {
+            if (x < damage.Left) { damage.Left = x; }
+            if (y < damage.Top) { damage.Top = y; }
+            if (x >= damage.Right) { damage.Right = x + 1; }
+            if (y >= damage.Bottom) { damage.Bottom = y + 1; }
+        }
+    }
+    // A horizontal strip per row plus partial edge coverage. Compute
+    // in local coordinates so the clip cannot change the circle centers.
+    public mut void Rounded(Rect box, int radius, uint color) {
+        if (radius < 0 || radius > 8192) { fail GraphicsError.BadExtent; }
+        let r = clip.Intersect(box);
+        if (r.Empty() || color == (uint)0) { return; }
+        CheckColor(color);
+        let mut size = radius;
+        if ((long)box.Right - box.Left < radius * 2) { size = (box.Right - box.Left) / 2; }
+        if ((long)box.Bottom - box.Top < size * 2) { size = (box.Bottom - box.Top) / 2; }
+        if (size == 0) { Fill(box, color); return; }
+        let rr = size * 2;
+        let mut y = r.Top;
+        while (y < r.Bottom) {
+            let dy = y < box.Top + size ? (box.Top + size - y) * 2 - 1 :
+                     (y >= box.Bottom - size ? (y - box.Bottom + size) * 2 + 1 : 0);
+            let mut inset = 0;
+            if (dy > 0) {
+                while (inset < size) {
+                    let dx = rr - 2 * inset - 1;
+                    let d2 = dx * dx + dy * dy;
+                    if (d2 <= (rr - 1) * (rr - 1)) { break; }
+                    if (d2 < (rr + 1) * (rr + 1)) {
+                        let amount = ((rr + 1) * (rr + 1) - d2) * 255 / (4 * rr);
+                        let ink = Pack(Mul255(Component(color, 16), amount), Mul255(Component(color, 8), amount),
+                                       Mul255(Component(color, 0), amount), Mul255(Component(color, 24), amount));
+                        Plot(box.Left + inset, y, ink);
+                        Plot(box.Right - 1 - inset, y, ink);
+                    }
+                    inset += 1;
+                }
+            }
+            Fill(Rect(box.Left + inset, y, box.Right - inset, y + 1), color);
+            y += 1;
+        }
+    }
+    // One opaque or translucent sample per major-axis pixel. Orient the
+    // line before rounding so swapping the endpoints gives identical ink.
+    // Intersect the range before iterating, even for off-screen endpoints.
+    public mut void Line(int x0, int y0, int x1, int y1, uint color) {
+        if (color != (uint)0) { DrawSegment(x0, y0, x1, y1, color); }
+    }
+    public mut void ClearLine(int x0, int y0, int x1, int y1) {
+        DrawSegment(x0, y0, x1, y1, (uint)0);
+    }
+    mut void SampleLine(int x, int y, uint color) {
+        if (color != (uint)0) { Plot(x, y, color); }
+        else if (clip.Contains(x, y)) {
+            target.Store(x, y, (uint)0);
+            damage = damage.Union(Rect(x, y, x + 1, y + 1));
+        }
+    }
+    mut void DrawSegment(int x0, int y0, int x1, int y1, uint color) {
+        if (clip.Empty()) { return; }
+        CheckColor(color);
+        let dx = (long)Max(x0, x1) - Min(x0, x1);
+        let dy = (long)Max(y0, y1) - Min(y0, y1);
+        if (dx == 0 && dy == 0) { SampleLine(x0, y0, color); return; }
+        let wide = dx >= dy;
+        let reverse = wide ? x0 > x1 : y0 > y1;
+        let begin = wide ? Min(x0, x1) : Min(y0, y1);
+        let length = wide ? dx : dy;
+        let first = wide ? (reverse ? y1 : y0) : (reverse ? x1 : x0);
+        let last = wide ? (reverse ? y0 : y1) : (reverse ? x0 : x1);
+        let mut k = Max(begin, wide ? clip.Left : clip.Top);
+        let edge = wide ? clip.Right : clip.Bottom;
+        let minor = wide ? dy : dx;
+        while (k < edge && (long)k - begin <= length) {
+            let travel = ((ulong)((long)k - begin) * (ulong)minor + (ulong)(length / 2)) / (ulong)length;
+            let v = (int)((long)first + (last < first ? 0 - (long)travel : (long)travel));
+            if (wide) { SampleLine(k, v, color); } else { SampleLine(v, k, color); }
+            k += 1;
+        }
+    }
+    // Sample at pixel centers. Clipping cannot change the source transform.
+    public mut void DrawImage(in Image source, Rect dst) {
+        let changed = target.Composite(in source, dst, clip);
+        if (!changed.Empty()) { damage = damage.Union(changed); }
+    }
+}

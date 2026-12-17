@@ -1,0 +1,17 @@
+module Greeting;
+import Windowing.ShowWindow;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let title = args.Count == 0 ? "Greeting" : args[0].Copy();
+    let form = GreetingForm(title);
+    ShowWindow(form.Body, form.Layout(), 360, 100);
+    // Closing the presentation returned control to Main. The edited
+    // form still works and can be rendered or presented again.
+    if (args.Count == 2) {
+        let bytes = form.Render();
+        File.WriteBytes(args[1].Copy(), bytes);
+    }
+    form.Body.Close();
+    return 0;
+}

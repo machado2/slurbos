@@ -1,0 +1,200 @@
+module Desk;
+import Documents.TextFile;
+import Documents.TextLimit;
+import Documents.TextError;
+import Documents.Book;
+import Documents.Tools;
+import Documents.Page;
+import Documents.Revision;
+import Documents.Editor;
+import Documents.DraftStored;
+import Documents.Request;
+import Documents.Journal;
+import Documents.RecoverEditor;
+import Documents.DraftChoice;
+import Documents.Preview;
+import Modal.Workspace;
+import Modal.Buffer;
+import Modal.EditStep;
+import Modal.Index;
+import Modal.Commands;
+import Modal.Mode;
+import Modal.EditAction;
+import Graphics.Scale;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+import Gui.TextArea;
+import Port.Event;
+import Port.Signal;
+import Grant.Staging;
+import User.DesktopRequest;
+import User.Close;
+import User.Sleep;
+
+// Retry a busy storage service for at most a tenth of a second at
+// open/close. Sleep preserves input, unlike waiting for an event.
+int DraftRequest(int op) {
+    let mut n = 0;
+    let mut result = DesktopRequest(op);
+    while (result == -6 && n < 10) {
+        Sleep(1);
+        result = DesktopRequest(op);
+        n += 1;
+    }
+    return result;
+}
+int EndDraft(int handle, bool discard) {
+    Word(0, handle);
+    return DraftRequest(discard ? 75 : 76);
+}
+void ReleaseFile(int handle) {
+    EndDraft(handle, true);
+    Close(handle);
+}
+int ReadDraft(ref Preview preview, string name, int handle, int disk) {
+    let region = Staging(TextLimit());
+    Word(0, handle); Word(4, TextLimit()); Word(8, region.Start);
+    let n = DraftRequest(73);
+    if (n <= 0) { return n; }
+    let version = ReadWord(12);
+    let bytes = region.Read(n - 1);
+    preview.Show(name, TextFile(in bytes), version, disk);
+    return 1;
+}
+int Inspect(ref Preview preview, ref Journal journal, string name, int handle, int disk) {
+    let result = try ReadDraft(ref preview, name, handle, disk);
+    let code = match result { Ok(n) => n, Err(_) => -4 };
+    journal.Recorded(code > 0, code >= 0);
+    if (code < 0 && code != -6) { EndDraft(handle, false); }
+    return code;
+}
+int WriteDraft(int handle, int version, in TextFile file) {
+    let bytes = file.Encode();
+    let region = Staging(bytes.Count);
+    region.Write(in bytes);
+    Word(0, handle); Word(4, bytes.Count); Word(8, region.Start); Word(12, version);
+    return DesktopRequest(74);
+}
+int StoreDraft(int handle, int version, in TextFile file, bool changed, bool stored) {
+    let mut code = 0;
+    if (changed) {
+        let saved = try WriteDraft(handle, version, in file);
+        code = match saved { Ok(n) => n, Err(_) => -4 };
+    } else if (stored) { code = EndDraft(handle, true); }
+    return code;
+}
+string DraftError(int code) => code == -10 ? "Access revoked. Save as to keep edits." :
+    "Recovery unavailable. Save your work.";
+
+void PreviewEvent(ref Preview preview, Scale scale, Event event) {
+    if (event.Kind == Signal.Blur) { preview.Blur(); }
+    if (event.Kind == Signal.Text) {
+        if (event.Text == "y" || event.Text == "Y") { preview.KeyPress(121); }
+    }
+    if (event.Kind == Signal.Key) { preview.KeyPress(event.Code); }
+    if (event.Kind == Signal.Close) { preview.KeyPress(27); }
+    if (event.Kind == Signal.Press || event.Kind == Signal.Release || event.Kind == Signal.Move) {
+        preview.Point(scale, event.X, event.Y, event.Kind != Signal.Release);
+    }
+}
+bool Dismiss(ref Preview preview, ref Journal journal, int handle) {
+    let discard = preview.Choice == DraftChoice.Discard;
+    let code = EndDraft(handle, discard);
+    if (code == -6 || (discard && code < 0)) {
+        preview.Error(code == -6 ? "File service busy. Try again." : "Could not discard. Choose Later.");
+        return false;
+    }
+    journal.Recorded(false, code == 0);
+    preview.Take();
+    return true;
+}
+
+int InspectText(ref Editor editor, ref Preview preview) {
+    let i = editor.Tabs.Active();
+    if (!editor.Tabs.Pages[i].Draft.Inspect) { return 0; }
+    let page = editor.Tabs.Pages.GetMut(i);
+    let name = page.Name.Copy(); let handle = page.Handle; let version = page.Version;
+    let code = Inspect(ref preview, ref page.Draft, name, handle, version);
+    if (code < 0) { editor.Message("Could not check for drafts. Reopen to retry."); }
+    return code;
+}
+void ChooseText(ref Editor editor, ref Preview preview) {
+    if (preview.Choice == DraftChoice.Pending) { return; }
+    if (preview.Choice == DraftChoice.Restore) {
+        let version = preview.Version;
+        RecoverEditor(ref editor, preview.Take(), version);
+        editor.Message(preview.Changed ? "File changed. Use Save as." : "Restored. Save to keep edits.");
+    } else {
+        let i = editor.Tabs.Active();
+        let page = editor.Tabs.Pages.GetMut(i);
+        let handle = page.Handle;
+        if (Dismiss(ref preview, ref page.Draft, handle)) { editor.Field.Focus(); }
+    }
+}
+int PendingText(in Book book) {
+    let mut i = 0;
+    foreach (page in book.Pages) {
+        if (page.Handle >= 0 && !page.ReadOnly && page.Draft.Pending) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+bool CheckpointText(ref Editor editor, int index) {
+    let page = editor.Tabs.Pages.GetMut(index);
+    let dirty = page.Dirty();
+    let stored = page.Draft.Stored;
+    let code = StoreDraft(page.Handle, page.Version, in page.Source, dirty, stored);
+    if (code != -6) { page.Draft.Recorded(dirty, code == 0); }
+    if (code == -6 || editor.Tabs.Confirming || editor.Tabs.Waiting) { return false; }
+    if (code < 0) { DesktopRequest(94); editor.Message(DraftError(code)); return true; }
+    if (dirty && index == editor.Tabs.Active()) {
+        return DraftStored(in editor);
+    }
+    return false;
+}
+int InspectModal(ref Workspace w, ref Preview preview) {
+    let i = w.Current;
+    if (i < 0 || !w.Files[i].Draft.Inspect) { return 0; }
+    let page = w.Files.GetMut(i);
+    let name = page.Name.Copy(); let handle = page.Handle; let version = page.Version;
+    let code = Inspect(ref preview, ref page.Draft, name, handle, version);
+    if (code < 0) { w.Message("Could not check for drafts. Reopen to retry."); }
+    return code;
+}
+void ChooseModal(ref Workspace w, ref Preview preview) {
+    if (preview.Choice == DraftChoice.Pending) { return; }
+    let i = w.Current;
+    let page = w.Files.GetMut(i);
+    if (preview.Choice == DraftChoice.Restore) {
+        let version = preview.Version;
+        page.Recover(preview.Take(), version);
+        w.Message(preview.Changed ? "File changed. Use :w NAME" : "Restored. Save to keep edits.");
+    } else {
+        let handle = page.Handle;
+        Dismiss(ref preview, ref page.Draft, handle);
+    }
+}
+int PendingModal(in Workspace w) {
+    let mut i = 0;
+    foreach (page in w.Files) {
+        if (page.Handle >= 0 && !page.ReadOnly && page.Draft.Pending) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+bool CheckpointModal(ref Workspace w, int index) {
+    let page = w.Files.GetMut(index);
+    let dirty = page.Dirty();
+    let stored = page.Draft.Stored;
+    let code = StoreDraft(page.Handle, page.Version, in page.Source, dirty, stored);
+    if (code != -6) { page.Draft.Recorded(dirty, code == 0); }
+    if (code == -6) { return false; }
+    if (code < 0) { DesktopRequest(94); w.Message(DraftError(code)); }
+    return true;
+}

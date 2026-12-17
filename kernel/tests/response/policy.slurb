@@ -1,0 +1,106 @@
+module TrialOrder;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Scrub;
+import Storage.Scan;
+import Queues.Lane;
+import Processes.Record;
+import Processes.State;
+import Response.Flags;
+import Response.Phase;
+import Response.Job;
+import Response.Value;
+import Response.Save;
+import Response.Next;
+import Response.Age;
+
+// Isolate the two experiments. Both stay out of the shipping scheduler.
+// The workload is fixed to one core. Move only an already runnable task
+// on its local queue, preserving FIFO order among all other entries.
+int Promote(int first, int second) {
+    let lane = Lane(0);
+    let mut from = lane;
+    let mut prior = 0;
+    while (Get32(from) != 0) {
+        let entry = Get32(from);
+        let next = Record(entry - 1) + 12;
+        if (entry == first + 1 || entry == second + 1) {
+            if (from == lane) { return 0; }
+            Set32(from, Get32(next));
+            if (Get32(lane + 4) == entry) { Set32(lane + 4, prior); }
+            Set32(next, Get32(lane));
+            Set32(lane, entry);
+            return 1;
+        }
+        prior = entry;
+        from = next;
+    }
+    return 0;
+}
+
+// +52 response expiry, +56 window, +60 promotions in window, +64
+// charged ticks. +208..215 total promotions, +216..223 last grant,
+// +224..231 sound tick and dispatch budget, +232 total charged ticks.
+int OnInput() {
+    if ((Flags() & 32) != 0 && ((Flags() & 512) != 0 || Age() >= Value(52))) { Save(52, Age() + 2); }
+    return 0;
+}
+int OnFrame() {
+    // Retire only positions whose ink is on screen. A later position
+    // already admitted keeps its own original expiry, never a new one.
+    if ((Flags() & 512) == 0 || Value(16) == Value(12)) { Save(52, 0); }
+    return 0;
+}
+int Account(int now) {
+    if (Value(216) != 0) {
+        let ticks = now - Value(220);
+        Save(64, Value(64) + ticks);
+        Save(232, Value(232) + ticks);
+        Save(216, 0);
+    }
+    if (now / 10 != Value(56)) {
+        Save(56, now / 10);
+        Save(60, 0); Save(64, 0);
+    }
+    return 0;
+}
+int SetOrder() {
+    let now = Age();
+    Account(now);
+    let mixer = Job(0);
+    if ((Flags() & 64) != 0 && mixer >= 0 && State(mixer) == 1) {
+        if (Value(224) != now) { Save(224, now); Save(228, 0); }
+        if (Value(228) < 12) {
+            Next(228);
+            if (Promote(mixer, -1) == 1) { Next(212); }
+            return 0;
+        }
+    }
+    // An observed response or two ticks ends the grant. Repeated
+    // pointer input shares the 100 ms window and its CPU/turn limits.
+    // A blocked app holds no place on the ready queue.
+    if (Phase() == 2 && now < Value(52) && Value(60) < ((Flags() & 512) != 0 ? 1536 : 256) && Value(64) < 2 &&
+        Promote(Value(68), Value(72)) == 1) {
+        Next(208); Next(60);
+        Save(216, 1); Save(220, now);
+    }
+    return 0;
+}
+int Slice() {
+    let mixer = Job(0);
+    if ((Flags() & 64) != 0 && mixer >= 0 && State(mixer) != 4) { return 1; }
+    return 2;
+}
+
+// Compare bounded and whole-chain file checks on exactly the same
+// volume. An outstanding request pauses both variants.
+int CheckFiles() {
+    let reads = Get32(13520);
+    Scrub();
+    if ((Flags() & 256) != 0 && reads != Get32(13520)) {
+        while (Get32(Scan()) != 0) { Scrub(); }
+    }
+    let count = Get32(13520) - reads;
+    if (count > Value(236)) { Save(236, count); }
+    return 0;
+}

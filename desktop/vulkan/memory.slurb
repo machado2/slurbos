@@ -1,0 +1,115 @@
+module Vulkan;
+
+long Create(in Session gpu, ref Resources keep, string kind, in Block info) {
+    let output = Block(8);
+    let destroy = gpu.Proc($"vkDestroy{kind}");
+    unsafe {
+        let make = (native fn(long, long, long, long) -> int)gpu.Proc($"vkCreate{kind}");
+        Check(make(gpu.Device, info.Data, 0, output.Data));
+    }
+    return keep.Keep(destroy, output.Handle(0));
+}
+
+// Prefer device-local images. Upload and readback require host-visible,
+// coherent memory. Incompatible combinations decline the frame.
+int MemoryIndex(in Session gpu, uint allowed, bool shared, bool reading) {
+    let props = Block(1024);
+    unsafe {
+        let get = (native fn(long, long) -> void)gpu.Proc("vkGetPhysicalDeviceMemoryProperties");
+        get(gpu.Physical, props.Data);
+    }
+    let count = props.Number(0);
+    if (count < 1 || count > 32) { fail Fault.Memory; }
+    let mut any = -1;
+    let mut i = 0;
+    while (i < count) {
+        if ((allowed & ((uint)1 << i)) != (uint)0) {
+            let flags = props.Number(4 + i * 8);
+            if (shared && (flags & 6) == 6) {
+                // Uncached mappings work well for sequential uploads but
+                // turn the readback loop into thousands of slow bus reads.
+                if (!reading || (flags & 8) != 0) { return i; }
+                if (any == -1) { any = i; }
+            }
+            if (!shared && (flags & 1) != 0) { return i; }
+            if (!shared) { any = i; }
+        }
+        i += 1;
+    }
+    if (any < 0) { fail Fault.Memory; }
+    return any;
+}
+
+long BindMemory(in Session gpu, ref Resources keep, long handle, bool buffer, bool reading) {
+    let what = buffer ? "Buffer" : "Image";
+    let needs = Block(24);
+    let allocate = Info(5, 32);
+    let output = Block(8);
+    let release = gpu.Proc("vkFreeMemory");
+    unsafe {
+        let requirements = (native fn(long, long, long) -> void)gpu.Proc($"vkGet{what}MemoryRequirements");
+        requirements(gpu.Device, handle, needs.Data);
+        allocate.H(16, needs.Handle(0));
+        allocate.I(24, MemoryIndex(in gpu, needs.Unsigned(16), buffer, reading));
+        let alloc = (native fn(long, long, long, long) -> int)gpu.Proc("vkAllocateMemory");
+        Check(alloc(gpu.Device, allocate.Data, 0, output.Data));
+        let memory = output.Handle(0);
+        keep.Back(release, memory, needs.Handle(0));
+        let bind = (native fn(long, long, long, long) -> int)gpu.Proc($"vkBind{what}Memory");
+        Check(bind(gpu.Device, handle, memory, 0));
+        return memory;
+    }
+}
+
+class Mapping : Drop {
+    public long Handle;
+    public long Data;
+    long device;
+    long memory;
+    long unmap;
+    public Mapping(in Session gpu, ref Resources keep, int bytes, int usage) {
+        if (bytes < 1 || bytes > 67108864) { fail Fault.Memory; }
+        let info = Info(12, 56);
+        info.H(24, bytes);
+        info.I(32, usage);
+        device = gpu.Device;
+        unmap = gpu.Proc("vkUnmapMemory");
+        let handle = Create(in gpu, ref keep, "Buffer", info);
+        let allocation = BindMemory(in gpu, ref keep, handle, true, usage == 2);
+        Handle = handle;
+        memory = allocation;
+        let output = Block(8);
+        unsafe {
+            let map = (native fn(long, long, long, long, int, long) -> int)gpu.Proc("vkMapMemory");
+            Check(map(gpu.Device, allocation, 0, bytes, 0, output.Data));
+        }
+        Data = output.Handle(0);
+    }
+    mut void Drop() {
+        unsafe {
+            let remove = (native fn(long, long) -> void)unmap;
+            remove(device, memory);
+        }
+    }
+}
+
+class Attachment : Copy {
+    public long Handle;
+    public long View;
+    public Attachment(in Session gpu, ref Resources keep, int w, int h, int usage, bool depth) {
+        let fmt = depth ? 126 : 44;
+        let info = Info(14, 88);
+        info.I(20, 1); info.I(24, fmt);          // 2D, D32 or BGRA8
+        info.I(28, w); info.I(32, h); info.I(36, 1);
+        info.I(40, 1); info.I(44, 1); info.I(48, 1);
+        info.I(56, usage);
+        let image = Create(in gpu, ref keep, "Image", info);
+        BindMemory(in gpu, ref keep, image, false, false);
+        let view = Info(15, 80);
+        view.H(24, image);
+        view.I(32, 1); view.I(36, fmt);
+        view.I(56, depth ? 2 : 1); view.I(64, 1); view.I(72, 1);
+        Handle = image;
+        View = Create(in gpu, ref keep, "ImageView", view);
+    }
+}

@@ -1,0 +1,248 @@
+module Forms;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Label;
+import Gui.Choice;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Command;
+import Gui.MenuItem;
+import Gui.GuiError;
+import Gui.Role;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.SemanticNode;
+import Gui.Semantics;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.InputText;
+import Gui.CancelInput;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Priority;
+import Gui.Edge;
+import Gui.Position;
+import Gui.PlaceBefore;
+import Gui.Paint;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.Rgba;
+import Graphics.WritePpm;
+
+// A panel owns the controls. The application retains only the
+// references it needs to arrange or update.
+[ThreadBound]
+public class Coffee {
+    public Panel Form;
+    public TextField Name;
+    public Choice Size;
+    public CheckBox Milk;
+    public Label Status;
+    public Button Order;
+    public Button Cancel;
+    Label heading;
+    Label caption;
+    Label sizes;
+    public Coffee() {
+        let w = Panel("Coffee order");
+        let title = Label(w, "Coffee order");
+        let prompt = Label(w, "Name");
+        let name = TextField(w, "Name");
+        let group = Label(w, "Size");
+        let size = Choice(w, "Size");
+        prompt.Describe(name.View());
+        group.Describe(size.View());
+        size.Add("Small");
+        size.Add("Medium");
+        size.Add("Large");
+        size.Select("Medium");
+        let milk = CheckBox(w, "Milk");
+        let status = Label(w, "Enter a name.");
+        let order = Button(w, "Order");
+        let cancel = Button(w, "Cancel");
+        order.OnClick(() => {
+            if (name.Text().Trim() == "") {
+                status.SetText("Please enter a name.");
+                name.Focus();
+            } else {
+                let who = name.Text();
+                let cup = size.Selected();
+                let addition = milk.IsChecked() ? "with milk" : "no milk";
+                status.SetText($"{who}  /  {cup}  /  {addition}");
+            }
+        });
+        cancel.OnClick(() => { w.RequestClose(); });
+        w.SetDefaultButton(order);
+        w.SetCancelButton(cancel);
+        name.Focus();
+        Form = w; Name = name; Size = size; Milk = milk; Status = status;
+        Order = order; Cancel = cancel; heading = title; caption = prompt; sizes = group;
+    }
+    public Constraints Layout(Theme theme) {
+        let row = theme.MinimumHeight();
+        let compact = row - 8;
+        let mut layout = Constraints(Form);
+        let title = heading.View();
+        let prompt = caption.View();
+        let name = Name.View();
+        let group = sizes.View();
+        let choice = Size.View();
+        let check = Milk.View();
+        let note = Status.View();
+        let accept = Order.View();
+        let cancel = Cancel.View();
+        // Required bounds avoid overlap and preserve readable labels.
+        let root = Form.Root();
+        // A 400 by 360 form at 200% still has room for full-sized
+        // type and controls when the label rows give up their padding.
+        let small = theme.TextSize == 18;
+        layout.MinimumSize(small ? 200 : 208, 7 * compact + (small ? 12 : 24));
+        layout.Across(title, 16);
+        layout.Across(prompt, 16);
+        layout.Across(name, 16);
+        layout.Across(group, 16);
+        layout.Across(note, 16);
+        layout.AtLeast(title, Edge.Top, root, Edge.Top, 6);
+        layout.AtLeast(prompt, Edge.Top, title, Edge.Bottom, 2);
+        layout.Below(name, prompt, 0);
+        layout.AtLeast(group, Edge.Top, name, Edge.Bottom, 2);
+        layout.Below(choice, group, 0);
+        layout.Equal(choice, Edge.Left, name, Edge.Left, 0);
+        layout.AtLeast(choice, Edge.Right, choice, Edge.Left, theme.TextSize >= 22 ? 104 : 90);
+        layout.AtLeast(check, Edge.Right, check, Edge.Left, theme.TextSize >= 22 ? 68 : 62);
+        layout.SameRow(check, choice);
+        layout.AtLeast(check, Edge.Left, choice, Edge.Right, 4);
+        layout.Equal(check, Edge.Right, name, Edge.Right, 0);
+        layout.AtLeast(note, Edge.Top, choice, Edge.Bottom, 4);
+        layout.AtLeast(accept, Edge.Top, note, Edge.Bottom, 4);
+        layout.AtMost(cancel, Edge.Right, root, Edge.Right, -12);
+        layout.AtMost(cancel, Edge.Bottom, root, Edge.Bottom, -6);
+        layout.SameRow(accept, cancel);
+        layout.Equal(accept, Edge.Right, cancel, Edge.Left, -8);
+        layout.AtLeast(accept, Edge.Left, root, Edge.Left, 12);
+        layout.AtLeast(accept, Edge.Right, accept, Edge.Left, 80);
+        layout.AtLeast(cancel, Edge.Right, cancel, Edge.Left, 88);
+        foreach (item in [name, choice, cancel]) {
+            layout.AtLeast(item.Copy(), Edge.Bottom, item.Copy(), Edge.Top, compact);
+        }
+        foreach (item in [title, prompt, group, note]) {
+            layout.AtLeast(item.Copy(), Edge.Bottom, item.Copy(), Edge.Top, compact - (small ? 3 : 0));
+        }
+        layout.SetPriority(Priority.Strong);
+        layout.Pin(cancel, Edge.Right, 16);
+        layout.AtLeast(accept, Edge.Left, root, Edge.Left, 16);
+        foreach (item in [title, prompt, group, note]) {
+            layout.AtLeast(item.Copy(), Edge.Bottom, item.Copy(), Edge.Top, compact);
+        }
+        layout.Equal(check, Edge.Left, choice, Edge.Right, 8);
+        layout.Guide(choice, Edge.Right, 50, -4);
+        layout.Height(name, row);
+        layout.Height(choice, row);
+        layout.Height(cancel, row);
+        layout.Width(cancel, 96);
+        layout.Width(accept, 96);
+        layout.SetPriority(Priority.Medium);
+        layout.Height(title, row);
+        layout.Height(prompt, row);
+        layout.Height(group, row);
+        layout.Height(note, row);
+        layout.SetPriority(Priority.Weak);
+        layout.Pin(title, Edge.Top, 14);
+        layout.Pin(cancel, Edge.Bottom, 16);
+        layout.Below(prompt, title, 10);
+        layout.Below(group, name, 8);
+        layout.Below(note, choice, 12);
+        layout.AtLeast(accept, Edge.Top, note, Edge.Bottom, 12);
+        return layout;
+    }
+    public void Arrange(int width, int height, Theme theme) {
+        let rules = Layout(theme);
+        rules.Place(Rect(0, 0, width, height));
+    }
+    public fn(ref Canvas, Scale, Theme) -> void Background() {
+        let title = heading;
+        return (frame, scale, theme) => { Divider(ref frame, title, scale, theme); };
+    }
+    public void Draw(ref Canvas c, ref Font font, Scale scale, Theme theme) {
+        c.Clear(theme.Surface);
+        Divider(ref c, heading, scale, theme);
+        Paint(Form, ref c, ref font, scale, theme);
+    }
+}
+
+void Divider(ref Canvas frame, Label title, Scale scale, Theme theme) {
+    let header = Position(title.View());
+    frame.Fill(scale.Pixels(Rect(header.Left, header.Bottom + 2, header.Right, header.Bottom + 3)), theme.Line);
+}
+
+void Record(Label count, Label last, string text) {
+    let next = count.Text().ParseInt() + 1;
+    count.SetText($"{next}");
+    last.SetText($"Last key  {text}");
+}
+
+[ThreadBound]
+public class Tally {
+    public Panel Form;
+    Label count;
+    Label last;
+    Button clear;
+    Button close;
+    public Tally() {
+        let w = Panel("Tally");
+        let sum = Label(w, "0");
+        let recent = Label(w, "No keys yet");
+        let reset = Button(w, "Clear");
+        let quit = Button(w, "Close");
+        reset.OnClick(() => { sum.SetText("0"); recent.SetText("No keys yet"); });
+        quit.OnClick(() => { w.RequestClose(); });
+        Form = w; count = sum; last = recent; clear = reset; close = quit;
+    }
+    public void Press(string text) { Record(count, last, text); }
+    public fn(string) -> void Listener() {
+        let number = count;
+        let recent = last;
+        return (text) => { Record(number, recent, text); };
+    }
+    public Constraints Layout(Theme theme) {
+        let row = theme.MinimumHeight();
+        let mut layout = Constraints(Form);
+        layout.MinimumSize(theme.TextSize == 18 ? 150 : 200, 3 * (row - 8) + 18);
+        layout.Across(count.View(), 16);
+        layout.AtLeast(count.View(), Edge.Top, Form.Root(), Edge.Top, 6);
+        layout.Across(last.View(), 16);
+        layout.AtLeast(last.View(), Edge.Top, count.View(), Edge.Bottom, 2);
+        layout.Pin(clear.View(), Edge.Left, 16);
+        layout.Guide(clear.View(), Edge.Right, 50, -4);
+        layout.AtMost(clear.View(), Edge.Bottom, Form.Root(), Edge.Bottom, -6);
+        layout.AtLeast(clear.View(), Edge.Top, last.View(), Edge.Bottom, 4);
+        layout.Equal(close.View(), Edge.Left, clear.View(), Edge.Right, 8);
+        layout.Pin(close.View(), Edge.Right, 16);
+        layout.SameRow(close.View(), clear.View());
+        foreach (item in [count.View(), last.View(), clear.View()]) {
+            layout.AtLeast(item.Copy(), Edge.Bottom, item.Copy(), Edge.Top, row - 8);
+        }
+        layout.SetPriority(Priority.Strong);
+        layout.Height(clear.View(), row);
+        layout.Height(count.View(), row);
+        layout.Height(last.View(), row);
+        layout.SetPriority(Priority.Weak);
+        layout.Pin(count.View(), Edge.Top, 16);
+        layout.Pin(clear.View(), Edge.Bottom, 16);
+        layout.Below(last.View(), count.View(), 8);
+        layout.AtLeast(clear.View(), Edge.Top, last.View(), Edge.Bottom, 8);
+        return layout;
+    }
+    public void Draw(ref Canvas c, ref Font font, Scale scale, Theme theme) {
+        let box = c.View().Bounds();
+        let layout = Layout(theme);
+        layout.Place(Rect(0, 0, scale.Logical(box.Right), scale.Logical(box.Bottom)));
+        c.Clear(theme.Surface);
+        Paint(Form, ref c, ref font, scale, theme);
+    }
+}

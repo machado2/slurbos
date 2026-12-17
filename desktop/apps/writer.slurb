@@ -1,0 +1,272 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+import Documents.Publish;
+import Documents.LoadPage;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Control;
+import Gui.Theme;
+import Gui.Dialog;
+import Gui.TextField;
+import Port.Desktop;
+import Port.Event;
+import Port.Peer;
+import Port.Signal;
+import Port.FileMode;
+import Port.FileDialog;
+import Port.Browse;
+
+class Receipt {
+    public bool Success;
+    public Vector<SaveState> Records;
+    public Vector<Image> Pages;
+    public Receipt(bool success, SaveState version) {
+        Success = success;
+        Records = Vector<SaveState>();
+        Records.Add(version);
+        Pages = Vector<Image>();
+    }
+}
+
+// The executor owns this complete snapshot. It cannot reach an editor,
+// a control, a window, or mutable pixels held by the UI thread.
+Receipt WriteSnapshot(Revision snapshot, SaveState state, string path, bool replace, bool exporting) {
+    BeforeFileIO();
+    let mut next = state;
+    let mut success = false;
+    if (exporting) {
+        let data = ExportBytes(snapshot.Layer.View(), snapshot.Sheets.Count > 0);
+        success = Publish(path, in data, false, true, ref next);
+    } else {
+        let portable = replace ? next.Portable : PpmPath(path.Copy());
+        success = Store(path, in snapshot, replace, portable, ref next);
+        if (success) { next.Portable = portable; }
+    }
+    return Receipt(success, next);
+}
+
+// At most one file task per pane. A vector holds the optional
+// unique handle so polling can explicitly return it or consume it.
+[ThreadBound]
+class FileWork {
+    public Vector<Thread<Receipt>> Jobs;
+    public Vector<Thread<string>> Browsers;
+    public Peer Owner;
+    public bool Closing;
+    public bool Opening;
+    public bool Cancelled;
+    public bool Visible;
+    public string Path;
+    public bool Replace;
+    public bool Exporting;
+    public Action PromptKind;
+    public long Ticket;
+    public FileWork(Peer owner) {
+        Owner = owner;
+        Browsers = Vector<Thread<string>>();
+        Jobs = Vector<Thread<Receipt>>();
+        Opening = false; Cancelled = false; Visible = false;
+        Closing = false; Path = ""; Replace = false; Exporting = false;
+        PromptKind = Action.Idle; Ticket = 0;
+    }
+}
+
+void StartBrowser(ref FileWork work, in Prompt prompt) {
+    let open = prompt.Purpose == Action.Open;
+    let exportImage = prompt.Purpose == Action.Export;
+    let name = open ? "Open drawing" : (exportImage ? "Export PNG" : "Save drawing");
+    let label = open ? "Drawing files" : (exportImage ? "PNG images" : "Slurb drawings");
+    let mut request = FileDialog(open ? FileMode.Open : FileMode.Save, name, label, prompt.Path());
+    if (!exportImage) { request.Include("sdraw"); }
+    if (open || exportImage) { request.Include("png"); }
+    if (open) { request.Include("ppm"); }
+    work.Cancelled = false;
+    work.Browsers.Add(Browse(work.Owner, request));
+}
+Action FileCommand(ref Client app, ref FileWork work, Action task) {
+    if (task != Action.Browse) { return PathCommand(ref app, ref work, task); }
+    if (work.Browsers.Count > 0 || app.Prompts.Count != 1 || !app.Prompts[0].Browsable) { return Action.Idle; }
+    let attempt = try StartBrowser(ref work, app.Prompts[0]);
+    if (match attempt { Ok() => true, Err(_) => false }) { app.Prompts.GetMut(0).BeginChoice(); }
+    else { Problem(ref app, "Cannot browse. Enter a path."); }
+    return Action.Idle;
+}
+
+void CollectBrowser(in Desktop host, ref Pane pane) {
+    let job = pane.Work.Browsers.RemoveAt(0);
+    let cancelled = pane.Work.Cancelled;
+    if (!job.IsCompleted()) {
+        if (cancelled) { job.RequestCancel(); }
+        pane.Work.Browsers.Add(job);
+        return;
+    }
+    pane.Work.Cancelled = false;
+    let answer = wait job;
+    if (pane.App.Prompts.Count != 1 || !pane.App.Prompts[0].Picking) { return; }
+    let prompt = pane.App.Prompts.GetMut(0);
+    match answer {
+        Ok(path) => prompt.EndChoice(cancelled ? "" : path, true),
+        Err(_) => prompt.EndChoice("", cancelled)
+    };
+    PaintPane(in host, ref pane);
+}
+
+Receipt OpenSnapshot(string path) {
+    BeforeFileIO();
+    let mut state = SaveState();
+    let pixels = LoadPage(path, ref state);
+    let mut loaded = Receipt(true, state);
+    loaded.Pages.Add(pixels);
+    return loaded;
+}
+void StartOpen(ref FileWork work, string path, bool visible) {
+    if (work.Jobs.Count != 0) { fail DrawError.Busy; }
+    let source = path.Copy();
+    let job = Executor.Submit(() => OpenSnapshot(source));
+    work.Jobs.Add(job);
+    work.Opening = true;
+    work.Cancelled = false;
+    work.Closing = false;
+    work.Visible = visible;
+    work.Path = path;
+}
+
+bool CollectOpen(ref Desktop desktop, ref Vector<Pane> windows, int index, Result<Receipt> answer) {
+    let cancelled = windows[index].Work.Cancelled;
+    let closing = windows[index].Work.Closing;
+    let path = windows[index].Work.Path.Copy();
+    let theme = windows[index].App.Skin.Copy();
+    let visible = windows[index].Work.Visible;
+    let mut receipt = answer catch (e) => Receipt(false, SaveState());
+    let mut success = false;
+    if (!cancelled && receipt.Success) {
+        let image = receipt.Pages.RemoveAt(0);
+        let state = receipt.Records.RemoveAt(0);
+        let outcome = try Install(ref desktop, ref windows, image, state, path.Copy(), theme, visible);
+        success = match outcome { Ok() => true, Err(_) => false };
+    }
+    // Adding a window can reallocate the vector. Borrow the owner only
+    // after adding and never pass a panel to the file worker.
+    let pane = windows.GetMut(index);
+    pane.Work.Opening = false;
+    pane.Work.Cancelled = false;
+    pane.Work.Closing = false;
+    pane.App.Status = cancelled ? "Open cancelled" : "";
+    if (closing) {
+        if (!pane.App.Doc.Dirty()) { return true; }
+        pane.App.Ask(Action.Close);
+    } else if (!cancelled && !success) {
+        pane.App.Ask(Action.Open);
+        pane.App.Prompts.GetMut(0).RestorePath(path);
+        Problem(ref pane.App, "Can't open file. Check path or format.");
+    }
+    PaintPane(in desktop, ref pane);
+    return false;
+}
+
+void Enqueue(ref FileWork work, Revision snapshot, SaveState previous, string path, bool replace, bool exporting) {
+    let job = Executor.Submit(() => WriteSnapshot(snapshot, previous, path, replace, exporting));
+    work.Jobs.Add(job);
+}
+
+Action StartWrite(ref Client app, ref FileWork work, string path, bool replace, bool exporting, bool closing) {
+    if (work.Jobs.Count != 0 || app.Doc.Storage.Pending != 0) { fail DrawError.Busy; }
+    app.Doc.Storage.Conflict = false;
+    let snapshot = app.Doc.BeginSave();
+    let ticket = snapshot.Id;
+    let submitted = try Enqueue(ref work, snapshot, app.Doc.Storage.Clone(), path.Copy(), replace, exporting);
+    let accepted = match submitted {
+        Ok() => true,
+        Err(error) => false
+    };
+    if (!accepted) {
+        app.Doc.FinishSave(ticket, false);
+        return CompleteWrite(ref app, path, replace, exporting, closing, false);
+    }
+    work.Path = path;
+    work.Ticket = ticket;
+    work.Closing = closing;
+    work.Exporting = exporting;
+    work.Replace = replace;
+    work.PromptKind = app.Prompts.Count > 0 ? app.Prompts[0].Purpose : Action.Idle;
+    app.Dismiss();
+    app.Status = exporting ? "Exporting PNG..." : "Saving...";
+    return Action.Idle;
+}
+
+Action CollectWrite(ref Client app, ref FileWork work, Result<Receipt> answer) {
+    let ticket = work.Ticket;
+    if (ticket == 0 || ticket != app.Doc.Storage.Pending) { fail DrawError.Stale; }
+    let mut receipt = answer catch (e) => Receipt(false, SaveState());
+    let version = receipt.Records.RemoveAt(0);
+    let success = receipt.Success;
+    if (success || version.Pending != 0) {
+        if (version.Pending != ticket || version.Saving != app.Doc.Storage.Saving) { fail DrawError.Stale; }
+        app.Doc.Storage = version;
+    }
+    app.Doc.FinishSave(ticket, success && !work.Exporting);
+    work.Ticket = 0;
+    let close = work.Closing;
+    work.Closing = false;
+    return FinishWrite(ref app, work.Path.Copy(), work.Replace, work.Exporting, close, success, work.PromptKind);
+}
+
+bool Busy(in Vector<Pane> windows) {
+    foreach (pane in windows) { if (pane.Work.Jobs.Count != 0 || pane.Work.Browsers.Count != 0) { return true; } }
+    return false;
+}
+void Collect(ref Desktop desktop, ref Vector<Pane> windows) {
+    let mut index = windows.Count;
+    while (index > 0) {
+        index -= 1;
+        if (windows[index].Work.Browsers.Count > 0) {
+            let owner = windows.GetMut(index);
+            CollectBrowser(in desktop, ref owner);
+            continue;
+        }
+        if (windows[index].Work.Jobs.Count == 0 || windows[index].App.Doc.Active() ||
+            windows[index].App.Prompts.Count > 0) { continue; }
+        let peer = windows[index].Host.Copy();
+        let job = windows.GetMut(index).Work.Jobs.RemoveAt(0);
+        if (!job.IsCompleted()) {
+            windows.GetMut(index).Work.Jobs.Add(job);
+            continue;
+        }
+        let outcome = wait job;
+        if (windows[index].Host.Serial() != peer.Serial()) { fail DrawError.Stale; }
+        let mut close = false;
+        if (windows[index].Work.Opening) {
+            close = CollectOpen(ref desktop, ref windows, index, outcome);
+        } else {
+            let pane = windows.GetMut(index);
+            let action = CollectWrite(ref pane.App, ref pane.Work, outcome);
+            close = action == Action.Close;
+            if (!close) {
+                pane.UpdateTitle(desktop, action == Action.SaveAs);
+                PaintPane(in desktop, ref pane);
+            }
+        }
+        if (close) { Remove(ref desktop, ref windows, index); }
+    }
+}
+
+// Only wake for a bounded completion check while a file job exists.
+// When idle the same loop goes back to the blocking native wait.
+void NextEvent(ref Desktop desktop, ref Vector<Pane> windows, bool visible) {
+    let active = Busy(in windows);
+    let event = active ? desktop.Poll() : desktop.Wait();
+    if (event.Kind != Signal.Idle) { Dispatch(ref desktop, ref windows, event, visible); }
+    else {
+        let mut reading = false;
+        foreach (pane in windows) { if (pane.Work.Jobs.Count > 0) { reading = true; } }
+        Timer.Sleep(reading ? 2 : 16);
+    }
+    if (active) { Collect(ref desktop, ref windows); }
+}

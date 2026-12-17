@@ -1,0 +1,152 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+import Documents.LoadPage;
+import Port.StagedFile;
+
+void Interrupted(string path) {
+    let mut pending = StagedFile(path);
+    let mut part = Vector<byte>();
+    part.Add((byte)80);
+    part.Add((byte)54);
+    if (!pending.Write(in part)) { fail DrawError.File; }
+    // Dropping this unfinished writer must only remove its staging file.
+}
+
+Image Read(string path) {
+    let mut state = SaveState();
+    return LoadPage(path, ref state);
+}
+Image Pattern() {
+    let mut layer = Image(300, 250, 300);
+    let mut y = 0;
+    while (y < layer.Height()) {
+        let mut x = 0;
+        while (x < layer.Width()) {
+            layer.Store(x, y, Rgba(x % 256, y, (x ^ y) % 256, 255));
+            x += 1;
+        }
+        y += 1;
+    }
+    return layer;
+}
+// Two copies of a raw, multi-block page. Alter a pixel in the last
+// block without changing the file size, then try a stale replacement.
+int Conflict(string path) {
+    let mut editor = Picture(Pattern());
+    if (!Save(ref editor, path.Copy(), false)) { return 20; }
+    let mut state = SaveState();
+    let original = LoadPage(path.Copy(), ref state);
+    let mut other = Picture(original);
+    other.Attach(state);
+    let area = Rect(0, 0, 300, 250);
+    other.View.Arrange(area, Scale(100));
+    other.Begin(297, 248); other.End(297, 248);
+    if (!Save(ref other, path.Copy(), true) ||
+        other.Storage.ExpectedBytes != editor.Storage.ExpectedBytes) { return 21; }
+    editor.View.Arrange(area, Scale(100));
+    editor.Begin(45, 8); editor.End(46, 9);
+    if (Save(ref editor, path.Copy(), true) || !editor.Storage.Conflict || !editor.Dirty()) { return 22; }
+    if (Read(path.Copy()).Words() != other.Page().Words()) { return 23; }
+    let copy = $"{path}.copy.sdraw";
+    if (!Save(ref editor, copy.Copy(), false) || editor.Storage.Conflict || editor.Dirty()) { return 24; }
+    editor.Begin(127, 28); editor.End(126, 29);
+    if (!Save(ref editor, copy.Copy(), true) || editor.Dirty()) { return 25; }
+    if (Read(path).Words() != other.Page().Words() || Read(copy).Words() != editor.Page().Words()) { return 26; }
+    Print("Same-size revision conflict and independent Save As passed.\n");
+    return 0;
+}
+
+// The Python parent waits for both copies to finish opening the same
+// revision before releasing the two editors together.
+extern "native" int getchar();
+bool ContinueTest() {
+    Print("ready\n");
+    unsafe { return getchar() == 33; }
+}
+int Hold(string path) {
+    let mut stage = StagedFile(path);
+    if (!stage.Guard()) { return 30; }
+    if (!ContinueTest()) { return 31; }
+    return 0;
+}
+int Race(string path, string copy, bool first) {
+    let mut state = SaveState();
+    let original = LoadPage(path.Copy(), ref state);
+    let mut editor = Picture(original);
+    editor.Attach(state);
+    editor.View.Arrange(Rect(0, 0, 300, 250), Scale(100));
+    editor.Color = first ? Rgba(23, 126, 154, 255) : Rgba(189, 62, 22, 255);
+    editor.Begin(150, 125); editor.End(150, 125);
+    if (!editor.Dirty() || !ContinueTest()) { return 32; }
+    if (Save(ref editor, path, true)) {
+        if (editor.Dirty() || editor.Storage.Conflict) { return 33; }
+        Print("saved\n");
+    } else {
+        if (!editor.Storage.Conflict || !editor.Dirty()) { return 34; }
+        if (!Save(ref editor, copy, false) || editor.Storage.Conflict || editor.Dirty()) { return 35; }
+        Print("kept\n");
+    }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 2 && args[0] == "--hold") { return Hold(args[1].Copy()); }
+    if (args.Count == 4 && args[0] == "--race") { return Race(args[1].Copy(), args[2].Copy(), args[3] == "left"); }
+    if (args.Count == 2 && args[0] == "--conflict") { return Conflict(args[1].Copy()); }
+    if (args.Count == 2 && args[0] == "--limited") {
+        let path = args[1].Copy();
+        let mut earlier = Picture(Blank(4, 4));
+        if (!Save(ref earlier, path.Copy(), false)) { return 10; }
+        let mut large = Picture(Pattern());
+        large.View.Arrange(Rect(0, 0, 300, 250), Scale(100));
+        large.Begin(1, 1); large.End(202, 221);
+        if (Save(ref large, path.Copy(), true) || !large.Dirty()) { return 11; }
+        if (Read(path.Copy()).Words() != earlier.Page().Words()) { return 12; }
+        Print("Short write preserved the previous drawing.\n");
+        return 0;
+    }
+    if (args.Count == 2 && args[0] == "--invalid") {
+        let result = try Read(args[1].Copy());
+        return match result { Ok(_) => 13, Err(_) => 0 };
+    }
+    if (args.Count == 4 && args[0] == "--convert") {
+        let mut state = SaveState();
+        let image = LoadPage(args[1].Copy(), ref state);
+        let mut picture = Picture(image);
+        picture.Attach(state);
+        if (!Save(ref picture, args[2].Copy(), false)) { return 14; }
+        if (!ExportPng(ref picture, args[3].Copy())) { return 15; }
+        if (Read(args[2].Copy()).Words() != picture.Page().Words()) { return 16; }
+        return 0;
+    }
+    if (args.Count != 1) { return 64; }
+    let path = args[0].Copy();
+    let mut p = Picture(Blank(300, 250));
+    p.View.Arrange(Rect(0, 0, 300, 250), Scale(100));
+    p.Color = Rgba(32, 13, 10, 255);
+    p.Begin(0, 0); p.End(260, 233);
+    if (!Save(ref p, path.Copy(), false) || p.Dirty()) { return 1; }
+    let original = Read(path.Copy());
+    if (original.Words() != p.Page().Words()) { return 2; }
+    p.Begin(260, 0); p.End(0, 242);
+    if (Save(ref p, path.Copy(), false) || !p.Dirty()) { return 3; }
+    Interrupted(path.Copy());
+    if (Read(path.Copy()).Words() != original.Words()) { return 4; }
+    if (Save(ref p, $"{path}/missing.sdraw", true) || !p.Dirty()) { return 5; }
+    if (!Save(ref p, path.Copy(), true) || p.Dirty()) { return 6; }
+    if (Read(path.Copy()).Words() != p.Page().Words()) { return 7; }
+    let png = $"{path}.png";
+    let export = try ExportPng(ref p, png);
+    if (!(export catch (e) => false) || p.Dirty()) { return 8; }
+    Print("Drawing write, interrupted staging, publication failure, retry and reopen passed.\n");
+    return 0;
+}

@@ -1,0 +1,60 @@
+module Graphics;
+
+public enum Sampling { Nearest, Bilinear }
+
+// The transformed outline clips the image. Extend border samples out to
+// that outline so a fractional edge receives coverage exactly once.
+double Border(double v, int size) {
+    if (v <= 0.0) { return 0.0; }
+    let limit = (double)(size - 1);
+    return v >= limit ? limit : v;
+}
+double Interpolate(uint a, uint b, int channel, double t) {
+    let low = Component(a, channel);
+    return (double)low + (double)(Component(b, channel) - low) * t;
+}
+int Bilinear(uint a, uint b, uint c, uint d, int channel, double u, double v) {
+    let top = Interpolate(a, b, channel, u);
+    let bottom = Interpolate(c, d, channel, u);
+    return (int)(top + (bottom - top) * v + 0.5);
+}
+
+class Sampler : Copy {
+    int width;
+    int height;
+    int stride;
+    Sampling filter;
+    int origin;
+    public Sampler(int w, int h, int pitch, Sampling mode) {
+        width = w; height = h; stride = pitch; filter = mode; origin = 0;
+    }
+    // Clamp to the selected texels before adding the parent image offset.
+    // Adjacent tiles in an atlas cannot bleed into a bilinear sample.
+    public Sampler(Rect region, int pitch, Sampling mode) {
+        width = region.Right - region.Left; height = region.Bottom - region.Top;
+        stride = pitch; filter = mode;
+        origin = region.Top * pitch + region.Left;
+    }
+    public uint Sample(in Vector<uint> pixels, double x, double y) {
+        if (filter == Sampling.Nearest) {
+            let i = (int)Border(x, width);
+            let j = (int)Border(y, height);
+            return pixels[origin + j * stride + i].Copy();
+        }
+        let sx = Border(x - 0.5, width);
+        let sy = Border(y - 0.5, height);
+        let left = (int)sx;
+        let top = (int)sy;
+        let right = Min(width - 1, left + 1);
+        let bottom = Min(height - 1, top + 1);
+        let u = sx - (double)left;
+        let v = sy - (double)top;
+        let a = pixels[origin + top * stride + left].Copy();
+        if (u == 0.0 && v == 0.0) { return a; }
+        let b = pixels[origin + top * stride + right].Copy();
+        let c = pixels[origin + bottom * stride + left].Copy();
+        let d = pixels[origin + bottom * stride + right].Copy();
+        return Pack(Bilinear(a, b, c, d, 16, u, v), Bilinear(a, b, c, d, 8, u, v),
+                    Bilinear(a, b, c, d, 0, u, v), Bilinear(a, b, c, d, 24, u, v));
+    }
+}

@@ -1,0 +1,69 @@
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+
+// The small, freestanding toolkit uses opaque BGRX pixels. A separate
+// allocation keeps image lifetime independent of Grow and the screen.
+// The pixel payload may span at most 1022 pages, as for shared surfaces.
+int UiImage(int w, int h, int stride) {
+    if (w < 1 || h < 1 || h > 4096 || stride < 4 || stride % 4 != 0) { return -1; }
+    if (w > stride / 4 || stride > 1022 * 4096 / h) { return -1; }
+    let pages = 2 + (stride * h + 4095) / 4096;
+    let s = UiAllocate(pages);
+    if (s < 0) { return -2; }
+    UiCanvas(s, s + 8192, w, h, stride);
+    UiStore(s + 524, 2);
+    UiStore(s + 552, pages);
+    return s;
+}
+int UiDropImage(int s) {
+    if (UiLoad(s + 524) != 2) { return -1; }
+    return Unmap(s, UiLoad(s + 552));
+}
+
+// Intersect a child clip with its parent, saving even an empty clip.
+// Both underflow and overflow leave the current drawing state intact.
+int UiPushClip(int s, int x, int y, int w, int h) {
+    let depth = UiLoad(s + 556);
+    if (depth >= 24) { return -1; }
+    let slot = s + 560 + depth * 16;
+    CopyMemory(slot, s + 528, 16);
+    UiStore(s + 556, depth + 1);
+    UiClip(s, x, y, w, h);
+    if (UiLoad(s + 528) < UiLoad(slot)) { UiStore(s + 528, UiLoad(slot)); }
+    if (UiLoad(s + 532) < UiLoad(slot + 4)) { UiStore(s + 532, UiLoad(slot + 4)); }
+    if (UiLoad(s + 536) > UiLoad(slot + 8)) { UiStore(s + 536, UiLoad(slot + 8)); }
+    if (UiLoad(s + 540) > UiLoad(slot + 12)) { UiStore(s + 540, UiLoad(slot + 12)); }
+    return 0;
+}
+int UiPopClip(int s) {
+    let depth = UiLoad(s + 556);
+    if (depth == 0) { return -1; }
+    CopyMemory(s + 528, s + 560 + (depth - 1) * 16, 16);
+    return UiStore(s + 556, depth - 1);
+}
+
+// Copy an in-bounds image region to a distinct canvas. Clipping the
+// destination advances the source by the same amount. Padding is private.
+int UiBlit(int s, int x, int y, int image, int sx, int sy, int w, int h) {
+    if (image == s || UiLoad(image + 524) != 2 || sx < 0 || sy < 0 || w <= 0 || h <= 0) { return -1; }
+    if (w > UiLoad(image + 512) - sx || h > UiLoad(image + 516) - sy) { return -1; }
+    let left = x < UiLoad(s + 528) ? UiLoad(s + 528) : x;
+    let top = y < UiLoad(s + 532) ? UiLoad(s + 532) : y;
+    let right = UiEndCoord(x, w, UiLoad(s + 536));
+    let bottom = UiEndCoord(y, h, UiLoad(s + 540));
+    if (left >= right || top >= bottom) { return 0; }
+    UiCover(s, left, top, right, bottom);
+    let pitch = UiLoad(image + 520);
+    let stride = UiLoad(s + 520);
+    let mut from = UiLoad(image) + (sy + top - y) * pitch + (sx + left - x) * 4;
+    let mut to = UiLoad(s) + top * stride + left * 4;
+    let mut row = top;
+    while (row < bottom) {
+        CopyMemory(to, from, (right - left) * 4);
+        from += pitch;
+        to += stride;
+        row += 1;
+    }
+    return 0;
+}

@@ -1,0 +1,361 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+
+enum DrawError { Extent, Busy, Stale, Invalid, File }
+enum Tool { Pencil, Line, Eraser, Pan }
+
+int Limit(int n, int low, int high) => n < low ? low : (n > high ? high : n);
+int Floor(long n, int d) => (int)(n / d - (n % d < 0 ? 1 : 0));
+int Extent(int dimension, int zoom, int display) =>
+    Limit((int)(((long)dimension * zoom * display + 5000) / 10000), 1, 1048576);
+int Offset(int p, int left, int src, int dst) {
+    let delta = (long)p - left;
+    if (delta >= -65535 && delta <= 65535 && src <= 16384) { return PageOffset(p, left, src, dst); }
+    return Floor((2 * delta + 1) * src, 2 * dst);
+}
+
+// The image edges used by DrawImage are also the inverse hit transform.
+// The pointer anchors the same document point up to half a display pixel.
+class Camera {
+    public Rect Area;
+    public int Zoom;
+    public bool MatchTools;
+    int width;
+    int height;
+    int left;
+    int top;
+    int w;
+    int h;
+    int density;
+    public Camera(int sw, int sh) {
+        Area = Rect(0, 0, 0, 0);
+        Zoom = 100; MatchTools = false;
+        width = sw; height = sh;
+        left = 0; top = 0; w = sw; h = sh; density = 100;
+    }
+    public int X(int p) => Offset(p, left, width, w);
+    public int Y(int p) => Offset(p, top, height, h);
+    public Rect Destination() => Rect(left, top, left + w, top + h);
+    // Project an image-space edit outwards, independently of the inverse
+    // pointer transform. Off-screen portions and empty edits cost no upload.
+    public Rect Project(Rect edit) {
+        let r = edit.Intersect(Rect(0, 0, width, height));
+        if (r.Empty()) { return Rect(0, 0, 0, 0); }
+        let l = left + (int)((long)r.Left * w / width);
+        let t = top + (int)((long)r.Top * h / height);
+        let end = left + (int)(((long)r.Right * w + width - 1) / width);
+        let lastRow = top + (int)(((long)r.Bottom * h + height - 1) / height);
+        return Rect(l, t, end, lastRow).Intersect(Area);
+    }
+    public int CenterX() => Area.Left + (Area.Right - Area.Left) / 2;
+    public int CenterY() => Area.Top + (Area.Bottom - Area.Top) / 2;
+    public mut void Center() {
+        left = CenterX() - w / 2;
+        top = CenterY() - h / 2;
+    }
+    public mut void SetZoom(int percent, int x, int y) {
+        if (percent < 25 || percent > 1600) { fail DrawError.Extent; }
+        let nw = Extent(width, percent, density);
+        let nh = Extent(height, percent, density);
+        left = x - Offset(x, left, nw, w);
+        top = y - Offset(y, top, nh, h);
+        w = nw; h = nh; Zoom = percent;
+    }
+    public mut void Step(bool closer, int x, int y) {
+        SetZoom(ZoomLevel(Zoom, closer), x, y);
+    }
+    public mut void Fit() {
+        let availableX = Limit(Area.Right - Area.Left - 40, 1, 16384);
+        let availableY = Limit(Area.Bottom - Area.Top - 40, 1, 16384);
+        let zx = availableX * 10000 / (width * density);
+        let zy = availableY * 10000 / (height * density);
+        SetZoom(Limit(zx < zy ? zx : zy, 25, 1600), CenterX(), CenterY());
+        Center();
+    }
+    // Editor zoom is based on physical pixels by default. Following
+    // controls is a view preference and never changes the source page.
+    public mut void ArrangePage(Rect area, Scale tools) {
+        Arrange(area, MatchTools ? tools : Scale(100));
+    }
+    public mut void Arrange(Rect area, Scale display) {
+        if (area.Empty() || area.Left < 0 || area.Top < 0 || area.Right > 16384 || area.Bottom > 16384) {
+            fail DrawError.Extent;
+        }
+        let initial = Area.Empty();
+        let x = CenterX();
+        let y = CenterY();
+        Area = area;
+        left += CenterX() - x;
+        top += CenterY() - y;
+        density = display.Percent();
+        SetZoom(Zoom, CenterX(), CenterY());
+        if (initial) { Center(); }
+    }
+    public mut void Pan(int dx, int dy) {
+        left = Limit(left + Limit(dx, -65536, 65536), Area.Left - w + 1, Area.Right - 1);
+        top = Limit(top + Limit(dy, -65536, 65536), Area.Top - h + 1, Area.Bottom - 1);
+    }
+}
+
+class Revision {
+    public long Id;
+    public Canvas Layer;
+    public Vector<PixelLayer> Sheets;
+    public Revision(long number, Canvas pixels) {
+        Id = number; Layer = pixels; Sheets = Vector<PixelLayer>();
+    }
+}
+
+Image Blank(int width, int height) {
+    let mut page = Image(width, height, width);
+    page.Paint(page.Bounds(), Rgba(255, 255, 255, 255), true);
+    return page;
+}
+
+void Segment(ref Canvas c, int x0, int y0, int x1, int y1, uint color) {
+    if (color == (uint)0) { c.ClearLine(x0, y0, x1, y1); }
+    else { c.Line(x0, y0, x1, y1, color); }
+}
+
+// Stamp a pixel brush or eraser along each major-axis sample. Each scanline
+// covers its own round-ended footprint, including either clipped endpoint.
+void Stroke(ref Canvas c, int x0, int y0, int x1, int y1, int radius, uint color) {
+    if (radius < 0 || radius > 24 || (color != (uint)0 && (color >> 24) != (uint)255)) { fail DrawError.Invalid; }
+    if (radius == 0) { Segment(ref c, x0, y0, x1, y1, color); return; }
+    let mut y = 0 - radius;
+    while (y <= radius) {
+        let span = BrushSpan(radius, y);
+        let mut x = 0 - span;
+        while (x <= span) {
+            Segment(ref c, x0 + x, y0 + y, x1 + x, y1 + y, color);
+            x += 1;
+        }
+        y += 1;
+    }
+}
+bool Changed(in Canvas before, in Canvas after, Rect area) {
+    let mut y = area.Top;
+    while (y < area.Bottom) {
+        let mut x = area.Left;
+        while (x < area.Right) {
+            if (before.View().Pixel(x, y) != after.View().Pixel(x, y)) { return true; }
+            x += 1;
+        }
+        y += 1;
+    }
+    return false;
+}
+
+// The checkerboard is a presentation aid. It never enters the page,
+// a saved drawing, a PNG or the texture used in the viewer.
+void Checker(ref Canvas c, Rect page) {
+    let box = page.Intersect(c.ClipBounds());
+    if (box.Empty()) { return; }
+    let paper = Rgba(255, 255, 255, 255);
+    let shade = Rgba(221, 229, 231, 255);
+    c.Fill(box, paper);
+    let mut row = (box.Top - page.Top) / 12;
+    while (page.Top + row * 12 < box.Bottom) {
+        let top = page.Top + row * 12;
+        let mut column = (box.Left - page.Left) / 12;
+        if ((column + row) % 2 == 0) { column += 1; }
+        while (page.Left + column * 12 < box.Right) {
+            let left = page.Left + column * 12;
+            c.Fill(Rect(left, top, left + 12, top + 12).Intersect(box), shade);
+            column += 2;
+        }
+        row += 1;
+    }
+}
+
+// Retain only completed gestures. The scratch layer can be discarded on
+// focus loss, cancellation or resize without touching the undo cursor.
+class Picture {
+    public Camera View;
+    public Tool Mode;
+    public uint Color;
+    public int Radius;
+    public SaveState Storage;
+    public LayerBook Book;
+    Vector<Image> mixed;
+    Vector<Canvas> preview;
+    bool active;
+    Tool gesture;
+    uint ink;
+    int size;
+    int x;
+    int y;
+    int panX;
+    int panY;
+    Rect edited;
+    public Rect Redraw;
+
+    public Picture(Image initial) {
+        let width = initial.Width();
+        let height = initial.Height();
+        if (initial.Stride() * height > 4194304) { fail DrawError.Extent; }
+        Book = LayerBook(initial);
+        View = Camera(width, height);
+        Mode = Tool.Pencil;
+        Color = Rgba(24, 50, 66, 255);
+        Radius = 1;
+        Storage = SaveState();
+        mixed = Vector<Image>();
+        preview = Vector<Canvas>();
+        active = false; gesture = Tool.Pencil; ink = Color; size = 0;
+        x = 0; y = 0; panX = 0; panY = 0;
+        edited = Rect(0, 0, 0, 0); Redraw = edited;
+    }
+    // A constrained host may reserve less history before editing begins.
+    public mut void LimitHistory(int revisions) {
+        if (active) { fail DrawError.Busy; }
+        Book.LimitHistory(revisions);
+    }
+    public mut void Attach(SaveState state) {
+        if (active || Version() != 1 || CanRedo() || Storage.Pending != 0) { fail DrawError.Busy; }
+        let mut loaded = state;
+        if (loaded.PngSource) { Book.ImportedImage(); }
+        else if (loaded.Imported.Count > 0) { Book.Load(ref loaded.Imported); }
+        Storage = loaded;
+    }
+    public in Image Page() => Book.Page();
+    public long Version() => Book.Plan().Version;
+    public bool Dirty() => Version() != Storage.Clean;
+    public bool Active() => active;
+    public bool CanUndo() => Book.CanUndo();
+    public bool CanRedo() => Book.CanRedo();
+    public mut void Undo() { Cancel(); Book.Undo(); }
+    public mut void Redo() { Cancel(); Book.Redo(); }
+    public mut bool ChangeLayer(LayerAction action, int value, string name) {
+        if (active) { return false; }
+        if (mixed.Count > 0) { mixed = Vector<Image>(); }
+        return Book.Edit(action, value, name);
+    }
+    // Keep the document and its save snapshot on the committed plan.
+    // At most one temporary image survives between slider positions.
+    public bool PreviewingOpacity() => !active && mixed.Count > 0;
+    public mut void PreviewOpacity(int amount) {
+        if (active || amount < 0 || amount > 100) { fail DrawError.Invalid; }
+        let selected = Book.Plan().Selected;
+        if (Book.Plan().Items[selected].Opacity == amount || !Book.Plan().Items[selected].Visible) {
+            mixed = Vector<Image>();
+            return;
+        }
+        let area = Page().Bounds();
+        if (mixed.Count == 0) { mixed.Add(Image(area.Right, area.Bottom, area.Right)); }
+        let composite = mixed.GetMut(0);
+        Book.Mix(ref composite, area, Book.Selected(), false, amount);
+    }
+    public mut void Cancel() {
+        if (active && gesture == Tool.Pan) {
+            let r = View.Destination();
+            View.Pan(panX - r.Left, panY - r.Top);
+        }
+        active = false;
+        preview = Vector<Canvas>();
+        mixed = Vector<Image>();
+    }
+    public mut void Begin(int px, int py) {
+        if (active || !View.Area.Contains(px, py)) { return; }
+        if (PreviewingOpacity()) { Cancel(); }
+        let dest = View.Destination();
+        if (Mode != Tool.Pan && !dest.Contains(px, py)) { return; }
+        let selection = Book.Plan().Items[Book.Plan().Selected];
+        if (Mode != Tool.Pan && (!selection.Visible || selection.Opacity == 0)) { return; }
+        gesture = Mode;
+        let paper = Book.Plan().Extended ? (uint)0 : Rgba(255, 255, 255, 255);
+        ink = Mode == Tool.Eraser ? paper : Color;
+        size = BrushSize(Radius, Mode == Tool.Eraser);
+        if (size < 0 || size > 24 || (Mode != Tool.Eraser && (ink >> 24) != (uint)255)) { fail DrawError.Invalid; }
+        active = true;
+        edited = Rect(0, 0, 0, 0);
+        Redraw = View.Area;
+        if (Mode == Tool.Pan) {
+            x = px; y = py;
+            panX = dest.Left; panY = dest.Top;
+            return;
+        }
+        x = View.X(px); y = View.Y(py);
+        preview.Add(Book.Selected().Clone());
+        if (!Book.Direct()) { mixed.Add(Page().Clone()); }
+        Drag(px, py);
+    }
+    public mut void Drag(int px, int py) {
+        if (!active) { return; }
+        let sx = Limit(px, -65536, 65536);
+        let sy = Limit(py, -65536, 65536);
+        if (gesture == Tool.Pan) {
+            View.Pan(sx - x, sy - y);
+            x = sx; y = sy;
+            return;
+        }
+        let u = View.X(sx);
+        let v = View.Y(sy);
+        if (gesture == Tool.Line) { preview.Set(0, Book.Selected().Clone()); }
+        let c = preview.GetMut(0);
+        c.Acknowledge();
+        Stroke(ref c, x, y, u, v, size, ink);
+        let segment = c.Damage();
+        if (mixed.Count > 0) {
+            let area = gesture == Tool.Line ? edited.Union(segment) : segment;
+            let composite = mixed.GetMut(0);
+            Book.Mix(ref composite, area, in c, true, -1);
+        }
+        if (gesture == Tool.Line) {
+            // The previous preview must disappear even when the new line
+            // is shorter or lies on the opposite side of the first point.
+            Redraw = View.Project(edited.Union(segment));
+            edited = segment;
+        } else {
+            Redraw = View.Project(segment);
+            edited = edited.Union(segment);
+            x = u; y = v;
+        }
+    }
+    public mut void End(int px, int py) {
+        if (!active) { return; }
+        Drag(px, py);
+        active = false;
+        if (gesture == Tool.Pan) { return; }
+        let mut layer = preview.RemoveAt(0);
+        mixed = Vector<Image>();
+        if (!Changed(Book.Selected(), in layer, edited)) { return; }
+        layer.Acknowledge();
+        Book.Replace(layer, ink == (uint)0);
+    }
+    public void Draw(ref Canvas c) {
+        c.Save(); c.Clip(View.Area);
+        if (Book.Plan().Extended || PreviewingOpacity()) { Checker(ref c, View.Destination()); }
+        if (mixed.Count > 0) { c.DrawImage(mixed[0], View.Destination()); }
+        else if (preview.Count > 0) { c.DrawImage(preview[0].View(), View.Destination()); }
+        else { c.DrawImage(Page(), View.Destination()); }
+        c.Restore();
+    }
+    public mut long ReserveSave() {
+        if (Storage.Pending != 0 || active) { fail DrawError.Busy; }
+        Storage.Ticket += 1;
+        Storage.Pending = Storage.Ticket;
+        Storage.Saving = Version();
+        return Storage.Ticket;
+    }
+    public mut Revision BeginSave() {
+        if (Storage.Pending != 0 || active) { fail DrawError.Busy; }
+        let mut request = Revision(Storage.Ticket + 1, Canvas(Page().Clone()));
+        request.Sheets = Book.Snapshot();
+        ReserveSave();
+        return request;
+    }
+    public mut void FinishSave(long id, bool success) {
+        if (id == 0 || Storage.Pending != id) { fail DrawError.Stale; }
+        if (success) { Storage.Clean = Storage.Saving; }
+        Storage.Pending = 0;
+    }
+}

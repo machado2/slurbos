@@ -1,0 +1,20 @@
+module SampleState;
+import User.ReadSettings;
+import User.WriteSettings;
+import User.Get;
+import User.Set;
+
+// A small, headless user of the private settings contract. The
+// launcher passes only the selected file and this installation's
+// settings. The sample never touches the document.
+int Main() {
+    let n = ReadSettings(15);
+    if (n == 0) {
+        Set(4, 42);
+        if (WriteSettings(15, 1) <= 0) { return 1; }
+        return Print("saved preference\n");
+    }
+    if (n < 0) { return Print("no preferences granted\n"); }
+    if (n != 1 || Get(4) != 42) { return 2; }
+    return Print("found preference\n");
+}

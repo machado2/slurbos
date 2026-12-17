@@ -55,6 +55,12 @@ int Invoke(int size, int replacement) {
 }
 int InvokeCompiler(int size, int replacement, int interactive) {
     let job = NextJob();
+    let p = BeginCompiler(size, replacement, job);
+    if (p < 0) { return p; }
+    Run(job, 0);
+    return CompilerOutput(p, interactive);
+}
+int BeginCompiler(int size, int replacement, int job) {
     let p = replacement == 0 ? Spawn(Programs() - 1, job) : Launch(1, Header(), replacement, -1, job);
     if (p < 0) { return -2; }
     Allow(p, 19000);
@@ -66,8 +72,11 @@ int InvokeCompiler(int size, int replacement, int interactive) {
     let control = Mapped(p, 0x4040);
     StoreWord(control, 0, size);
     if (Transfer(p, 0x4041000, size, 1) != 0) { Collect(p); return -2; }
-    Run(job, 0);
+    return p;
+}
+int CompilerOutput(int p, int interactive) {
     if (State(p) != 4) { Collect(p); return -2; }
+    let control = Mapped(p, 0x4040);
     let length = FrameWord(control, 8);
     if (length < 0 || length > 4194304 || Transfer(p, 0x4141000, length, 0) != 0) {
         Collect(p);

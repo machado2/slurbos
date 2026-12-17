@@ -1,0 +1,122 @@
+module Viewer;
+import Graphics.Canvas;
+import Graphics.RenderBatch;
+import Graphics.Rect;
+import Vulkan.Acceleration;
+import Vulkan.Adapters;
+import Port.Desktop;
+import Port.Signal;
+import Port.Expose;
+import Overlay.Overlay;
+
+// A card runs on the initiating host thread with its native runtime.
+// While its fence is outstanding the local task yields to input. Only
+// portable owned data may cross to a software worker.
+Canvas Replay(RenderBatch batch) {
+    let job = Executor.Submit(() => SoftwareFrame(batch));
+    let reply = wait job;
+    return reply.OrPropagate();
+}
+Canvas Produce(ref Acceleration engine, RenderBatch batch) {
+    let image = engine.TryRender(batch);
+    return image ?? Replay(batch);
+}
+
+void Events(ref Viewport view, ref Desktop desktop, ref ViewerWindow app, ref Chooser choices, bool block) {
+    let mut n = 0;
+    while (app.Form.IsOpen() && n < 64) {
+        let event = block && n == 0 ? desktop.Wait() : desktop.Poll();
+        if (event.Kind == Signal.Idle) { return; }
+        if (choices.Filter(app.Form, view.Ratio, event)) { view.Repaint(choices.Damage); }
+        else { view.Handle(ref app, event); }
+        if (!app.Form.IsOpen()) { return; }
+        if (event.Kind == Signal.Resize || event.Kind == Signal.Scale) {
+            let size = view.Frame.View().Bounds();
+            choices.PositionFor(view.Ratio.Logical(size.Right), view.Ratio.Logical(size.Bottom));
+        }
+        choices.Drain();
+        n += 1;
+    }
+}
+
+bool During(ref Viewport view, ref Desktop desktop, ref ViewerWindow app, ref Chooser choices) {
+    Events(ref view, ref desktop, ref app, ref choices, false);
+    if (!app.Form.IsOpen()) { return false; }
+    Timer.Sleep(2);
+    return true;
+}
+
+void Composite(ref Viewport view, in Desktop desktop, in ViewerWindow app, Rect area, bool cached) {
+    let bounds = view.Frame.View().Bounds();
+    let dirty = cached && !view.Changed.Empty() ? bounds.Intersect(view.Changed) : bounds;
+    view.Frame.Save();
+    view.Frame.Clip(dirty);
+    view.Compose(cached);
+    let ratio = view.Ratio;
+    Overlay(app.Form, ref view.Frame, ratio, area, true, app.Contrast);
+    view.Frame.Restore();
+    view.Presented = dirty;
+    desktop.Update(view.Target, view.Frame.View(), dirty);
+    Expose(view.Target, app.Form, view.Ratio);
+}
+
+void PaintPending(ref Viewport view, ref Desktop desktop, ref ViewerWindow app, ref Chooser choices,
+                  ref Acceleration engine) {
+    if (view.Hidden) { view.Scene.Clear(); engine.Trim(); return; }
+    if (app.Form.IsOpen() && view.Frames.Pending()) {
+        let scale = view.Ratio;
+        let area = Layout(ref app, view.Frame.View().Bounds(), scale);
+        choices.PositionFor(scale.Logical(view.Frame.View().Width()), scale.Logical(view.Frame.View().Height()));
+        if (area.Empty() || !app.Device.Supports3D()) {
+            view.Scene.Clear();
+            engine.Trim();
+            Present(ref view, desktop, ref app);
+        } else {
+            view.Frames.Begin();
+            let model = app.Revision();
+            if (!choices.Changing() && view.Scene.Ready(model, area)) {
+                view.Frames.Finish();
+                Composite(ref view, in desktop, in app, area, true);
+                return;
+            }
+            view.Scene.Begin();
+            choices.Apply(ref engine);
+            let batch = Record(ref app, area);
+            let mut input: Result<bool> = Ok(true);
+            let job = start Produce(ref engine, batch);
+            // Always collect the scoped task, including on input
+            // failure. It exclusively borrows this device until wait.
+            while (!job.IsCompleted()) {
+                input = try During(ref view, ref desktop, ref app, ref choices);
+                if (match input { Ok(open) => !open, Err(_) => true }) { break; }
+            }
+            let reply = wait job;
+            input.OrPropagate();
+            let scene = reply.OrPropagate();
+            // A minimize event may arrive while the scoped task owns
+            // the card. Release only after the fence and task complete.
+            if (view.Hidden) { engine.Trim(); }
+            if (view.Frames.Finish() && app.Form.IsOpen() && !view.Hidden) {
+                choices.Label(in engine);
+                let mode = choices.Toggle.Text();
+                let name = engine.UsedCard() ? engine.Name() : "";
+                let title = name == "" ? $"Slurb 3D - {mode}" : $"Slurb 3D - {mode} - {name}";
+                if (app.Form.Title() != title && desktop.SetTitle(view.Target, title.Copy())) {
+                    app.Form.SetTitle(title);
+                }
+                view.Scene.Store(scene, model, area);
+                Composite(ref view, in desktop, in app, area, false);
+            }
+        }
+    }
+}
+
+void RunViewer(ref Viewport view, ref Desktop desktop, ref ViewerWindow app) {
+    let mut engine = Acceleration();
+    let mut choices = Chooser(app.Form, Adapters());
+    while (app.Form.IsOpen()) {
+        let idle = view.Hidden || !view.Frames.Pending();
+        Events(ref view, ref desktop, ref app, ref choices, idle);
+        PaintPending(ref view, ref desktop, ref app, ref choices, ref engine);
+    }
+}

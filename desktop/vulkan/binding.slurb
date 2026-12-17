@@ -1,0 +1,101 @@
+module Vulkan;
+
+// Private x86-64 bindings for Vulkan 1.0. Every structure is initially
+// zeroed, including pNext, optional pointers and reserved flags. Keep raw
+// addresses here. Callers of the renderer exchange ordinary Slurb values.
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+
+enum Fault { Unavailable, Missing(string), Native(int), Memory, Layout, NoAdapter, Invalid, Mismatch }
+void Check(int code) { if (code != 0) { fail Fault.Native(code); } }
+
+class Block : Drop {
+    public long Data;
+    int capacity;
+    public Block(int size) {
+        if (size < 1 || size > 67108864) { fail Fault.Memory; }
+        capacity = size;
+        unsafe { Data = (long)calloc((ulong)size, 1); }
+        if (Data == 0) { fail Fault.Memory; }
+    }
+    public int Capacity() => capacity;
+    public long At(int offset, int bytes) {
+        if (offset < 0 || bytes < 1 || offset > capacity - bytes) { fail Fault.Layout; }
+        return Data + offset;
+    }
+    public void I(int offset, int value) { unsafe { let p = (int*)At(offset, 4); *p = value; } }
+    public void H(int offset, long value) { unsafe { let p = (long*)At(offset, 8); *p = value; } }
+    public void F(int offset, double value) { unsafe { let p = (float*)At(offset, 4); *p = (float)value; } }
+    public int Number(int offset) { unsafe { let p = (int*)At(offset, 4); return *p; } }
+    public uint Unsigned(int offset) { unsafe { let p = (uint*)At(offset, 4); return *p; } }
+    public long Handle(int offset) { unsafe { let p = (long*)At(offset, 8); return *p; } }
+    mut void Drop() { unsafe { free((void*)Data); } }
+}
+
+Block Info(int tag, int size) {
+    let value = Block(size);
+    value.I(0, tag);
+    return value;
+}
+
+Block CString(string text) {
+    let bytes = text.Utf8Bytes();
+    let name = Block(bytes.Count + 1);
+    unsafe {
+        let p = (byte*)name.Data;
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (bytes[i] == (byte)0) { fail Fault.Invalid; }
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+    }
+    return name;
+}
+
+long Entry(long library, string function) {
+    let text = CString(function.Copy());
+    let address = Lookup(library, text.Data);
+    if (address == 0) { fail Fault.Missing(function); }
+    return address;
+}
+
+// All objects in this list have device scope and a null allocator.
+// Resolve their destroy entries before acquisition, then release in
+// reverse dependency order, including on a partially constructed frame.
+class Cleanup : Copy {
+    public long Destroy;
+    public long Handle;
+    public Cleanup(long destroy, long object) {
+        Destroy = destroy; Handle = object;
+    }
+}
+class Resources : Drop {
+    long device;
+    Vector<Cleanup> items;
+    public long Bytes;
+    public Resources(long handle) { device = handle; items = Vector<Cleanup>(); Bytes = 0; }
+    public mut long Keep(long destroy, long object) {
+        items.Add(Cleanup(destroy, object));
+        return object;
+    }
+    // Bind calls require creation before allocation, but the allocation
+    // must live until after its buffer or image has been destroyed.
+    public mut void Back(long freeMemory, long allocation, long bytes) {
+        Bytes += bytes;
+        let object = items.RemoveAt(items.Count - 1);
+        items.Add(Cleanup(freeMemory, allocation));
+        items.Add(object);
+    }
+    mut void Drop() { Release(); }
+    public mut void Release() {
+        Bytes = 0;
+        while (items.Count > 0) {
+            let object = items.RemoveAt(items.Count - 1);
+            unsafe {
+                let release = (native fn(long, long, long) -> void)object.Destroy;
+                release(device, object.Handle, 0);
+            }
+        }
+    }
+}

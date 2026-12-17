@@ -1,0 +1,172 @@
+module Graphics;
+
+// Original Slurb Sans lettering for the Greek and Cyrillic keyboard layouts.
+// Shared outlines never change the text, its script or the stored scalar.
+bool AlphabetLetter(int c) =>
+    c == 902 || (c >= 904 && c <= 906) || c == 908 || (c >= 910 && c <= 929) ||
+    (c >= 931 && c <= 974) || c == 1025 || c == 1028 || (c >= 1030 && c <= 1031) ||
+    c == 1038 || (c >= 1040 && c <= 1103) || c == 1105 || c == 1108 ||
+    (c >= 1110 && c <= 1111) || c == 1118 || (c >= 1168 && c <= 1169);
+
+int LetterBody(int c) {
+    if (c == 902 || c == 913 || c == 1040) { return 65; } // ΆΑА → A
+    if (c == 914 || c == 1042) { return 66; } // ΒВ → B
+    if (c == 1057) { return 67; } // С → C
+    if (c == 904 || c == 917 || c == 1025 || c == 1045) { return 69; } // ΈΕЁЕ → E
+    if (c == 905 || c == 919 || c == 1053) { return 72; } // ΉΗН → H
+    if (c == 906 || c == 921 || c == 938 || c == 1030 || c == 1031) { return 73; } // ΊΙΪІЇ → I
+    if (c == 922 || c == 1050) { return 75; } // ΚК → K
+    if (c == 924 || c == 1052) { return 77; } // ΜМ → M
+    if (c == 925) { return 78; } // Ν → N
+    if (c == 908 || c == 927 || c == 1054) { return 79; } // ΌΟО → O
+    if (c == 929 || c == 1056) { return 80; } // ΡР → P
+    if (c == 932 || c == 1058) { return 84; } // ΤТ → T
+    if (c == 935 || c == 1061) { return 88; } // ΧХ → X
+    if (c == 910 || c == 933 || c == 939) { return 89; } // ΎΥΫ → Y
+    if (c == 918) { return 90; } // Ζ → Z
+    if (c == 1072) { return 97; } // а → a
+    if (c == 1089) { return 99; } // с → c
+    if (c == 1077 || c == 1105) { return 101; } // её → e
+    if (c == 1110 || c == 1111) { return 105; } // ії → i
+    if (c == 959 || c == 972 || c == 1086) { return 111; } // οόо → o
+    if (c == 1088) { return 112; } // р → p
+    if (c == 1093) { return 120; } // х → x
+    if (c == 1091 || c == 1118) { return 121; } // уў → y
+    if (c == 1043) { return 915; } // Г → Γ
+    if (c == 1055) { return 928; } // П → Π
+    if (c == 911) { return 937; } // Ώ → Ω
+    if (c == 940) { return 945; } // ά → α
+    if (c == 941) { return 949; } // έ → ε
+    if (c == 942) { return 951; } // ή → η
+    if (c == 912 || c == 943 || c == 970) { return 953; } // ΐίϊ → ι
+    if (c == 944 || c == 971 || c == 973) { return 965; } // ΰϋύ → υ
+    if (c == 974) { return 969; } // ώ → ω
+    if (c == 1049) { return 1048; } // Й → И
+    if (c == 1038) { return 1059; } // Ў → У
+    if (c == 1081) { return 1080; } // й → и
+    return c;
+}
+
+int LetterMark(int c) {
+    if (c == 902 || c == 904 || c == 905 || c == 906 || c == 908) { return 2; } // ΆΈΉΊΌ
+    if (c == 910 || c == 911 || c == 940 || c == 941 || c == 942) { return 2; } // ΎΏάέή
+    if (c == 943 || c == 972 || c == 973 || c == 974) { return 2; } // ίόύώ
+    if (c == 938 || c == 939 || c == 970 || c == 971 || c == 1025) { return 5; } // ΪΫϊϋЁ
+    if (c == 1031 || c == 1105 || c == 1111) { return 5; } // Їёї
+    if (c == 1038 || c == 1049 || c == 1081 || c == 1118) { return 9; } // ЎЙйў
+    if (c == 912 || c == 944) { return 15; } // ΐΰ
+    return 0;
+}
+
+// Alternating base and composite, as in LatinPairs. Greek iota and
+// upsilon can carry both the diaeresis and tonos in either input order.
+string LetterPairs(int mark) {
+    if (mark == 2) { return "ΑΆΕΈΗΉΙΊΟΌΥΎΩΏαάεέηήιίοόυύωώϊΐϋΰ"; }
+    if (mark == 5) { return "ΙΪΥΫιϊυϋЕЁеёІЇіїίΐύΰ"; }
+    if (mark == 9) { return "ИЙийУЎуў"; }
+    return "";
+}
+
+int AlphabetAdvance(int c) {
+    if (c == 953) { return 8; } // ι
+    if (c == 964 || c == 1075 || c == 1169) { return 10; } // τгґ
+    if (c == 915 || c == 949 || c == 950 || c == 954 || c == 957) { return 11; } // Γεζκν
+    if (c == 958 || c == 962 || c == 1074 || c == 1079 || c == 1082) { return 11; } // ξςвзк
+    if (c == 1090 || c == 1100 || c == 1101 || c == 1103 || c == 1108) { return 11; } // тьэяє
+    if (c == 926 || c == 931 || c == 945 || c == 956 || c == 1028) { return 13; } // ΞΣαμЄ
+    if (c == 1041 || c == 1059 || c == 1063 || c == 1069 || c == 1071) { return 13; } // БУЧЭЯ
+    if (c == 1076 || c == 1094 || c == 1098) { return 13; } // дцъ
+    if (c == 916 || c == 920 || c == 923 || c == 928 || c == 937) { return 14; } // ΔΘΛΠΩ
+    if (c == 966 || c == 968 || c == 1048 || c == 1051 || c == 1084) { return 14; } // φψИЛм
+    if (c == 934 || c == 969 || c == 1044 || c == 1062 || c == 1066) { return 15; } // ΦωДЦЪ
+    if (c == 1078 || c == 1099) { return 15; } // жы
+    if (c == 936 || c == 1060 || c == 1067 || c == 1092 || c == 1096) { return 16; } // ΨФЫфш
+    if (c == 1102) { return 16; } // ю
+    if (c == 1097) { return 17; } // щ
+    if (c == 1046 || c == 1064 || c == 1070) { return 18; } // ЖШЮ
+    if (c == 1065) { return 20; } // Щ
+    return 12;
+}
+
+string AlphabetStrokes(int c) {
+    if (c == 915) { return "2g24a4"; } // Γ
+    if (c == 916) { return "1g74dg1g"; } // Δ
+    if (c == 920) { return "5494b5c8ccbf9g5g3f2c283554 5a9a"; } // Θ
+    if (c == 923) { return "1g6484dg"; } // Λ
+    if (c == 926) { return "24b4 3aaa 2gbg"; } // Ξ
+    if (c == 928) { return "2g24c4cg"; } // Π
+    if (c == 931) { return "b4247a2gbg"; } // Σ
+    if (c == 934) { return "737h 6696c7d9dbcd9e6e3d2b293766"; } // Φ
+    if (c == 936) { return "848g 24293b6cacdbe9e4"; } // Ψ
+    if (c == 937) { return "1g5g5e3c2a28365494b6c8cabc9e9gdg"; } // Ω
+    if (c == 945) { return "b78e6g4g2e2a476789afbg"; } // α
+    if (c == 946) { return "2j2735547495987a5a8aacae8g5g3f2d"; } // β
+    if (c == 947) { return "17375a7g6j5i5ga7"; } // γ
+    if (c == 948) { return "94734335469aacae8g5g3f2d3a5979"; } // δ
+    if (c == 949) { return "987747293b7b4b2d2e4g7g9f"; } // ε
+    if (c == 950) { return "3494492c3f8g9h8j6j"; } // ζ
+    if (c == 951) { return "1727393g 3a587798aaaj"; } // η
+    if (c == 952) { return "547495a9ac9f7g5g3f2c293554 2aaa"; } // θ
+    if (c == 953) { return "373e4g6g"; } // ι
+    if (c == 954) { return "272g 972d 5bag"; } // κ
+    if (c == 955) { return "2444ag 682g"; } // λ
+    if (c == 956) { return "272j 2d4g7gad a7aebg"; } // μ
+    if (c == 957) { return "175g6g9a97"; } // ν
+    if (c == 958) { return "34945436385a8a5a2c2e4f8g9h8j6j"; } // ξ
+    if (c == 961) { return "2j2b39577798abad8g5g2d"; } // ρ
+    if (c == 962) { return "987757382b2d4f8g9h8j6j"; } // ς
+    if (c == 963) { return "b757392b2d4g8gadab9967"; } // σ
+    if (c == 964) { return "183797 575e6g8g"; } // τ
+    if (c == 965) { return "272d3f5g7g9facaa97"; } // υ
+    if (c == 966) { return "47292d4f6g9gbfcdcab897797j"; } // φ
+    if (c == 967) { return "17378iaj 2ja7"; } // χ
+    if (c == 968) { return "767j 272d3f6g8gbfcdc7"; } // ψ
+    if (c == 969) { return "372a2d3f5g7f7a7e9gbgdedac7"; } // ω
+    if (c == 1028) { return "b6945435282c3f5g9gbe 2a8a"; } // Є
+    if (c == 1041) { return "b4242g8gafbdab8a2a"; } // Б
+    if (c == 1044) { return "1j1gegej 2g4c54b4bg"; } // Д
+    if (c == 1046) { return "146a1g 6aca 949g h4cahg"; } // Ж
+    if (c == 1047) { return "264484a6a88a5a8aacae8g4g2e"; } // З
+    if (c == 1048) { return "242gc4cg"; } // И
+    if (c == 1051) { return "1g3e4b54c4cg"; } // Л
+    if (c == 1059) { return "147d c46f4g2g"; } // У
+    if (c == 1060) { return "838h 66a6d7e9ebddae6e3d2b293766"; } // Ф
+    if (c == 1062) { return "242gdgdj b4bg"; } // Ц
+    if (c == 1063) { return "24294b8bba b4bg"; } // Ч
+    if (c == 1064) { return "242gggg4 949g"; } // Ш
+    if (c == 1065) { return "242gigij 949g g4gg"; } // Щ
+    if (c == 1066) { return "14545gagcfdddcba5a"; } // Ъ
+    if (c == 1067) { return "242g7g9fadac8a2a e4eg"; } // Ы
+    if (c == 1068) { return "242g7g9fadac8a2a"; } // Ь
+    if (c == 1069) { return "264484a5b8bcaf8g4g2e 5aba"; } // Э
+    if (c == 1070) { return "242g 2a6a 94d4f5g8gcffdg9g7f6c687594"; } // Ю
+    if (c == 1071) { return "bgb45435273a5bbb 6b2g"; } // Я
+    if (c == 1073) { return "a35436292d3f5g8gaeab89592b"; } // б
+    if (c == 1074) { return "272g7g9f9d7b2b7b998727"; } // в
+    if (c == 1075) { return "2g2797"; } // г
+    if (c == 1076) { return "1j1gcgcj 2g4b47a7ag"; } // д
+    if (c == 1078) { return "175b1g 5bab 777g e7abeg"; } // ж
+    if (c == 1079) { return "284777989a7b5b7b9d9e7g4g2f"; } // з
+    if (c == 1080) { return "272ga7ag"; } // и
+    if (c == 1082) { return "272g 2b5b97 5bag"; } // к
+    if (c == 1083) { return "1g3e47a7ag"; } // л
+    if (c == 1084) { return "2g277fc7cg"; } // м
+    if (c == 1085) { return "272g 2bab a7ag"; } // н
+    if (c == 1087) { return "2g27a7ag"; } // п
+    if (c == 1090) { return "17a7 575g"; } // т
+    if (c == 1092) { return "848j 896747292e4g6g8eagcgeee9c7a789"; } // ф
+    if (c == 1094) { return "272gbgbj a7ag"; } // ц
+    if (c == 1095) { return "272b4d7dac a7ag"; } // ч
+    if (c == 1096) { return "272gege7 878g"; } // ш
+    if (c == 1097) { return "272ggggj 878g e7eg"; } // щ
+    if (c == 1098) { return "17474g9gbfbd9b4b"; } // ъ
+    if (c == 1099) { return "272g7g9f9d7b2b d7dg"; } // ы
+    if (c == 1100) { return "272g7g9f9d7b2b"; } // ь
+    if (c == 1101) { return "284777999d7g4g2f 4b9b"; } // э
+    if (c == 1102) { return "272g 2b6b 97b7d8eaeddfbg9g7f6d6a7897"; } // ю
+    if (c == 1103) { return "9g9747282a4c9c 5c2g"; } // я
+    if (c == 1108) { return "987747292d4g7g9f 2b7b"; } // є
+    if (c == 1168) { return "2g25a5a2"; } // Ґ
+    if (c == 1169) { return "2g278785"; } // ґ
+    return "";
+}

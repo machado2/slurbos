@@ -1,0 +1,65 @@
+// The ordinary bounds belong to the surface generation, independently
+// of the optional snapshot at r+92 used by Maximize. A layout change
+// must never resurrect an earlier occupant of a recycled window slot.
+int Saved(int c, int i) => c + 3200 + i * 20;
+int Remember(int c, int i) {
+    let a = Saved(c, i);
+    UiStore(a, Field(c, i, 52));
+    return CopyMemory(a + 4, Record(c, i) + 20, 16);
+}
+int RestoreBounds(int c, int i) {
+    let a = Saved(c, i);
+    if (UiLoad(a) != Field(c, i, 52)) { return -1; }
+    CopyMemory(Record(c, i) + 20, a + 4, 16);
+    FitFrame(c, i);
+    if (Wide(c, i) != Field(c, i, 68) || High(c, i) != Field(c, i, 72)) { return Configure(c, i); }
+    return 0;
+}
+int Floating(int s, int c) {
+    let active = Focus(c);
+    if (active >= 0) { CancelDrag(c, active); }
+    UiStore(c + 3104, 0);
+    UiStore(c + 3132, 0);
+    UiStore(c + 3140, 0);
+    let mut k = 0;
+    while (k < Count(c)) {
+        RestoreBounds(c, Order(c, k));
+        k += 1;
+    }
+    if (Count(c) == 2 && Order(c, 0) == active) {
+        Poke(c + 3076, Order(c, 1));
+        Poke(c + 3077, active);
+    }
+    return Compose(s, c, 0, 0, 1024, 768);
+}
+
+bool CanTile(int c) {
+    if (Count(c) != 2) { return false; }
+    let left = Order(c, 0);
+    let right = Order(c, 1);
+    return PaneMinimum(c, left) + PaneMinimum(c, right) <= 1010 &&
+           Field(c, left, 12) >= 1020 && Field(c, right, 12) >= 1020 &&
+           Field(c, left, 16) >= PaneHeight(c) && Field(c, right, 16) >= PaneHeight(c);
+}
+int PaneMinimum(int c, int i) => UiLoad(c + 3360 + i * 4);
+int Beside(int s, int c, bool firstOnLeft) {
+    if (!CanTile(c)) { return 0; }
+    let first = Order(c, 0);
+    let last = Order(c, 1);
+    if (UiLoad(c + 3104) == 1) {
+        // Edge snapping remembers the position before the title drag.
+        UiStore(Record(c, last) + 20, UiLoad(c + 3176));
+        UiStore(Record(c, last) + 24, UiLoad(c + 3180));
+    }
+    CancelDrag(c, last);
+    Remember(c, first);
+    Remember(c, last);
+    if (!firstOnLeft) {
+        Poke(c + 3076, last);
+        Poke(c + 3077, first);
+    }
+    UiStore(c + 3132, 3);
+    UiStore(c + 3136, Divider(c, 512));
+    UiStore(c + 3140, 0);
+    return ArrangeSpace(s, c, true);
+}

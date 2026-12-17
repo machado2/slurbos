@@ -1,0 +1,94 @@
+module Scene;
+import Graphics.Vertex;
+
+public enum SceneError { Transform, Camera, Material, Name, View }
+
+// A right-handed affine frame, stored as three basis columns plus origin.
+// Operations compose in reading order. Shift affects positions, never
+// directions (W = 0). UVs pass unchanged through the scene transforms.
+public class Transform : Copy {
+    double xx; double xy; double xz;
+    double yx; double yy; double yz;
+    double zx; double zy; double zz;
+    double tx; double ty; double tz;
+
+    public Transform() {
+        xx = 1.0; xy = 0.0; xz = 0.0;
+        yx = 0.0; yy = 1.0; yz = 0.0;
+        zx = 0.0; zy = 0.0; zz = 1.0;
+        tx = 0.0; ty = 0.0; tz = 0.0;
+    }
+    public Vertex Apply(Vertex p) {
+        return Vertex(xx * p.X + yx * p.Y + zx * p.Z + tx * p.W,
+                      xy * p.X + yy * p.Y + zy * p.Z + ty * p.W,
+                      xz * p.X + yz * p.Y + zz * p.Z + tz * p.W, p.W, p.U, p.V);
+    }
+    public Transform Then(Transform after) {
+        let x = after.Apply(Vertex(xx, xy, xz, 0.0, 0.0, 0.0));
+        let y = after.Apply(Vertex(yx, yy, yz, 0.0, 0.0, 0.0));
+        let z = after.Apply(Vertex(zx, zy, zz, 0.0, 0.0, 0.0));
+        let origin = after.Apply(Vertex(tx, ty, tz, 1.0, 0.0, 0.0));
+        let mut t = Transform();
+        t.xx = x.X; t.xy = x.Y; t.xz = x.Z;
+        t.yx = y.X; t.yy = y.Y; t.yz = y.Z;
+        t.zx = z.X; t.zy = z.Y; t.zz = z.Z;
+        t.tx = origin.X; t.ty = origin.Y; t.tz = origin.Z;
+        return t;
+    }
+    public Transform Shift(double x, double y, double z) {
+        let mut t = Transform();
+        t.tx = x; t.ty = y; t.tz = z;
+        return Then(t);
+    }
+    public Transform Stretch(double x, double y, double z) {
+        let mut t = Transform();
+        t.xx = x; t.yy = y; t.zz = z;
+        return Then(t);
+    }
+    // Quaternion (x,y,z,w), normalized by squared length. Equivalent
+    // nonzero scalar multiples describe the same rotation.
+    public Transform Turn(double x, double y, double z, double w) {
+        let squared = x * x + y * y + z * z + w * w;
+        if (!(squared > 0.000000000001 && squared <= 1000000000000.0)) { fail SceneError.Transform; }
+        let k = 2.0 / squared;
+        let mut t = Transform();
+        t.xx = 1.0 - k * (y * y + z * z);
+        t.xy = k * (x * y + z * w);
+        t.xz = k * (x * z - y * w);
+        t.yx = k * (x * y - z * w);
+        t.yy = 1.0 - k * (x * x + z * z);
+        t.yz = k * (y * z + x * w);
+        t.zx = k * (x * z + y * w);
+        t.zy = k * (y * z - x * w);
+        t.zz = 1.0 - k * (x * x + y * y);
+        return Then(t);
+    }
+}
+
+// Camera space looks down -Z with +Y up. The focal length is measured
+// in half-heights of the image. Near maps to 0 and far maps to 1.
+public class Perspective : Copy {
+    double focus;
+    double a;
+    double b;
+    public Perspective(double focal, double nearPlane, double farPlane) {
+        if (!(focal > 0.0 && focal <= 1000000.0 && nearPlane >= 0.000001 &&
+              nearPlane < farPlane && farPlane <= 1000000.0)) { fail SceneError.Camera; }
+        focus = focal;
+        a = farPlane / (farPlane - nearPlane);
+        b = nearPlane * a;
+    }
+    public Vertex Project(Vertex p, double aspect) {
+        if (!(aspect > 0.0 && aspect <= 16384.0)) { fail SceneError.View; }
+        let distance = 0.0 - p.Z;
+        return Vertex(p.X * focus / aspect, p.Y * focus, a * distance - b * p.W, distance, p.U, p.V);
+    }
+}
+
+public class Camera {
+    public Transform View;
+    public Perspective Lens;
+    public Camera(Transform worldToView, Perspective lens) {
+        View = worldToView; Lens = lens;
+    }
+}

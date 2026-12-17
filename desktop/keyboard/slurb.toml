@@ -1,0 +1,25 @@
+[package]
+name = "keyboards"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+
+[[target]]
+name = "mapping"
+kind = "test"
+entry = "Mapping.Main"
+sources = ["catalog.slurb", "map.slurb", "tests/mapping.slurb"]
+
+[[target]]
+name = "picker"
+kind = "test"
+entry = "CheckPicker.Main"
+sources = ["catalog.slurb", "map.slurb", "diagram.slurb", "chooser.slurb", "tests/picker.slurb"]
+
+[[target]]
+name = "preview"
+kind = "exe"
+entry = "Showcase.Main"
+sources = ["catalog.slurb", "map.slurb", "diagram.slurb", "chooser.slurb", "preview.slurb"]

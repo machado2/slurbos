@@ -1,0 +1,351 @@
+import User.OpenApp;
+
+// State in the first compositor page. 3144 is the installed menu (host
+// or guest), 3148 the selected entry or zero when closed, 3152 the
+// placement, 3156 an exit press, 3160 the exit flag, 3164 a refusal and 3168
+// the generation beside which to place the next independent window.
+// 3176 and 3180 hold the starting coordinates of a title drag.
+bool Session(int c) => UiLoad(c + 3144) != 0;
+bool GuestMenu(int c) => UiLoad(c + 3144) == 4;
+bool MenuOpen(int c) => UiLoad(c + 3148) != 0;
+
+int LiveWindows(int c) {
+    let mut k = 0;
+    let mut total = 0;
+    while (k < Windows()) {
+        if (Open(c, k) != 0) { total += 1; }
+        k += 1;
+    }
+    return total;
+}
+bool MayPlace(int c) => Count(c) == 1 && LiveWindows(c) == 1;
+
+int AppName(int s, int c, int item, int y) {
+    if (item == 1) {
+        UiText(s, 390, y, "Draw", 0x172d40);
+        return UiText(s, 390, y + 20, "Start a scratch drawing", 0x4e6276);
+    }
+    if (item == 2) {
+        UiText(s, 390, y, GuestMenu(c) ? "3D Viewer" : "Tally", 0x172d40);
+        return UiText(s, 390, y + 20, GuestMenu(c) ? "Turn a textured cube" : "Count keys in a window", 0x4e6276);
+    }
+    UiText(s, 390, y, GuestMenu(c) ? "Coffee and counter" : "Coffee order", 0x172d40);
+    return UiText(s, 390, y + 20, GuestMenu(c) ? "Open two movable windows" : "Fill in an order form", 0x4e6276);
+}
+
+int Tile(int s, int x, int y, int w, int h, int color) {
+    UiFill(s, x + 3, y, w - 6, h, color);
+    UiFill(s, x + 1, y + 1, w - 2, h - 2, color);
+    return UiFill(s, x, y + 3, w, h - 6, color);
+}
+int ToolCount() => 7;
+int ToolRole(int row) => row == 0 ? 5 : (row == 1 ? 6 : (row == 2 ? 10 : (row == 3 ? 8 : (row == 4 ? 9 : (row == 5 ? 7 : 16)))));
+int UtilityMenu(int s, int c) {
+    Tile(s, 758, 181, 248, ToolCount() * 33 + 21, 0x1b3046);
+    Tile(s, 754, 175, 248, ToolCount() * 33 + 21, 0xf5f8fb);
+    let mut row = 0;
+    while (row < ToolCount()) {
+        let y = 186 + row * 33;
+        Tile(s, 770, y, 216, 30, 0xe2f2ef);
+        let role = ToolRole(row);
+        if (role == 5) { UiText(s, 782, y + 7, "F    Files", 0x19344d); }
+        if (role == 6) { UiText(s, 782, y + 7, "E    Text", 0x19344d); }
+        if (role == 9) { UiText(s, 782, y + 7, "T    Terminal", 0x19344d); }
+        if (role == 8) { UiText(s, 782, y + 7, "A    Tasks", 0x19344d); }
+        if (role == 10) { UiText(s, 782, y + 7, "P    Permissions", 0x19344d); }
+        if (role == 7) { UiText(s, 782, y + 7, "S    Settings", 0x19344d); }
+        if (role == 16) { UiText(s, 782, y + 7, "I    Installed apps", 0x19344d); }
+        row += 1;
+    }
+    return 0;
+}
+int AppMenu(int s, int c) {
+    if (GateScale(c) > 4) { return LargeMenu(s, c); }
+    if (GuestMenu(c)) { UtilityMenu(s, c); }
+    if (Users(c) > 0) { IdentityPanel(s, c); }
+    Tile(s, 290, 181, 452, 394, 0x1b3046);
+    Tile(s, 286, 175, 452, 394, 0xf5f8fb);
+    Tile(s, 310, 199, 7, 18, 0x08766c);
+    UiText(s, 329, 200, "SlurbOS   /   Open an app", 0x152f46);
+    UiText(s, 628, 200, "Esc  Back", 0x536679);
+    let mut item = 1;
+    while (item <= 3) {
+        let active = UiLoad(c + 3148) == item;
+        let y = 240 + (item - 1) * 72;
+        Tile(s, 310, y, 404, 64, active ? 0x0b756d : 0xc5cfd9);
+        Tile(s, 312, y + 2, 400, 60, active ? 0xe2f5f2 : 0xffffff);
+        Tile(s, 326, y + 14, 36, 36, active ? 0x0b756d : 0xe7edf3);
+        UiGlyph(s, 340, y + 24, 48 + item, active ? 0xffffff : 0x30475e);
+        AppName(s, c, item, y + 12);
+        if (active) { UiText(s, 648, y + 24, "Enter", 0x09645e); }
+        item += 1;
+    }
+    if (MayPlace(c)) {
+        let beside = UiLoad(c + 3152) != 0;
+        Tile(s, 310, 464, 404, 36, beside ? 0x0b756d : 0xdce6ef);
+        UiText(s, 326, 474, beside ? "[x]  Open beside" : "[ ]  Open beside", beside ? 0xffffff : 0x19344d);
+        UiText(s, 648, 474, "Space", beside ? 0xffffff : 0x19344d);
+    } else {
+        UiText(s, 316, 474, "Use the arrows or press 1, 2 or 3.", 0x455b70);
+    }
+    let failure = UiLoad(c + 3164);
+    if (failure != 0) {
+        UiText(s, 316, 526, failure == 2 ? "Four apps open. Close one first." :
+            (failure == 4 ? "Close open apps before signing out." : "Could not open this app."), 0x9e3521);
+    } else if (GuestMenu(c)) {
+        Tile(s, 310, 510, 404, 36, 0xe1ebf1);
+        UiText(s, 326, 520, "K   Keyboard", 0x19344d);
+        UiText(s, 448, 520, LayoutName(c), 0x09645e);
+        UiText(s, 612, 520, "Ctrl+Space", 0x19344d);
+    } else {
+        UiText(s, 316, 526, "Ctrl+G  Apps     Ctrl+W  Close window", 0x455b70);
+    }
+    return 0;
+}
+
+// The bar follows creation slots, separately from the stacking order.
+// Minimized windows stay reachable here, including with only a pointer.
+int StripStep(int c, int count) {
+    if (ClockVisible(c) && count > 0) {
+        let step = (AlertsX(c) - 144) / count;
+        return step < 232 ? step : 232;
+    }
+    return count > 3 ? 704 / count : 232;
+}
+int Bar(int s, int c) {
+    if (GateScale(c) > 4) { return BarLarge(s, c); }
+    UiFill(s, 0, 736, 1024, 32, 0x1a2939);
+    Tile(s, 6, 740, 132, 24, 0x0d6a65);
+    UiText(s, 20, 744, "Apps  Ctrl+G", 0xffffff);
+    TimeOfDay(s, c);
+    AlertsButton(s, c);
+    let count = LiveWindows(c);
+    if (count == 0) {
+        UiText(s, 170, 744, "SlurbOS", 0xb4c6d5);
+        return StripItem(s, 860, 158, "Esc  Exit desktop", true);
+    }
+    let step = StripStep(c, count);
+    let mut x = 144;
+    let mut i = 0;
+    while (i < Windows()) {
+        if (Open(c, i) != 0) {
+            let active = Focus(c) == i;
+            let room = (step - 28) / 8;
+            Tile(s, x, 740, step - 4, 24, active ? 0x36566e : 0x273b50);
+            WindowLabel(s, c, i, x + 10, 744, room,
+                    Field(c, i, 40) != 0 ? 0x9aaebf : 0xf4f7fa);
+            if (active) { UiFill(s, x + 8, 762, step - 20, 2, 0x67dbce); }
+            x += step;
+        }
+        i += 1;
+    }
+    return StripItem(s, 860, 158, "Ctrl+T  Split", CanTile(c));
+}
+int RefreshBar(int s, int c) {
+    if (!Session(c)) { return 0; }
+    if (MenuOpen(c)) { StartArea(s, c); }
+    return Compose(s, c, 0, PanelTop(c), 1024, GateScale(c) * 8);
+}
+int MenuState(int s, int c, int item) {
+    UiStore(c + 3148, item);
+    UiStore(c + 3152, 0);
+    UiStore(c + 3164, 0);
+    return StartArea(s, c);
+}
+int ChooseApp(int s, int c, int item) {
+    if (item == 8) { return OpenTasks(s, c); }
+    let result = OpenApp(item);
+    if (result != 0) {
+        UiStore(c + 3164, 0 - result);
+        AddAlert(s, c, result == -2 ? 13 : 14);
+        return RefreshBar(s, c);
+    }
+    let beside = UiLoad(c + 3152) != 0 && MayPlace(c) && (item != 3 || !GuestMenu(c));
+    UiStore(c + 3168, beside ? Field(c, Order(c, 0), 52) : 0);
+    return MenuState(s, c, 0);
+}
+int Opened(int s, int c, int i) {
+    Appearance(c, i, 0, Style(c));
+    let prior = UiLoad(c + 3168);
+    UiStore(c + 3168, 0);
+    if (prior > 0 && CanTile(c) && Field(c, Order(c, 0), 52) == prior &&
+        Field(c, Order(c, 0), 48) != Field(c, i, 48)) {
+        return Beside(s, c, true);
+    }
+    return RefreshBar(s, c);
+}
+
+int AppKey(int s, int c, int key) {
+    if (!MenuOpen(c)) {
+        DismissBanner(s, c);
+        if (key == 27 && LiveWindows(c) == 0) { return UiStore(c + 3160, 1); }
+        if (Focus(c) >= 0) { CancelDrag(c, Focus(c)); CancelAccent(c, Focus(c)); }
+        if (UiLoad(c + 3104) == 4) {
+            UiStore(c + 3104, 0);
+            ArrangeSpace(s, c, true);
+        }
+        return MenuState(s, c, 1);
+    }
+    if (Users(c) > 0 && (key == 108 || key == 76)) { return EnterGate(s, c, 0); }
+    if (Users(c) > 0 && (key == 113 || key == 81)) { return EnterGate(s, c, 1); }
+    if (key == 7 || key == 27) { return MenuState(s, c, 0); }
+    if (GuestMenu(c)) {
+        if (key == 110 || key == 78) { return OpenAlerts(s, c); }
+        if (key == 102 || key == 70) { return ChooseApp(s, c, 5); }
+        if (key == 101 || key == 69) { return ChooseApp(s, c, 6); }
+        if (key == 116 || key == 84) { return ChooseApp(s, c, 9); }
+        if (key == 97 || key == 65) { return OpenTasks(s, c); }
+        if (key == 115 || key == 83) { return ChooseApp(s, c, 7); }
+        if (key == 105 || key == 73) { return ChooseApp(s, c, 16); }
+        if (key == 112 || key == 80) { return ChooseApp(s, c, 10); }
+    }
+    if (key == 107 || key == 75) { return OpenPicker(s, c); }
+    if (key >= 49 && key <= 51) { return ChooseApp(s, c, key - 48); }
+    let item = UiLoad(c + 3148);
+    if (key == 10 || key == 13) { return ChooseApp(s, c, item); }
+    if (key == 14 || key == 9) { UiStore(c + 3148, item % 3 + 1); }
+    if (key == 16 || key == 137) { UiStore(c + 3148, (item + 1) % 3 + 1); }
+    if (key == 32 && MayPlace(c)) { UiStore(c + 3152, 1 - UiLoad(c + 3152)); }
+    return RefreshBar(s, c);
+}
+int AppPointer(int s, int c, int x, int y) {
+    if (ClockVisible(c) && x >= AlertsX(c) && x < AlertsX(c) + AlertsWidth(c) && OnPanel(c, y)) { return OpenAlerts(s, c); }
+    if (MenuOpen(c)) {
+        if (GateScale(c) > 4) { return LargeMenuPointer(s, c, x, y); }
+        if (GuestMenu(c) && x >= 770 && x < 986 && y >= 186 && y < 186 + 33 * ToolCount() && (y - 186) % 33 < 30) {
+            return ChooseApp(s, c, ToolRole((y - 186) / 33));
+        }
+        if (Users(c) > 0 && x >= 770 && x < 986) {
+            if (y >= 474 && y < 508) { return EnterGate(s, c, 0); }
+            if (y >= 516 && y < 550) { return EnterGate(s, c, 1); }
+        }
+        if (x >= 310 && x < 714 && y >= 240 && y < 448 && (y - 240) % 72 < 64) {
+            return ChooseApp(s, c, 1 + (y - 240) / 72);
+        }
+        if (x >= 310 && x < 714 && y >= 464 && y < 500) { return AppKey(s, c, 32); }
+        if (GuestMenu(c) && UiLoad(c + 3164) == 0 && x >= 310 && x < 714 && y >= 510 && y < 546) {
+            return OpenPicker(s, c);
+        }
+        if (x < 286 || x >= 738 || y < 175 || y >= 569 || (x >= 620 && y < 230)) {
+            return MenuState(s, c, 0);
+        }
+        return 0;
+    }
+    if (!OnPanel(c, y)) { return 0; }
+    if (x >= 6 && x < 138) { return AppKey(s, c, 7); }
+    let count = LiveWindows(c);
+    if (x >= 860 && x < 1018) {
+        if (count == 0) { return UiStore(c + 3156, 1); }
+        if (CanTile(c)) { return Beside(s, c, true); }
+    }
+    let step = StripStep(c, count);
+    let mut left = 144;
+    let mut i = 0;
+    while (i < Windows()) {
+        if (Open(c, i) != 0) {
+            if (x >= left && x < left + step - 4) { return Raise(s, c, i); }
+            left += step;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// When enlarged, use two columns and keep the bottom of the screen
+// available to captions. All the menu choices retain their key bindings.
+int StartLeft(int c) => 208 - 20 * GateScale(c);
+int StartRight(int c) => 1024 - StartLeft(c);
+int StartRow(int c) => 20 + GateScale(c) * 5;
+int StartTop(int c) => 112 + (8 - GateScale(c)) * 14;
+int StartArea(int s, int c) {
+    if (GateScale(c) > 4) { return Compose(s, c, 32, 32, 964, 560); }
+    return Compose(s, c, 286, 175, GuestMenu(c) ? 720 : 456, 400);
+}
+string Shortcut(int row) {
+    let role = ToolRole(row);
+    if (row == 6) { return "N  Notifications"; }
+    if (row == 7) { return "I  Installed apps"; }
+    if (role == 5) { return "F  Files"; }
+    if (role == 6) { return "E  Text"; }
+    if (role == 10) { return "P  Permissions"; }
+    if (role == 8) { return "A  Tasks"; }
+    if (role == 9) { return "T  Terminal"; }
+    return "S  Settings";
+}
+int StartChoice(int s, int c, int left, int right, int index, string label, int state) {
+    let q = GateScale(c);
+    let row = StartRow(c);
+    let y = StartTop(c) + index * row;
+    let active = state == 1;
+    Tile(s, left, y, right - left, row - 4, active ? 0x08766c : 0xc8d4de);
+    Tile(s, left + 2, y + 2, right - left - 4, row - 8, active ? 0xd6efeb : (state == 2 ? 0xe6eff4 : 0xffffff));
+    return ScaledLabel(s, left + 2 * q, y + (row - 4 - 4 * q) / 2, q, label, 0, 0, active ? 0x064f49 : 0x152f46);
+}
+int LargeMenu(int s, int c) {
+    let q = GateScale(c);
+    let left = StartLeft(c);
+    let right = StartRight(c);
+    let top = StartTop(c);
+    let row = StartRow(c);
+    let width = right - left;
+    let bottom = top + 8 * row;
+    Tile(s, left + 4, top - 62, width, 8 * row + 118, 0x1b3046);
+    Tile(s, left, top - 68, width, 8 * row + 118, 0xf5f8fb);
+    Tile(s, left + 3 * q, top - 48, q, 4 * q, 0x08766c);
+    ScaledLabel(s, left + 6 * q, top - 48, q, "SlurbOS  /  Apps", 0, 0, 0x152f46);
+    ScaledLabel(s, right - 21 * q, top - 48, q, "Esc Back", 0, 0, 0x435c72);
+    let x = left + q * 3;
+    let mut i = 0;
+    while (i < 3) {
+        let name = i == 0 ? "1  Draw" : (i == 1 ? "2  3D Viewer" : "3  Coffee and counter");
+        StartChoice(s, c, x, 504, i, name, UiLoad(c + 3148) == i + 1 ? 1 : 0);
+        i += 1;
+    }
+    if (MayPlace(c)) {
+        let on = UiLoad(c + 3152) == 1;
+        StartChoice(s, c, x, 504, 3, on ? "[x] Open beside" : "[ ] Open beside", on ? 1 : 2);
+    }
+    StartChoice(s, c, x, 504, 4, "K  Keyboard", 2);
+    ScaledLabel(s, 504 - 18 * q, top + 4 * row + (row - 4 - 4 * q) / 2, q, LayoutName(c), 0, 0, 0x09645e);
+    if (Users(c) > 0) {
+        StartChoice(s, c, x, 504, 5, "L  Lock desktop", 2);
+        StartChoice(s, c, x, 504, 6, "Q  Sign out", 2);
+    }
+    i = 0;
+    while (i < 8) {
+        StartChoice(s, c, 520, right - q * 3, i, Shortcut(i), 0);
+        i += 1;
+    }
+    let failure = UiLoad(c + 3164);
+    if (failure != 0) {
+        return ScaledLabel(s, x, bottom + 6, q, failure == 2 ? "Four apps open. Close one first." :
+            (failure == 4 ? "Close open apps before signing out." : "Could not open this app."), 0, 0, 0x9e3521);
+    }
+    if (Users(c) > 0) {
+        ScaledLabel(s, x, bottom + 6, q, "Account", 0, 0, 0x516779);
+        return ScaledLabel(s, x + 17 * q, bottom + 6, q, "", c + 3440, UiLoad(c + 3420), 0x19344d);
+    }
+    return ScaledLabel(s, x, bottom + 6, q, "Use arrows or press a shortcut key.", 0, 0, 0x516779);
+}
+int LargeMenuPointer(int s, int c, int x, int y) {
+    let left = StartLeft(c);
+    let right = StartRight(c);
+    let top = StartTop(c);
+    let row = StartRow(c);
+    let q = GateScale(c);
+    if (x < left || x >= right || y < top - 68 || y >= top + 8 * row + 50 ||
+        (x >= right - 23 * q && y < top)) { return MenuState(s, c, 0); }
+    if (y < top || y >= top + 8 * row || (y - top) % row >= row - 4) { return 0; }
+    let i = (y - top) / row;
+    if (x >= 520 && x < right - q * 3) {
+        if (i == 6) { return OpenAlerts(s, c); }
+        return ChooseApp(s, c, ToolRole(i));
+    }
+    if (x >= left + q * 3 && x < 504) {
+        if (i <= 2) { return ChooseApp(s, c, i + 1); }
+        if (i == 3 && MayPlace(c)) { return AppKey(s, c, 32); }
+        if (i == 4) { return OpenPicker(s, c); }
+        if (Users(c) > 0 && i >= 5 && i <= 6) { return EnterGate(s, c, i - 5); }
+    }
+    return 0;
+}

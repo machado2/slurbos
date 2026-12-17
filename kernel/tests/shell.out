@@ -2,6 +2,7 @@ SlurbOS kernel
 > help
 help echo mem hello halt
 list [PATH]  cd PATH  pwd  mkdir PATH  rmdir PATH  touch PATH
+drafts  copydraft RECORD NEW  discarddraft RECORD
 read PATH  copy FROM TO  move FROM TO  remove PATH  compare A B
 echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)
 history  help slurb  disk  volume  (aliases: ls cat cp mv rm cmp)

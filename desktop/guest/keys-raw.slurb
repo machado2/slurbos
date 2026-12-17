@@ -1,0 +1,7 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+// Only the keyboard picker previews a layout before accepting it.
+Event PhysicalInput(long peer, int key, int layout, int modifiers) =>
+    Event(peer, Signal.Key, modifiers, layout, key);

@@ -1,0 +1,49 @@
+[package]
+name = "desk"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+
+[[target]]
+name = "documents"
+kind = "test"
+entry = "CheckText.Main"
+sources = ["text.slurb", "tests/text.slurb"]
+
+[[target]]
+name = "editor"
+kind = "test"
+entry = "CheckEditor.Main"
+sources = ["text.slurb", "page.slurb", "editor.slurb", "restore.slurb", "tests/editor.slurb"]
+
+[[target]]
+name = "folders"
+kind = "test"
+entry = "TestFiles.Main"
+sources = ["directory.slurb", "browser.slurb", "tests/browser.slurb"]
+
+[[target]]
+name = "terminal"
+kind = "test"
+entry = "TestTerminal.Main"
+sources = ["terminal.slurb", "tests/terminal.slurb"]
+
+[[target]]
+name = "modal"
+kind = "test"
+entry = "TestModal.Main"
+sources = ["text.slurb", "index.slurb", "buffer.slurb", "commands.slurb", "ex.slurb", "workspace.slurb", "screen.slurb", "tests/modal.slurb"]
+
+[[target]]
+name = "preferences"
+kind = "test"
+entry = "TestSettings.Main"
+sources = ["profile.slurb", "settings.slurb", "tests/settings.slurb"]
+
+[[target]]
+name = "reader"
+kind = "test"
+entry = "TestReader.Main"
+sources = ["index.slurb", "reader.slurb", "tests/reader.slurb"]

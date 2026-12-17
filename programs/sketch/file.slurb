@@ -1,0 +1,65 @@
+import User.FileSize;
+import User.ReadAt;
+import User.WriteAt;
+import User.Truncate;
+import User.BeginCopy;
+import User.WaitFile;
+
+// A new document begins empty. Never replace an unrecognized document.
+// The desktop app and guest use the same binary P6 sample order.
+string Header() => "P6\n160 112\n255\n";
+int Payload() => PaperWidth() * PaperHeight() * 3;
+int LoadPage(int d) {
+    let size = FileSize(2);
+    if (size < 0) { return 0; }
+    UiStore(d + 72, 1);
+    if (size == 0) { return 0; }
+    let header = Header();
+    let n = TextLength(header);
+    if (size != Payload() + n || ReadAt(2, 0, n) != n) { return -1; }
+    let mut i = 0;
+    while (i < n) {
+        if (TextByte(header, i) != Get(i)) { return -1; }
+        i += 1;
+    }
+    let mut to = UiLoad(Committed(d));
+    let mut offset = n;
+    while (offset < size) {
+        let len = size - offset > 4095 ? 4095 : size - offset;
+        if (ReadAt(2, offset, len) != len) { return -1; }
+        i = 0;
+        while (i < len) {
+            Poke(to, Get(i + 2)); Poke(to + 1, Get(i + 1)); Poke(to + 2, Get(i));
+            to += 4; i += 3;
+        }
+        offset += len;
+    }
+    Print("opened drawing\n");
+    return 0;
+}
+int SavePage(int d) {
+    if (UiLoad(d + 72) == 0 || Dragging(d) != 0) { return -1; }
+    let header = Header();
+    let n = TextLength(header);
+    let mut i = 0;
+    while (i < n) { Set(i, TextByte(header, i)); i += 1; }
+    if (WriteAt(4, 0, n) != n) { return -1; }
+    let mut from = UiLoad(Committed(d));
+    let size = Payload() + n;
+    let mut offset = n;
+    while (offset < size) {
+        let len = size - offset > 4095 ? 4095 : size - offset;
+        i = 0;
+        while (i < len) {
+            Set(i, Peek(from + 2)); Set(i + 1, Peek(from + 1)); Set(i + 2, Peek(from));
+            from += 4; i += 3;
+        }
+        if (WriteAt(4, offset, len) != len) { return -1; }
+        offset += len;
+    }
+    if (Truncate(4, size) != 0) { return -1; }
+    let ticket = BeginCopy(4, 2);
+    if (ticket < 0 || WaitFile(ticket) != size) { return -1; }
+    UiStore(d + 20, UiLoad(Current(d) + 4));
+    return 0;
+}

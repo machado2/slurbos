@@ -1,0 +1,257 @@
+module Graphics;
+
+// Additional original Slurb Sans outlines, using the same grid as face.slurb.
+// Keep the old eight-bit base plus accent keys stable. A separate range
+// identifies standalone symbols with scalar values above 255.
+int GlyphBase(int key) => key == 160 ? 32 : (key >= 65536 ? LetterBody(key - 65536) : (key & 255));
+int GlyphAccent(int key) => key >= 65536 ? LetterMark(key - 65536) : key >> 8;
+
+int ExtraAdvance(int c) {
+    if (c == 161 || c == 166 || c == 183 || c == 305 || c == 729) { return 5; }
+    if (c == 180 || c == 8216 || c == 8217 || c == 8218 || c == 8242) { return 6; }
+    if (c == 322) { return 7; }
+    if (c == 184 || c == 185 || c == 359 || c == 383 || c == 8249) { return 8; }
+    if (c == 8250) { return 8; }
+    if (c == 168 || c == 178 || c == 179 || c == 320 || c == 731) { return 9; }
+    if (c == 8208 || c == 8209 || c == 8226 || c == 8243) { return 9; }
+    if (c == 170 || c == 175 || c == 176 || c == 186 || c == 307) { return 10; }
+    if (c == 711 || c == 728 || c == 733 || c == 8220 || c == 8221) { return 10; }
+    if (c == 8222) { return 10; }
+    if (c == 191) { return 11; }
+    if (c == 163 || c == 165 || c == 167 || c == 223 || c == 273) { return 13; }
+    if (c == 358 || c == 960 || c == 8211 || c == 8377 || c == 8381) { return 13; }
+    if (c == 8776 || c == 8800 || c == 8804 || c == 8805) { return 13; }
+    if (c == 164 || c == 182 || c == 216 || c == 272 || c == 329) { return 14; }
+    if (c == 330 || c == 8364 || c == 8372 || c == 8378 || c == 8383) { return 14; }
+    if (c == 8593 || c == 8595 || c == 10005) { return 14; }
+    if (c == 208 || c == 294 || c == 7838 || c == 8721 || c == 9633) { return 15; }
+    if (c == 10003) { return 15; }
+    if (c == 306 || c == 8230 || c == 8354 || c == 8592 || c == 8594) { return 16; }
+    if (c == 8730 || c == 9651 || c == 9675) { return 16; }
+    if (c == 8482) { return 17; }
+    if (c == 169 || c == 174 || c == 188 || c == 189 || c == 198) { return 18; }
+    if (c == 230 || c == 338 || c == 339 || c == 8361 || c == 8734) { return 18; }
+    if (c == 9733 || c == 9829) { return 18; }
+    if (c == 190 || c == 8212 || c == 8596) { return 19; }
+    if (c == 8240 || c == 8470) { return 20; }
+    return 12;
+}
+
+string ExtraStrokes(int c) {
+    if (c == 161) { return "27 2a2i"; } // ¡
+    if (c == 162) { return "a88757382a2d3f5g8gaf 646i"; } // ¢
+    if (c == 163) { return "a68454363d2f1gbg 1a8a"; } // £
+    if (c == 164) { return "6686a7b9bbad8e6e4d3b394766 2547 a7c5 4d2f adcf"; } // ¤
+    if (c == 165) { return "146ab4 6a6g 2aaa 2dad"; } // ¥
+    if (c == 166) { return "2229 2c2i"; } // ¦
+    if (c == 167) { return "a4835334364799aaac8e 57292b3c8e9f9h7i4i2h"; } // §
+    if (c == 168) { return "24 64"; } // ¨
+    if (c == 169) { return "73b3d4f6g8gcfedgbh7h5g3e2c28365473 c8b787696b8dbdcc"; } // ©
+    if (c == 170) { return "254464757a 773728293a5a79 2d7d"; } // ª
+    if (c == 171) { return "672b6f a76baf"; } // «
+    if (c == 172) { return "2a9a9d"; } // ¬
+    if (c == 174) { return "73b3d4f6g8gcfedgbh7h5g3e2c28365473 7d77a7b8b9aa7a 9acd"; } // ®
+    if (c == 175) { return "2383"; } // ¯
+    if (c == 176) { return "436385876949272543"; } // °
+    if (c == 177) { return "656c 2999 2f9f"; } // ±
+    if (c == 178) { return "24336374752a7a"; } // ²
+    if (c == 179) { return "2373466677796a3a29"; } // ³
+    if (c == 180) { return "4426"; } // ´
+    if (c == 181) { return "272j 2d3f5g7gad a7ag"; } // µ
+    if (c == 182) { return "c4543527293b5c7c 747i b4bi 646c 555b 454b 363a"; } // ¶
+    if (c == 183) { return "2b"; } // ·
+    if (c == 184) { return "4f3h5i3j"; } // ¸
+    if (c == 185) { return "25434a 2a6a"; } // ¹
+    if (c == 186) { return "446486886a4a282644 2d8d"; } // º
+    if (c == 187) { return "276b2e 67ab6e"; } // »
+    if (c == 188) { return "25434a 3ge3 ehea9fgf"; } // ¼
+    if (c == 189) { return "25434a 3ge3 abbaeafbfcahfh"; } // ½
+    if (c == 190) { return "2373466677796a3a29 4gf3 fhfaafhf"; } // ¾
+    if (c == 191) { return "67 6a6c3e2f3h5i8i9g"; } // ¿
+    if (c == 198) { return "1g7484848ggg 84g4 8afa 3c8c"; } // Æ
+    if (c == 208) { return "3g3484a5c8ccaf8g3g 1a8a"; } // Ð
+    if (c == 216) { return "5484a5b8bcaf8g5g3f2c283554 1gc3"; } // Ø
+    if (c == 222) { return "242g 2787999b8d2d"; } // Þ
+    if (c == 223) { return "2g2735547495976a8aacae8g6g5f"; } // ß
+    if (c == 230) { return "284777999e7g4g2e2c4b9b 9bgbg9e7b7999ebgeggf"; } // æ
+    if (c == 240) { return "336497aaad9f7g5g3f2d2b4979ab 3793"; } // ð
+    if (c == 248) { return "577798aaad9f7g5g3f2d2a3857 1hb6"; } // ø
+    if (c == 254) { return "232j 2a48678799ac9e8g5g3f2e"; } // þ
+    if (c == 272) { return "3g3484a5b8bcaf8g3g 1a8a"; } // Đ
+    if (c == 273) { return "a3ag aa886747392c3e4g7g9fae 65c5"; } // đ
+    if (c == 294) { return "242g b4bg 2aba 16d6"; } // Ħ
+    if (c == 295) { return "232g 29477798aaag 0575"; } // ħ
+    if (c == 305) { return "272g"; } // ı
+    if (c == 306) { return "2444 343g 2g5g 84d4ddbf9g7f"; } // Ĳ
+    if (c == 307) { return "272g 24 777g6i5j 74"; } // ĳ
+    if (c == 312) { return "272g 2d97 5bag"; } // ĸ
+    if (c == 319) { return "242gag 99"; } // Ŀ
+    if (c == 320) { return "232e3g4g 79"; } // ŀ
+    if (c == 321) { return "242gag 0c87"; } // Ł
+    if (c == 322) { return "333e4g5g 0c69"; } // ł
+    if (c == 329) { return "234325 474g 496797b9bg"; } // ŉ
+    if (c == 330) { return "2g24bgb4 bg9i7j5i"; } // Ŋ
+    if (c == 331) { return "272g 29477798aaag9i7j5i"; } // ŋ
+    if (c == 338) { return "g45436282c3f5ggg a4ag aafa"; } // Œ
+    if (c == 339) { return "4777999e7g4g2e2947 9bgbg9e7b7999ebgeggf"; } // œ
+    if (c == 358) { return "14b4 646g 3a9a"; } // Ŧ
+    if (c == 359) { return "343e4g7g 1777 1a7a"; } // ŧ
+    if (c == 383) { return "3g36445373 1838"; } // ſ
+    if (c == 711) { return "335573"; } // ˇ
+    if (c == 728) { return "23456583"; } // ˘
+    if (c == 729) { return "24"; } // ˙
+    if (c == 731) { return "5f3h4i6i"; } // ˛
+    if (c == 733) { return "4326 8366"; } // ˝
+    if (c == 960) { return "17b7 474c2g 878e9gbg"; } // π
+    if (c == 7838) { return "2g273554a4c68aaaccceag6g5f"; } // ẞ
+    if (c == 8208) { return "2b7b"; } // ‐
+    if (c == 8209) { return "2b7b"; } // ‑
+    if (c == 8211) { return "1bbb"; } // –
+    if (c == 8212) { return "1bhb"; } // —
+    if (c == 8216) { return "432526"; } // ‘
+    if (c == 8217) { return "434426"; } // ’
+    if (c == 8218) { return "2d3f1h"; } // ‚
+    if (c == 8220) { return "432526 836566"; } // “
+    if (c == 8221) { return "434426 838466"; } // ”
+    if (c == 8222) { return "2d3f1h 6d7f5h"; } // „
+    if (c == 8224) { return "636h 2898"; } // †
+    if (c == 8225) { return "636h 2797 2d9d"; } // ‡
+    if (c == 8226) { return "493a4b5a49 4a"; } // •
+    if (c == 8230) { return "2g 8g eg"; } // …
+    if (c == 8240) { return "2gd4 345465675838272534 9cbccdcfbg9g8f8d9c fchcidifhgfgefedfc"; } // ‰
+    if (c == 8242) { return "4429"; } // ′
+    if (c == 8243) { return "4429 8469"; } // ″
+    if (c == 8249) { return "672a6e"; } // ‹
+    if (c == 8250) { return "276a2e"; } // ›
+    if (c == 8354) { return "d6b47445282c4f7gbgdf 888d 8aa8d8"; } // ₢
+    if (c == 8361) { return "145g94dgh4 1aga"; } // ₩
+    if (c == 8364) { return "c5845435292b3e5g8gbf 1999 1c8c"; } // €
+    if (c == 8372) { return "365494b6a83c2e4g8gaf 19c9 1bcb"; } // ₴
+    if (c == 8377) { return "14b4 17a7 547588692b2b9g"; } // ₹
+    if (c == 8378) { return "434g7gafcdcb 18a5 1ba8"; } // ₺
+    if (c == 8381) { return "3g3484a6a98b1b 1e8e"; } // ₽
+    if (c == 8383) { return "3g3484a5a88a3a 8aabab9e7f3f 5254 8274 5g5i 8g8i"; } // ₿
+    if (c == 8470) { return "2g24aga4 e6h6i8haead8e6 ddid"; } // №
+    if (c == 8482) { return "1373 4449 9993b9c9f3f9"; } // ™
+    if (c == 8592) { return "6e2a66 2aea"; } // ←
+    if (c == 8593) { return "2874c8 747g"; } // ↑
+    if (c == 8594) { return "a6eaae 2aea"; } // →
+    if (c == 8595) { return "2c7gcc 747g"; } // ↓
+    if (c == 8596) { return "6e2a66 b6fabe 2afa"; } // ↔
+    if (c == 8721) { return "c4248a2gcg"; } // ∑
+    if (c == 8722) { return "2aaa"; } // −
+    if (c == 8730) { return "195b6ge3"; } // √
+    if (c == 8734) { return "9a6747292b4d6dc7e7g9gbedcd9a"; } // ∞
+    if (c == 8776) { return "295779a7 2d5b7dab"; } // ≈
+    if (c == 8800) { return "28a8 2cac 3g94"; } // ≠
+    if (c == 8804) { return "a52aae 2gag"; } // ≤
+    if (c == 8805) { return "25aa2e 2gag"; } // ≥
+    if (c == 9633) { return "24c4cg2g24"; } // □
+    if (c == 9651) { return "841geg84"; } // △
+    if (c == 9675) { return "64a4d6e8ecdeag6g3e2c283664"; } // ○
+    if (c == 9733) { return "93b8g8ccdh9e5h6c287893 949d 868e a6ae 787f b8bf 686g c8cg 39f9 4aea 5bdb"; } // ★
+    if (c == 9829) { return "9g3a2826447496b4e4g6g8fa9g 3585 a5f5 26g6 27g7 28g8 39f9 3afa 4beb 5cdc 6dcd 7ebe 8faf"; } // ♥
+    if (c == 10003) { return "2b6fd5"; } // ✓
+    if (c == 10005) { return "26be b62e"; } // ✕
+    return "";
+}
+
+int ExtraKey(int c) {
+    if (c == 256 || c == 257) { return 65 + (c - 256) * 32 + 8 * 256; } // Āā
+    if (c == 258 || c == 259) { return 65 + (c - 258) * 32 + 9 * 256; } // Ăă
+    if (c == 260 || c == 261) { return 65 + (c - 260) * 32 + 13 * 256; } // Ąą
+    if (c == 262 || c == 263) { return 67 + (c - 262) * 32 + 2 * 256; } // Ćć
+    if (c == 264 || c == 265) { return 67 + (c - 264) * 32 + 3 * 256; } // Ĉĉ
+    if (c == 266 || c == 267) { return 67 + (c - 266) * 32 + 10 * 256; } // Ċċ
+    if (c == 268 || c == 269) { return 67 + (c - 268) * 32 + 11 * 256; } // Čč
+    if (c == 270 || c == 271) { return 68 + (c - 270) * 32 + 11 * 256; } // Ďď
+    if (c == 274 || c == 275) { return 69 + (c - 274) * 32 + 8 * 256; } // Ēē
+    if (c == 276 || c == 277) { return 69 + (c - 276) * 32 + 9 * 256; } // Ĕĕ
+    if (c == 278 || c == 279) { return 69 + (c - 278) * 32 + 10 * 256; } // Ėė
+    if (c == 280 || c == 281) { return 69 + (c - 280) * 32 + 13 * 256; } // Ęę
+    if (c == 282 || c == 283) { return 69 + (c - 282) * 32 + 11 * 256; } // Ěě
+    if (c == 284 || c == 285) { return 71 + (c - 284) * 32 + 3 * 256; } // Ĝĝ
+    if (c == 286 || c == 287) { return 71 + (c - 286) * 32 + 9 * 256; } // Ğğ
+    if (c == 288 || c == 289) { return 71 + (c - 288) * 32 + 10 * 256; } // Ġġ
+    if (c == 290 || c == 291) { return 71 + (c - 290) * 32 + 6 * 256; } // Ģģ
+    if (c == 292 || c == 293) { return 72 + (c - 292) * 32 + 3 * 256; } // Ĥĥ
+    if (c == 296 || c == 297) { return 73 + (c - 296) * 32 + 4 * 256; } // Ĩĩ
+    if (c == 298 || c == 299) { return 73 + (c - 298) * 32 + 8 * 256; } // Īī
+    if (c == 300 || c == 301) { return 73 + (c - 300) * 32 + 9 * 256; } // Ĭĭ
+    if (c == 302 || c == 303) { return 73 + (c - 302) * 32 + 13 * 256; } // Įį
+    if (c == 304) { return 73 + 10 * 256; } // İ
+    if (c == 308 || c == 309) { return 74 + (c - 308) * 32 + 3 * 256; } // Ĵĵ
+    if (c == 310 || c == 311) { return 75 + (c - 310) * 32 + 6 * 256; } // Ķķ
+    if (c == 313 || c == 314) { return 76 + (c - 313) * 32 + 2 * 256; } // Ĺĺ
+    if (c == 315 || c == 316) { return 76 + (c - 315) * 32 + 6 * 256; } // Ļļ
+    if (c == 317 || c == 318) { return 76 + (c - 317) * 32 + 11 * 256; } // Ľľ
+    if (c == 323 || c == 324) { return 78 + (c - 323) * 32 + 2 * 256; } // Ńń
+    if (c == 325 || c == 326) { return 78 + (c - 325) * 32 + 6 * 256; } // Ņņ
+    if (c == 327 || c == 328) { return 78 + (c - 327) * 32 + 11 * 256; } // Ňň
+    if (c == 332 || c == 333) { return 79 + (c - 332) * 32 + 8 * 256; } // Ōō
+    if (c == 334 || c == 335) { return 79 + (c - 334) * 32 + 9 * 256; } // Ŏŏ
+    if (c == 336 || c == 337) { return 79 + (c - 336) * 32 + 12 * 256; } // Őő
+    if (c == 340 || c == 341) { return 82 + (c - 340) * 32 + 2 * 256; } // Ŕŕ
+    if (c == 342 || c == 343) { return 82 + (c - 342) * 32 + 6 * 256; } // Ŗŗ
+    if (c == 344 || c == 345) { return 82 + (c - 344) * 32 + 11 * 256; } // Řř
+    if (c == 346 || c == 347) { return 83 + (c - 346) * 32 + 2 * 256; } // Śś
+    if (c == 348 || c == 349) { return 83 + (c - 348) * 32 + 3 * 256; } // Ŝŝ
+    if (c == 350 || c == 351) { return 83 + (c - 350) * 32 + 6 * 256; } // Şş
+    if (c == 352 || c == 353) { return 83 + (c - 352) * 32 + 11 * 256; } // Šš
+    if (c == 354 || c == 355) { return 84 + (c - 354) * 32 + 6 * 256; } // Ţţ
+    if (c == 356 || c == 357) { return 84 + (c - 356) * 32 + 11 * 256; } // Ťť
+    if (c == 360 || c == 361) { return 85 + (c - 360) * 32 + 4 * 256; } // Ũũ
+    if (c == 362 || c == 363) { return 85 + (c - 362) * 32 + 8 * 256; } // Ūū
+    if (c == 364 || c == 365) { return 85 + (c - 364) * 32 + 9 * 256; } // Ŭŭ
+    if (c == 366 || c == 367) { return 85 + (c - 366) * 32 + 7 * 256; } // Ůů
+    if (c == 368 || c == 369) { return 85 + (c - 368) * 32 + 12 * 256; } // Űű
+    if (c == 370 || c == 371) { return 85 + (c - 370) * 32 + 13 * 256; } // Ųų
+    if (c == 372 || c == 373) { return 87 + (c - 372) * 32 + 3 * 256; } // Ŵŵ
+    if (c == 374 || c == 375) { return 89 + (c - 374) * 32 + 3 * 256; } // Ŷŷ
+    if (c == 377 || c == 378) { return 90 + (c - 377) * 32 + 2 * 256; } // Źź
+    if (c == 379 || c == 380) { return 90 + (c - 379) * 32 + 10 * 256; } // Żż
+    if (c == 381 || c == 382) { return 90 + (c - 381) * 32 + 11 * 256; } // Žž
+    if (c == 536 || c == 537) { return 83 + (c - 536) * 32 + 14 * 256; } // Șș
+    if (c == 538 || c == 539) { return 84 + (c - 538) * 32 + 14 * 256; } // Țț
+    if (c == 7808 || c == 7809) { return 87 + (c - 7808) * 32 + 1 * 256; } // Ẁẁ
+    if (c == 7810 || c == 7811) { return 87 + (c - 7810) * 32 + 2 * 256; } // Ẃẃ
+    if (c == 7812 || c == 7813) { return 87 + (c - 7812) * 32 + 5 * 256; } // Ẅẅ
+    if (c == 7922 || c == 7923) { return 89 + (c - 7922) * 32 + 1 * 256; } // Ỳỳ
+    if (c >= 161 && c <= 383 && c != 173) { return c < 256 ? c : 65536 + c; }
+    if (c > 383 && ExtraStrokes(c) != "") { return 65536 + c; }
+    return 127;
+}
+
+// Base letter followed by the one-scalar spelling of each supported
+// combination. An unsupported pair has no implicit replacement.
+string LatinPairs(int mark) {
+    if (mark == 1) { return "AÀaàEÈeèIÌiìOÒoòUÙuùWẀwẁYỲyỳ"; }
+    if (mark == 2) { return "AÁaáCĆcćEÉeéIÍiíLĹlĺNŃnńOÓoóRŔrŕSŚsśUÚuúWẂwẃYÝyýZŹzź"; }
+    if (mark == 3) { return "AÂaâCĈcĉEÊeêGĜgĝHĤhĥIÎiîJĴjĵOÔoôSŜsŝUÛuûWŴwŵYŶyŷ"; }
+    if (mark == 4) { return "AÃaãIĨiĩNÑnñOÕoõUŨuũ"; }
+    if (mark == 5) { return "AÄaäEËeëIÏiïOÖoöUÜuüWẄwẅYŸyÿ"; }
+    if (mark == 6) { return "CÇcçGĢgģKĶkķLĻlļNŅnņRŖrŗSŞsşTŢtţ"; }
+    if (mark == 7) { return "AÅaåUŮuů"; }
+    if (mark == 8) { return "AĀaāEĒeēIĪiīOŌoōUŪuū"; }
+    if (mark == 9) { return "AĂaăEĔeĕGĞgğIĬiĭOŎoŏUŬuŭ"; }
+    if (mark == 10) { return "CĊcċEĖeėGĠgġZŻzżIİ"; }
+    if (mark == 11) { return "CČcčDĎdďEĚeěLĽlľNŇnňRŘrřSŠsšTŤtťZŽzž"; }
+    if (mark == 12) { return "OŐoőUŰuű"; }
+    if (mark == 13) { return "AĄaąEĘeęIĮiįUŲuų"; }
+    if (mark == 14) { return "SȘsșTȚtț"; }
+    return "";
+}
+
+int FindComposite(int letter, int mark) {
+    if (mark == 0 || letter < 65 || (letter > 122 && !AlphabetLetter(letter))) { return 0; }
+    let pairs = letter <= 122 ? LatinPairs(mark) : LetterPairs(mark);
+    let mut base = 0;
+    foreach (ch in pairs.Scalars()) {
+        if (base == 0) { base = (int)ch; }
+        else {
+            if (letter == base) { return (int)ch; }
+            base = 0;
+        }
+    }
+    return 0;
+}

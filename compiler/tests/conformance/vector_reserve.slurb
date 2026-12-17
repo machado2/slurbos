@@ -1,0 +1,29 @@
+//= 0 7 4 11 true true 3\ndrop a drop b\n
+module P;
+class Cell : Drop {
+    public string Name;
+    public Cell(string name) { Name = name; }
+    mut void Drop() { Print($"drop {Name}"); Print(Name == "a" ? " " : "\n"); }
+}
+void Grow<T>(ref Vector<T> data, int count) { data.Reserve(count); }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v = Vector<int>();
+    v.Reserve(0);
+    v.Reserve(4);
+    Print($"{v.Count} ");
+    v.Add(7); v.Add(4);
+    Grow(ref v, 640 * 432);
+    v.Reserve(1);
+    v.Add(11);
+    let neg = try v.Reserve(-1);
+    let huge = try v.Reserve(268435457);
+    let a = match neg { Ok() => false, Err(e) => e.Is<BoundsError>() };
+    let b = match huge { Ok() => false, Err(e) => e.Is<BoundsError>() };
+    Print($"{v[0]} {v[1]} {v[2]} {a} {b} {v.Count}\n");
+    let mut cells = Vector<Cell>();
+    cells.Add(Cell("a"));
+    cells.Add(Cell("b"));
+    cells.Reserve(65);
+    return 0;
+}

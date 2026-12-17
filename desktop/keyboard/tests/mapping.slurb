@@ -1,0 +1,71 @@
+module Mapping;
+import Keymaps.LayoutCount;
+import Keymaps.LayoutName;
+import Keymaps.LayoutCode;
+import Keymaps.LayoutHint;
+import Keymaps.PositionOf;
+import Keymaps.KeyAt;
+import Keymaps.Translate;
+import Keymaps.VisibleKey;
+import Keymaps.JoinAccent;
+import Graphics.TextLine;
+
+int Common() {
+    if (Translate(0, 39, 0) != 39 || Translate(1, 39, 0) != -769 ||
+        JoinAccent(1, 99, 769) != 231 || JoinAccent(1, 101, 769) != 233) { return 1; }
+    // On ABNT2 the physical US semicolon is ç. Its Caps/Shift states
+    // are distinct even when the driver queued both before dispatch.
+    if (Translate(2, 59, 0) != 231 || Translate(2, 58, 1) != 199 ||
+        Translate(2, 145, 2) != 199 || Translate(2, 146, 3) != 231 ||
+        Translate(2, 91, 0) != -769 || Translate(2, 39, 0) != -771 ||
+        Translate(2, 34, 1) != -770 || Translate(2, 94, 1) != -776 ||
+        Translate(2, 141, 0) != 92 || Translate(2, 142, 1) != 124 ||
+        Translate(2, 143, 0) != 47 || Translate(2, 144, 1) != 63 ||
+        Translate(2, 176, 8) != 47 || Translate(2, 177, 8) != 63 ||
+        Translate(2, 187, 8) != 170 || Translate(2, 203, 8) != 186) { return 2; }
+    if (Translate(3, 35, 1) != 163 || Translate(4, 59, 0) != 231 ||
+        Translate(5, 59, 0) != 241 || Translate(6, 176, 8) != 64 ||
+        Translate(7, 113, 0) != 97 || Translate(7, 81, 1) != 65 ||
+        Translate(7, 87, 2) != 90 || Translate(7, 50, 0) != 233 ||
+        Translate(7, 64, 1) != 50 || Translate(10, 121, 0) != 122 ||
+        Translate(10, 178, 8) != 8364 || Translate(18, 198, 9) != 321 ||
+        Translate(24, 105, 0) != 305 || Translate(24, 39, 0) != 105 ||
+        Translate(25, 113, 0) != 39 || Translate(26, 101, 0) != 102 ||
+        Translate(27, 97, 0) != 1092 || Translate(29, 97, 0) != 945) { return 3; }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let common = Common(); if (common != 0) { return common; }
+    let mut i = 0;
+    while (i < LayoutCount()) {
+        if (LayoutName(i) == "" || LayoutCode(i) == "" || LayoutHint(i) == "") { return 4; }
+        let mut j = 0;
+        while (j < i) {
+            if (LayoutName(i) == LayoutName(j) || LayoutCode(i) == LayoutCode(j)) { return 5; }
+            j += 1;
+        }
+        let mut pos = 0;
+        while (pos < 49) {
+            let mut flags = 0;
+            while (flags < 10) {
+                let value = KeyAt(i, pos, flags);
+                if (value == 0 && flags < 8) { return 6; }
+                if (value != 0) {
+                    let scalar = VisibleKey(value);
+                    if (scalar <= 32 || scalar >= 55296) { return 7; }
+                    let ch = (char)scalar;
+                    let line = TextLine($"{ch}", 20);
+                    if (line.Missing(0)) { Print($"Missing {ch} on {i} at {pos}\n"); return 8; }
+                }
+                flags = flags == 3 ? 8 : flags + 1;
+            }
+            pos += 1;
+        }
+        i += 1;
+    }
+    if (LayoutCount() != 30 || KeyAt(-1, 9, 0) != 0 || KeyAt(30, 2, 0) != 0 ||
+        PositionOf(31) != -1 || KeyAt(0, 49, 1) != 0) { return 9; }
+    return 0;
+}

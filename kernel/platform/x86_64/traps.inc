@@ -232,6 +232,21 @@ timer_init:
 timer_irq:
     push rax
     inc dword [ticks]
+    ; Keep wall time independent of the wrapping scheduler counter.
+    mov eax,[wall_ticks]
+    test eax,eax
+    js .no_time
+    inc eax
+    cmp eax,8640000
+    jb .store_time
+    xor eax,eax
+.store_time:
+    mov [wall_ticks],eax
+.no_time:
+    cmp dword [voice_left],0
+    je .no_cue
+    call speaker_tick
+.no_cue:
     mov al,0x20
     out 0x20,al
     cmp dword [online],0

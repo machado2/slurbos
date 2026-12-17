@@ -1,0 +1,7 @@
+module Tone;
+import User.Yield;
+
+int Level(int index) {
+    Yield();
+    return index;
+}

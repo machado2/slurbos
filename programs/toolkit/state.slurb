@@ -1,0 +1,40 @@
+import User.Peek;
+import User.Poke;
+
+// The state takes two heap pages. The first holds
+//   0 canvas, 4 pointer x, 8 pointer y, 12 arrow shown,
+//   16 first and 20 last changed row + 1, 24 widgets, 28 focus + 1,
+//   32 pressed button + 1, 36 buttons held, 40 default button + 1,
+//   44 first changed column, 48 end of changed columns,
+//   52 optional large arrow backing (18 by 24), 56 high contrast,
+//   64 pixels under the normal arrow,
+//   512 width, 516 height, 520 bytes from one row to the next,
+//   524 target (0 screen, 1 window, 2 image), 528 to 540 the clip edges,
+//   544 and 548 the largest width and height of a window,
+//   552 image allocation in pages, 556 depth, 560 to 943 saved clips,
+// then window bookkeeping (window.slurb) and widgets from 1024, 64 bytes each. The second holds the widgets'
+// text, 128 bytes each.
+int UiStore(int at, int value) {
+    Poke(at, value & 255);
+    Poke(at + 1, (value >> 8) & 255);
+    Poke(at + 2, (value >> 16) & 255);
+    return Poke(at + 3, (value >> 24) & 127);
+}
+int UiLoad(int at) => Peek(at) + Peek(at + 1) * 256 + Peek(at + 2) * 65536 + Peek(at + 3) * 16777216;
+
+int UiCanvas(int s, int canvas, int w, int h, int stride) {
+    UiStore(s, canvas);
+    UiStore(s + 16, 4096);
+    UiStore(s + 44, w);
+    UiStore(s + 512, w);
+    UiStore(s + 516, h);
+    UiStore(s + 520, stride);
+    return UiUnclip(s);
+}
+
+int UiUnclip(int s) {
+    UiStore(s + 528, 0);
+    UiStore(s + 532, 0);
+    UiStore(s + 536, UiLoad(s + 512));
+    return UiStore(s + 540, UiLoad(s + 516));
+}

@@ -1,0 +1,260 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Graphics.Ppm;
+import Graphics.Sdraw;
+import Graphics.SdrawLayers;
+import Graphics.Rgba;
+import Documents.SaveState;
+import Documents.Destination;
+import Documents.ExpectedRevision;
+import Documents.Published;
+import Grant.CommitBytes;
+import User.Share;
+import User.DesktopRequest;
+import User.Close;
+import User.Receive;
+import User.ReceiveFor;
+import User.TryPass;
+import User.Get;
+import User.Set;
+import Port.Desktop;
+import Port.Peer;
+import Gui.Panel;
+import Gui.Dialog;
+import Gui.Command;
+import Gui.TextField;
+import Gui.Control;
+import Gui.Button;
+import Gui.Theme;
+
+// Runs in a second address space with no display, input or directory
+// access. Only a complete batch followed by a destination can write.
+Vector<byte> Encode(in Batch batch) {
+    if (batch.Total < 1 || batch.Layers.Count != batch.Total) { fail DrawError.Invalid; }
+    if (batch.Kind == 2) { return SdrawLayers(batch.Layers, batch.Notes); }
+    let page = batch.Layers[0].Pixels;
+    if (batch.Kind == 1) { return Sdraw(in page, batch.Notes); }
+    if (batch.Kind == 3) { return Ppm(in page, Rgba(255, 255, 255, 255)); }
+    return ExportBytes(in page, batch.Kind == 5);
+}
+int WriteBatch(in Batch batch, int handle, int revision) {
+    let bytes = Encode(in batch);
+    let result = CommitBytes(handle, in bytes, revision);
+    return result == bytes.Count ? 1 : (result == -8 || result == -10 ? result : -1);
+}
+int Writer() {
+    while (true) {
+        let mut batch = Batch();
+        let mut parts = 0;
+        while (true) {
+            let message = Receive(8);
+            if (message < 0) { return 0; }
+            if ((message & 255) != 1 || message < 256 || parts == 2) { return 1; }
+            let tag = Get(0);
+            if (tag != 1 && tag != 2) { return 1; }
+            batch.Read(message >> 8);
+            parts += 1;
+            if (tag == 2) { break; }
+        }
+        let command = Receive(8);
+        if (command < 0) { return 0; }
+        let scoped = Get(0) == 4 && command == 9;
+        if (!scoped && ((command & 255) != 9 || command < 256 || Get(0) != 3)) { return 1; }
+        let revision = FieldAt(1);
+        let ticket = FieldAt(5);
+        if (revision < 1 || ticket < 1) { return 1; }
+        let destination = scoped ? DesktopRequest(28) : command >> 8;
+        let mut status = destination == -10 ? -10 : -1;
+        if (destination > 0) {
+            let attempt = try WriteBatch(in batch, destination, revision);
+            status = attempt catch (e) => -1;
+            Close(destination);
+        }
+        PutField(0, ticket);
+        PutField(4, status);
+        if (TryPass(9, 8, 0) != 0) { return 0; }
+    }
+    return 0;
+}
+
+class FileWork {
+    public bool Online;
+    public bool Closing;
+    public bool Opening;
+    public bool Cancelled;
+    public string Path;
+    public bool Replace;
+    public bool Exporting;
+    public Action PromptKind;
+    public long Ticket;
+    public int Outcome;
+    public int Original;
+    public bool ReadOnly;
+    public int Selected;
+    public int Revision;
+    public bool Choosing;
+    public Vector<Mail> Packets;
+    public FileWork(Peer owner) {
+        Online = false; Opening = false; Cancelled = false;
+        Closing = false; Path = ""; Replace = false; Exporting = false;
+        PromptKind = Action.Idle; Ticket = 0; Outcome = 0;
+        Original = 0; ReadOnly = false; Selected = 0; Revision = 0; Choosing = false;
+        Packets = Vector<Mail>();
+    }
+}
+// File choices go through the supervisor. Arbitrary path lookups are unavailable.
+void StartOpen(ref FileWork work, string path, bool visible) { fail DrawError.Invalid; }
+int TicketField(long ticket) => (int)((ticket - 1) % 2147483647) + 1;
+
+// Complete sealing before opening the chooser. FileWork owns these
+// handles until the user picks a destination, cancels or exits.
+Vector<Mail> PrepareMail(in Picture doc, int kind) {
+    let area = doc.Page().Width() * doc.Page().Height();
+    let total = kind == 2 ? doc.Book.Plan().Items.Count : 1;
+    if (area > 349525 || total < 1 || total > 32 || total > 1398100 / area) { fail DrawError.Extent; }
+    let whole = 9 + (area + 68) * total + doc.Storage.Notes.Size();
+    let split = whole <= 1022 * 1024 ? total : (total + 1) / 2;
+    let mut parts = Vector<Mail>();
+    let mut first = PackMail(in doc, kind, total, 0, split);
+    first.Seal(); parts.Add(first);
+    if (split < total) {
+        let mut second = PackMail(in doc, kind, total, split, total - split);
+        second.Seal(); parts.Add(second);
+    }
+    return parts;
+}
+
+// A standalone job passes a reduced handle. In a desktop session the
+// original grant cannot leave the editor. Only the paired writer can
+// take a one-time, write-only borrow from the supervisor.
+int Submit(ref Vector<Mail> parts, int target, int revision, long ticket, bool scoped) {
+    if (target < 1 || revision < 1 || parts.Count < 1 || parts.Count > 2) { return -1; }
+    let mut output = 0;
+    if (scoped) {
+        Set(0, target);
+        let status = DesktopRequest(27);
+        if (status < 0) { return status; }
+    } else {
+        output = Share(target, 2);
+        if (output < 0) { return output; }
+    }
+    while (parts.Count > 0) {
+        let mut next = parts.RemoveAt(0);
+        if (!next.Send(parts.Count == 0 ? 2 : 1)) {
+            if (output > 0) { Close(output); }
+            return 0;
+        }
+    }
+    Set(0, scoped ? 4 : 3);
+    PutField(1, revision);
+    PutField(5, TicketField(ticket));
+    if (TryPass(8, 9, output) != 0) {
+        if (output > 0) { Close(output); }
+        return 0;
+    }
+    return 1;
+}
+int SendBatch(in Picture doc, int target, int revision, int kind, long ticket) {
+    let mut parts = PrepareMail(in doc, kind);
+    return Submit(ref parts, target, revision, ticket, false);
+}
+void DisconnectWriter(ref FileWork work) {
+    if (work.Online) { Close(8); Close(9); work.Online = false; }
+}
+Action StartWrite(ref Client app, ref FileWork work, string path, bool replace, bool exporting, bool closing) {
+    if (work.Ticket != 0 || app.Doc.Storage.Pending != 0 || app.Doc.Active()) { fail DrawError.Busy; }
+    app.Doc.Storage.Conflict = false;
+    let target = Destination(path.Copy(), replace, exporting, app.Doc.Storage);
+    let revision = ExpectedRevision(replace, exporting, app.Doc.Storage);
+    if (!work.Online) {
+        Problem(ref app, "Writer unavailable. Edits kept.");
+        return Action.Idle;
+    }
+    if (target < 0 || revision < 1) {
+        return CompleteWrite(ref app, path, replace, exporting, closing, false);
+    }
+    let layers = app.Doc.Book.Plan().Extended;
+    let kind = exporting ? (layers ? 5 : 4) : (layers ? 2 : (replace && app.Doc.Storage.Portable ? 3 : 1));
+    let ticket = app.Doc.ReserveSave();
+    let result = try SendBatch(app.Doc, target, revision, kind, ticket);
+    let submitted = result catch (e) => -1;
+    if (submitted != 1) {
+        if (submitted == 0) { DisconnectWriter(ref work); }
+        app.Doc.FinishSave(ticket, false);
+        Problem(ref app, submitted == 0 ? "Writer unavailable. Edits kept." :
+            (submitted == -10 ? "File access ended. Edits kept." : "Cannot prepare snapshot. Retry."));
+        return Action.Idle;
+    }
+    work.Path = path;
+    work.Ticket = ticket;
+    work.Closing = closing;
+    work.Exporting = exporting;
+    work.Replace = replace;
+    work.PromptKind = app.Prompts.Count > 0 ? app.Prompts[0].Purpose : Action.Idle;
+    app.Dismiss();
+    app.Status = exporting ? "Exporting PNG..." : "Saving...";
+    return Action.Idle;
+}
+
+Action FinishBatch(ref Client app, ref FileWork work) {
+    if (work.Ticket == 0 || work.Ticket != app.Doc.Storage.Pending) { fail DrawError.Stale; }
+    let ok = work.Outcome == 1;
+    let revoked = work.Outcome == -10;
+    app.Doc.Storage.Conflict = work.Outcome == -8;
+    if (app.TrustedPicker) { FinishChoice(ref app, ref work, ok); }
+    else if (ok) { Published(work.Replace, work.Exporting, ref app.Doc.Storage); }
+    app.Doc.FinishSave(work.Ticket, ok && !work.Exporting);
+    work.Ticket = 0; work.Outcome = 0;
+    let closing = work.Closing;
+    work.Closing = false;
+    let action = FinishWrite(ref app, work.Path.Copy(), work.Replace, work.Exporting, closing, ok, work.PromptKind);
+    if (!work.Online) { Problem(ref app, "Writer unavailable. Edits kept."); }
+    else if (revoked) { Problem(ref app, "File access ended. Edits kept."); }
+    return action;
+}
+void Collect(ref Desktop desktop, ref Vector<Pane> windows) {
+    // Only the pane opened with a document owns a writer connection.
+    if (windows.Count == 0 ||
+        (!windows[0].Work.Online && !windows[0].Work.Opening && windows[0].Work.Ticket == 0)) { return; }
+    let mut stop = false;
+    {
+        let pane = windows.GetMut(0);
+        if (pane.Work.Choosing || pane.Work.Opening) {
+            if (!CollectChoice(ref pane.App, ref pane.Work)) { return; }
+            if (pane.Work.Closing && pane.Work.Ticket == 0) {
+                pane.Work.Closing = false;
+                if (!pane.App.Doc.Dirty()) { desktop.RequestClose(pane.Host); return; }
+                pane.App.Ask(Action.Close);
+            }
+            pane.UpdateTitle(desktop, false);
+            PaintPane(in desktop, ref pane);
+            if (pane.Work.Outcome == 0) { return; }
+        }
+        if (pane.Work.Outcome == 0 && pane.Work.Online) {
+            let result = ReceiveFor(9, 0);
+            if (result == -6) { return; }
+            if (result != 8 || pane.Work.Ticket == 0 || FieldAt(0) != TicketField(pane.Work.Ticket)) {
+                if (result > 255) { Close(result >> 8); }
+                DisconnectWriter(ref pane.Work);
+                if (pane.Work.Ticket == 0) { return; }
+                pane.Work.Outcome = -1;
+            } else {
+                let status = FieldAt(4);
+                pane.Work.Outcome = status == 1 || status == -8 || status == -10 ? status : -1;
+            }
+        }
+        if (pane.Work.Outcome == 0 || pane.App.Doc.Active() || pane.App.Prompts.Count > 0) { return; }
+        let action = FinishBatch(ref pane.App, ref pane.Work);
+        stop = action == Action.Close;
+        if (!stop) {
+            pane.UpdateTitle(desktop, action == Action.SaveAs);
+            PaintPane(in desktop, ref pane);
+        }
+    }
+    if (stop) { Remove(ref desktop, ref windows, 0); }
+}

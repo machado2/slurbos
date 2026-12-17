@@ -1,0 +1,264 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.PixelLayer;
+import Graphics.DrawingLayerLimit;
+import Graphics.ValidLayerName;
+import Graphics.Rgba;
+
+// Layers are ordered from the bottom of the page to the top. Selection
+// is editor state. Each other action commits a reversible document edit.
+enum LayerAction { Select, Add, Rename, Move, Visibility, Opacity, Remove }
+
+class LayerEntry : Clone {
+    public int Id;
+    public string Name;
+    public bool Visible;
+    public int Opacity;
+    public long Ink;
+    public LayerEntry(int id, string name, long ink) {
+        Id = id; Name = name; Visible = true; Opacity = 100; Ink = ink;
+    }
+}
+
+// Only the small layer descriptions are copied on each edit. Each ink
+// number names an immutable pixel buffer in this document's private pool.
+class LayerPlan : Clone {
+    public long Version;
+    public int Selected;
+    public bool Extended;
+    public Vector<LayerEntry> Items;
+    public LayerPlan() {
+        Items = Vector<LayerEntry>(); Version = 1; Selected = 0; Extended = false;
+    }
+    public mut void MoveTo(int index) {
+        if (index < 0 || index >= Items.Count) { fail DrawError.Invalid; }
+        let moving = Items.RemoveAt(Selected);
+        let mut tail = Vector<LayerEntry>();
+        while (Items.Count > index) { tail.Add(Items.RemoveAt(index)); }
+        Items.Add(moving);
+        while (tail.Count > 0) { Items.Add(tail.RemoveAt(0)); }
+        Selected = index;
+    }
+    public mut bool Alter(LayerAction action, int value, string name) {
+        if (action == LayerAction.Move) {
+            if (value < 0 || value >= Items.Count || value == Selected) { return false; }
+            MoveTo(value);
+            return true;
+        }
+        if (action == LayerAction.Remove) {
+            if (Items.Count < 2) { return false; }
+            let previous = Items.RemoveAt(Selected);
+            if (Selected == Items.Count) { Selected -= 1; }
+            return true;
+        }
+        let item = Items.GetMut(Selected);
+        if (action == LayerAction.Rename) {
+            if (name == item.Name || !ValidLayerName(name.Copy())) { return false; }
+            item.Name = name;
+            return true;
+        }
+        if (action == LayerAction.Visibility) {
+            if ((value != 0 && value != 1) || item.Visible == (value == 1)) { return false; }
+            item.Visible = value == 1;
+            return true;
+        }
+        if (action == LayerAction.Opacity) {
+            if (value < 0 || value > 100 || item.Opacity == value) { return false; }
+            item.Opacity = value;
+            return true;
+        }
+        return false;
+    }
+}
+
+class InkPlane {
+    public long Key;
+    public Canvas Pixels;
+    public bool Used;
+    public InkPlane(long key, Canvas pixels) { Key = key; Pixels = pixels; Used = true; }
+}
+
+class LayerBook {
+    Vector<InkPlane> pool;
+    Vector<LayerPlan> history;
+    int cursor;
+    long next;
+    long nextInk;
+    int capacity;
+    int buffers;
+    int allowed;
+    int width;
+    int height;
+    Vector<Image> composite;
+
+    public LayerBook(Image initial) {
+        width = initial.Width(); height = initial.Height();
+        buffers = 12582912 / (initial.Stride() * height);
+        capacity = Limit(buffers, 2, 48);
+        allowed = DrawingLayerLimit(initial.Stride() * height);
+        pool = Vector<InkPlane>();
+        pool.Add(InkPlane(1, Canvas(initial)));
+        let mut first = LayerPlan();
+        first.Items.Add(LayerEntry(1, "Background", 1));
+        history = Vector<LayerPlan>();
+        history.Add(first);
+        cursor = 0; next = 2; nextInk = 2;
+        composite = Vector<Image>();
+    }
+    public mut void LimitHistory(int revisions) {
+        if (history.Count != 1 || next != 2) { fail DrawError.Busy; }
+        capacity = Limit(revisions, 2, capacity);
+        allowed = Limit(allowed, 1, Limit(1398100 / (width * height), 1, 32));
+        buffers = Limit(capacity, allowed + 1, buffers);
+    }
+    public in LayerPlan Plan() => history[cursor];
+    public int LimitCount() => allowed;
+    public bool Direct() => Plan().Items.Count == 1 && Plan().Items[0].Visible && Plan().Items[0].Opacity == 100;
+    int Find(long key) {
+        let mut i = 0;
+        while (i < pool.Count) {
+            if (pool[i].Key == key) { return i; }
+            i += 1;
+        }
+        fail DrawError.Stale;
+    }
+    public in Canvas Sheet(int index) => pool[Find(Plan().Items[index].Ink)].Pixels;
+    public in Canvas Selected() => Sheet(Plan().Selected);
+    public in Image Page() {
+        if (composite.Count == 0) { return Sheet(0).View(); }
+        return composite[0];
+    }
+    // A stroke supplies replacement pixels. An opacity preview only
+    // substitutes the selected layer's contribution to the composite.
+    public void Mix(ref Image target, Rect area, in Canvas preview, bool active, int opacity) {
+        target.Paint(area, (uint)0, true);
+        let mut i = 0;
+        foreach (item in Plan().Items) {
+            let selected = i == Plan().Selected;
+            let amount = selected && opacity >= 0 ? opacity : item.Opacity;
+            if (item.Visible && amount != 0) {
+                if (active && selected) { target.CompositeLayer(preview.View(), area, amount); }
+                else { target.CompositeLayer(Sheet(i).View(), area, amount); }
+            }
+            i += 1;
+        }
+    }
+    mut void Refresh() {
+        if (Direct()) { composite = Vector<Image>(); return; }
+        let mut page = Image(width, height, width);
+        let area = page.Bounds();
+        Mix(ref page, area, Selected(), false, -1);
+        composite = Vector<Image>();
+        composite.Add(page);
+    }
+    // The decoded PNG is already the first ink plane. Keep its alpha
+    // and let the eraser reveal transparent pixels immediately.
+    public mut void ImportedImage() {
+        if (history.Count != 1 || cursor != 0 || next != 2) { fail DrawError.Busy; }
+        let plan = history.GetMut(0);
+        plan.Extended = true;
+        plan.Items.GetMut(0).Name = "Image";
+    }
+    public mut void Load(ref Vector<PixelLayer> layers) {
+        if (layers.Count == 0 || layers.Count > allowed || next != 2) { fail DrawError.Extent; }
+        let mut plan = LayerPlan();
+        plan.Extended = true;
+        pool = Vector<InkPlane>();
+        while (layers.Count > 0) {
+            let item = layers.RemoveAt(0);
+            let mut label = LayerEntry(item.Id, item.Name.Copy(), nextInk);
+            label.Visible = item.Visible; label.Opacity = item.Opacity;
+            if (item.Visible) { plan.Selected = plan.Items.Count; }
+            plan.Items.Add(label);
+            pool.Add(InkPlane(nextInk, Canvas(item.Pixels.Clone())));
+            nextInk += 1;
+        }
+        history.Set(0, plan);
+        Refresh();
+    }
+    public Vector<PixelLayer> Snapshot() {
+        let mut result = Vector<PixelLayer>();
+        if (!Plan().Extended) { return result; }
+        foreach (item in Plan().Items) {
+            let image = Sheet(result.Count).View().Clone();
+            result.Add(PixelLayer(item.Id, item.Name.Copy(), item.Visible, item.Opacity, image));
+        }
+        return result;
+    }
+    public bool CanUndo() => cursor > 0;
+    public bool CanRedo() => cursor + 1 < history.Count;
+    public mut void Undo() { if (CanUndo()) { cursor -= 1; Refresh(); } }
+    public mut void Redo() { if (CanRedo()) { cursor += 1; Refresh(); } }
+    // Discard pixels only when the last revision referencing them has
+    // gone away. Dropping redo after a branch also releases its planes.
+    mut void Reclaim() {
+        let mut i = 0;
+        while (i < pool.Count) { pool.GetMut(i).Used = false; i += 1; }
+        let mut frame = 0;
+        while (frame < history.Count) {
+            let mut item = 0;
+            while (item < history[frame].Items.Count) {
+                let key = history[frame].Items[item].Ink;
+                let slot = Find(key);
+                pool.GetMut(slot).Used = true;
+                item += 1;
+            }
+            frame += 1;
+        }
+        while (i > 0) {
+            i -= 1;
+            if (!pool[i].Used) { let dropped = pool.RemoveAt(i); }
+        }
+    }
+    mut void Commit(LayerPlan edit) {
+        while (CanRedo()) { let old = history.RemoveAt(history.Count - 1); }
+        history.Add(edit);
+        next += 1; cursor += 1;
+        Reclaim();
+        while (history.Count > capacity || (pool.Count > buffers && history.Count > 2)) {
+            let oldest = history.RemoveAt(0);
+            cursor -= 1;
+            Reclaim();
+        }
+        Refresh();
+    }
+    public mut void Replace(Canvas pixels, bool transparent) {
+        let mut changed = Plan().Clone();
+        changed.Items.GetMut(changed.Selected).Ink = nextInk;
+        pool.Add(InkPlane(nextInk, pixels));
+        nextInk += 1;
+        changed.Version = next;
+        if (transparent) { changed.Extended = true; }
+        Commit(changed);
+    }
+    public mut bool Edit(LayerAction action, int value, string name) {
+        if (action == LayerAction.Select) {
+            if (value < 0 || value >= Plan().Items.Count) { return false; }
+            history.GetMut(cursor).Selected = value;
+            return true;
+        }
+        let mut changed = Plan().Clone();
+        if (action == LayerAction.Add) {
+            if (changed.Items.Count >= allowed || !ValidLayerName(name.Copy())) { return false; }
+            let insert = changed.Selected + 1;
+            let mut id = 1;
+            let mut i = 0;
+            while (i < changed.Items.Count) {
+                if (changed.Items[i].Id == id) { id += 1; i = 0; }
+                else { i += 1; }
+            }
+            changed.Selected = changed.Items.Count;
+            changed.Items.Add(LayerEntry(id, name, nextInk));
+            changed.MoveTo(insert);
+            pool.Add(InkPlane(nextInk, Canvas(Image(width, height, width))));
+            nextInk += 1;
+        } else if (!changed.Alter(action, value, name)) { return false; }
+        changed.Version = next;
+        changed.Extended = true;
+        Commit(changed);
+        return true;
+    }
+}

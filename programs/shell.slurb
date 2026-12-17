@@ -31,6 +31,7 @@ int Matches(int count, string word) {
 
 int FileHelp() {
     Print("list [PATH]  cd PATH  pwd  mkdir PATH  rmdir PATH  touch PATH\n");
+    Print("drafts  copydraft RECORD NEW  discarddraft RECORD\n");
     Print("read PATH  copy FROM TO  move FROM TO  remove PATH  compare A B\n");
     Print("echo TEXT > PATH   (replace)    echo TEXT >> PATH   (append)\n");
     return Print("history  help slurb  disk  volume  (aliases: ls cat cp mv rm cmp)\n");
@@ -79,16 +80,35 @@ int Echo(int end, int output) {
     return 0;
 }
 
-// Operations 0..3 are local and 8..63 select supervisor services.
+// Operations 0..3 are local and 8..79 and 87..95 select supervisor services.
 int Command(int length) {
     if (length == 0) { return 0; }
     if (Matches(length, "halt") == 1) { return 1; }
+    if (IdentityCommand(length) >= 0) { return 0; }
+    if (Get(135) == 1 && (Matches(length, "help") == 1 || Matches(length, "help all") == 1)) {
+        Print("Terminal   /   Slurb shell\n");
+        Print("edit FILE    view FILE    i to type, Esc then :wq to save and quit\n");
+        Print("pwd    cd PATH    mkdir PATH    list    cat FILE    write FILE TEXT\n");
+        Print("echo TEXT    history    whoami    users    mem    pages    clock    cores\n");
+        Print("Use help slurb for expressions and scripts. Ctrl+C cancels a command.\n");
+        return FileHelp();
+    }
     if (Matches(length, "help all") == 1) {
         Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace\n");
         Print("account waits waitchain timers iostat ioaccount bench ipcbench\n");
         Print("ledger balance deposit N [CLIENT REQUEST]\ntasks handles fair ram queues affinity [FILE]\n");
-        Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME which NAME loader heap fill deep\n");
-        Print("pair swarm serve call N stop screen paint pointer windows\n");
+        Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME [DEST] which NAME loader heap fill deep\n");
+        Print("setowner NAME  adduser NAME  users  whoami  lock  login NAME  logout\n");
+        Print("libraries APP  components  apps [refresh|clear]  pin APP  unpin APP\n");
+        Print("copyapp APP NEW  moveapp APP NEW\n");
+        Print("allow read|edit APP ITEM  launch read|edit APP FILE  permissions\n");
+        Print("appdata [APP]  clearcache APP  forgetdata RECORD  releases APP\n");
+        Print("importdata APP RECORD  importprevious APP  rollbackapp APP RELEASE\n");
+        Print("portable APP NEW  runportable COPY  removeapp APP  removeportable COPY\n");
+        Print("revoke APP [ITEM]  revoke all  replaceapp APP NEW  replacekeep APP NEW\n");
+        Print("pair swarm serve call N stop screen paint pointer desktop windows draw [PAGE STAGE]\n");
+        Print("workspace    workspace studio|preview [PAGE [EXPORT [COPY]]] (guest)\n");
+        Print("studio [PAGE [EXPORT [COPY]]] coffee viewer (guest)\n");
         Print("write PATH TEXT  append PATH TEXT\n");
         Print("compile SRC ASM build SRC EXE test SRC selfhost\n");
         return FileHelp();
@@ -132,6 +152,20 @@ int Command(int length) {
     if (Matches(length, "handles") == 1) { return 28; }
     if (Matches(length, "fair") == 1) { return 29; }
     if (Matches(length, "ram") == 1) { return 30; }
+    if (Matches(length, "drafts") == 1) { Send(28); return 0; }
+    if (length > 10 && Matches(10, "copydraft ") == 1) {
+        let to = PathArg(10, length, 0);
+        if (to < 0 || Get(137) == 0 || PathArg(to, length, 1) != length || Get(138) == 0) {
+            return Problem("expected draft and new file name\n");
+        }
+        Send(29); return 0;
+    }
+    if (length > 13 && Matches(13, "discarddraft ") == 1) {
+        if (PathArg(13, length, 0) != length || Get(137) == 0) { return Problem("expected one draft\n"); }
+        Send(30); return 0;
+    }
+    if (length > 5 && Matches(5, "edit ") == 1) { return ToolRequest(108, 5, length); }
+    if (length > 5 && Matches(5, "view ") == 1) { return ToolRequest(109, 5, length); }
     if (length > 5 && Matches(5, "test ") == 1) { return ToolRequest(31, 5, length); }
     if (Matches(length, "selfhost") == 1) { return 32; }
     if (length > 6 && Matches(6, "build ") == 1) { return ToolRequest(33, 6, length); }
@@ -141,6 +175,36 @@ int Command(int length) {
     if (length > 4 && Matches(4, "run ") == 1) { return ToolRequest(36, 4, length); }
     if (length > 6 && Matches(6, "which ") == 1) { return ToolRequest(37, 6, length); }
     if (length > 8 && Matches(8, "install ") == 1) { return ToolRequest(38, 8, length); }
+    if (length > 10 && Matches(10, "libraries ") == 1) { return ToolRequest(87, 10, length); }
+    if (Matches(length, "components") == 1) { return 88; }
+    if (Matches(length, "apps") == 1) { return 89; }
+    if (Matches(length, "apps refresh") == 1) { return 90; }
+    if (Matches(length, "apps clear") == 1) { return 91; }
+    if (length > 4 && Matches(4, "pin ") == 1) { return ToolRequest(92, 4, length); }
+    if (length > 6 && Matches(6, "unpin ") == 1) { return ToolRequest(93, 6, length); }
+    if (length > 8 && Matches(8, "copyapp ") == 1) { return ToolRequest(94, 8, length); }
+    if (length > 8 && Matches(8, "moveapp ") == 1) { return ToolRequest(95, 8, length); }
+    if (Matches(length, "appdata") == 1) { return 96; }
+    if (length > 8 && Matches(8, "appdata ") == 1) { return ToolRequest(97, 8, length); }
+    if (length > 11 && Matches(11, "clearcache ") == 1) { return ToolRequest(98, 11, length); }
+    if (length > 11 && Matches(11, "forgetdata ") == 1) { return ToolRequest(99, 11, length); }
+    if (length > 11 && Matches(11, "importdata ") == 1) { return ToolRequest(100, 11, length); }
+    if (length > 9 && Matches(9, "releases ") == 1) { return ToolRequest(101, 9, length); }
+    if (length > 12 && Matches(12, "rollbackapp ") == 1) { return ToolRequest(102, 12, length); }
+    if (length > 9 && Matches(9, "portable ") == 1) { return ToolRequest(103, 9, length); }
+    if (length > 10 && Matches(10, "removeapp ") == 1) { return ToolRequest(104, 10, length); }
+    if (length > 12 && Matches(12, "runportable ") == 1) { return ToolRequest(107, 12, length); }
+    if (length > 15 && Matches(15, "removeportable ") == 1) { return ToolRequest(105, 15, length); }
+    if (length > 15 && Matches(15, "importprevious ") == 1) { return ToolRequest(106, 15, length); }
+    if (Matches(length, "permissions") == 1) { return 76; }
+    if (Matches(length, "revoke all") == 1) { return 77; }
+    if (length > 11 && Matches(11, "allow read ") == 1) { return ToolRequest(71, 11, length); }
+    if (length > 11 && Matches(11, "allow edit ") == 1) { return ToolRequest(72, 11, length); }
+    if (length > 12 && Matches(12, "launch read ") == 1) { return ToolRequest(73, 12, length); }
+    if (length > 12 && Matches(12, "launch edit ") == 1) { return ToolRequest(74, 12, length); }
+    if (length > 7 && Matches(7, "revoke ") == 1) { return ToolRequest(75, 7, length); }
+    if (length > 11 && Matches(11, "replaceapp ") == 1) { return ToolRequest(78, 11, length); }
+    if (length > 12 && Matches(12, "replacekeep ") == 1) { return ToolRequest(79, 12, length); }
     if (Matches(length, "loader") == 1) { return 39; }
     if (Matches(length, "heap") == 1) { return 40; }
     if (Matches(length, "fill") == 1) { return 41; }
@@ -156,7 +220,20 @@ int Command(int length) {
     if (Matches(length, "screen") == 1) { return 60; }
     if (Matches(length, "paint") == 1) { return 61; }
     if (Matches(length, "pointer") == 1) { return 62; }
+    if (Matches(length, "coffee") == 1) { return 66; }
+    if (Matches(length, "viewer") == 1) { return 67; }
+    if (Matches(length, "studio") == 1) { return Request(63, 0, 6); }
+    if (length > 7 && Matches(7, "studio ") == 1) { return ToolRequest(65, 7, length); }
+    if (Matches(length, "draw") == 1) { return Request(63, 0, 4); }
+    if (length > 5 && Matches(5, "draw ") == 1) { return ToolRequest(64, 5, length); }
+    if (Matches(length, "workspace") == 1) { return Request(63, 0, 9); }
+    if (Matches(length, "workspace studio") == 1) { return Request(63, 0, 10); }
+    if (length > 17 && Matches(17, "workspace studio ") == 1) { return ToolRequest(68, 17, length); }
+    if (Matches(length, "workspace preview") == 1) { return Request(63, 0, 11); }
+    if (length > 18 && Matches(18, "workspace preview ") == 1) { return ToolRequest(69, 18, length); }
+    if (Matches(length, "desktop") == 1) { return 70; }
     if (Matches(length, "windows") == 1) { return 63; }
+    if (Matches(length, "windows check") == 1) { return Request(63, 8, 5); }
     Interactive(length);
     return 0;
 }
@@ -231,7 +308,7 @@ int Main() {
             Set(129, 2);
         } else if (PairAt(170) > 0 && Matches(count, ":cancel") == 1) { Set(129, 2); }
         else {
-            let more = ContinueCell(count);
+            let more = Get(134) == 3 ? 0 : ContinueCell(count);
             if (more > 0) { Print(".. "); count = 0; recall = 0; continue; }
             if (more < 0) { Set(129, 2); }
             else if (PairAt(170) > 0) { Evaluate(PairAt(170)); Set(129, 0); }

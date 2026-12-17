@@ -1,0 +1,98 @@
+module Vulkan;
+
+// The two small shaders are authored here as SPIR-V 1.0 instructions.
+// No external shader compiler, cached driver binary or runtime source
+// language is required. The same numeric IDs are reused in each module.
+class Program {
+    Vector<int> words;
+    public Program(int bound) {
+        words = [0x07230203, 0x00010000, 0, bound, 0];
+    }
+    public mut void Op(int opcode, Vector<int> args) {
+        words.Add(((args.Count + 1) << 16) | opcode);
+        foreach (arg in args) { words.Add(arg.Copy()); }
+    }
+    public mut void End() {
+        words.Add(0x100fd); // Return
+        words.Add(0x10038); // FunctionEnd
+    }
+    public long Compile(in Session gpu, ref Resources keep) {
+        let code = Block(words.Count * 4);
+        let mut i = 0;
+        while (i < words.Count) { code.I(i * 4, words[i].Copy()); i += 1; }
+        let moduleInfo = Info(16, 40);
+        moduleInfo.H(24, words.Count * 4);
+        moduleInfo.H(32, code.Data);
+        return Create(in gpu, ref keep, "ShaderModule", moduleInfo);
+    }
+}
+
+void Types(ref Program code) {
+    code.Op(19, [1]);        // void
+    code.Op(33, [2, 1]);     // void main()
+    code.Op(22, [3, 32]);    // float
+    code.Op(23, [4, 3, 4]);  // vec4
+    code.Op(23, [5, 3, 2]);  // vec2
+    code.Op(32, [6, 1, 4]);  // Input vec4*
+    code.Op(32, [7, 1, 5]);  // Input vec2*
+    code.Op(32, [8, 3, 4]);  // Output vec4*
+}
+
+Program VertexShader() {
+    let mut code = Program(21);
+    code.Op(17, [1]);     // Capability Shader
+    code.Op(14, [0, 1]);  // MemoryModel Logical GLSL450
+    code.Op(15, [0, 16, 0x6e69616d, 0, 10, 11, 12, 13, 14, 15]);
+    code.Op(71, [10, 30, 0]);  // clip-space position
+    code.Op(71, [11, 30, 1]);  // texture coordinates
+    code.Op(71, [12, 30, 2]);  // tint
+    code.Op(71, [13, 11, 0]);  // BuiltIn Position
+    code.Op(71, [14, 30, 0]);
+    code.Op(71, [15, 30, 1]);
+    Types(ref code);
+    code.Op(32, [9, 3, 5]);
+    code.Op(59, [6, 10, 1]);
+    code.Op(59, [7, 11, 1]);
+    code.Op(59, [6, 12, 1]);
+    code.Op(59, [8, 13, 3]);
+    code.Op(59, [9, 14, 3]);
+    code.Op(59, [8, 15, 3]);
+    code.Op(54, [1, 16, 0, 2]);
+    code.Op(248, [17]);
+    code.Op(61, [4, 18, 10]); code.Op(62, [13, 18]);
+    code.Op(61, [5, 19, 11]); code.Op(62, [14, 19]);
+    code.Op(61, [4, 20, 12]); code.Op(62, [15, 20]);
+    code.End();
+    return code;
+}
+
+Program FragmentShader() {
+    let mut code = Program(23);
+    code.Op(17, [1]);
+    code.Op(14, [0, 1]);
+    code.Op(15, [4, 16, 0x6e69616d, 0, 12, 13, 14]);
+    code.Op(16, [16, 7]);  // OriginUpperLeft
+    code.Op(71, [12, 30, 0]);
+    code.Op(71, [13, 30, 1]);
+    code.Op(71, [14, 30, 0]);
+    code.Op(71, [15, 34, 0]);  // descriptor set 0
+    code.Op(71, [15, 33, 0]);  // binding 0
+    Types(ref code);
+    code.Op(25, [9, 3, 1, 0, 0, 0, 1, 0]);  // Texture2D
+    code.Op(27, [10, 9]);                    // sampled image
+    code.Op(32, [11, 0, 10]);
+    code.Op(59, [7, 12, 1]);
+    code.Op(59, [6, 13, 1]);
+    code.Op(59, [8, 14, 3]);
+    code.Op(59, [11, 15, 0]);
+    code.Op(54, [1, 16, 0, 2]);
+    code.Op(248, [17]);
+    code.Op(61, [10, 18, 15]);
+    code.Op(61, [5, 19, 12]);
+    code.Op(61, [4, 20, 13]);
+    code.Op(87, [4, 21, 18, 19]);   // Sample(texture, uv)
+    code.Op(133, [4, 22, 21, 20]);  // multiply by opaque tint
+    code.Op(62, [14, 22]);
+    code.End();
+    return code;
+}

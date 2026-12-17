@@ -1,0 +1,46 @@
+module Showcase;
+import Keyboard.Picker;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Button;
+import Gui.Control;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Panel;
+import Gui.Theme;
+import Graphics.Scale;
+import Gui.Position;
+import Gui.Focused;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.WritePng;
+import Graphics.WritePpm;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut picker = Picker(2);
+    let mut font = Font(18);
+    picker.Arrange(864, 600);
+    picker.KeyPress(9, 0);
+    foreach (key in [80, 39, 97, 111, 32, 100, 101, 32, 97, 59, 91, 117, 99, 97, 114]) {
+        picker.KeyPress(key, key == 80 ? 1 : 0);
+    }
+    if (picker.Sample.Text() != "Pão de açúcar") { return 1; }
+    let mut full = Canvas(Image(864, 600, 864));
+    picker.Draw(ref full, ref font);
+    WritePng("keyboard.png", full.View());
+    WritePpm("keyboard.ppm", full.View());
+    let mut narrow = Canvas(Image(476, 545, 476));
+    picker.Arrange(476, 545);
+    picker.Draw(ref narrow, ref font);
+    WritePng("narrow.png", narrow.View());
+    picker.Close();
+    return 0;
+}

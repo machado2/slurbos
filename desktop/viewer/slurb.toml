@@ -1,0 +1,42 @@
+[package]
+name = "scene-viewer"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+gui = { path = "../gui", target = "gui" }
+scene = { path = "../scene", target = "scene" }
+slurbvk = { path = "../vulkan", target = "slurbvk" }
+
+[[target]]
+name = "viewer"
+kind = "exe"
+windowed = true
+entry = "Viewer.Main"
+sources = ["box.slurb", "view.slurb", "controls.slurb", "cpu.slurb", "interactive.slurb", "chooser.slurb", "worker.slurb", "main.slurb", "../native/host.slurb", "../native/memory.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb"]
+native = ["X11"]
+
+[[target]]
+name = "overlay"
+kind = "test"
+entry = "Viewer.Main"
+sources = ["box.slurb", "view.slurb", "controls.slurb", "cpu.slurb", "test.slurb"]
+
+[[target]]
+name = "viewer-probe"
+kind = "test"
+entry = "Viewer.Main"
+sources = ["box.slurb", "view.slurb", "controls.slurb", "cpu.slurb", "interactive.slurb", "chooser.slurb", "worker.slurb", "probe.slurb", "../native/host.slurb", "../native/memory.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../native/windows.slurb", "../native/composition.slurb", "../native/access.slurb", "../native/access-windows.slurb", "../apps/tests/windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32"]
+[target.platform.linux]
+sources = ["../native/linux.slurb", "../native/monitors.slurb", "../native/atspi.slurb", "../native/access.slurb", "../native/dbus.slurb", "../native/access-linux.slurb", "../apps/tests/linux.slurb"]
+native = ["X11"]

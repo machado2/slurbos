@@ -1,0 +1,194 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Symbols.Icon;
+import Symbols.PrepareIcons;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+
+void SquareTool(ref Canvas c, Scale s, Theme theme, in Tools t, Button item, Tool mode, bool selected) {
+    let r = Position(item.View());
+    item.Mark(selected);
+    let color = selected ? theme.Accent : theme.Ink;
+    let box = s.Pixels(r);
+    c.Rounded(box, s.Edge(6), selected ? theme.Accent : theme.Line);
+    let inner = Rect(r.Left + 1, r.Top + 1, r.Right - 1, r.Bottom - 1);
+    c.Rounded(s.Pixels(inner), s.Edge(5), selected || item.Pressed() ? theme.Selected : theme.Paper);
+    Glyph(ref c, in t, (r.Left + r.Right) / 2 - 9, (r.Top + r.Bottom) / 2 - 9, mode, color);
+}
+
+void SidebarContent(ref Canvas c, ref Font face, Scale s, Theme theme, in Tools t, in Picture doc) {
+    let side = Position(t.Area.View()).Left;
+    let head = Position(t.Area.View()).Top;
+    let size = Position(t.Smaller.View());
+    let larger = Position(t.Larger.View());
+    let area = Position(t.Area.View());
+    c.Fill(s.Pixels(Rect(0, head, side, area.Bottom)), theme.Paper);
+    c.Fill(s.Pixels(Rect(side - 1, head, side, area.Bottom)), theme.Line);
+    if (side == CompactSide()) {
+        SquareTool(ref c, s, theme, in t, t.Pencil, Tool.Pencil, doc.Mode == Tool.Pencil);
+        SquareTool(ref c, s, theme, in t, t.Line, Tool.Line, doc.Mode == Tool.Line);
+        SquareTool(ref c, s, theme, in t, t.Eraser, Tool.Eraser, doc.Mode == Tool.Eraser);
+        SquareTool(ref c, s, theme, in t, t.Pan, Tool.Pan, doc.Mode == Tool.Pan);
+        Stepper(ref c, s, theme, t.Smaller, false);
+        Stepper(ref c, s, theme, t.Larger, true);
+        let width = doc.Radius * 2 + 1 + (doc.Mode == Tool.Eraser ? 6 : 0);
+        let label = Rect(size.Right, size.Top, larger.Left, size.Bottom);
+        Caption(ref c, ref face, s.Pixels(label), $"{width} px", theme.Ink, true);
+        Palette(ref c, s, theme, in t, doc.Color);
+        return;
+    }
+    Caption(ref c, ref face, s.Pixels(Rect(20, head + 6, side - 20, head + 42)), "Tools", theme.Dim, false);
+    ToolRow(ref c, ref face, s, theme, in t, t.Pencil, Tool.Pencil, doc.Mode == Tool.Pencil);
+    ToolRow(ref c, ref face, s, theme, in t, t.Line, Tool.Line, doc.Mode == Tool.Line);
+    ToolRow(ref c, ref face, s, theme, in t, t.Eraser, Tool.Eraser, doc.Mode == Tool.Eraser);
+    ToolRow(ref c, ref face, s, theme, in t, t.Pan, Tool.Pan, doc.Mode == Tool.Pan);
+    let rule = size.Top - 43;
+    c.Fill(s.Pixels(Rect(20, rule, side - 20, rule + 1)), theme.Line);
+    Caption(ref c, ref face, s.Pixels(Rect(20, rule + 4, side, size.Top)), "Stroke size", theme.Dim, false);
+    Stepper(ref c, s, theme, t.Smaller, false);
+    Stepper(ref c, s, theme, t.Larger, true);
+    let n = doc.Radius * 2 + 1 + (doc.Mode == Tool.Eraser ? 6 : 0);
+    let sizeLabel = Rect(size.Right, size.Top, larger.Left, size.Bottom);
+    Caption(ref c, ref face, s.Pixels(sizeLabel), $"{n} px", theme.Ink, true);
+    let line = size.Bottom + 14;
+    c.Fill(s.Pixels(Rect(20, line, side - 20, line + 1)), theme.Line);
+    Caption(ref c, ref face, s.Pixels(Rect(20, line + 4, side, line + 39)), "Color", theme.Dim, false);
+    Palette(ref c, s, theme, in t, doc.Color);
+}
+void HeaderContent(ref Canvas c, ref Font face, Scale s, Theme theme, in Tools t, string name, bool dirty) {
+    let height = Header(theme);
+    let y = height / 2 - 16;
+    let w = Position(t.Fit.View()).Right + 18;
+    let bottom = Position(t.Area.View()).Top;
+    c.Fill(s.Pixels(Rect(0, 0, w, bottom)), theme.Paper);
+    c.Fill(s.Pixels(Rect(0, bottom - 1, w, bottom)), theme.Line);
+    t.DrawIcon(ref c, Icon.Badge, 18, y, theme.OnAccent, theme.Accent);
+    let right = Position(t.Undo.View()).Left - 12;
+    let end = Sidebar(theme) + 4;
+    let mut first = 60;
+    if (right >= end + 120) {
+        let mut title = Font(s.Edge(theme.TextSize + 2));
+        Caption(ref c, ref title, s.Pixels(Rect(60, 0, end - 8, height)), "Slurb Draw", theme.Ink, false);
+        c.Fill(s.Pixels(Rect(end, 18, end + 1, height - 18)), theme.Line);
+        first = end + 16;
+    }
+    if (dirty) {
+        let top = height / 2 - 4;
+        c.Rounded(s.Pixels(Rect(first, top, first + 8, top + 8)), s.Edge(4), theme.Accent);
+    }
+    let left = first + (dirty ? 16 : 0);
+    let label = face.Elide(name, s.Edge(right) - s.Edge(left));
+    Caption(ref c, ref face, s.Pixels(Rect(left, 0, right, height)), label, theme.Dim, false);
+    if (bottom == height && Position(t.Area.View()).Left != CompactSide()) {
+        let split = Position(t.NewPage.View()).Left - 13;
+        c.Fill(s.Pixels(Rect(split, 18, split + 1, height - 18)), theme.Line);
+    }
+}
+void ZoomValue(ref Canvas c, ref Font face, Scale s, Theme theme, Rect box, in Picture doc) {
+    let value = $"{doc.View.Zoom}%";
+    let ink = doc.View.MatchTools ? theme.Accent : theme.Ink;
+    if (doc.View.MatchTools) {
+        // Keep the mode visible in high contrast and narrow layouts,
+        // even when the status message is reporting a save.
+        let mid = box.Left + (box.Right - box.Left) / 2;
+        c.Fill(Rect(mid - s.Edge(10), box.Bottom - s.Edge(4), mid + s.Edge(10), box.Bottom - s.Edge(2)), ink);
+    }
+    if (face.Width(value.Copy()) <= box.Right - box.Left) {
+        Caption(ref c, ref face, box, value, ink, true);
+    } else {
+        let mut small = Font(s.Edge(15));
+        Caption(ref c, ref small, box, value, ink, true);
+    }
+}
+void FooterContent(ref Canvas c, ref Font face, Scale s, Theme theme, in Tools t, in Picture doc, string message) {
+    let r = Position(t.Area.View());
+    let top = r.Bottom;
+    let h = top + Footer(theme);
+    c.Fill(s.Pixels(Rect(0, top, Position(t.Fit.View()).Right + 18, top + 1)), theme.Line);
+    let end = Position(t.Layers.Toggle.View()).Left - 10;
+    let size = $"{doc.Page().Width()} × {doc.Page().Height()} px";
+    let split = Sidebar(theme) - 14;
+    if (r.Top > Header(theme) || r.Left == CompactSide()) {
+        let hint = message == "" ? size : message;
+        let label = face.Elide(hint, s.Edge(end) - s.Edge(16));
+        Caption(ref c, ref face, s.Pixels(Rect(16, top, end, h)), label, theme.Ink, false);
+    } else {
+        Caption(ref c, ref face, s.Pixels(Rect(20, top, split, h)), size, theme.Ink, false);
+        c.Fill(s.Pixels(Rect(split, top + 15, split + 1, h - 15)), theme.Line);
+        let hint = message == "" ? ToolName(doc.Mode) : message;
+        let clipped = face.Elide(hint, s.Edge(end) - s.Edge(split + 16));
+        Caption(ref c, ref face, s.Pixels(Rect(split + 16, top, end, h)), clipped, theme.Dim, false);
+    }
+    Stepper(ref c, s, theme, t.ZoomOut, false);
+    Stepper(ref c, s, theme, t.ZoomIn, true);
+    let box = s.Pixels(Position(t.Actual.View()));
+    ZoomValue(ref c, ref face, s, theme, box, in doc);
+}
+
+// A slim window spends its width on the canvas. The palette temporarily
+// occupies the canvas, leaving the tool buttons and zoom controls usable.
+void StripContent(ref Canvas c, ref Font face, Scale s, Theme theme, in Tools t,
+                  in Picture doc, bool brush, string message) {
+    let r = Position(t.Area.View());
+    let width = r.Right;
+    c.Fill(s.Pixels(Rect(0, 0, width, r.Top)), theme.Paper);
+    c.Fill(s.Pixels(Rect(0, r.Top - 1, width, r.Top)), theme.Line);
+    c.Fill(s.Pixels(Rect(0, r.Bottom, width, r.Bottom + 1)), theme.Line);
+    if (!t.Layers.Open) {
+        SquareTool(ref c, s, theme, in t, t.Pencil, Tool.Pencil, doc.Mode == Tool.Pencil);
+        SquareTool(ref c, s, theme, in t, t.Line, Tool.Line, doc.Mode == Tool.Line);
+        SquareTool(ref c, s, theme, in t, t.Eraser, Tool.Eraser, doc.Mode == Tool.Eraser);
+        SquareTool(ref c, s, theme, in t, t.Pan, Tool.Pan, doc.Mode == Tool.Pan);
+        let chip = Position(t.Brush.View());
+        let mid = (chip.Top + chip.Bottom) / 2;
+        c.Rounded(s.Pixels(chip), s.Edge(6), brush ? theme.Accent : theme.Line);
+        c.Rounded(s.Pixels(Rect(chip.Left + 1, chip.Top + 1, chip.Right - 1, chip.Bottom - 1)),
+                  s.Edge(5), brush || t.Brush.Pressed() ? theme.Selected : theme.Paper);
+        c.Rounded(s.Pixels(Rect(chip.Left + 6, mid - 10, chip.Left + 26, mid + 10)), s.Edge(10), theme.Line);
+        c.Rounded(s.Pixels(Rect(chip.Left + 7, mid - 9, chip.Left + 25, mid + 9)), s.Edge(9), doc.Color);
+        let amount = doc.Radius * 2 + 1 + (doc.Mode == Tool.Eraser ? 6 : 0);
+        Caption(ref c, ref face, s.Pixels(Rect(chip.Left + 27, chip.Top, chip.Right - 3, chip.Bottom)),
+                $"{amount}", theme.Ink, true);
+        if (brush) {
+            c.Fill(s.Pixels(r), theme.Paper);
+            Stepper(ref c, s, theme, t.Smaller, false);
+            Stepper(ref c, s, theme, t.Larger, true);
+            let left = Position(t.Smaller.View());
+            let label = Rect(left.Right, left.Top, Position(t.Larger.View()).Left, left.Bottom);
+            Caption(ref c, ref face, s.Pixels(label), $"{amount} px", theme.Ink, true);
+            Palette(ref c, s, theme, in t, doc.Color);
+        }
+        let hint = brush ? "Brush size and color" : (message == "" ? ToolName(doc.Mode) : message);
+        let box = Rect(6, r.Bottom + 2, width - 6, r.Bottom + 28);
+        let trimmed = face.Elide(hint, s.Edge(width - 12));
+        Caption(ref c, ref face, s.Pixels(box), trimmed, theme.Dim, false);
+    }
+    Stepper(ref c, s, theme, t.ZoomOut, false);
+    Stepper(ref c, s, theme, t.ZoomIn, true);
+    let zoom = s.Pixels(Position(t.Actual.View()));
+    ZoomValue(ref c, ref face, s, theme, zoom, in doc);
+}

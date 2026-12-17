@@ -1,0 +1,197 @@
+module Codecs;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Rgba;
+import Graphics.GraphicsError;
+import Graphics.Crc32;
+import Graphics.DrawingInfo;
+import Graphics.DrawingReader;
+import Graphics.Sdraw;
+import Graphics.ReadSdraw;
+import Graphics.RasterExtension;
+import Graphics.Png;
+import Graphics.PngAlpha;
+import Graphics.PngReader;
+import Graphics.DecodePng;
+import Graphics.PixelLayer;
+import Graphics.LayerReader;
+import Graphics.ValidLayerName;
+import Graphics.DrawingLayerLimit;
+import Graphics.SdrawLayers;
+import Graphics.FlattenLayers;
+
+Image Parse(in Vector<byte> bytes, int limit, ref DrawingInfo info) {
+    let mut reader = DrawingReader(bytes.Count, limit);
+    foreach (b in bytes) { reader.Put(b); }
+    return reader.Finish(ref info);
+}
+bool Invalid(in Vector<byte> bytes, int limit) {
+    let mut notes = DrawingInfo();
+    let result = try Parse(in bytes, limit, ref notes);
+    return match result { Ok(_) => false, Err(e) => e.Is<GraphicsError>() };
+}
+int Raw() {
+    let mut layer = Image(3, 1, 8);
+    layer.Store(0, 0, Rgba(0, 1, 2, 255));
+    layer.Store(1, 0, Rgba(255, 0, 0, 255));
+    layer.Store(2, 0, Rgba(255, 255, 255, 255));
+    let mut info = DrawingInfo();
+    let mut title = Vector<byte>();
+    foreach (b in "João".Utf8Bytes()) { title.Add(b); }
+    info.Append((uint)0x6d657461, in title);
+    let empty = Vector<byte>();
+    info.Append((uint)0x78587959, in empty);
+    let badTag = try info.Append((uint)0x4c415952, in title);
+    if (match badTag { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 1; }
+    let mut bytes = Sdraw(in layer, in info);
+    if (bytes.Count != 68 + 9 + 24 + 5 || bytes[51] != (byte)1) { return 2; }
+    let mut notes = DrawingInfo();
+    let page = Parse(in bytes, 3, ref notes);
+    if (page.Stride() != 3 || page.Height() != 1 || page.Pixel(2, 0) != layer.Pixel(2, 0) ||
+        notes.Count() != 2 || notes.Data(0) != title || notes.Tag(1) != (uint)0x78587959 ||
+        notes.Data(1) != empty || Sdraw(in page, in notes) != bytes) { return 3; }
+    if (!Invalid(in bytes, 2)) { return 4; }
+    // Every bit of the header, body, annotations and end marker belongs
+    // to a validated field or a checked payload.
+    let mut i = 0;
+    while (i < bytes.Count) {
+        let original = bytes[i].Copy();
+        bytes.Set(i, (byte)((int)original ^ 1));
+        if (!Invalid(in bytes, 3)) { return 5; }
+        bytes.Set(i, original);
+        i += 1;
+    }
+    bytes.Add((byte)0);
+    if (!Invalid(in bytes, 3)) { return 6; }
+    let last = bytes.RemoveAt(bytes.Count - 1);
+    let checksum = bytes.RemoveAt(bytes.Count - 1);
+    if (!Invalid(in bytes, 3)) { return 7; }
+    return 0;
+}
+int Runs() {
+    let mut layer = Image(640, 3, 655);
+    let paper = Rgba(250, 241, 239, 255);
+    layer.Paint(layer.Bounds(), paper, true);
+    let mut notes = DrawingInfo();
+    let bytes = Sdraw(in layer, in notes);
+    if (bytes.Count != 68 + 4 * 9 || bytes[51] != (byte)2 || bytes[52] != (byte)255 ||
+        bytes[60] != (byte)130) { return 8; }
+    let page = Parse(in bytes, 1920, ref notes);
+    if (page.Width() != 640 || page.Height() != 3 || page.Pixel(639, 2) != paper) { return 9; }
+    let mut alpha = Image(2, 1, 9);
+    alpha.Store(0, 0, Rgba(255, 0, 0, 128));
+    let invalid = try Sdraw(in alpha, in notes);
+    if (match invalid { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 10; }
+    let png = PngAlpha(in alpha);
+    let rgb = Png(in alpha, Rgba(0, 0, 255, 255));
+    if (png[25] != (byte)6 || rgb[25] != (byte)2 ||
+        png[48] != (byte)0 || png[49] != (byte)255 || png[52] != (byte)128 ||
+        rgb[49] != (byte)128 || rgb[51] != (byte)127 || rgb[54] != (byte)255) { return 11; }
+    return 0;
+}
+Vector<PixelLayer> ReadLayers(in Vector<byte> bytes, int limit, ref DrawingInfo info) {
+    let mut reader = DrawingReader(bytes.Count, limit);
+    foreach (b in bytes) { reader.Put(b); }
+    return reader.FinishLayers(ref info);
+}
+bool BadLayers(in Vector<byte> bytes, int limit) {
+    let mut notes = DrawingInfo();
+    let result = try ReadLayers(in bytes, limit, ref notes);
+    return match result { Ok(_) => false, Err(e) => e.Is<GraphicsError>() };
+}
+int Layers() {
+    let mut paper = Image(6, 2, 8);
+    paper.Paint(paper.Bounds(), Rgba(255, 0, 0, 255), true);
+    let mut ink = Image(6, 2, 9);
+    ink.Store(1, 0, Rgba(0, 0, 255, 255));
+    ink.Store(2, 0, Rgba(0, 0, 255, 128));
+    let mut hidden = Image(6, 2, 7);
+    hidden.Paint(hidden.Bounds(), Rgba(124, 151, 48, 255), true);
+    let mut layers = Vector<PixelLayer>();
+    layers.Add(PixelLayer(7, "Papel", true, 100, paper));
+    layers.Add(PixelLayer(5, "Azul e água", true, 50, ink));
+    layers.Add(PixelLayer(42, "Oculto", false, 77, hidden));
+    let flat = FlattenLayers(in layers);
+    if (flat.Pixel(0, 0) != Rgba(255, 0, 0, 255) || flat.Pixel(1, 0) != Rgba(127, 0, 128, 255) ||
+        flat.Pixel(2, 0) != Rgba(191, 0, 64, 255)) { return 14; }
+    let mut info = DrawingInfo();
+    let tag = (uint)0x6d657461;
+    let data = [(byte)1, (byte)2];
+    info.Append(tag, in data);
+    let mut bytes = SdrawLayers(in layers, in info);
+    let mut notes = DrawingInfo();
+    let read = ReadLayers(in bytes, 12, ref notes);
+    if (read.Count != 3 || read[1].Name != "Azul e água" || read[1].Opacity != 50 ||
+        read[2].Visible || read[2].Id != 42 || read[2].Pixels.Stride() != 6 ||
+        read[2].Pixels.Pixel(4, 1) != Rgba(124, 151, 48, 255) ||
+        notes.Count() != 1 || notes.Tag(0) != tag || notes.Data(0) != data ||
+        FlattenLayers(in read).Words() != flat.Words() || SdrawLayers(in read, in notes) != bytes) { return 15; }
+    if (!Invalid(in bytes, 12) || !BadLayers(in bytes, 11)) { return 16; }
+    let mut i = 0;
+    while (i < bytes.Count) {
+        let b = bytes[i].Copy();
+        bytes.Set(i, (byte)((int)b ^ 8));
+        if (!BadLayers(in bytes, 12)) { return 17; }
+        bytes.Set(i, b); i += 1;
+    }
+    let zero = Image(1, 1, 1);
+    let mut one = Vector<PixelLayer>();
+    one.Add(PixelLayer(1, "A", true, 100, zero));
+    let raw = SdrawLayers(in one, in info);
+    if (raw[51] != (byte)3 || ReadLayers(in raw, 1, ref notes)[0].Pixels.Pixel(0, 0) != (uint)0) { return 18; }
+    one.Add(PixelLayer(1, "B", true, 100, Image(1, 1, 1)));
+    let clash = try SdrawLayers(in one, in info);
+    if (match clash { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 19; }
+    if (ValidLayerName("  ") || ValidLayerName("Bad\n") || !ValidLayerName("Açaí") ||
+        DrawingLayerLimit(4194304) != 2 || DrawingLayerLimit(10) != 32 || DrawingLayerLimit(0) != 0) { return 20; }
+    return 0;
+}
+int ReadPngBytes() {
+    let mut source = Image(316, 128, 316);
+    let blue = Rgba(30, 70, 250, 255);
+    let gold = Rgba(247, 172, 30, 91);
+    let mut y = 0;
+    while (y < 128) {
+        let mut x = y;
+        while (x < 316) {
+            source.Store(x, y, x < 147 ? blue : gold);
+            x += 1;
+        }
+        y += 1;
+    }
+    let bytes = PngAlpha(in source);
+    let decoded = DecodePng(in bytes, 40448);
+    if (decoded.Width() != 316 || decoded.Height() != 128 || decoded.Words() != source.Words()) { return 21; }
+    let excess = try DecodePng(in bytes, 40447);
+    if (match excess { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 22; }
+    let small = Image(2, 3, 4);
+    let mut raw = Png(in small, blue);
+    let mut reader = PngReader(raw.Count, 6);
+    foreach (b in raw) { reader.Put(b); }
+    let flat = reader.Finish();
+    if (flat.Width() != 2 || flat.Height() != 3 || flat.Pixel(1, 2) != blue) { return 23; }
+    let again = try reader.Finish();
+    if (match again { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 24; }
+    raw.Set(46, (byte)0);
+    let bad = try DecodePng(in raw, 6);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 25; }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (RasterExtension("página.PnG") != ".png" || RasterExtension("a.PpM") != ".ppm" ||
+        RasterExtension("a.v2.SdRaW") != ".sdraw" || RasterExtension("dir.png/file") != "" ||
+        RasterExtension("xpng") != "" || RasterExtension("x.pñg") != "" ||
+        RasterExtension("x.png.old") != "" || RasterExtension("x.PnG2") != "") { return 13; }
+    let mut crc = Crc32();
+    foreach (b in "123456789".Utf8Bytes()) { crc.Put(b); }
+    if (crc.Value() != (uint)0xcbf43926) { return 12; }
+    let result = Raw();
+    if (result != 0) { return result; }
+    let single = Runs();
+    if (single != 0) { return single; }
+    let layered = Layers();
+    if (layered != 0) { return layered; }
+    return ReadPngBytes();
+}

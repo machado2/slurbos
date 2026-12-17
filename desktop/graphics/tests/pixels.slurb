@@ -1,0 +1,133 @@
+module Pixels;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Rgba;
+import Graphics.GraphicsError;
+import Graphics.PpmReader;
+
+Image Parse(string raw) {
+    let bytes = raw.Utf8Bytes();
+    let mut reader = PpmReader(bytes.Count);
+    foreach (b in bytes) { reader.Put(b); }
+    return reader.Finish();
+}
+int Streams() {
+    let first = Parse("P6\n# one pixel\n1 1\n255\r\n \t#");
+    if (first.Pixel(0, 0) != Rgba(32, 9, 35, 255)) { return 21; }
+    let cr = Parse("P6 1 1 255\r\nxy");
+    if (cr.Pixel(0, 0) != Rgba(10, 120, 121, 255)) { return 22; }
+    foreach (bad in ["P6 1 1 255\nab", "P61 1 255\nabcx", "P6 1 1 255\nabcd", "P6 1 1 255\r.abc",
+                    "P6 1 1 256\nabc", "P6 0 1 255\nabc", "P6 16385 1 255\nabc"]) {
+        let check = try Parse(bad.Copy());
+        if (match check { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 23; }
+    }
+    let mut reader = PpmReader(14);
+    reader.Put((byte)80);
+    let partial = try reader.Finish();
+    if (match partial { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 24; }
+    return 0;
+}
+
+int Copies() {
+    let mut src = Image(4, 3, 7);
+    let half = Rgba(28, 174, 52, 110);
+    src.Store(2, 0, half);
+    src.Store(3, 1, half);
+    let mut c = Canvas(Image(5, 4, 8));
+    let white = Rgba(255, 255, 255, 255);
+    c.Clear(white);
+    c.Acknowledge();
+    c.CopyImage(in src, -2147483648, 0);
+    c.CopyImage(in src, 0, 2147483647);
+    if (!c.Damage().Empty()) { return 30; }
+    c.Save();
+    c.Clip(Rect(1, 1, 4, 3));
+    c.CopyImage(in src, -1, 1);
+    c.Restore();
+    if (c.Damage() != Rect(1, 1, 3, 3)) { return 31; }
+    let mut y = 0;
+    while (y < 4) {
+        let mut x = 0;
+        while (x < 8) {
+            let inside = x >= 1 && x <= 2 && y >= 1 && y <= 2;
+            let expected = x >= 5 ? (uint)0 : (inside ? (x == y ? half : (uint)0) : white);
+            if (c.View().Words()[y * 8 + x] != expected) { return 32; }
+            x += 1;
+        }
+        y += 1;
+    }
+    let mut dst = Canvas(Image(5, 4, 9));
+    dst.CopyFrom(in c, Rect(-1, 0, 4, 2));
+    if (dst.Damage() != Rect(0, 0, 4, 2) || dst.View().Pixel(1, 1) != half ||
+        dst.View().Pixel(4, 0) != (uint)0 || dst.View().Pixel(2, 2) != (uint)0) { return 33; }
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let packed = Rgba(70, 120, 190, 170);
+    let mut bulk = Canvas(Image(1, 2, 2, [packed, (uint)0, packed, (uint)0]));
+    bulk.Invalidate(Rect(-2, 0, 4, 1));
+    if (bulk.Damage() != Rect(0, 0, 1, 1) || bulk.View().Pixel(0, 1) != packed) { return 25; }
+    let padding = try Image(1, 1, 2, [packed, packed]);
+    let wrong = try Image(1, 2, 1, [packed]);
+    let invalid = try Image(1, 1, 1, [(uint)1]);
+    if (match padding { Ok(_) => true, Err(_) => false }) { return 26; }
+    if (match wrong { Ok(_) => true, Err(_) => false }) { return 27; }
+    if (match invalid { Ok(_) => true, Err(_) => false }) { return 28; }
+    let pixels = Copies();
+    if (pixels != 0) { return pixels; }
+    let streamed = Streams();
+    if (streamed != 0) { return streamed; }
+    let mut c = Canvas(Image(7, 5, 11));
+    let red = Rgba(255, 0, 0, 255);
+    let blue = Rgba(0, 0, 255, 128);
+    c.Clear(red);
+    c.Acknowledge();
+    c.Save();
+    c.Clip(Rect(1, 1, 6, 5));
+    c.Save();
+    c.Clip(Rect(-1, -1, 4, 4));
+    c.Fill(Rect(-3, 0, 9, 5), blue);
+    if (c.Damage() != Rect(1, 1, 4, 4)) { return 1; }
+    c.Restore();
+    c.Plot(5, 4, blue);
+    c.Restore();
+    if (c.Damage() != Rect(1, 1, 6, 5)) { return 2; }
+    let mut y = 0;
+    while (y < 5) {
+        let mut x = 0;
+        while (x < 11) {
+            let inside = (x >= 1 && x < 4 && y >= 1 && y < 4) || (x == 5 && y == 4);
+            let expected = x >= 7 ? (uint)0 : (inside ? Rgba(127, 0, 128, 255) : red);
+            if (c.View().Words()[y * 11 + x] != expected) { return 3; }
+            x += 1;
+        }
+        y += 1;
+    }
+    let mut tile = Canvas(Image(2, 1, 3));
+    tile.Plot(0, 0, red);
+    tile.Plot(1, 0, blue);
+    c.Clear((uint)0);
+    c.DrawImage(tile.View(), Rect(-2, 1, 4, 3));
+    if (c.View().Pixel(0, 1) != red || c.View().Pixel(1, 2) != blue) { return 4; }
+    c.Acknowledge();
+    c.Outline(Rect(6, 0, 7, 5), blue);
+    if (c.View().Pixel(6, 1) != blue || c.Damage() != Rect(6, 0, 7, 5)) { return 5; }
+    let bad = try Image(4, 6, 3);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 6; }
+    let empty = try c.Restore();
+    if (match empty { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 7; }
+    c.Clear((uint)0);
+    c.Line(-2147483648, -2147483648, 2147483647, 2147483647, blue);
+    if (c.View().Pixel(1, 1) != blue || c.View().Pixel(3, 4) != (uint)0) { return 8; }
+    c.Clear((uint)0);
+    c.Line(6, 3, 0, 0, blue);
+    let copy = c.Clone();
+    c.Clear((uint)0);
+    c.Line(0, 0, 6, 3, blue);
+    if (c.View().Words() != copy.View().Words()) { return 9; }
+    return 0;
+}

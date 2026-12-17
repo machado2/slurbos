@@ -1,0 +1,203 @@
+module Modal;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Theme;
+
+string ModeName(Mode mode) {
+    if (mode == Mode.Visual) { return "VISUAL"; }
+    if (mode == Mode.Lines) { return "LINES"; }
+    if (mode == Mode.Insert) { return "INSERT"; }
+    if (mode == Mode.Prompt) { return "COMMAND"; }
+    return "NORMAL";
+}
+
+bool Keyword(string word) {
+    return word == "int" || word == "long" || word == "char" || word == "string" ||
+        word == "bool" || word == "void" || word == "let" || word == "mut" ||
+        word == "module" || word == "import" || word == "class" || word == "enum" ||
+        word == "return" || word == "if" || word == "else" || word == "match" ||
+        word == "while" || word == "foreach" || word == "public" || word == "ref" ||
+        word == "in" || word == "new" || word == "try" || word == "fail" ||
+        word == "true" || word == "false";
+}
+
+public class Layout : Copy {
+    public int Height;
+    public int Step;
+    public int Gutter;
+    public int Margin;
+    public int Bar;
+    public int FontSize;
+    public int Width;
+    public int Total;
+    public int Top;
+    public int End;
+    public bool Active;
+    public Layout(Scale scale, int width, int height) {
+        Height = scale.Edge(23);
+        Step = scale.Edge(12);
+        Margin = scale.Edge(9);
+        Gutter = Low(scale.Edge(74), width / 4);
+        Bar = scale.Edge(34);
+        FontSize = scale.Edge(18);
+        Width = width;
+        Total = height;
+        Top = 0; End = height; Active = true;
+    }
+}
+
+uint WordColor(in Buffer page, int at, int end, Theme theme) {
+    let c = page.Body.Code(at);
+    let strong = theme.OnAccent == theme.Surface;
+    if (c >= 48 && c <= 57) { return strong ? Rgba(255, 206, 145, 255) : Rgba(150, 65, 24, 255); }
+    if (Kind(c) != 1) { return theme.Ink; }
+    let mut token = "";
+    let mut i = at;
+    while (i < end && i - at < 12 && Kind(page.Body.Code(i)) == 1) {
+        let ch = page.Body.Code(i);
+        token = $"{token}{(char)ch}";
+        i += 1;
+    }
+    if (Keyword(token)) { return strong ? Rgba(168, 209, 255, 255) : Rgba(36, 82, 165, 255); }
+    return theme.Ink;
+}
+
+void DrawRow(ref Canvas canvas, ref Font font, in Buffer page, in Commands commands,
+    Layout l, Theme theme, int row, int y) {
+    let active = l.Active;
+    let mut ink = theme.Ink;
+    let first = page.Body.Start(row);
+    let end = page.Body.End(row);
+    let left = first + page.Left;
+    let pixels = l.Width - l.Gutter - l.Margin;
+    let stops = High(1, pixels / l.Step);
+    let right = Low(end, left + stops);
+    let current = row == page.Row() && active;
+    let top = y + (l.Height - font.Height()) / 2;
+    if (current) { canvas.Fill(Rect(l.Gutter - 2, y, l.Width, y + l.Height), theme.Surface); }
+    let label = $"{row + 1}";
+    let number = font.Elide(label, l.Gutter - l.Margin);
+    let x = l.Gutter - l.Margin - font.Width(number.Copy());
+    font.Draw(ref canvas, x, top, number, current ? theme.Accent : theme.Dim);
+    if (left > end) { return; }
+    let fragment = page.Body.Text.Slice(left, right);
+    let view = TextLine(fragment, font.Height());
+    let mut quoted = false;
+    let mut comment = false;
+    let mut escapes = false;
+    let mut i = first;
+    let mut a = Low(page.Cursor, commands.Anchor);
+    let mut z = High(page.Cursor, commands.Anchor);
+    if (active && commands.State == Mode.Lines) {
+        a = page.Body.Start(page.Body.Row(a));
+        z = page.Body.End(page.Body.Row(z));
+    }
+    // Scan from the left margin of the source, including bytes scrolled
+    // out of view, to keep strings and line comments correctly colored.
+    while (i <= right && i < left + stops) {
+        let code = page.Body.Code(i);
+        if (!quoted && !comment && code == 47 && page.Body.Code(i + 1) == 47) { comment = true; }
+        let delimiter = code == 34 && !escapes;
+        if (comment) { ink = theme.Dim; }
+        else if (quoted || delimiter) { ink = theme.Accent; }
+        else if (Kind(code) != 1 || i == first || Kind(page.Body.Code(i - 1)) != 1) {
+            ink = WordColor(in page, i, end, theme);
+        }
+        if (!comment && delimiter) { quoted = !quoted; }
+        escapes = quoted && !escapes && code == 92;
+        if (i >= left) {
+            let cell = l.Gutter + (i - left) * l.Step;
+            let area = Rect(cell, y, cell + l.Step, y + l.Height);
+            let caret = active && i == page.Cursor;
+            let block = caret && commands.State != Mode.Insert;
+            if (active && commands.Visual() && i >= a && i <= z) { canvas.Fill(area, theme.Selected); }
+            if (block) { canvas.Fill(area, theme.Accent); }
+            if (i < right && code != 9) {
+                let col = i - left;
+                let width = view.Caret(col + 1) - view.Caret(col);
+                font.DrawRange(ref canvas, cell + (l.Step - width) / 2, top, in view, col, col + 1,
+                    block ? theme.OnAccent : ink);
+            }
+            if (caret && !block) {
+                canvas.Fill(Rect(cell, y, cell + High(2, l.Step / 6), y + l.Height), theme.Accent);
+            }
+        }
+        i += 1;
+    }
+}
+
+void DrawBuffer(ref Canvas canvas, ref Font font, ref Buffer page, in Commands commands,
+    Layout l, Theme theme) {
+    let top = l.Top; let end = l.End; let active = l.Active;
+    let columns = High(1, (l.Width - l.Gutter - l.Margin) / l.Step);
+    let rows = High(1, (end - top - l.Bar) / l.Height);
+    page.KeepVisible(columns, rows);
+    let offset = (l.Bar - font.Height()) / 2;
+    canvas.Save();
+    canvas.Clip(Rect(0, top, l.Width, end));
+    canvas.Fill(Rect(0, top, l.Width, top + l.Bar), active ? theme.Selected : theme.Surface);
+    let label = page.Dirty() ? "*" : "";
+    let rights = page.ReadOnly ? "   Read only" : (page.Draft.Current() ? "   Draft kept" : "");
+    let pos = $"{page.Row() + 1}, {page.Column() + 1}";
+    let span = font.Width(pos.Copy());
+    let title = font.Elide($"{label}{page.Name}{rights}", High(0, l.Width - span - l.Margin * 4));
+    font.Draw(ref canvas, l.Margin, top + offset, title, active ? theme.Accent : theme.Ink);
+    font.Draw(ref canvas, l.Width - l.Margin - span, top + offset, pos, theme.Ink);
+    if (page.Draft.Current()) {
+        canvas.Fill(Rect(0, top, l.Margin / 2, top + l.Bar), theme.Accent);
+    }
+    let origin = top + l.Bar;
+    canvas.Fill(Rect(0, origin, l.Gutter - 2, end), theme.Surface);
+    let mut i = 0;
+    while (i < rows && page.Top + i < page.Body.Rows()) {
+        let row = page.Top + i;
+        DrawRow(ref canvas, ref font, in page, in commands, l, theme, row, origin + i * l.Height);
+        i += 1;
+    }
+    canvas.Restore();
+}
+
+void DrawAt(ref Canvas canvas, ref Font font, ref Vector<Buffer> files, in Commands commands,
+    Layout l, Theme theme, int index) {
+    let page = files.GetMut(index);
+    DrawBuffer(ref canvas, ref font, ref page, in commands, l, theme);
+}
+public void Draw(ref Workspace desk, ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+    let mut l = Layout(scale, canvas.View().Width(), canvas.View().Height());
+    canvas.Clear(theme.Paper);
+    if (!desk.Active()) { return; }
+    let footer = High(0, l.Total - l.Bar);
+    let split = desk.Split() && footer >= 2 * (l.Bar + 2 * l.Height);
+    let middle = split ? footer / 2 : 0;
+    let pos = desk.Current;
+    let other = desk.Other;
+    desk.Input.Height = High(1, (footer - middle - l.Bar) / l.Height);
+    if (split) {
+        l.End = middle; l.Active = false;
+        DrawAt(ref canvas, ref font, ref desk.Files, in desk.Input, l, theme, other);
+    }
+    l.Top = middle; l.End = footer; l.Active = true;
+    DrawAt(ref canvas, ref font, ref desk.Files, in desk.Input, l, theme, pos);
+    canvas.Fill(Rect(0, footer, l.Width, l.Total), theme.Surface);
+    let mode = ModeName(desk.Input.State);
+    let edge = Low(l.Width, font.Width(mode.Copy()) + l.Margin * 2);
+    let y = footer + (l.Bar - font.Height()) / 2;
+    canvas.Fill(Rect(0, footer, edge, l.Total), theme.Accent);
+    font.Draw(ref canvas, l.Margin, y, mode, theme.OnAccent);
+    let n = desk.Count();
+    let mut label = $"{pos + 1}/{n}    i  Insert    /  Find    :w  Save    :q  Quit";
+    if (desk.Input.State == Mode.Insert) { label = "Esc  Normal"; }
+    if (desk.Input.Visual()) { label = "y  Copy    d  Delete    c  Change    Esc  Cancel"; }
+    if (desk.Input.Count > 0) { label = $"{desk.Input.Count}"; }
+    if (desk.Input.Status != "") { label = desk.Input.Status.Copy(); }
+    if (desk.Input.State == Mode.Prompt) { label = $"{desk.Input.Line}|"; }
+    let text = font.Elide(label, High(0, l.Width - edge - 2 * l.Margin));
+    font.Draw(ref canvas, edge + l.Margin, y, text, theme.Ink);
+}

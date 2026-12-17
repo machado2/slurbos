@@ -1,0 +1,44 @@
+module RunForms;
+import Forms.Coffee;
+import Forms.Tally;
+import Gui.Panel;
+import Gui.Placement;
+import Gui.Control;
+import Gui.Button;
+import Gui.Label;
+import Gui.CheckBox;
+import Gui.Choice;
+import Gui.TextField;
+import Gui.Command;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Priority;
+import Gui.Edge;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Windowing.Window;
+import Windowing.Presenter;
+
+// This is the entire application startup on all three systems.
+int PresentForms() {
+    let theme = Theme(false, 18);
+    let coffee = Coffee();
+    let tally = Tally();
+    let mut order = Window(coffee.Form, coffee.Layout(theme), 400, 360);
+    order.OnBackground(coffee.Background());
+    let mut counter = Window(tally.Form, tally.Layout(theme), 300, 200);
+    counter.OnText(tally.Listener());
+    let mut views = Presenter(theme);
+    views.Add(order);
+    views.Add(counter);
+    views.Present();
+    coffee.Form.Close();
+    tally.Form.Close();
+    return 0;
+}

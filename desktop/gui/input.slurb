@@ -1,0 +1,385 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Image;
+
+public bool Focused(Control control) {
+    let all = nodes.Lock();
+    let i = Find(in all, control);
+    return i >= 0 && all[i].Focused;
+}
+
+// Keyboard focus, pointer capture and order are local to one panel.
+// Exactly the same activation path serves pointer, keyboard, command
+// and accessibility actions.
+// One pass stops at an edge so a parent can continue in the next panel.
+public bool StepFocus(Panel panel, bool backwards, bool fromEdge) {
+    let owner = panel.Root();
+    let mut next = owner;
+    {
+        let all = nodes.Lock();
+        let step = backwards ? -1 : 1;
+        let mut i = backwards ? all.Count - 1 : 0;
+        if (!fromEdge) {
+            let mut j = 0;
+            while (j < all.Count) {
+                if (all[j].Owner == owner && all[j].Focused) { i = j + step; break; }
+                j += 1;
+            }
+        }
+        while (i >= 0 && i < all.Count) {
+            let row = all[i];
+            if (row.Owner == owner && Focusable(row.Kind) && Available(in all, i) && RadioStop(in all, i)) {
+                next = row.Key.Copy();
+                break;
+            }
+            i += step;
+        }
+    }
+    if (next == owner) { return false; }
+    FocusControl(next);
+    return true;
+}
+public void Traverse(Panel panel, bool backwards) {
+    if (!StepFocus(panel, backwards, false)) { StepFocus(panel, backwards, true); }
+}
+
+public bool InputText(Panel panel, string text, bool composing) {
+    let owner = panel.Root();
+    if (!CanRoute(owner)) { return false; }
+    let mut all = nodes.Lock();
+    foreach (node in all) {
+        if (node.Owner == owner && node.Focused && node.Enabled && (node.Kind == Role.Field || node.Kind == Role.Multiline)) {
+            if (node.Details.ReadOnly) { return false; }
+            if (composing && text == "") { node.Editor.Cancel(); }
+            else if (composing) { node.Editor.Compose(text); }
+            else if (node.Kind == Role.Multiline) { node.Editor.Insert(text); }
+            else { node.Editor.Commit(text); }
+            node.Details.Follow();
+            return true;
+        }
+    }
+    return false;
+}
+
+public bool Key(Panel panel, int code) {
+    if (!panel.InteractiveNow()) { return false; }
+    if (code == 9 || code == 137) { Traverse(panel, code == 137); return true; }
+    let owner = panel.Root();
+    let mut target = owner;
+    let mut fallback = owner;
+    let mut slider = false;
+    let mut radio = false;
+    {
+        let mut all = nodes.Lock();
+        foreach (node in all) {
+            if (node.Owner == owner && node.Enabled && node.Visible) {
+                if (node.Kind == Role.Slider && node.Pressed && code == 27) {
+                    RestoreSlide(ref node);
+                    target = node.Key.Copy(); slider = true;
+                    break;
+                }
+                if (node.Kind == Role.Command && node.Shortcut != 0 && node.Shortcut == code) {
+                    target = node.Key.Copy();
+                    break;
+                }
+                if ((code == 13 && node.DefaultButton) || (code == 27 && node.CancelButton)) {
+                    fallback = node.Key.Copy();
+                }
+                if (node.Focused) {
+                    if (node.Kind == Role.Canvas) { continue; }
+                    if (node.Kind == Role.Radio && (code == 2 || code == 6 || code == 14 || code == 16)) {
+                        target = node.Key.Copy(); radio = true;
+                        break;
+                    }
+                    if (node.Kind == Role.Slider) {
+                        if (!SlideKey(code)) { continue; }
+                        if (!AdjustSlide(ref node, code)) { return true; }
+                        target = node.Key.Copy(); slider = true;
+                        break;
+                    }
+                    if (node.Kind == Role.Field || node.Kind == Role.Multiline) {
+                        if (EditKey(ref node, code)) { return true; }
+                    } else if (node.Kind == Role.Choice && (code == 14 || code == 16)) {
+                        if (node.Items.Count == 0) { return false; }
+                        let old = node.Selected;
+                        let delta = code == 14 ? 1 : -1;
+                        let next = old + delta;
+                        if (next < 0 || next >= node.Items.Count) { return true; }
+                        node.Selected = next;
+                        target = node.Key.Copy();
+                    } else if (code == 32 || (code == 13 && (node.Kind == Role.Button || node.Kind == Role.MenuItem))) {
+                        target = node.Key.Copy();
+                    }
+                }
+            }
+        }
+    }
+    if (target == owner) { target = fallback; }
+    if (target == owner) { return false; }
+    if (radio) { return RadioArrow(target, code == 2 || code == 16); }
+    if (slider || code == 14 || code == 16) { return Notify(target); }
+    return Activate(target);
+}
+
+public bool Pointer(Panel panel, Scale scale, int x, int y, bool down) {
+    let owner = panel.Root();
+    if (!CanRoute(owner)) { return false; }
+    let mut hit = owner;
+    let mut canvas = false;
+    let mut slider = false;
+    let mut changed = false;
+    let mut pressed = owner;
+    let mut field = false;
+    let mut initial = false;
+    let mut label = owner;
+    let mut overMenu = false;
+    {
+        let mut all = nodes.Lock();
+        {
+            let root = Lookup(in all, owner);
+            let w = all.GetMut(root);
+            initial = down && !w.Pressed;
+            w.Pressed = down;
+        }
+        let bounds = all[Lookup(in all, owner)].Bounds.Copy();
+        let inside = bounds.Empty() || scale.Pixels(bounds).Contains(x, y);
+        let mut i = 0;
+        while (i < all.Count) {
+            let node = all[i];
+            if (inside && node.Owner == owner && node.Kind == Role.Label && node.Visible &&
+                scale.Pixels(node.Bounds.Copy()).Contains(x, y)) { label = node.Key.Copy(); }
+            if (node.Owner == owner && Focusable(node.Kind) && node.Visible) {
+                if (node.Pressed) { pressed = node.Key.Copy(); }
+                if (inside && (!overMenu || node.Kind == Role.MenuItem) &&
+                    scale.Pixels(node.Bounds.Copy()).Contains(x, y)) {
+                    overMenu = node.Kind == Role.MenuItem;
+                    hit = Available(in all, i) ? node.Key.Copy() : owner;
+                    field = node.Kind == Role.Field || node.Kind == Role.Multiline;
+                }
+            }
+            i += 1;
+        }
+        if (initial && !overMenu && pressed == owner && hit == owner && label != owner) {
+            let mut j = 0;
+            while (j < all.Count) {
+                if (all[j].Owner == owner && all[j].Details.NameSource == label && Available(in all, j)) {
+                    hit = all[j].Key.Copy();
+                    break;
+                }
+                j += 1;
+            }
+        }
+        if (pressed != owner) {
+            let index = Lookup(in all, pressed);
+            let item = all.GetMut(index);
+            canvas = item.Kind == Role.Canvas;
+            if (canvas) { item.Details.Record(down ? Phase.Drag : Phase.End, x, y); }
+            slider = item.Kind == Role.Slider;
+            if (slider) { changed = SlidePointer(ref item, down ? Phase.Drag : Phase.End, scale, x, y); }
+            if ((item.Kind == Role.Field || item.Kind == Role.Multiline) && down) {
+                EditPoint(ref item, scale, x, y, true);
+            }
+            field = item.Kind == Role.Field || item.Kind == Role.Multiline;
+            if (!down) { item.Pressed = false; }
+        } else if (initial && hit != owner && (label == owner ||
+                   scale.Pixels(all[Lookup(in all, hit)].Bounds.Copy()).Contains(x, y))) {
+            let index = Lookup(in all, hit);
+            let item = all.GetMut(index);
+            item.Pressed = true;
+            canvas = item.Kind == Role.Canvas;
+            if (canvas) { item.Details.Record(Phase.Begin, x, y); }
+            if (item.Kind == Role.Slider) { changed = SlidePointer(ref item, Phase.Begin, scale, x, y); }
+            if (field) { EditPoint(ref item, scale, x, y, false); }
+        }
+    }
+    if (pressed != owner) {
+        if (canvas || changed) { Notify(pressed); }
+        else if (!slider && !down && hit == pressed && !field) { Activate(pressed); }
+        return true;
+    }
+    if (initial && hit != owner) {
+        FocusControl(hit);
+        if (canvas || changed) { Notify(hit); }
+        return true;
+    }
+    return hit != owner;
+}
+
+public void CancelInput(Panel panel) { CancelOwned(panel.Root()); }
+void CancelOwned(Control owner) {
+    let captured = CancelTracking(owner);
+    if (captured != owner) { Notify(captured); }
+}
+Control CancelTracking(Control owner) {
+    let mut captured = owner;
+    {
+        let mut all = nodes.Lock();
+        foreach (item in all) {
+            if (item.Owner == owner) {
+                if (item.Pressed && item.Kind == Role.Canvas) {
+                    captured = item.Key.Copy();
+                    item.Details.Record(Phase.Cancel, 0, 0);
+                }
+                if (item.Pressed && item.Kind == Role.Slider) {
+                    captured = item.Key.Copy();
+                    RestoreSlide(ref item);
+                }
+                item.Pressed = false;
+                item.Editor.Cancel();
+            }
+        }
+    }
+    return captured;
+}
+
+// This snapshot contains immutable display values and an opaque action
+// target. Invoking a removed node is harmless even after slot reuse.
+[ThreadBound]
+public class SemanticNode {
+    Control key;
+    Control owner;
+    long stamp;
+    public Control NameSource;
+    public int Anchor;
+    public int Cursor;
+    public bool IsDefault;
+    public int Minimum;
+    public int Maximum;
+    public int Increment;
+    public int Number;
+    public Role Kind;
+    public string Name;
+    public string Value;
+    public Rect Bounds;
+    public bool Enabled;
+    public bool Focused;
+    public bool Checked;
+    public bool ReadOnly;
+    public SemanticNode(Control target, Control root, long placement, Role role, string name, string value, Rect bounds) {
+        owner = root; stamp = placement;
+        NameSource = target; Anchor = 0; Cursor = 0; IsDefault = false;
+        key = target; Kind = role; Name = name; Value = value; Bounds = bounds;
+        Minimum = 0; Maximum = 0; Increment = 0; Number = 0;
+        Enabled = true; Focused = false; Checked = false; ReadOnly = false;
+    }
+    public bool Matches(Control other) => key == other;
+    public Control Target() => key;
+    public bool NamedBy(Control label) => NameSource != key && NameSource == label;
+    public bool SameTarget(in SemanticNode other) => other.Matches(key) && other.stamp == stamp;
+    public bool SameLabel(in SemanticNode other) => other.NameSource == NameSource;
+    public bool IsText() => Kind == Role.Field || Kind == Role.Multiline;
+    public int TextLength() => IsText() ? TextLine(Value.Copy(), 20).Count() : 0;
+    public string TextRange(int first, int end) {
+        if (!IsText()) { fail GuiError.BadSelection; }
+        let line = TextLine(Value.Copy(), 20);
+        if (first < 0 || end < first || end > line.Count()) { fail GuiError.BadSelection; }
+        return line.Slice(first, end);
+    }
+    public string SelectedText() => Anchor < Cursor ? TextRange(Anchor, Cursor) : TextRange(Cursor, Anchor);
+
+    // A range belongs to this exact spelling. A provider which held an
+    // old snapshot while the user edited must request a new one.
+    public bool SelectText(int first, int end) {
+        if (!IsText() || !CanInvoke()) { return false; }
+        let length = TextLength();
+        if (first < 0 || first > length || end < 0 || end > length) { return false; }
+        {
+            let mut all = nodes.Lock();
+            let i = Lookup(in all, key);
+            let item = all.GetMut(i);
+            if (item.Editor.Composing() || item.Editor.Text() != Value) { return false; }
+            item.Editor.Select(first, end);
+            item.Details.Follow();
+        }
+        FocusControl(key);
+        return true;
+    }
+    public bool Focus() {
+        if (!CanInvoke()) { return false; }
+        FocusControl(key);
+        return true;
+    }
+    public bool BelongsTo(Panel panel) => panel.IsOpen() && panel.Root() == owner && ClaimStamp(panel) == stamp;
+    public bool CanInvoke() {
+        if (!Enabled || !Focusable(Kind)) { return false; }
+        // Visibility, modal ownership or command state may have changed
+        // since this snapshot, including for focus-only field actions.
+        let all = nodes.Lock();
+        let i = Find(in all, key);
+        if (!Available(in all, i) || all[i].Kind != Kind || all[i].Owner != owner) { return false; }
+        return all[Lookup(in all, owner)].Details.Placement == stamp;
+    }
+    // An assistive action must not overwrite an in-flight drag or
+    // apply an old value after the presentation has changed.
+    public bool SetNumber(int value) {
+        if (Kind != Role.Slider || value < Minimum || value > Maximum || !CanInvoke()) { return false; }
+        {
+            let mut all = nodes.Lock();
+            let i = Lookup(in all, key);
+            let item = all.GetMut(i);
+            if (item.Pressed || item.Selected != Number || item.Details.Numeric.Minimum != Minimum ||
+                item.Details.Numeric.Maximum != Maximum || item.Details.Numeric.Increment != Increment) { return false; }
+            if (value == Number) { return true; }
+            item.Details.Remember(item.Selected);
+            item.Selected = value;
+            item.Details.Record(Phase.End, 0, 0);
+        }
+        FocusControl(key);
+        return Notify(key);
+    }
+    public bool Invoke() {
+        if (!CanInvoke()) { return false; }
+        FocusControl(key);
+        if (Kind == Role.Slider || Kind == Role.Field || Kind == Role.Multiline) { return true; }
+        return Activate(key);
+    }
+}
+public Vector<SemanticNode> Semantics(Panel panel, Scale scale) {
+    let owner = panel.Root();
+    let mut result = Vector<SemanticNode>();
+    let all = nodes.Lock();
+    let show = ContentShown(in all, owner);
+    let stamp = all[Lookup(in all, owner)].Details.Placement;
+    let mut i = 0;
+    while (i < all.Count) {
+        let node = all[i];
+        if (node.Owner == owner && node.Visible && node.Kind != Role.Command && (show || node.Kind == Role.Panel)) {
+            let mut value = "";
+            if (node.Kind == Role.Field || node.Kind == Role.Multiline) { value = node.Editor.Text(); }
+            if (node.Kind == Role.Choice && node.Items.Count > 0) { value = node.Items[node.Selected].Copy(); }
+            let mut name = node.Caption.Copy();
+            let mut source = node.Key.Copy();
+            if (node.Details.NameSource != node.Key) {
+                let label = Find(in all, node.Details.NameSource.Copy());
+                if (label >= 0 && all[label].Visible && all[label].Owner == owner) {
+                    name = all[label].Caption.Copy();
+                    source = all[label].Key.Copy();
+                }
+            }
+            let mut info = SemanticNode(node.Key.Copy(), owner, stamp, node.Kind, name, value,
+                                        scale.Pixels(node.Bounds.Copy()));
+            if (node.Kind == Role.Slider) {
+                info.Minimum = node.Details.Numeric.Minimum; info.Maximum = node.Details.Numeric.Maximum;
+                info.Increment = node.Details.Numeric.Increment; info.Number = node.Selected;
+                info.Value = $"{node.Selected}";
+            }
+            info.NameSource = source;
+            info.Anchor = node.Editor.Anchor(); info.Cursor = node.Editor.Cursor();
+            info.IsDefault = node.DefaultButton;
+            info.Enabled = Available(in all, i);
+            info.Focused = node.Focused;
+            info.Checked = node.Checked;
+            info.ReadOnly = node.Details.ReadOnly;
+            result.Add(info);
+        }
+        i += 1;
+    }
+    return result;
+}

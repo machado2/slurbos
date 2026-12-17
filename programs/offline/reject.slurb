@@ -1,0 +1,17 @@
+module Notebook;
+import User.ReadPrivate;
+import User.WritePrivate;
+import User.Set;
+
+int Main() {
+    if (ReadPrivate(15, 0) != 0) { return 1; }
+    return Print("unchanged defaults\n");
+}
+
+// Exercise a partial migration that rejects the old format.
+int Import() {
+    if (ReadPrivate(15, 4) != 1 || ReadPrivate(15, 0) < 0) { return 1; }
+    Set(4, 222);
+    if (WritePrivate(15, 0, 1) < 1) { return 2; }
+    return 3;
+}

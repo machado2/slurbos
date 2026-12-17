@@ -1,0 +1,133 @@
+module Modal;
+import Documents.TextFile;
+import Documents.Journal;
+import Documents.TextLimit;
+import Graphics.TextLine;
+
+public class EditStep {
+    public string Value;
+    public int Cursor;
+    public EditStep(string value, int at) { Value = value; Cursor = at; }
+}
+
+public class Buffer {
+    public string Name;
+    public int Handle;
+    public int Version;
+    public bool ReadOnly;
+    public TextFile Source;
+    public string Saved;
+    public Journal Draft;
+    public Index Body;
+    public int Cursor;
+    public int Goal;
+    public int Top;
+    public int Left;
+    public int Generation;
+    Vector<EditStep> undo;
+    Vector<EditStep> redo;
+    EditStep before;
+    bool recording;
+
+    public Buffer(string name, int handle, int version, bool readOnly, TextFile file) {
+        Name = name; Handle = handle; Version = version; ReadOnly = readOnly;
+        Draft = Journal(handle >= 0 && !readOnly);
+        Saved = file.Content.Copy(); Body = Index(file.Content.Copy()); Source = file;
+        Cursor = 0; Goal = -1; Top = 0; Left = 0;
+        Generation = 0; recording = false;
+        undo = Vector<EditStep>(); redo = Vector<EditStep>();
+        before = EditStep("", 0);
+    }
+    public bool Dirty() => Source.Content != Saved;
+    public int Row() => Body.Row(Cursor);
+    public int Column() => Cursor - Body.Start(Row());
+    public mut void Position(int at, bool insert) {
+        let index = Bound(at, 0, Body.Count());
+        Cursor = insert ? index : Low(index, Body.Last(Body.Row(index)));
+        Goal = -1;
+    }
+    public mut void Vertical(int steps, bool insert) {
+        let goal = Goal < 0 ? Column() : Goal;
+        let row = Bound(Row() + steps, 0, Body.Rows() - 1);
+        let last = insert ? Body.End(row) : Body.Last(row);
+        Cursor = Low(Body.Start(row) + goal, last);
+        Goal = goal;
+    }
+    public mut void KeepVisible(int width, int height) {
+        let row = Row();
+        let col = Column();
+        Top = Bound(Top, High(0, row - height + 1), row);
+        Left = Bound(Left, High(0, col - width + 1), col);
+    }
+    public mut void Begin() {
+        if (recording) { return; }
+        before = EditStep(Source.Content.Copy(), Cursor);
+        recording = true;
+    }
+    public mut bool Finish() {
+        if (!recording) { return false; }
+        recording = false;
+        if (Source.Content == before.Value) { return false; }
+        if (undo.Count == 32) { undo.RemoveAt(0); }
+        undo.Add(EditStep(before.Value.Copy(), before.Cursor));
+        before = EditStep("", 0);
+        redo = Vector<EditStep>();
+        return true;
+    }
+    mut void Restore(EditStep step) {
+        Source.Content = step.Value.Copy();
+        Body = Index(Source.Content.Copy());
+        Position(step.Cursor, false);
+        Generation += 1;
+        Draft.Changed(Dirty());
+    }
+    public mut bool Undo(bool forward) {
+        if (ReadOnly || (forward ? redo.Count : undo.Count) == 0) { return false; }
+        if (forward) {
+            undo.Add(EditStep(Source.Content.Copy(), Cursor));
+            let step = redo.RemoveAt(redo.Count - 1);
+            Restore(step);
+        } else {
+            redo.Add(EditStep(Source.Content.Copy(), Cursor));
+            let step = undo.RemoveAt(undo.Count - 1);
+            Restore(step);
+        }
+        return true;
+    }
+    // Replace a half-open cluster interval. The cursor ends just after
+    // the insertion. An accent may combine with the previous cluster.
+    public mut bool Replace(int first, int end, string text) {
+        if (ReadOnly || first < 0 || first > end || end > Body.Count()) { return false; }
+        let left = Body.Text.Slice(0, first);
+        let right = Body.Text.Slice(end, Body.Count());
+        if (left.Utf8Bytes().Count + right.Utf8Bytes().Count + text.Utf8Bytes().Count > TextLimit()) {
+            return false;
+        }
+        let prefix = $"{left}{text}";
+        let at = TextLine(prefix.Copy(), 18).Count();
+        let value = $"{prefix}{right}";
+        let next = Index(value.Copy());
+        Begin();
+        Source.Content = value; Body = next;
+        Position(at, true);
+        Generation += 1;
+        Draft.Changed(Dirty());
+        return true;
+    }
+    public mut void Recover(TextFile file, int version) {
+        if (ReadOnly || Handle < 0) { return; }
+        Begin();
+        Source = file; Version = version;
+        Body = Index(Source.Content.Copy());
+        Position(0, false);
+        Generation += 1;
+        Finish();
+        Draft.Recorded(true, true);
+        if (!Dirty()) { Draft.Changed(false); }
+    }
+    public mut void Published(int version) {
+        Version = version;
+        Saved = Source.Content.Copy();
+        Draft.Changed(false);
+    }
+}

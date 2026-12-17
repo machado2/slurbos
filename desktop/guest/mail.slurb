@@ -1,0 +1,234 @@
+module Studio;
+import User.Shared;
+import User.MapShared;
+import User.MemoryInfo;
+import User.Unmap;
+import User.Close;
+import User.Share;
+import User.TryPass;
+import User.Set;
+import User.Get;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+
+// The file worker and editor use a private pair of channels. A command
+// carries one or two immutable blocks followed by the write-only file
+// handle. No file can be published on a partial submission.
+void PutField(int at, int value) {
+    Set(at, value & 255); Set(at + 1, (value >> 8) & 255);
+    Set(at + 2, (value >> 16) & 255); Set(at + 3, (value >> 24) & 255);
+}
+int FieldAt(int at) => Get(at) | (Get(at + 1) << 8) | (Get(at + 2) << 16) | (Get(at + 3) << 24);
+
+class Mail : Drop {
+    int handle;
+    int offset;
+    int pages;
+    int cursor;
+    bool writing;
+    public Mail(int incoming, int words) {
+        cursor = 0;
+        writing = incoming < 0;
+        pages = 0; offset = -1; handle = -1;
+        if (writing) {
+            if (words < 1 || words > 1022 * 1024) { fail DrawError.Extent; }
+            pages = (words + 1023) / 1024;
+            handle = Shared(pages);
+            if (handle < 0) { fail DrawError.Extent; }
+        } else {
+            // Reject a writable mapping even on this private channel.
+            let duplicate = Share(incoming, 3);
+            if (duplicate >= 0) { Close(duplicate); Close(incoming); fail DrawError.Invalid; }
+            handle = incoming;
+        }
+        let before = MemoryInfo(3);
+        offset = MapShared(handle);
+        if (offset < 0) { Close(handle); handle = -1; fail DrawError.Extent; }
+        pages = MemoryInfo(3) - before;
+        if (pages < 1 || pages > 1022 || words > pages * 1024) {
+            Unmap(offset, pages); Close(handle); handle = -1; offset = -1;
+            fail DrawError.Extent;
+        }
+    }
+    mut void Drop() {
+        if (offset >= 0) { Unmap(offset, pages); }
+        if (handle >= 0) { Close(handle); }
+    }
+    // Complete every fallible allocation and rights reduction before
+    // putting the first block in the channel. Drop owns a sealed
+    // handle until the channel actually accepts it.
+    public mut void Seal() {
+        if (!writing || offset < 0 || Unmap(offset, pages) != 0) { fail DrawError.Invalid; }
+        offset = -1;
+        let read = Share(handle, 1);
+        Close(handle); handle = -1;
+        if (read < 0) { fail DrawError.Extent; }
+        handle = read;
+    }
+    public mut bool Send(int part) {
+        if (!writing || offset >= 0 || handle < 0) { return false; }
+        Set(0, part);
+        if (TryPass(8, 1, handle) != 0) { return false; }
+        handle = -1;
+        return true;
+    }
+    public mut void Put(uint value) {
+        if (!writing || offset < 0 || cursor >= pages * 1024) { fail DrawError.Extent; }
+        unsafe {
+            let data = (uint*)((long)134217728 * 4096 + offset);
+            *(data + cursor) = value;
+        }
+        cursor += 1;
+    }
+    public mut uint Next() {
+        if (writing || offset < 0 || cursor >= pages * 1024) { fail DrawError.Extent; }
+        let index = cursor;
+        cursor += 1;
+        unsafe {
+            let data = (uint*)((long)134217728 * 4096 + offset);
+            return *(data + index);
+        }
+    }
+    public mut int Number(int low, int high) {
+        let result = (int)Next();
+        if (result < low || result > high) { fail DrawError.Invalid; }
+        return result;
+    }
+    public mut void Pack(in Image page) {
+        let w = page.Width(); let h = page.Height();
+        if (!writing || offset < 0 || w * h > pages * 1024 - cursor) { fail DrawError.Extent; }
+        let src = page.Words();
+        let stride = page.Stride();
+        unsafe {
+            let dest = (uint*)((long)134217728 * 4096 + offset);
+            let mut y = 0;
+            while (y < h) {
+                let mut x = 0;
+                while (x < w) {
+                    *(dest + cursor) = src[y * stride + x].Copy();
+                    x += 1; cursor += 1;
+                }
+                y += 1;
+            }
+        }
+    }
+    public mut Image Unpack(int w, int h) {
+        if (writing || offset < 0 || w * h > pages * 1024 - cursor) { fail DrawError.Extent; }
+        let mut page = Image(w, h, w);
+        unsafe {
+            let src = (uint*)((long)134217728 * 4096 + offset);
+            let mut y = 0;
+            while (y < h) {
+                let mut x = 0;
+                while (x < w) {
+                    page.Store(x, y, *(src + cursor));
+                    x += 1; cursor += 1;
+                }
+                y += 1;
+            }
+        }
+        return page;
+    }
+}
+
+// Kinds 1 and 2 represent the two editable formats, 3 is legacy PPM,
+// 4 and 5 request a PNG from an opaque or possibly translucent page.
+// Only editable saves include names, hidden layers and annotations.
+Mail PackMail(in Picture doc, int kind, int total, int first, int count) {
+    let page = doc.Page();
+    let notes = doc.Storage.Notes;
+    let extra = first == 0 && kind <= 2;
+    let words = 9 + count * (page.Width() * page.Height() + 68) + (extra ? notes.Size() : 0);
+    let mut block = Mail(-1, words);
+    block.Put((uint)0x31575244);
+    block.Put((uint)kind);
+    block.Put((uint)page.Width()); block.Put((uint)page.Height());
+    block.Put((uint)total); block.Put((uint)first); block.Put((uint)count);
+    block.Put((uint)(extra ? notes.Count() : 0));
+    if (extra) {
+        let mut i = 0;
+        while (i < notes.Count()) {
+            let bytes = notes.Data(i);
+            block.Put(notes.Tag(i)); block.Put((uint)bytes.Count);
+            foreach (b in bytes) { block.Put((uint)b); }
+            i += 1;
+        }
+    }
+    if (kind == 2) {
+        let mut index = first;
+        while (index < first + count) {
+            let layer = doc.Book.Plan().Items[index];
+            block.Put((uint)layer.Id);
+            block.Put((uint)(layer.Visible ? 1 : 0)); block.Put((uint)layer.Opacity);
+            let mut length = 0;
+            foreach (ch in layer.Name.Scalars()) { length += 1; }
+            block.Put((uint)length);
+            foreach (ch in layer.Name.Scalars()) { block.Put((uint)(int)ch); }
+            block.Pack(doc.Book.Sheet(index).View());
+            index += 1;
+        }
+    } else { block.Pack(in page); }
+    return block;
+}
+
+class Batch {
+    public int Kind;
+    public int Total;
+    public int Width;
+    public int Height;
+    public DrawingInfo Notes;
+    public Vector<PixelLayer> Layers;
+    public Batch() {
+        Kind = 0; Total = 0; Width = 0; Height = 0;
+        Notes = DrawingInfo(); Layers = Vector<PixelLayer>();
+    }
+    public mut void Read(int incoming) {
+        let mut block = Mail(incoming, 0);
+        if (block.Next() != (uint)0x31575244) { fail DrawError.Invalid; }
+        let kind = block.Number(1, 5);
+        let w = block.Number(1, 16384);
+        let h = block.Number(1, 16384);
+        let total = block.Number(1, kind == 2 ? 32 : 1);
+        if (w * h > 349525 || total > 1398100 / (w * h)) { fail DrawError.Extent; }
+        if (Kind == 0) {
+            Kind = kind; Total = total; Width = w; Height = h;
+        } else if (Kind != kind || Total != total || Width != w || Height != h) { fail DrawError.Invalid; }
+        let first = block.Number(Layers.Count, Layers.Count);
+        let count = block.Number(1, total - first);
+        let records = block.Number(0, first == 0 && kind <= 2 ? 256 : 0);
+        let mut i = 0;
+        while (i < records) {
+            let tag = block.Next();
+            let n = block.Number(0, 65536 - Notes.Size() - 12);
+            let mut bytes = Vector<byte>();
+            while (bytes.Count < n) { bytes.Add((byte)block.Number(0, 255)); }
+            Notes.Append(tag, in bytes);
+            i += 1;
+        }
+        while (Layers.Count < first + count) {
+            let mut id = 1;
+            let mut visible = true;
+            let mut opacity = 100;
+            let mut name = "Background";
+            if (kind == 2) {
+                id = block.Number(1, 2147483647);
+                visible = block.Number(0, 1) == 1;
+                opacity = block.Number(0, 100);
+                let length = block.Number(1, 64);
+                name = ""; i = 0;
+                while (i < length) {
+                    let scalar = block.Number(32, 1114111);
+                    if (scalar >= 55296 && scalar <= 57343) { fail DrawError.Invalid; }
+                    let c = (char)scalar;
+                    name = $"{name}{c}";
+                    i += 1;
+                }
+            }
+            Layers.Add(PixelLayer(id, name, visible, opacity, block.Unpack(w, h)));
+        }
+    }
+}

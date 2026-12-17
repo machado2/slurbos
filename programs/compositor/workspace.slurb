@@ -1,0 +1,217 @@
+// A workspace grants a client one region of the display. The client has
+// the same surface, generation and event protocol as in floating mode.
+// 3132 selects the policy, 3136 is the divider centre, 3140 is expanded.
+// The visible list is stable left to right. Focus never reorders it.
+bool Workspace(int c) => UiLoad(c + 3132) != 0;
+bool Split(int c) => Count(c) == 2 && UiLoad(c + 3140) == 0;
+bool Shown(int c, int i) => Split(c) || Focus(c) == i;
+bool Room(int c, int p) {
+    if (Count(c) >= 2) { return false; }
+    return Count(c) == 0 || Field(c, Order(c, 0), 48) != p;
+}
+
+int StripItem(int s, int x, int w, string text, bool available) {
+    if (available) { UiFill(s, x, 740, w, 24, 0x33455a); }
+    return UiText(s, x + 10, 744, text, available ? 0xf4f7fa : 0x92a4b8);
+}
+int Strip(int s, int c) {
+    if (GateScale(c) > 4) { return SplitBarLarge(s, c); }
+    UiFill(s, 0, 736, 1024, 32, 0x1a2939);
+    let mut k = 0;
+    while (k < Count(c)) {
+        let i = Order(c, k);
+        let active = Focus(c) == i;
+        let x = 6 + 232 * k;
+        let n = Field(c, i, 36);
+        let label = active && RichKeys(c, i) && Layout(c) != 0;
+        let room = label ? 16 : 26;
+        if (active) { UiFill(s, x, 740, 228, 24, 0x0d6a65); }
+        UiBytes(s, x + 10, 744, Title(c, i), n > room ? room - 3 : n, active ? 0xffffff : 0xb4c6d5);
+        if (n > room) { UiText(s, x + 10 + (room - 3) * 8, 744, "...", active ? 0xffffff : 0xb4c6d5); }
+        if (label) { UiText(s, x + 150, 744, LayoutName(c), 0xc0faf4); }
+        k += 1;
+    }
+    let pair = Count(c) == 2;
+    if (Session(c)) {
+        StripItem(s, 470, 98, "Ctrl+G Apps", true);
+        StripItem(s, 572, 128, "Ctrl+T Float", true);
+        StripItem(s, 704, 104, "Ctrl+U Size", pair);
+        StripItem(s, 812, 100, UiLoad(c + 3140) == 1 ? "Restore" : "Expand", pair);
+        return StripItem(s, 916, 102, "Close", Count(c) != 0);
+    }
+    StripItem(s, 488, 128, "Ctrl+K Switch", pair);
+    StripItem(s, 620, 120, "Ctrl+U Width", pair);
+    StripItem(s, 744, 140, UiLoad(c + 3140) == 1 ? "Ctrl+L Restore" : "Ctrl+L Expand", pair);
+    return StripItem(s, 888, 130, "Ctrl+W Close", Count(c) != 0);
+}
+
+int DrawSpace(int s, int c) {
+    UiFill(s, 0, 0, 1024, PanelTop(c), 0x354659);
+    let mut k = 0;
+    while (k < Count(c)) {
+        let i = Order(c, k);
+        if (Shown(c, i)) {
+            let x = Left(c, i);
+            let y = Top(c, i);
+            let color = Focus(c) == i ? 0x28b9a4 : 0x647a8f;
+            UiBox(s, x - 2, y - 2, Wide(c, i) + 4, High(c, i) + 4, color);
+            UiBox(s, x - 1, y - 1, Wide(c, i) + 2, High(c, i) + 2, color);
+            Contents(s, c, i, x, y);
+        }
+        k += 1;
+    }
+    if (Split(c)) {
+        let x = UiLoad(c + 3136);
+        UiFill(s, x - 2, 340, 4, 56, UiLoad(c + 3104) == 4 ? 0x62edd0 : 0xb4c6d5);
+    }
+    return Strip(s, c);
+}
+
+// While dragging, clip the last complete image to its new region.
+// Publish a new size only on release. A late submission can never
+// overwrite the neighbouring region or the compositor's controls.
+int PlacePane(int c, int i, int x, int width, bool commit) {
+    let r = Record(c, i);
+    let w = width < Field(c, i, 12) ? width : Field(c, i, 12);
+    let h = Field(c, i, 16) < PaneHeight(c) ? Field(c, i, 16) : PaneHeight(c);
+    UiStore(r + 20, 1024 + x);
+    UiStore(r + 24, 2);
+    UiStore(r + 28, w);
+    UiStore(r + 32, h);
+    if (commit && (w != UiLoad(r + 68) || h != UiLoad(r + 72))) { return Configure(c, i); }
+    return 0;
+}
+int ArrangeSpace(int s, int c, bool commit) {
+    if (Split(c)) {
+        let x = UiLoad(c + 3136);
+        PlacePane(c, Order(c, 0), 2, x - 7, commit);
+        PlacePane(c, Order(c, 1), x + 5, 1017 - x, commit);
+    } else if (Focus(c) >= 0) {
+        PlacePane(c, Focus(c), 2, 1020, commit);
+    }
+    return Compose(s, c, 0, 0, 1024, 768);
+}
+
+int SelectPane(int c, int next) {
+    let old = Focus(c);
+    if (old == next) { return 0; }
+    if (old >= 0) {
+        CancelDrag(c, old);
+        Queue(c, old, 20, 0, 0, 0);
+    }
+    UiStore(c + 3100, next + 1);
+    if (next >= 0) { Queue(c, next, 20, 1, 0, 0); }
+    return 0;
+}
+int JoinSpace(int s, int c, int i) {
+    Remember(c, i);
+    let count = Count(c);
+    // Put the client requesting the wider initial surface on the left,
+    // regardless of the order in which the processes connected.
+    if (count == 1 && Field(c, i, 108) > Field(c, Order(c, 0), 108)) {
+        Poke(c + 3077, Order(c, 0));
+        Poke(c + 3076, i);
+    } else { Poke(c + 3076 + count, i); }
+    UiStore(c + 3072, count + 1);
+    SelectPane(c, Order(c, 0));
+    return ArrangeSpace(s, c, true);
+}
+int LeaveSpace(int s, int c, int i) {
+    RemoveVisible(c, i);
+    if (Focus(c) == i) {
+        UiStore(c + 3100, 0);
+        if (Count(c) > 0) { SelectPane(c, Order(c, 0)); }
+    }
+    if (UiLoad(c + 3104) == 4 || UiLoad(c + 3108) == i) { UiStore(c + 3104, 0); }
+    UiStore(c + 3140, 0);
+    if (UiLoad(c + 3132) == 3) { return Floating(s, c); }
+    return ArrangeSpace(s, c, true);
+}
+
+// The form and counter can use a wider range than the editor and 3D viewer.
+int Divider(int c, int x) {
+    if (UiLoad(c + 3132) == 3 && Count(c) == 2) {
+        let a = PaneMinimum(c, Order(c, 0)) + 7;
+        let b = 1017 - PaneMinimum(c, Order(c, 1));
+        return x < a ? a : (x > b ? b : x);
+    }
+    let low = UiLoad(c + 3132) == 2 ? 487 : 407;
+    let high = UiLoad(c + 3132) == 2 ? 617 : 737;
+    return x < low ? low : (x > high ? high : x);
+}
+int SpaceKey(int s, int c, int key) {
+    let i = Focus(c);
+    if (i < 0) { return 0; }
+    if (key == 20) { return Floating(s, c); }
+    if (key == 23) { return RequestClose(c, i); }
+    if (key != 11 && key != 12 && key != 21) { return SendKey(c, i, key); }
+    if (Count(c) != 2) { return 0; }
+    CancelDrag(c, i);
+    UiStore(c + 3104, 0);
+    if (key == 11) { SelectPane(c, Order(c, Order(c, 0) == i ? 1 : 0)); }
+    if (key == 12) { UiStore(c + 3140, 1 - UiLoad(c + 3140)); }
+    if (key == 21) {
+        let current = UiLoad(c + 3136);
+        let next = current == 512 ? Divider(c, 1024) : (current > 512 ? Divider(c, 0) : 512);
+        UiStore(c + 3136, next);
+        UiStore(c + 3140, 0);
+    }
+    return ArrangeSpace(s, c, true);
+}
+int SpaceStrip(int s, int c, int x) {
+    if (x >= 6 && x < 466 && (x - 6) / 232 < Count(c)) {
+        SelectPane(c, Order(c, (x - 6) / 232));
+        return ArrangeSpace(s, c, true);
+    }
+    if (Session(c)) {
+        if (x >= 470 && x < 568) { return AppKey(s, c, 7); }
+        if (x >= 572 && x < 700) { return SpaceKey(s, c, 20); }
+        if (x >= 704 && x < 808) { return SpaceKey(s, c, 21); }
+        if (x >= 812 && x < 912) { return SpaceKey(s, c, 12); }
+        if (x >= 916 && x < 1018) { return SpaceKey(s, c, 23); }
+        return 0;
+    }
+    if (x >= 488 && x < 616) { return SpaceKey(s, c, 11); }
+    if (x >= 620 && x < 740) { return SpaceKey(s, c, 21); }
+    if (x >= 744 && x < 884) { return SpaceKey(s, c, 12); }
+    if (x >= 888 && x < 1018) { return SpaceKey(s, c, 23); }
+    return 0;
+}
+int SpacePointer(int s, int c, int x, int y, int buttons, int was) {
+    let drag = UiLoad(c + 3104);
+    if (drag == 4) {
+        let next = Divider(c, x - UiLoad(c + 3112));
+        if ((buttons & 1) == 0) { UiStore(c + 3104, 0); }
+        else if (next == UiLoad(c + 3136)) { return 0; }
+        UiStore(c + 3136, next);
+        return ArrangeSpace(s, c, (buttons & 1) == 0);
+    }
+    if (drag == 3) {
+        let i = UiLoad(c + 3108);
+        return DragEvent(c, i, x, y, buttons);
+    }
+    if ((buttons & 1) == 0 || (was & 1) != 0) { return 0; }
+    if (y >= PanelTop(c)) { return OnPanel(c, y) ? SpaceStrip(s, c, x) : 0; }
+    let split = UiLoad(c + 3136);
+    if (Split(c) && x >= split - 5 && x < split + 5) {
+        UiStore(c + 3104, 4);
+        UiStore(c + 3112, x - split);
+        return Compose(s, c, split - 2, 340, 4, 56);
+    }
+    let mut k = 0;
+    while (k < Count(c)) {
+        let i = Order(c, k);
+        if (Shown(c, i) && x >= Left(c, i) && y >= Top(c, i) &&
+            x < Left(c, i) + Wide(c, i) && y < Top(c, i) + High(c, i)) {
+            if (Focus(c) != i) {
+                SelectPane(c, i);
+                ArrangeSpace(s, c, true);
+            }
+            UiStore(c + 3104, 3);
+            UiStore(c + 3108, i);
+            return Forward(c, i, x, y, buttons);
+        }
+        k += 1;
+    }
+    return 0;
+}

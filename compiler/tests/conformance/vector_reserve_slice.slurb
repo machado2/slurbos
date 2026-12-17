@@ -1,0 +1,9 @@
+//! a slice cannot reserve storage
+module P;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut v = [1, 2, 3];
+    let mut part = v.SliceMut(0, 2);
+    part.Reserve(10);
+    return 0;
+}

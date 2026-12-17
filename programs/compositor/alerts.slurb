@@ -1,0 +1,236 @@
+// Session-local history. Only the trusted broker and compositor supply
+// event codes. No document names, control values or user input are kept.
+// 2048 count, 2052 open, 2056 selected, 2060 unread, 2064 banner tick + 1,
+// 2068 revision, 2072 transient code. Twelve newest-first rows at 2080.
+bool AlertsOpen(int c) => UiLoad(c + 2052) != 0;
+bool Quiet(int c) => (Style(c) & 524288) != 0;
+int AlertCount(int c) => UiLoad(c + 2048);
+int AlertAt(int c, int i) => c + 2080 + i * 8;
+int AlertRows(int c) => 428 / (12 * GateScale(c));
+int AlertStart(int c) {
+    let last = AlertCount(c) - AlertRows(c);
+    let offset = UiLoad(c + 2056) - AlertRows(c) / 2;
+    return last <= 0 || offset <= 0 ? 0 : (offset > last ? last : offset);
+}
+string AlertTitle(int code) {
+    if (code == 1) { return "Text saved a document"; }
+    if (code == 2) { return "Text found a newer version"; }
+    if (code == 3) { return "Text could not save"; }
+    if (code == 4) { return "Text could not keep a recovery copy"; }
+    if (code == 5) { return "Terminal saved a document"; }
+    if (code == 6) { return "Terminal found a newer version"; }
+    if (code == 7) { return "Terminal could not save"; }
+    if (code == 8) { return "Terminal could not keep a recovery copy"; }
+    if (code == 9) { return "Terminal finished a command"; }
+    if (code == 10) { return "Terminal could not finish a command"; }
+    if (code == 11) { return "Permissions revoked file access"; }
+    if (code == 12) { return "Tasks stopped an unresponsive app"; }
+    if (code == 13) { return "Four apps are already open"; }
+    return "An app could not start";
+}
+bool ProblemAlert(int code) => code != 1 && code != 5 && code != 9 && code != 11;
+int AlertDelay(int c) {
+    let tick = UiLoad(c + 2064);
+    if (tick == 0) { return -1; }
+    let age = ((Ticks() & 0x3fffffff) - (tick - 1)) & 0x3fffffff;
+    return age >= 400 ? 0 : 400 - age;
+}
+int BannerLeft(int c) => 1000 - GateScale(c) * 84;
+int BannerTop(int c) => PanelTop(c) - 10 - GateScale(c) * 14;
+int RefreshBanner(int s, int c) => Compose(s, c, BannerLeft(c), BannerTop(c), 1000 - BannerLeft(c), PanelTop(c) - 10 - BannerTop(c));
+int DismissBanner(int s, int c) {
+    if (UiLoad(c + 2064) == 0) { return 0; }
+    UiStore(c + 2064, 0);
+    return RefreshBanner(s, c);
+}
+int Banner(int s, int c) {
+    if (UiLoad(c + 2064) == 0 || Quiet(c) || MenuOpen(c) || TasksVisible(c) || Reader(c) != 0) { return 0; }
+    let q = GateScale(c);
+    let x = BannerLeft(c);
+    let y = BannerTop(c);
+    Tile(s, x, y, 84 * q, 14 * q, 0x142d43);
+    Tile(s, x + 1, y + 1, 84 * q - 2, 14 * q - 2, 0xffffff);
+    Tile(s, x + 2 * q, y + 2 * q, q, 10 * q, 0xb64327);
+    ScaledLabel(s, x + 5 * q, y + 2 * q, q, AlertTitle(UiLoad(c + 2072)), 0, 0, 0x152f46);
+    return ScaledLabel(s, x + 5 * q, y + 8 * q, q, "Ctrl+G  N   Notifications", 0, 0, 0x09645e);
+}
+int AlertsButton(int s, int c) {
+    if (!ClockVisible(c)) { return 0; }
+    let unread = UiLoad(c + 2060) > 0;
+    let q = GateScale(c);
+    if (q > 4) {
+        let x = AlertsX(c);
+        Tile(s, x, PanelY(c), AlertsWidth(c), 6 * q, unread ? 0x0d6a65 : 0x273b50);
+        Tile(s, x + q, PanelY(c) + 2 * q, 2 * q, 2 * q, unread ? 0x81e6d9 : 0x72889a);
+        return ScaledLabel(s, x + 4 * q, PanelY(c) + q, q, Quiet(c) ? "N Quiet" : "N Alerts", 0, 0, 0xffffff);
+    }
+    Tile(s, 660, 740, 104, 24, unread ? 0x0d6a65 : 0x273b50);
+    Tile(s, 668, 748, 8, 8, unread ? 0x81e6d9 : 0x72889a);
+    return UiText(s, 682, 744, Quiet(c) ? "N   Quiet" : "N  Alerts", 0xffffff);
+}
+int AlertRefresh(int s, int c) => Compose(s, c, 32, 58, 964, 590);
+int AlertMove(int c, int dest, int src) {
+    UiStore(AlertAt(c, dest), UiLoad(AlertAt(c, src)));
+    return UiStore(AlertAt(c, dest) + 4, UiLoad(AlertAt(c, src) + 4));
+}
+int AlertVersion(int c) => UiStore(c + 2068, (UiLoad(c + 2068) + 1) & 0xffffff);
+int AddAlert(int s, int c, int code) {
+    if (!GuestMenu(c) || Locked(c)) { return 0; }
+    let n = AlertCount(c);
+    let mut i = n < 12 ? n : 11;
+    while (i > 0) { AlertMove(c, i, i - 1); i -= 1; }
+    UiStore(AlertAt(c, 0), code);
+    UiStore(AlertAt(c, 0) + 4, UiLoad(c + 3728));
+    if (n < 12) { UiStore(c + 2048, n + 1); }
+    if (AlertsOpen(c)) {
+        // Keep the selected entry under the user's cursor.
+        let selected = UiLoad(c + 2056);
+        if (n != 0 && selected < 11) { UiStore(c + 2056, selected + 1); }
+        AlertVersion(c);
+        return AlertRefresh(s, c);
+    }
+    UiStore(c + 2060, 1);
+    Compose(s, c, AlertsX(c), PanelY(c), AlertsWidth(c), 6 * GateScale(c));
+    if (ProblemAlert(code) && !Quiet(c) && !MenuOpen(c) && !TasksVisible(c) && Reader(c) == 0) {
+        UiStore(c + 2064, (Ticks() & 0x3fffffff) + 1);
+        UiStore(c + 2072, code);
+        RefreshBanner(s, c);
+    }
+    return 0;
+}
+int ReadAlerts(int s, int c) {
+    let mut i = 0;
+    while (i < 16) {
+        let code = DesktopRequest(90);
+        if (code < 1 || code > 11) { return 0; }
+        AddAlert(s, c, code);
+        i += 1;
+    }
+    return 0;
+}
+
+// A fixed-height panel keeps the caption strip free at 200%. The row
+// count adapts to the font. Input and painting share the same geometry.
+int AlertsLeft(int c) => 292 - GateScale(c) * 30;
+int AlertTop(int c) => 100 + GateScale(c) * 6;
+int AlertBottom(int c) => 636 - GateScale(c) * 8;
+int AlertButton(int s, int q, int x, int y, int w, string name, bool enabled) {
+    Tile(s, x, y, w * q, 9 * q, enabled ? 0xdceeea : 0xe5ebf1);
+    return ScaledLabel(s, x + 2 * q, y + 2 * q, q, name, 0, 0, enabled ? 0x095b55 : 0x5c7284);
+}
+int ClockDigits(int s, int c, int x, int y, int q, int minute, int color) {
+    if (minute >= 1440) { return 0; }
+    let offset = (Style(c) >> 12) & 127;
+    let time = (minute + 1440 + 15 * (offset < 64 ? offset : offset - 128)) % 1440;
+    let twelve = (Style(c) & 2048) != 0;
+    let hour = twelve ? (time / 60 + 11) % 12 + 1 : time / 60;
+    if (hour >= 10 || !twelve) { ScaledGlyph(s, x, y, q, 48 + hour / 10, color); }
+    ScaledGlyph(s, x + 2 * q, y, q, 48 + hour % 10, color);
+    ScaledGlyph(s, x + 4 * q, y, q, 58, color);
+    ScaledGlyph(s, x + 6 * q, y, q, 48 + time % 60 / 10, color);
+    ScaledGlyph(s, x + 8 * q, y, q, 48 + time % 10, color);
+    if (twelve) { ScaledGlyph(s, x + 10 * q, y, q, time < 720 ? 97 : 112, color); }
+    return 0;
+}
+int AlertsPanel(int s, int c) {
+    let q = GateScale(c);
+    let left = AlertsLeft(c);
+    let right = 1024 - left;
+    let w = right - left;
+    let first = AlertStart(c);
+    let n = AlertCount(c);
+    let selected = UiLoad(c + 2056);
+    Tile(s, left + 4, 70, w, AlertBottom(c) - 50, 0x1b3046);
+    Tile(s, left, 64, w, AlertBottom(c) - 50, 0xf5f8fb);
+    Tile(s, left + q * 4, 84, q, q * 4, 0x08766c);
+    ScaledLabel(s, left + q * 7, 84, q, "Notifications", 0, 0, 0x152f46);
+    ScaledLabel(s, right - 30 * q, 84, q, Quiet(c) ? "Quiet mode" : "This session", 0, 0, 0x435c72);
+    if (n == 0) {
+        ScaledLabel(s, left + 7 * q, 268, q, "No notifications", 0, 0, 0x152f46);
+        ScaledLabel(s, left + 7 * q, 276 + 5 * q, q, "Recent results and problems appear here.", 0, 0, 0x435c72);
+    }
+    let mut i = first;
+    while (i < n && i < first + AlertRows(c)) {
+        let y = AlertTop(c) + (i - first) * 12 * q;
+        let row = AlertAt(c, i);
+        let code = UiLoad(row);
+        let active = i == selected;
+        Tile(s, left + 4 * q, y, w - 8 * q, 11 * q, active ? 0x09675f : 0xc9d5df);
+        Tile(s, left + 4 * q + 2, y + 2, w - 8 * q - 4, 11 * q - 4, active ? 0xd6efeb : 0xffffff);
+        Tile(s, left + 6 * q, y + 3 * q, q, 5 * q, ProblemAlert(code) ? 0xb64327 : 0x08766c);
+        ScaledLabel(s, left + 9 * q, y + 3 * q, q, AlertTitle(code), 0, 0, 0x152f46);
+        ClockDigits(s, c, right - 19 * q, y + 3 * q, q, UiLoad(row + 4), 0x435c72);
+        i += 1;
+    }
+    let bottom = AlertBottom(c) - q * 9;
+    AlertButton(s, q, left + 4 * q, bottom, 8, "Up", selected > 0);
+    AlertButton(s, q, left + 14 * q, bottom, 12, "Down", selected + 1 < n);
+    AlertButton(s, q, right - 73 * q, bottom, 20, "Dismiss", n > 0);
+    AlertButton(s, q, right - 51 * q, bottom, 24, "Clear all", n > 0);
+    return AlertButton(s, q, right - 25 * q, bottom, 21, "Esc Done", true);
+}
+int OpenAlerts(int s, int c) {
+    if (!GuestMenu(c) || Locked(c)) { return 0; }
+    DismissBanner(s, c);
+    MenuState(s, c, 0);
+    UiStore(c + 2052, 1);
+    UiStore(c + 2056, 0);
+    UiStore(c + 2060, 0);
+    Compose(s, c, AlertsX(c), PanelY(c), AlertsWidth(c), 6 * GateScale(c));
+    return AlertRefresh(s, c);
+}
+int AlertsKey(int s, int c, int key) {
+    if (key == 27 || key == 7 || key == 110 || key == 78) {
+        UiStore(c + 2052, 0);
+        return AlertRefresh(s, c);
+    }
+    let n = AlertCount(c);
+    if (n == 0) { return 0; }
+    let selected = UiLoad(c + 2056);
+    let clear = key == 67 || key == 99;
+    if (clear || key == 10 || key == 13 || key == 127) {
+        let mut i = clear ? 0 : selected;
+        while (i < n) {
+            if (clear || i + 1 == n) {
+                UiStore(AlertAt(c, i), 0);
+                UiStore(AlertAt(c, i) + 4, 0);
+            } else { AlertMove(c, i, i + 1); }
+            i += 1;
+        }
+        UiStore(c + 2048, clear ? 0 : n - 1);
+        UiStore(c + 2056, clear || n == 1 ? 0 : (selected + 1 == n ? selected - 1 : selected));
+        AlertVersion(c);
+    } else if (key == 16 || key == 137) {
+        if (selected > 0) { UiStore(c + 2056, selected - 1); }
+    } else if (key == 14 || key == 9) {
+        if (selected + 1 < n) { UiStore(c + 2056, selected + 1); }
+    } else { return 0; }
+    return AlertRefresh(s, c);
+}
+int AlertsPointer(int s, int c, int x, int y) {
+    let q = GateScale(c);
+    let left = AlertsLeft(c);
+    let right = 1024 - left;
+    if (x < left || x >= right || y < 64 || y >= AlertBottom(c) + 14) { return AlertsKey(s, c, 27); }
+    if (x < left + 4 * q || x >= right - 4 * q) { return 0; }
+    if (y >= AlertBottom(c) - q * 9 && y < AlertBottom(c)) {
+        if (x < left + 12 * q) { return AlertsKey(s, c, 16); }
+        if (x >= left + 14 * q && x < left + 26 * q) { return AlertsKey(s, c, 14); }
+        if (x >= right - 73 * q && x < right - 53 * q) { return AlertsKey(s, c, 13); }
+        if (x >= right - 51 * q && x < right - 27 * q) { return AlertsKey(s, c, 99); }
+        if (x >= right - 25 * q) { return AlertsKey(s, c, 27); }
+    }
+    let rel = y - AlertTop(c);
+    if (rel >= 0 && rel < AlertRows(c) * 12 * q && rel % (12 * q) < 11 * q) {
+        let i = AlertStart(c) + rel / (12 * q);
+        if (i < AlertCount(c)) { UiStore(c + 2056, i); return AlertRefresh(s, c); }
+    }
+    return 0;
+}
+int SayAlert(int s, int c) {
+    if (AlertCount(c) == 0) { return Prompt(s, c, "No notifications. Escape to return."); }
+    let code = UiLoad(AlertAt(c, UiLoad(c + 2056)));
+    let lead = Part(c, 0, "Notifications. ");
+    let n = Part(c, lead, AlertTitle(code));
+    return Say(s, c, Part(c, n, ". Arrows to browse. Enter dismisses. C clears all. Escape to return."));
+}

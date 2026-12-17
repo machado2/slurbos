@@ -1,0 +1,97 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+
+extern "native" long getenv(long name);
+
+int ParseEnlargement(long data) {
+    if (data == 0) { return 100; }
+    let mut value = 0;
+    unsafe {
+        let p = (byte*)data;
+        let mut i = 0;
+        while (i < 3) {
+            let c = (int)*(p + i);
+            if (c < 48 || c > 57) { return 100; }
+            value = value * 10 + c - 48;
+            i += 1;
+        }
+        if (*(p + 3) != (byte)0) { return 100; }
+    }
+    return value >= 100 && value <= 200 ? value : 100;
+}
+int InitialEnlargement() {
+    let name = Utf8("SLURB_UI_SCALE");
+    unsafe { return ParseEnlargement(getenv(name.Data)); }
+}
+
+int SurfaceLimit(long link) => 0;
+
+// Use the same rounded percentage for the initial client extent,
+// drawing and pointer conversion. The native scale stays within the
+// software desktop's image budget even for a 1000 x 680 document view.
+int DpiPercent(int hundredths) {
+    if (hundredths <= 0) { return 100; }
+    if (hundredths <= 4800) { return 50; }
+    if (hundredths >= 38400) { return 400; }
+    return (hundredths + 48) / 96;
+}
+int ScaledExtent(int logical, int percent) {
+    let pixels = (logical * percent + 50) / 100;
+    if (pixels < 1 || pixels > 16384) { fail HostError.Invalid; }
+    return pixels;
+}
+
+class Buffer : Drop {
+    public long Data;
+    public int Length;
+    public Buffer(int size) {
+        if (size < 1 || size > 67108864) { fail HostError.Memory; }
+        Length = size;
+        unsafe { Data = (long)calloc((ulong)size, 1); }
+        if (Data == 0) { fail HostError.Memory; }
+    }
+    mut void Drop() { unsafe { free((void*)Data); } }
+}
+
+Buffer Utf8(string s) {
+    let bytes = s.Utf8Bytes();
+    let result = Buffer(bytes.Count + 1);
+    unsafe {
+        let p = (byte*)result.Data;
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (bytes[i] == (byte)0) { fail HostError.Invalid; }
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+    }
+    return result;
+}
+
+// Pack the visible rows independently. The extra byte is ignored by
+// BGRX displays. Alpha has already been composited by the application.
+Buffer Pixels(in Image source, Rect area) {
+    let width = area.Right - area.Left;
+    let height = area.Bottom - area.Top;
+    let stride = source.Stride();
+    let result = Buffer(width * height * 4);
+    let words = source.Words();
+    unsafe {
+        let p = (uint*)result.Data;
+        let mut y = 0;
+        while (y < height) {
+            let row = (y + area.Top) * stride + area.Left;
+            let mut x = 0;
+            while (x < width) {
+                *(p + y * width + x) = words[row + x].Copy();
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    return result;
+}

@@ -1,0 +1,50 @@
+[package]
+name = "graphics"
+version = "0.1.0"
+
+[[target]]
+name = "graphics"
+kind = "dll"
+sources = ["canvas.slurb", "affine.slurb", "sampling.slurb", "software.slurb", "device.slurb", "selection.slurb", "face.slurb", "alphabets.slurb", "repertoire.slurb", "text.slurb", "paragraph.slurb", "edit.slurb", "ppm.slurb", "gradient.slurb", "scan.slurb", "path.slurb", "sampler.slurb", "chunks.slurb", "png.slurb", "inflate.slurb", "pngreader.slurb", "drawing.slurb", "layers.slurb"]
+
+[[target]]
+name = "pixels"
+kind = "test"
+entry = "Pixels.Main"
+sources = ["canvas.slurb", "affine.slurb", "ppm.slurb", "tests/pixels.slurb"]
+
+[[target]]
+name = "viewport"
+kind = "test"
+entry = "Viewport.Main"
+sources = ["canvas.slurb", "affine.slurb", "sampling.slurb", "software.slurb", "device.slurb", "selection.slurb", "tests/viewport.slurb"]
+
+[[target]]
+name = "typography"
+kind = "test"
+entry = "Typography.Main"
+sources = ["canvas.slurb", "affine.slurb", "face.slurb", "alphabets.slurb", "repertoire.slurb", "text.slurb", "paragraph.slurb", "edit.slurb", "tests/typography.slurb"]
+
+[[target]]
+name = "specimen"
+kind = "exe"
+entry = "Specimen.Main"
+sources = ["canvas.slurb", "affine.slurb", "sampling.slurb", "software.slurb", "device.slurb", "selection.slurb", "face.slurb", "alphabets.slurb", "repertoire.slurb", "text.slurb", "paragraph.slurb", "edit.slurb", "ppm.slurb", "gradient.slurb", "scan.slurb", "path.slurb", "sampler.slurb", "chunks.slurb", "png.slurb", "inflate.slurb", "pngreader.slurb", "drawing.slurb", "layers.slurb", "examples/specimen.slurb"]
+
+[[target]]
+name = "paths"
+kind = "test"
+entry = "Paths.Main"
+sources = ["canvas.slurb", "affine.slurb", "sampling.slurb", "gradient.slurb", "scan.slurb", "path.slurb", "sampler.slurb", "tests/paths.slurb", "tests/strokes.slurb"]
+
+[[target]]
+name = "harbor"
+kind = "exe"
+entry = "Harbor.Main"
+sources = ["canvas.slurb", "affine.slurb", "sampling.slurb", "software.slurb", "device.slurb", "selection.slurb", "face.slurb", "alphabets.slurb", "repertoire.slurb", "text.slurb", "paragraph.slurb", "edit.slurb", "ppm.slurb", "gradient.slurb", "scan.slurb", "path.slurb", "sampler.slurb", "chunks.slurb", "png.slurb", "inflate.slurb", "pngreader.slurb", "drawing.slurb", "layers.slurb", "examples/harbor.slurb"]
+
+[[target]]
+name = "codecs"
+kind = "test"
+entry = "Codecs.Main"
+sources = ["canvas.slurb", "affine.slurb", "ppm.slurb", "chunks.slurb", "png.slurb", "inflate.slurb", "pngreader.slurb", "drawing.slurb", "layers.slurb", "tests/codecs.slurb"]

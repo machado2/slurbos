@@ -1,0 +1,17 @@
+[package]
+name = "scene"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+
+[[target]]
+name = "scene"
+kind = "dll"
+sources = ["transform.slurb", "world.slurb"]
+
+[[target]]
+name = "models"
+kind = "test"
+entry = "Models.Main"
+sources = ["transform.slurb", "world.slurb", "tests/models.slurb"]

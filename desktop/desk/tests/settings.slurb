@@ -1,0 +1,88 @@
+module TestSettings;
+import Options.Section;
+import Options.Setting;
+import Options.Row;
+import Options.Navigation;
+import Options.OptionAction;
+import Options.Settings;
+import Options.Profile;
+import Options.ClockText;
+import Options.ZoneName;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Focused;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut p = Profile(0);
+    if (p.Bits() != 0 || p.Percent() != 100 || ClockText(5, p) != "00:05") { return 1; }
+    p.Offset = -12; p.Twelve = true; p.Portuguese = true;
+    if (Profile(p.Bits()).Offset != -12 || ZoneName(-12) != "UTC-03:00" ||
+        ClockText(130, p) != "11:10 PM" || ClockText(180, p) != "12:00 AM") { return 2; }
+    let mut settings = Settings();
+    settings.Loaded(0, 0, true, false);
+    settings.Text("d");
+    settings.KeyPress(13);
+    if (settings.Edit.Percent() != 125 || !settings.Dirty()) { return 3; }
+    settings.KeyPress(9); settings.KeyPress(13);
+    if (!settings.Edit.Contrast) { return 4; }
+    settings.Text("p");
+    if (settings.Take() != OptionAction.None) { return 5; }
+    settings.KeyPress(339);
+    if (settings.Take() != OptionAction.Apply) { return 6; }
+    settings.Loaded(9, 1, true, false);
+    settings.Text("p");
+    if (settings.Take() != OptionAction.Switch) { return 7; }
+    settings.Text("i"); settings.KeyPress(13);
+    if (settings.Take() != OptionAction.Keyboard) { return 8; }
+    settings.Text("a"); settings.KeyPress(2);
+    if (settings.Edit.Reader != 3) { return 9; }
+    settings.Clock = 86400 + 130 * 60;
+    settings.Text("l");
+    if (!settings.Second.Select.Text().Contains("02:10") || !settings.Third.Select.Text().Contains("+00:00")) { return 16; }
+    if (settings.UpdateClock(86400 + 130 * 60 + 59) || !settings.UpdateClock(86400 + 131 * 60) ||
+        !settings.Second.Select.Text().Contains("02:11") || !settings.Dirty()) { return 17; }
+    settings.KeyPress(13);
+    if (!settings.Edit.Portuguese) { return 10; }
+    settings.Arrange(380, 250);
+    let mut target = Canvas(Image(760, 500, 760));
+    let mut font = Font(36);
+    settings.Draw(ref target, ref font, Scale(200), Theme(true, 18));
+    settings.Point(Scale(200), 713, 45, true);
+    settings.Point(Scale(200), 713, 45, false);
+    if (settings.Page != Section.Devices) { return 11; }
+    settings.Loaded(0, 0, true, true);
+    settings.Text("i"); settings.KeyPress(13);
+    if (!settings.Edit.Large || settings.Take() != OptionAction.None) { return 12; }
+    settings.Text("r");
+    if (settings.Take() != OptionAction.Load) { return 13; }
+    settings.Loaded(0, 0, false, false);
+    settings.Text("p");
+    if (settings.Take() != OptionAction.None) { return 14; }
+    settings.KeyPress(27);
+    if (settings.Take() != OptionAction.Close) { return 15; }
+    settings.Close();
+    return 0;
+}

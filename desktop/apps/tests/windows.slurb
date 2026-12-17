@@ -1,0 +1,57 @@
+module Port;
+import Graphics.Rect;
+import Graphics.Image;
+
+// The probe posts only to peers created by this process.
+public void SendPoint(Peer peer, int x, int y, bool down) {
+    unsafe {
+        let pos = (long)(x & 65535) + (long)(y & 65535) * 65536;
+        if (PostMessageW(peer.Handle(), down ? 513 : 514, down ? 1 : 0, pos) == 0) { fail HostError.Read; }
+    }
+}
+public void SendDown(Peer peer) {
+    unsafe { if (PostMessageW(peer.Handle(), 256, 40, 1) == 0) { fail HostError.Read; } }
+}
+public void SendVisibility(Peer peer, bool visible) {
+    // WM_SIZE with SIZE_MINIMIZED and WM_SHOWWINDOW exercise the actual
+    // window procedure without putting our hidden test window on screen.
+    unsafe {
+        if (PostMessageW(peer.Handle(), visible ? 24 : 5, 1, 0) == 0) { fail HostError.Read; }
+    }
+}
+public void SendResize(Peer peer, int width, int height) {
+    let area = Buffer(16);
+    unsafe {
+        let p = (int*)area.Data;
+        *(p + 2) = width;
+        *(p + 3) = height;
+        if (AdjustWindowRectExForDpi(area.Data, 0xcf0000, 0, 0, GetDpiForWindow(peer.Handle())) == 0 ||
+            SetWindowPos(peer.Handle(), 0, 0, 0, *(p + 2) - *p, *(p + 3) - *(p + 1), 22) == 0) {
+            fail HostError.Read;
+        }
+    }
+}
+
+extern "native" int QueryPerformanceCounter(long record);
+extern "native" int QueryPerformanceFrequency(long record);
+public long Micros() {
+    let ticks = Buffer(8);
+    let freq = Buffer(8);
+    unsafe {
+        if (QueryPerformanceFrequency(freq.Data) == 0 || QueryPerformanceCounter(ticks.Data) == 0) {
+            fail HostError.Read;
+        }
+        let counter = *((long*)ticks.Data);
+        let hz = *((long*)freq.Data);
+        return (counter / hz) * 1000000 + (counter % hz) * 1000000 / hz;
+    }
+}
+
+// Post a supplementary scalar as the pair of UTF-16 units sent by WM_CHAR.
+public string SendText(Peer peer) {
+    unsafe {
+        if (PostMessageW(peer.Handle(), 258, 0xd834, 0) == 0 ||
+            PostMessageW(peer.Handle(), 258, 0xdd1e, 0) == 0) { fail HostError.Read; }
+    }
+    return "𝄞";
+}

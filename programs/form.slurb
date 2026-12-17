@@ -24,24 +24,20 @@ int Report(int s, int name, int size, int milk) {
 }
 
 // The panel's top left corner is at x, y.
-int Fill(int s, int x, int y) {
+int Serve(int s, int x, int y) {
     let name = UiField(s, x + 24, y + 76, 352, 40);
     UiLabel(s, x + 24, y + 56, 64, "Name", 0x202020);
     UiLabel(s, x + 24, y + 120, 64, "Size", 0x202020);
-    UiList(s, x + 24, y + 140, 160, "Small\nMedium\nLarge", 1);
-    UiCheck(s, x + 24, y + 224, "Milk", 0);
-    UiLabel(s, x + 24, y + 286, 352, "Tab: next  Enter: order  Esc: cancel", 0x606060);
-    UiButton(s, x + 176, y + 344, 96, "Order");
-    UiButton(s, x + 288, y + 344, 96, "Cancel");
-    UiDefault(s, 6);
+    let size = UiList(s, x + 24, y + 140, 160, "Small\nMedium\nLarge", 1);
+    let milk = UiCheck(s, x + 24, y + 224, "Milk", 0);
+    let status = UiLabel(s, x + 24, y + 286, 352, "Tab: next  Enter: order  Esc: cancel", 0x606060);
+    let order = UiButton(s, x + 176, y + 344, 96, "Order");
+    let cancel = UiButton(s, x + 288, y + 344, 96, "Cancel");
+    if (cancel < 0) { return 1; }
+    UiDefault(s, order);
     UiDrawAll(s);
     UiFocus(s, name);
-    return UiFlush(s);
-}
-
-// Widgets: 0 name, 1 to 2 labels, 3 size, 4 milk, 5 status, 6 order,
-// 7 cancel.
-int Serve(int s) {
+    UiFlush(s);
     while (true) {
         let event = UiWait(s);
         if (event < 0) { return 2; }
@@ -54,19 +50,19 @@ int Serve(int s) {
             UiDrawAll(s);
         }
         let mut chosen = -1;
-        if ((event >> 28) == 1 && (event & 255) == 27) { chosen = 7; }
+        if ((event >> 28) == 1 && (event & 255) == 27) { chosen = cancel; }
         else { chosen = UiHandle(s, event); }
-        if (chosen == 6 && UiLength(s, 0) == 0) {
-            UiSetText(s, 5, "Please enter a name.", 0xc02020);
-            UiFocus(s, 0);
+        if (chosen == order && UiLength(s, name) == 0) {
+            UiSetText(s, status, "Please enter a name.", 0xc02020);
+            UiFocus(s, name);
             chosen = -1;
         }
         UiFlush(s);
-        if (chosen == 7) {
+        if (chosen == cancel) {
             Print("cancelled\n");
             return 0;
         }
-        if (chosen == 6) { return Report(s, 0, 3, 4); }
+        if (chosen == order) { return Report(s, name, size, milk); }
     }
     return 0;
 }
@@ -79,14 +75,12 @@ int Main() {
     UiFill(s, 312, 184, 400, 400, UiPanel());
     UiFill(s, 312, 184, 400, 32, 0x3060a0);
     UiText(s, 324, 192, "Coffee order", 0xffffff);
-    Fill(s, 312, 184);
-    return Serve(s);
+    return Serve(s, 312, 184);
 }
 
 int Window() {
     let s = UiWindow("Coffee order", 400, 368, 640, 480);
     if (s < 0) { return 1; }
     UiFill(s, 0, 0, 400, 368, UiPanel());
-    Fill(s, 0, -32);
-    return Serve(s);
+    return Serve(s, 0, -32);
 }

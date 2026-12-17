@@ -1,0 +1,419 @@
+module Graphics;
+
+public enum FillRule { NonZero, EvenOdd }
+
+// Sixteen horizontal samples per row, with exact interval coverage on a
+// 1/256-pixel grid along x. No supersampled copy of the target is needed.
+int Covered(uint color, int shift, int weight) =>
+    (Component(color, shift) * weight + 2048) / 4096;
+
+uint Attenuate(uint color, int weight) =>
+    Pack(Covered(color, 16, weight), Covered(color, 8, weight),
+         Covered(color, 0, weight), Covered(color, 24, weight));
+
+// Crossings encode (x, direction). The small case is common. Bound the
+// work on rows with many intersections by using a heap for those rows.
+void Sift(ref Vector<int> v, int pos, int n) {
+    let mut i = pos;
+    let value = v[i].Copy();
+    while (i * 2 + 1 < n) {
+        let mut k = i * 2 + 1;
+        if (k + 1 < n && v[k] < v[k + 1]) { k += 1; }
+        if (value >= v[k]) { break; }
+        let child = v[k].Copy();
+        v.Set(i, child);
+        i = k;
+    }
+    v.Set(i, value);
+}
+void SortCrossings(ref Vector<int> v, int n) {
+    if (n < 32) {
+        let mut i = 1;
+        while (i < n) {
+            let value = v[i].Copy();
+            let mut k = i;
+            while (k > 0 && value < v[k - 1]) {
+                let prev = v[k - 1].Copy();
+                v.Set(k, prev);
+                k -= 1;
+            }
+            v.Set(k, value);
+            i += 1;
+        }
+        return;
+    }
+    let mut h = n / 2;
+    while (h > 0) { h -= 1; Sift(ref v, h, n); }
+    let mut end = n - 1;
+    while (end > 0) {
+        let a = v[0].Copy();
+        let b = v[end].Copy();
+        v.Set(0, b); v.Set(end, a);
+        Sift(ref v, 0, end);
+        end -= 1;
+    }
+}
+
+class Coverage {
+    Vector<int> delta;
+    int begin;
+    int end;
+    public Coverage(int width) {
+        delta = Vector<int>();
+        while (delta.Count < width + 2) { delta.Add(0); }
+        begin = width; end = 0;
+    }
+    mut void Change(int x, int sign) {
+        let i = x >> 8;
+        let f = x & 255;
+        let a = delta[i].Copy() + sign * (256 - f);
+        let b = delta[i + 1].Copy() + sign * f;
+        delta.Set(i, a); delta.Set(i + 1, b);
+    }
+    public mut void Add(in Vector<int> crossings, int count, FillRule rule) {
+        let mut winding = 0;
+        let mut left = 0;
+        let mut k = 0;
+        while (k < count) {
+            let right = crossings[k].Copy() >> 1;
+            if (left < right && (rule == FillRule.NonZero ? winding != 0 : (winding & 1) != 0)) {
+                Change(left, 1); Change(right, -1);
+                begin = Min(begin, left >> 8);
+                end = Max(end, (right >> 8) + 2);
+            }
+            while (k < count && (crossings[k].Copy() >> 1) == right) {
+                winding += (crossings[k].Copy() & 1) == 0 ? 1 : -1;
+                k += 1;
+            }
+            left = right;
+        }
+    }
+    // Delta includes two sentinels beyond the last pixel. Always
+    // consume them so the next row starts with zero coverage.
+    // A vector slot holds a machine word. Carry any partial word into
+    // the next row so even a one-pixel-wide mask has no row padding.
+    public mut long Append(ref Vector<long> samples, int offset, long tail) {
+        let mut word = tail;
+        let mut shift = (offset & 3) * 16;
+        let mut i = 0;
+        let mut weight = 0;
+        while (i < delta.Count) {
+            weight += delta[i].Copy();
+            delta.Set(i, 0);
+            if (i < delta.Count - 2) {
+                word |= (long)weight << shift;
+                shift += 16;
+                if (shift == 64) { samples.Add(word); word = 0; shift = 0; }
+            }
+            i += 1;
+        }
+        begin = delta.Count - 2; end = 0;
+        return word;
+    }
+    public mut void Blend(ref Canvas c, int x, int y, in Brush paint, Affine inverse,
+                          in Vector<uint> pixels, Sampler sampler) {
+        let mut i = begin;
+        let mut weight = 0;
+        let texture = pixels.Count > 0;
+        let solid = !texture && paint.Constant();
+        let color = solid ? paint.Sample(0.0, 0.0) : (uint)0;
+        let mut span = -1;
+        while (i < end) {
+            weight += delta[i].Copy();
+            delta.Set(i, 0);
+            if (weight == 4096 && solid) {
+                if (span < 0) { span = i; }
+            } else {
+                if (span >= 0) {
+                    c.Fill(Rect(x + span, y, x + i, y + 1), color);
+                    span = -1;
+                }
+                if (weight > 0) {
+                    let px = (double)(x + i) + 0.5;
+                    let py = (double)y + 0.5;
+                    let u = inverse.X(px, py);
+                    let v = inverse.Y(px, py);
+                    let sample = texture ? sampler.Sample(in pixels, u, v) :
+                                 (solid ? color : paint.Sample(u, v));
+                    c.Plot(x + i, y, weight == 4096 ? sample : Attenuate(sample, weight));
+                }
+            }
+            i += 1;
+        }
+        begin = delta.Count - 2; end = 0;
+    }
+}
+
+public class Knot : Copy {
+    public double X;
+    public double Y;
+    public Knot(double x, double y) {
+        if (!InRange(x) || !InRange(y)) { fail GraphicsError.BadPath; }
+        X = x; Y = y;
+    }
+    public Knot Mid(Knot b) => Knot((X + b.X) * 0.5, (Y + b.Y) * 0.5);
+    public Knot Map(Affine m) => Knot(m.X(X, Y), m.Y(X, Y));
+}
+
+// The linked lists in heads bucket edges by first row. After that only
+// the active set is inspected. The top endpoint belongs to an edge, the
+// bottom endpoint belongs to its successor, including at shared vertices.
+class Edges {
+    Rect clip;
+    Vector<int> heads;
+    Vector<int> next;
+    Vector<int> direction;
+    Vector<double> low;
+    Vector<double> high;
+    Vector<double> origin;
+    Vector<double> length;
+    int first;
+    int last;
+    int work;
+    public Edges(Rect bounds) {
+        clip = bounds;
+        heads = Vector<int>(); next = Vector<int>(); direction = Vector<int>();
+        low = Vector<double>(); high = Vector<double>();
+        origin = Vector<double>(); length = Vector<double>();
+        first = bounds.Bottom; last = bounds.Top; work = 0;
+        while (heads.Count < bounds.Bottom - bounds.Top) { heads.Add(-1); }
+    }
+    public mut void Add(Knot a, Knot b) {
+        if (a.Y == b.Y) { return; }
+        let top = a.Y < b.Y ? a : b;
+        let bottom = a.Y < b.Y ? b : a;
+        if (bottom.Y <= (double)clip.Top || top.Y >= (double)clip.Bottom) { return; }
+        let row = Max(clip.Top, (int)top.Y);
+        let until = Min(clip.Bottom, (int)bottom.Y + 1);
+        work += until - row;
+        if (next.Count >= 131072 || work > 4194304) { fail GraphicsError.Limit; }
+        let bucket = row - clip.Top;
+        next.Add(heads[bucket].Copy());
+        heads.Set(bucket, low.Count);
+        low.Add(top.Y); high.Add(bottom.Y);
+        origin.Add(top.X); length.Add(bottom.X - top.X);
+        direction.Add(a.Y < b.Y ? 0 : 1);
+        first = Min(first, row); last = Max(last, until);
+    }
+    int Row(int row, int retained, FillRule rule, ref Vector<int> active, ref Vector<int> crossings,
+            ref Coverage coverage) {
+        let width = clip.Right - clip.Left;
+        let mut n = 0;
+        let mut i = 0;
+        while (i < retained) {
+            let index = active[i].Copy();
+            if (high[index] > (double)row) {
+                active.Set(n, index);
+                n += 1;
+            }
+            i += 1;
+        }
+        let mut link = heads[row - clip.Top].Copy();
+        while (link >= 0) {
+            if (n == active.Count) { active.Add(link); crossings.Add(0); }
+            else { active.Set(n, link); }
+            n += 1;
+            link = next[link].Copy();
+        }
+        let mut sub = 0;
+        while (sub < 16 && n > 0) {
+            let y = (double)row + ((double)sub + 0.5) / 16.0;
+            let mut k = 0;
+            let mut count = 0;
+            while (k < n) {
+                let j = active[k].Copy();
+                let y0 = low[j].Copy();
+                let y1 = high[j].Copy();
+                if (y >= y0 && y < y1) {
+                    let x = origin[j].Copy() + length[j].Copy() * ((y - y0) / (y1 - y0));
+                    let left = (double)clip.Left;
+                    // Round ties up. A whole-pixel offset can move a
+                    // crossing a few ulps around a half-step. Allow
+                    // 1e-7 grid units (less than 4e-10 screen pixels).
+                    let q = x <= left ? 0 : (x >= (double)clip.Right ? width * 256 :
+                            (int)((x - left) * 256.0 + 0.5000001));
+                    crossings.Set(count, q * 2 + direction[j].Copy());
+                    count += 1;
+                }
+                k += 1;
+            }
+            if (count > 0) {
+                SortCrossings(ref crossings, count);
+                coverage.Add(in crossings, count, rule);
+            }
+            sub += 1;
+        }
+        return n;
+    }
+    public Vector<long> Samples(FillRule rule) {
+        let width = clip.Right - clip.Left;
+        let mut result = Vector<long>();
+        let mut tail: long = 0;
+        let mut offset = 0;
+        let mut coverage = Coverage(width);
+        let mut active = Vector<int>();
+        let mut crossings = Vector<int>();
+        let mut used = 0;
+        let mut row = clip.Top;
+        while (row < clip.Bottom) {
+            if (row >= first && row < last) {
+                used = Row(row, used, rule, ref active, ref crossings, ref coverage);
+            }
+            tail = coverage.Append(ref result, offset, tail);
+            offset += width;
+            row += 1;
+        }
+        if ((offset & 3) != 0) { result.Add(tail); }
+        return result;
+    }
+    public void Texture(ref Canvas c, in Image source, Affine inverse, Sampling filter, FillRule rule) {
+        let sampler = Sampler(source.Width(), source.Height(), source.Stride(), filter);
+        let paint = Brush((uint)0);
+        Paint(ref c, in paint, inverse, rule, source.Words(), sampler);
+    }
+    public void Paint(ref Canvas c, in Brush paint, Affine inverse, FillRule rule,
+                      in Vector<uint> pixels, Sampler sampler) {
+        if (first >= last) { return; }
+        let width = clip.Right - clip.Left;
+        let mut coverage = Coverage(width);
+        let mut active = Vector<int>();
+        let mut crossings = Vector<int>();
+        let mut used = 0;
+        let mut row = first;
+        while (row < last) {
+            used = Row(row, used, rule, ref active, ref crossings, ref coverage);
+            coverage.Blend(ref c, clip.Left, row, in paint, inverse, in pixels, sampler);
+            row += 1;
+        }
+    }
+}
+
+int MaskSize(int width, int height) {
+    let count = StorageSize(width, height, width);
+    if (count > 4194304) { fail GraphicsError.Limit; }
+    return count;
+}
+
+// A reusable antialiased shape without a color or a reference to the
+// source path. Preserve the rasterizer's full 0..4096 coverage values.
+// The transform maps brush coordinates into this mask's local pixels.
+public class CoverageMask {
+    int width;
+    int height;
+    Affine transform;
+    Vector<long> amounts;
+
+    public CoverageMask(int w, int h, Affine map, Vector<ushort> samples) {
+        if (samples.Count != MaskSize(w, h)) { fail GraphicsError.BadExtent; }
+        map.Inverse();
+        let mut packed = Vector<long>();
+        let mut word: long = 0;
+        let mut shift = 0;
+        foreach (value in samples) {
+            if (value > 4096) { fail GraphicsError.BadPixel; }
+            word |= (long)value << shift;
+            shift += 16;
+            if (shift == 64) { packed.Add(word); word = 0; shift = 0; }
+        }
+        if (shift != 0) { packed.Add(word); }
+        width = w; height = h;
+        transform = map;
+        amounts = packed;
+    }
+    // The scan converter writes four 16-bit samples per word, low lane
+    // first. Check even a caller-supplied last partial word before use.
+    public CoverageMask(int w, int h, Affine map, Vector<long> packed) {
+        let count = MaskSize(w, h);
+        if (packed.Count != (count + 3) / 4) { fail GraphicsError.BadExtent; }
+        map.Inverse();
+        let mut i = 0;
+        foreach (word in packed) {
+            let mut left = word;
+            let mut lane = 0;
+            while (lane < 4) {
+                let sample = (int)(left & (long)65535);
+                if (sample > 4096 || (i >= count && sample != 0)) { fail GraphicsError.BadPixel; }
+                left >>= 16;
+                lane += 1; i += 1;
+            }
+        }
+        width = w; height = h;
+        transform = map;
+        amounts = packed;
+    }
+    public int Width() => width;
+    public int Height() => height;
+    public int Weight(int x, int y) {
+        if (x < 0 || y < 0 || x >= width || y >= height) { return 0; }
+        return Sample(y * width + x);
+    }
+    int Sample(int i) {
+        return (int)((amounts[i >> 2].Copy() >> ((i & 3) * 16)) & (long)65535);
+    }
+    Rect Visible(Rect clip, int x, int y) {
+        if (clip.Empty() || x >= clip.Right || y >= clip.Bottom ||
+            x <= clip.Left - width || y <= clip.Top - height) { return Rect(0, 0, 0, 0); }
+        return Rect(Max(0, clip.Left - x), Max(0, clip.Top - y),
+                    Min(width, clip.Right - x), Min(height, clip.Bottom - y));
+    }
+    public void PaintImage(ref Canvas c, int x, int y, in Image source, Affine fromImage, Sampling filter) {
+        fromImage.Inverse();
+        let visible = Visible(c.ClipBounds(), x, y);
+        if (visible.Empty()) { return; }
+        let inverse = fromImage.Then(transform.Shift((double)x, (double)y)).Inverse();
+        let sampler = Sampler(source.Width(), source.Height(), source.Stride(), filter);
+        let pixels = source.Words();
+        let mut j = visible.Top;
+        while (j < visible.Bottom) {
+            let mut i = visible.Left;
+            while (i < visible.Right) {
+                let weight = Sample(j * width + i);
+                if (weight > 0) {
+                    let px = (double)(x + i) + 0.5;
+                    let py = (double)(y + j) + 0.5;
+                    let color = sampler.Sample(in pixels, inverse.X(px, py), inverse.Y(px, py));
+                    c.Plot(x + i, y + j, weight == 4096 ? color : Attenuate(color, weight));
+                }
+                i += 1;
+            }
+            j += 1;
+        }
+    }
+    public void Paint(ref Canvas c, int x, int y, in Brush brush) {
+        let visible = Visible(c.ClipBounds(), x, y);
+        if (visible.Empty()) { return; }
+        let left = visible.Left;
+        let right = visible.Right;
+        let bottom = visible.Bottom;
+        let solid = brush.Constant();
+        // Use exactly the same order of operations as a direct path.
+        // Translating after inversion changes gradient rounding at ties.
+        let inverse = solid ? Affine() : transform.Shift((double)x, (double)y).Inverse();
+        let color = solid ? brush.Sample(0.0, 0.0) : (uint)0;
+        let mut j = visible.Top;
+        while (j < bottom) {
+            let mut i = left;
+            let mut span = -1;
+            while (i < right) {
+                let weight = Sample(j * width + i);
+                if (solid && weight == 4096) {
+                    if (span < 0) { span = i; }
+                } else {
+                    if (span >= 0) {
+                        c.Fill(Rect(x + span, y + j, x + i, y + j + 1), color);
+                        span = -1;
+                    }
+                    if (weight > 0) {
+                        let px = (double)(x + i) + 0.5;
+                        let py = (double)(y + j) + 0.5;
+                        let sample = solid ? color : brush.Sample(inverse.X(px, py), inverse.Y(px, py));
+                        c.Plot(x + i, y + j, weight == 4096 ? sample : Attenuate(sample, weight));
+                    }
+                }
+                i += 1;
+            }
+            if (span >= 0) { c.Fill(Rect(x + span, y + j, x + right, y + j + 1), color); }
+            j += 1;
+        }
+    }
+}

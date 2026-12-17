@@ -1,0 +1,932 @@
+module Kernel;
+import Platform.Byte;
+import Platform.Fetch;
+import Platform.Put;
+import Memory.Count;
+import Storage.Mount;
+import Storage.Resolve;
+import Storage.Path;
+import Storage.Record;
+import Storage.Publish;
+import Storage.Install;
+import Storage.Stage;
+import Storage.OpenId;
+import Storage.Get32;
+import Storage.Set32;
+import Components.Valid;
+import Components.Raw;
+import Libraries.ClassFile;
+import Components.ReadAsset;
+import Loader.Check;
+import Loader.Twin;
+import Access.Approve;
+import Access.FindProposal;
+import Access.Binding;
+import Access.AttachImage;
+import Access.Authorize;
+import Access.Permits;
+import Access.Revoke;
+import Access.ReadCode;
+import Access.ReadApproved;
+import Access.Propose;
+import Access.Confirm;
+import Access.CheckImage;
+import Access.ReplaceApp;
+import Jobs.InstallNamed;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Grant;
+import Processes.Peek;
+import Processes.Poke;
+import Settings.Transfer;
+import Settings.Section;
+import Settings.Scratch;
+import Settings.Encode;
+import Settings.Decode;
+import Settings.ImportSource;
+import Settings.Source;
+import Settings.Key;
+import Settings.Commit;
+import Settings.Find;
+import Settings.Read;
+import Settings.Session;
+import Storage.Release;
+import Releases.Activate;
+import Releases.PathFor;
+import Components.Entry;
+import Components.Prepare;
+import Processes.GrantFile;
+import Processes.Lookup;
+import Processes.Run;
+import Processes.Collect;
+import Processes.Create;
+import Processes.Unpin;
+import Processes.Drop;
+import Accounts.Base;
+import Access.Withdraw;
+import Broker.StateAt;
+import Broker.Enroll;
+import Broker.Requested;
+import Platform.Clock;
+import Processes.State;
+import Queues.BeginQueues;
+import Queues.Ready;
+import Queues.ReadyCount;
+import Queues.TakeReady;
+import Queues.Complete;
+import Queues.EndQueues;
+import Broker.Clear;
+import Broker.ClearClipboard;
+import Broker.Input;
+import Broker.Output;
+import Broker.DesktopRequest;
+import Broker.Notice;
+import Broker.Offer;
+import Broker.PairDrawing;
+import Broker.Member;
+import Applications.Plan;
+import Applications.MoveOrCopy;
+import Applications.Order;
+import Applications.Undo;
+
+int Name(string word, int n) {
+    let mut i = 0;
+    while (i < n) { Put(i, Byte(word, i)); i += 1; }
+    return n;
+}
+int Move(int id, string dest, int n) {
+    return Publish(0, Name(dest, n), 0, 0, 0, 6, id, 0);
+}
+int Empty(string dest, int n, int kind) {
+    if (Record(0, Name(dest, n), 0, 0, 0, 0, kind) != 0) { return -1; }
+    return Resolve(0, n);
+}
+int Program(string name, int n) {
+    if (InstallNamed(0, Name(name, n), n) != 0) { return -1; }
+    return Resolve(0, n);
+}
+// A damaged candidate with the same two transport sums as the
+// original has a valid header. No modified executable is run here.
+int OtherBytes(int n) {
+    let mut i = Stage() + 32;
+    while (i + 2 < Stage() + n) {
+        if (Fetch(i) < 255 && Fetch(i + 1) >= 2 && Fetch(i + 2) < 255) {
+            Put(i, Fetch(i) + 1);
+            Put(i + 1, Fetch(i + 1) - 2);
+            Put(i + 2, Fetch(i + 2) + 1);
+            return Check(1, Stage(), n);
+        }
+        i += 1;
+    }
+    return -1;
+}
+// Exercise the rollback path at every boundary of a directory copy
+// and move. The entry must be the last file to become visible.
+int Interrupted(int dir, int id, int moving) {
+    let mut until = 0;
+    while (until <= 4) {
+        let n = Name("Tmp", 3);
+        if (Plan(dir, id, 0, n) != 4) { return 3; }
+        let mut i = 0;
+        while (i < until) {
+            if (MoveOrCopy(Get32(Order(i)), moving) != 0) { return 4; }
+            i += 1;
+        }
+        if ((Resolve(0, Name("Tmp/Run", 7)) >= 0) != (until == 4)) { return 5; }
+        if (Undo(until, moving) != 0 || Resolve(0, Name("Tmp", 3)) >= 0 ||
+            Resolve(0, Name("Box/Run", 7)) != id || ReadCode(id) < 1 ||
+            Resolve(0, Name("Box/data/x", 10)) < 0) { return 6; }
+        until += 1;
+    }
+    return 0;
+}
+// Recompute the transport sums after altering one field, so the
+// decoder has to check the record itself.
+int Reject(int offset, int value) {
+    let n = ReadAsset(0, Name("swatch", 6));
+    let a = Stage();
+    if (n < 512 || Valid(a, n, 1, 0) != 1 || offset < 4 || offset > n - 4) { return -1; }
+    Set32(a + offset, value);
+    Repair(n);
+    return Valid(a, n, 1, 0);
+}
+int Repair(int n) {
+    let a = Stage();
+    let mut low = 1;
+    let mut high = 0;
+    let mut i = 4;
+    while (i < n) {
+        if (i == 24) { i = 28; }
+        low = (low + Fetch(a + i)) % 65521;
+        high = (high + low) % 65521;
+        i += 1;
+    }
+    Put(a + 24, low & 255); Put(a + 25, low >> 8);
+    Put(a + 26, high & 255); Put(a + 27, high >> 8);
+    return 0;
+}
+
+int RejectClass(int offset, int value) {
+    let n = ReadAsset(0, Name("Palette", 7));
+    if (offset < 4 || offset > n - 4) { return -1; }
+    Set32(Stage() + offset, value);
+    Repair(n);
+    return ClassFile(Stage(), n, 1, 0);
+}
+
+int BadPackage() {
+    let n = ReadAsset(0, Name("Palette", 7));
+    let a = Stage();
+    if (n <= 112 || ClassFile(a, n, 1, 0) != 1 ||
+        ClassFile(a, n - 1, 1, 0) != 0 || ClassFile(a, n, 0, 0) != 0) { return 1; }
+    let dep = 112 + Get32(a + 68);
+    let mut reloc = dep;
+    let mut i = 0;
+    while (i < Get32(a + 64)) {
+        reloc += 96 + Get32(a + reloc + 92);
+        i += 1;
+    }
+    let first = Get32(a + reloc);
+    let payload = Get32(a + 76);
+    let end = Get32(a + 80);
+    if (RejectClass(8, -1) != 0 || RejectClass(12, end) != 0 || RejectClass(20, 0) != 0 ||
+        RejectClass(28, 0) != 0 || RejectClass(32, 47) != 0 || RejectClass(64, 16) != 0 ||
+        RejectClass(68, -1) != 0 || RejectClass(72, 2147483647) != 0 || RejectClass(76, -1) != 0 ||
+        RejectClass(80, 0) != 0 || RejectClass(84, -1) != 0 || RejectClass(88, 2147483647) != 0 ||
+        RejectClass(92, -2) != 0 || RejectClass(96, 25) != 0 || RejectClass(100, 2) != 0 ||
+        RejectClass(104, end) != 0 || RejectClass(108, 0) != 0) { return 2; }
+    if (RejectClass(112, 2147483647) != 0 || RejectClass(116, 77) != 0 ||
+        RejectClass(dep + 84, 1) != 0 || RejectClass(dep + 88, 1) != 0 ||
+        RejectClass(dep + 92, 2147483647) != 0 || RejectClass(dep + 96, -3) != 0 ||
+        RejectClass(dep + 100, 0) != 0) { return 3; }
+    if (RejectClass(reloc, -1) != 0 || RejectClass(reloc, end - 3) != 0 ||
+        RejectClass(reloc + 4, 2147483647) != 0 || RejectClass(reloc + 8, 6) != 0 ||
+        RejectClass(reloc + 12, first) != 0 || RejectClass(payload + first, 1) != 0) { return 4; }
+    return 0;
+}
+
+int LayoutRecord(int r) {
+    if (Get32(r) <= 24) { return 0; }
+    let mut i = 0;
+    while (i < 24) {
+        if (Fetch(r + 8 + i) != Byte("Swatches.Pigment/layout ", i)) { return 0; }
+        i += 1;
+    }
+    return 1;
+}
+// A new system build extends the initialized state without changing
+// any contract. Give the loader a different-sized, checksummed package.
+int PublishKit(string path, int length, int extra) {
+    let n = ReadAsset(0, Name("Toolkit", 7));
+    let a = Stage();
+    if (n < 112 || n > 4194200) { return -1; }
+    if (extra != 0) {
+        let mut i = 0;
+        while (i < extra) { Put(a + n + i, 0); i += 1; }
+        Set32(a + 4, n + extra);
+        Set32(a + 84, Get32(a + 84) + extra);
+        Set32(a + 88, Get32(a + 88) + extra);
+        Repair(n + extra);
+    }
+    return Install(0, Name(path, length), n + extra);
+}
+int ToolkitChange(int app, int one) {
+    let folder = Empty("tiles", 5, 3);
+    let card = Empty("tiles/a", 7, 0);
+    if (folder < 0 || card < 0 || Empty("System", 6, 3) < 0 || Empty("System/Libraries", 16, 3) < 0) { return 1; }
+    let ticket = Approve(1, app, folder, 3);
+    let proposal = Propose(43, 1, app, Get32(OpenId(app) + 4), card, Get32(OpenId(card) + 4), 1);
+    if (ticket < 1 || proposal != 0 || Authorize(1, app, card, 3) != ticket) { return 2; }
+    if (PublishKit("System/Libraries/Toolkit", 24, 16) != 0) { return 3; }
+    let first = ReadApproved(ticket, 1, app, card, 3);
+    if (first < 1 || Confirm(43, 1) != -8 || Check(1, Stage(), first) != 0 ||
+        CheckImage(ticket, 1, app, card, 3, first) != first || Authorize(1, app, one, 1) < 1) { return 4; }
+    if (PublishKit("System/Libraries/Toolkit", 24, 32) != 0 ||
+        ReadApproved(ticket, 1, app, card, 3) != first + 16 || Authorize(2, app, card, 1) >= 0) { return 5; }
+    // Keep rejecting an altered launch buffer even after renewal.
+    if (OtherBytes(first + 16) != 0 || CheckImage(ticket, 1, app, card, 1, first + 16) >= 0) { return 6; }
+    // Even an identical copy in the app directory changes the authority.
+    if (PublishKit("Samples/Libraries/Toolkit", 25, 32) != 0 ||
+        ReadApproved(ticket, 1, app, card, 3) >= 0 || ReadCode(app) != first + 16) { return 7; }
+    let local = Approve(1, app, folder, 1);
+    if (local < 1 || local == ticket || Authorize(1, app, card, 3) >= 0 ||
+        ReadApproved(local, 1, app, card, 1) != first + 16) { return 8; }
+    if (PublishKit("Samples/Libraries/Toolkit", 25, 16) != 0 ||
+        ReadApproved(local, 1, app, card, 1) >= 0 || Permits(local, card, 1) != 0) { return 9; }
+    if (Revoke(1, app, folder) != 1 || Record(0, Name("Samples/Libraries/Toolkit", 25), 0, 0, 1, 0, 0) != 0 ||
+        Record(0, Name("System/Libraries/Toolkit", 24), 0, 0, 1, 0, 0) != 0) { return 10; }
+    return 0;
+}
+
+int ClassGraph(int file) {
+    let base = Empty("Samples", 7, 3);
+    if (base < 0 || Empty("Samples/Libraries", 17, 3) < 0) { return 1; }
+    let app = Program("Palette", 7);
+    if (app < 0 || Move(app, "Samples/Run", 11) != 0 || ReadCode(app) >= 0) { return 2; }
+    let swatches = Program("Swatches", 8);
+    if (swatches < 0 || Move(swatches, "Samples/Libraries/Swatches", 26) != 0) { return 3; }
+    let bytes = ReadCode(app);
+    if (bytes < 65568 || Check(1, Stage(), bytes) != 0 || Get32(Stage() + 34) != 0x49554c53 ||
+        Get32(Stage() + 48) != 4 || Twin(1, Stage()) >= 0) { return 4; }
+    let raw = Raw(app, bytes);
+    if (raw <= 112 || raw >= bytes || ClassFile(Stage(), raw, 1, 0) != 1) { return 5; }
+    let ticket = Approve(1, app, file, 3);
+    if (ticket < 1 || Permits(ticket, file, 1) != 1) { return 6; }
+    // A private file called Runtime never gets the allocator or syscall
+    // role. A library installed in place of a real provider is different.
+    let shadow = Program("Swatches", 8);
+    if (shadow < 0 || Move(shadow, "Samples/Libraries/Runtime", 25) != 0 ||
+        ReadCode(app) != bytes || CheckImage(ticket, 1, app, file, 3, bytes) != bytes) { return 7; }
+    let changed = ToolkitChange(app, file);
+    if (changed != 0) { return 20 + changed; }
+    let n = ReadAsset(0, Name("Swatches", 8));
+    let a = Stage();
+    if (n < 1 || ClassFile(a, n, 0, 0) != 1) { return 8; }
+    // Change the layout while keeping the binary well-formed. Approval
+    // must be lost and the application refused before any initializer.
+    let mut r = a + 112;
+    let end = r + Get32(a + 68);
+    while (r < end && LayoutRecord(r) == 0) { r += 8 + Get32(r); }
+    if (r >= end) { return 9; }
+    Put(r + 7 + Get32(r), 90);
+    Repair(n);
+    if (ClassFile(a, n, 0, 0) != 1 || Install(0, Name("Samples/Libraries/Swatches", 26), n) != 0 ||
+        Permits(ticket, file, 1) != 0 || ReadCode(app) >= 0) { return 10; }
+    if (Revoke(1, app, file) != 1) { return 11; }
+    return 0;
+}
+
+// Cross the inline and page boundaries in each direction. A stale
+// writer and a failed publication must leave all sections unchanged.
+int Sections(int p, int edit, int app) {
+    if (Section(p, edit, 4, 0, 0) >= 0 || Section(p, edit, 1, 1, 4093) >= 0 ||
+        Section(p, edit, 0, 1, -1) >= 0) { return 1; }
+    let mut part = 3;
+    while (part > 0) {
+        if (Section(p, edit, part, 0, 0) != 0) { return 2; }
+        Poke(p, 4, part * 43);
+        Poke(p, 4095, part * 61);
+        if (Section(p, edit, part, 1, 4092) != 5 - part ||
+            Section(p, edit, part, 1, 0) != -8) { return 3; }
+        part -= 1;
+    }
+    if (Transfer(p, edit, 0, 0) != 1 || Peek(p, 4) != 200 ||
+        Transfer(p, edit, 1, 512) != 5 || Transfer(p, edit, 0, 0) != 512 ||
+        Transfer(p, edit, 1, 1) != 6) { return 4; }
+    part = 1;
+    while (part < 4) {
+        if (Section(p, edit, part, 0, 0) != 4092 || Peek(p, 4) != part * 43 ||
+            Peek(p, 4095) != part * 61) { return 5; }
+        part += 1;
+    }
+    if (Section(p, edit, 2, 1, 0) != 7 || Section(p, edit, 2, 0, 0) != 0 ||
+        Section(p, edit, 3, 0, 0) != 4092 || Peek(p, 4) != 129 || Peek(p, 4095) != 183) { return 6; }
+    let a = Scratch();
+    let id = Find(Key());
+    if (id < 0 || Read(a, id) != 0 || Get32(a + 144) != 7 ||
+        Get32(a + 16) != Release(OpenId(app))) { return 7; }
+    Set32(a + 144, 8);
+    Set32(a + 152, 513);
+    if (Commit(1, a, 7, -1) != -1) { return 8; }
+    Set32(a + 152, 1);
+    Put(a + 176, 202);
+    if (Commit(1, a, 7, 1) >= 0 || Commit(1, a, 6, -1) != -8 ||
+        Read(a, id) != 0 || Get32(a + 144) != 7 || Fetch(a + 176) != 200) { return 9; }
+    let data = Stage();
+    if (Encode(data, a) != 4109 || Get32(data) != 0x31545053 ||
+        Get32(data + 4) != 4109 || Get32(data + 8) != 1 || Get32(data + 12) != 4092 ||
+        Fetch(data + 16) != 200 || Fetch(data + 17) != 43 || Fetch(data + 4108) != 61 ||
+        Decode(Source(), data, 4109) != 0 || Get32(Source() + 160) != 0 ||
+        Get32(Source() + 164) != 0 || Get32(Source() + 12) != 0) { return 13; }
+    Set32(data + 12, 4093);
+    if (Decode(Source(), data, 4109) == 0 || Decode(Source(), data, 4110) == 0 ||
+        ImportSource(2, id) == 0 || ImportSource(1, id) != 0 || Get32(Source() + 164) != 0 ||
+        Get32(Source() + 8) != 0) { return 14; }
+    if (Move(id, "leak", 4) == 0 || Publish(0, Name("leak", 4), 0, 0, 0, 0, id, 0) == 0 ||
+        Approve(1, app, id, 1) >= 0 || Resolve(0, Name("leak", 4)) >= 0) { return 10; }
+    return 0;
+}
+// Simulate loss before dispatch, after dispatch, after flushing and
+// after publication. Data keys must move together with the code bytes.
+int Restart(int app, int original, int twin) {
+    let current = Release(OpenId(app));
+    let archive = Resolve(0, PathFor(app, original));
+    if (archive < 0 || Entry(archive) >= 0 || ReadCode(archive) >= 0 ||
+        Prepare(archive, app, 1) >= 0) { return 1; }
+    let mut step = 1;
+    while (step <= 4) {
+        let result = Activate(app, original, step);
+        if (result != (step == 1 ? 6 : 5) || Mount() != 0) { return 2 + step; }
+        let active = Release(OpenId(app));
+        if (active != (step == 1 ? current : original) || ReadCode(app) < 1 ||
+            Twin(1, Stage()) != (step == 1 ? -1 : twin)) { return 7 + step; }
+        let p = Spawn(9, NextJob());
+        if (p < 0 || Session(p, 1, app, 0) != 65536 ||
+            Transfer(p, 65536, 0, 0) != (step == 1 ? 0 : 1) ||
+            (step > 1 && (Peek(p, 4) != 200 || Peek(p, 0) != 7))) { return 12 + step; }
+        Collect(p);
+        if (active == original && (Activate(app, current, 0) != 0 || Mount() != 0 ||
+            Release(OpenId(app)) != current || ReadCode(app) < 1 || Twin(1, Stage()) != -1)) { return 17 + step; }
+        step += 1;
+    }
+    return 0;
+}
+
+// Exercise the supervisor without a graphics device. Only this kernel
+// fixture assigns boot-image identities to the tiny hosted processes.
+int UtilityRole(int job, int role) {
+    let p = Spawn(9, job);
+    if (p < 0 || Grant(p, 0, 7, 1, role) == 0) { return -1; }
+    Set32(0x50d00000 + p * 192 + 4, 37);
+    Clear(p);
+    Enroll(p);
+    Set32(StateAt(p), 2);
+    if (Grant(p, 0, 7, 1, role) != 0) { return -1; }
+    return p;
+}
+int DeskName(int p, string word, int n) {
+    Poke(p, 24, n);
+    let mut i = 0;
+    while (i < n) { Poke(p, 25 + i, Byte(word, i)); i += 1; }
+    return 0;
+}
+int ConnectEvent(int owner, int p, int handle) {
+    let events = Create();
+    if (events < 0 || Grant(p, 14, 2, 1, events) < 0 ||
+        Grant(owner, handle, 2, 2, events) < 0) { return -1; }
+    return Unpin(events);
+}
+int DragTest(int owner, int job, int files, int text, int id) {
+    if (ConnectEvent(owner, files, 9) != 0 || ConnectEvent(owner, text, 10) != 0) { return 1; }
+    Poke(owner, 0, 10); Poke(owner, 1, 9);
+    if (DesktopRequest(owner, 40) >= 0 || DesktopRequest(files, 40) >= 0) { return 2; }
+    Poke(owner, 0, 9); Poke(owner, 1, 10);
+    let token = DesktopRequest(owner, 40);
+    if (token < 1) { return 3; }
+    Output(files, 0, token + 1);
+    Output(files, 8, id); Output(files, 20, Get32(OpenId(id) + 4));
+    if (DesktopRequest(files, 18) >= 0) { return 4; }
+    Output(files, 0, token); Poke(files, 4, 1);
+    if (DesktopRequest(files, 18) != 0 || DesktopRequest(files, 18) >= 0 ||
+        DesktopRequest(owner, 41) != 2 || DesktopRequest(owner, 41) != 0) { return 5; }
+    let h = DesktopRequest(text, 22);
+    if (h < 1 || Lookup(text, h, 3, 1) != id || Lookup(text, h, 3, 2) >= 0 || Drop(text, h) < 0) { return 6; }
+    let target = UtilityRole(job, 6);
+    if (ConnectEvent(owner, target, 11) != 0) { return 7; }
+    Poke(owner, 1, 11);
+    let old = DesktopRequest(owner, 40);
+    if (old <= token) { return 8; }
+    Collect(target);
+    let replacement = UtilityRole(job, 6);
+    if (replacement != target) { return 9; }
+    Output(files, 0, old);
+    if (DesktopRequest(files, 18) >= 0 || DesktopRequest(replacement, 22) != 0) { return 10; }
+    Collect(replacement);
+    return 0;
+}
+
+int TaskTest(int owner, int job, int files) {
+    let old = UtilityRole(job, 6);
+    if (old < 0 || ConnectEvent(owner, old, 12) != 0) { return 1; }
+    Output(owner, 4, old);
+    if (DesktopRequest(files, 50) != -1 || DesktopRequest(owner, 50) != old + 1 ||
+        Input(owner, 8) != old || Input(owner, 20) != 6 || Input(owner, 24) <= 0) { return 2; }
+    Poke(owner, 67, 12);
+    if (DesktopRequest(owner, 52) >= 0 || DesktopRequest(owner, 51) != 8 || DesktopRequest(owner, 52) >= 0) { return 3; }
+    Poke(owner, 0, 12);
+    if (DesktopRequest(owner, 53) != 0 || Get32(Requested(old)) != 0) { return 4; }
+    if (DesktopRequest(owner, 51) != 8) { return 5; }
+    Collect(old);
+    let fresh = UtilityRole(job, 6);
+    if (fresh != old || DesktopRequest(owner, 51) >= 0 || DesktopRequest(owner, 52) >= 0) { return 6; }
+    Output(owner, 4, fresh);
+    if (DesktopRequest(owner, 50) != fresh + 1 || DesktopRequest(owner, 51) != 0) { return 7; }
+    // Model a client that never replied. Exercise the real timeout
+    // comparison across the clock wrap without sleeping in the probe.
+    Set32(Requested(fresh), (((Clock() & 0x3fffffff) + 0x3ffffed3) & 0x3fffffff) + 1);
+    // Force stopping a runnable client must remove its FIFO link.
+    // A later dispatch must never restart a stopped process.
+    BeginQueues(1, job, 0);
+    Ready(files);
+    Ready(fresh);
+    Ready(owner);
+    if (DesktopRequest(owner, 52) != 0 || State(fresh) != 4 || DesktopRequest(owner, 52) >= 0) { return 8; }
+    if (ReadyCount() != 2 || TakeReady(0) != files || Complete(0, files, 0) != 0 ||
+        TakeReady(0) != owner || Complete(0, owner, 0) != 0 || ReadyCount() != 0) { return 9; }
+    EndQueues();
+    Collect(fresh);
+    return 0;
+}
+
+int ClipTest(int job, int text, int files) {
+    let other = UtilityRole(job, 6);
+    Output(text, 0, 131072); Output(text, 4, 4096);
+    Poke(text, 4095, 196);
+    if (DesktopRequest(text, 25) != 4096 || DesktopRequest(files, 26) != -1) { return 1; }
+    Poke(text, 4095, 1);
+    Output(text, 0, 131073);
+    if (DesktopRequest(text, 25) >= 0) { return 2; }
+    Output(other, 0, 131072); Output(other, 4, 4095);
+    if (DesktopRequest(other, 26) != -3) { return 3; }
+    Output(other, 4, 4096);
+    if (DesktopRequest(other, 26) != 4096 || Peek(other, 4095) != 196) { return 4; }
+    ClearClipboard();
+    if (DesktopRequest(other, 26) != 0) { return 5; }
+    Collect(other);
+    return 0;
+}
+int ProfileTest(int job, int owner, int text) {
+    let p = UtilityRole(job, 7);
+    let old = UtilityRole(job, 7);
+    if (p < 0 || old < 0 || DesktopRequest(text, 80) >= 0 || DesktopRequest(p, 10) >= 0 ||
+        DesktopRequest(p, 82) >= 0 || DesktopRequest(p, 83) >= 0) { return 1; }
+    if (DesktopRequest(p, 80) != 0 || Input(p, 0) != 0 || Input(p, 4) != 0 ||
+        Input(p, 8) != 0 || DesktopRequest(old, 80) != 0) { return 2; }
+    Output(p, 0, 5);
+    if (DesktopRequest(p, 81) >= 0 || DesktopRequest(p, 85) >= 0) { return 3; }
+    Output(p, 0, 26);
+    if (DesktopRequest(p, 81) != 0 || Input(p, 4) <= 0 ||
+        DesktopRequest(owner, 85) != 1 || Input(owner, 0) != 26 ||
+        DesktopRequest(owner, 85) != 0 || DesktopRequest(old, 81) != -8 ||
+        DesktopRequest(old, 80) != 0 || Input(old, 0) != 26) { return 4; }
+    if (DesktopRequest(p, 84) != 0 || DesktopRequest(owner, 85) != 2) { return 5; }
+    Set32(Base() + 4, 1);
+    if (DesktopRequest(old, 80) >= 0 || DesktopRequest(p, 81) >= 0) { return 6; }
+    Set32(StateAt(p), 1);
+    if (DesktopRequest(p, 80) != 0 || Input(p, 8) != 1 || Input(p, 0) != 0 ||
+        DesktopRequest(p, 82) != 0 || Input(p, 4) != 0) { return 7; }
+    Output(p, 0, 8);
+    if (DesktopRequest(p, 83) != 0 || DesktopRequest(owner, 85) != 0 || Input(owner, 0) != 0) { return 8; }
+    Set32(Base() + 4, 0);
+    if (DesktopRequest(owner, 85) != 0 || Input(owner, 0) != 8 || DesktopRequest(p, 80) >= 0) { return 9; }
+    Set32(Base() + 4, 2);
+    if (DesktopRequest(owner, 85) != 0 || Input(owner, 0) != 26 || DesktopRequest(p, 83) >= 0) { return 10; }
+    Collect(old); Collect(p);
+    return 0;
+}
+int NotificationTest(int owner, int text, int files) {
+    if (DesktopRequest(owner, 90) != 0 || DesktopRequest(text, 90) != -1 ||
+        DesktopRequest(owner, 91) >= 0 || DesktopRequest(files, 91) >= 0 ||
+        DesktopRequest(text, 95) >= 0 || DesktopRequest(text, 96) >= 0) { return 1; }
+    let mut i = 0;
+    while (i < 23) {
+        if (DesktopRequest(text, 91 + i % 4) != 0) { return 2; }
+        i += 1;
+    }
+    i = 7;
+    while (i < 23) {
+        if (DesktopRequest(owner, 90) != 1 + i % 4) { return 3; }
+        i += 1;
+    }
+    if (DesktopRequest(owner, 90) != 0 || DesktopRequest(text, 92) != 0) { return 4; }
+    Set32(Base() + 4, 0);
+    if (DesktopRequest(owner, 90) >= 0 || DesktopRequest(text, 91) >= 0) { return 5; }
+    Set32(Base() + 4, 1);
+    if (DesktopRequest(owner, 90) != 0 || DesktopRequest(text, 91) >= 0) { return 6; }
+    Set32(Base() + 4, 2);
+    return DesktopRequest(owner, 90) == 0 ? 0 : 7;
+}
+int ProvisionalTest(int job, int editor) {
+    let picker = UtilityRole(job, 12);
+    if (picker < 0) { return 1; }
+    let mut pass = 0;
+    while (pass < 3) {
+        Set32(StateAt(picker) + 4, editor + 1);
+        Set32(StateAt(editor) + 8, picker + 1);
+        Output(picker, 0, 0);
+        DeskName(picker, "lake", 4);
+        if (DesktopRequest(picker, 17) != 0) { return 2; }
+        let id = Resolve(0, Name("Users/ana/lake", 14));
+        if (id < 0) { return 3; }
+        if (pass == 1 && Empty("Users/ana/lake", 14, 0) != id) { return 4; }
+        let handle = DesktopRequest(editor, 22);
+        if (pass == 1) {
+            // Someone else published an empty revision during delivery.
+            if (handle != -10 || Notice(editor) != 0) { return 5; }
+        } else {
+            if (handle < 1 || Lookup(editor, handle, 3, 2) != id) { return 6; }
+            if (pass == 2 && Empty("Users/ana/lake", 14, 0) != id) { return 7; }
+            if (Drop(editor, handle) != 0) { return 8; }
+        }
+        if (pass == 0) {
+            if (OpenId(id) >= 0) { return 9; }
+        } else {
+            if (OpenId(id) < 0 || Record(0, Name("Users/ana/lake", 14), 0, 0, 1, 0, 0) != 0) { return 10; }
+        }
+        pass += 1;
+    }
+    Collect(picker);
+    return 0;
+}
+// Emulate only the immutable identities here, just as UtilityRole does.
+// The end-to-end test uses the real SLX images and desktop launcher.
+int DrawingTest(int owner, int job, int files, int text, int file, int outside) {
+    let editor = Spawn(9, job);
+    let writer = Spawn(9, job);
+    if (editor < 0 || writer < 0 || Grant(text, 0, 7, 1, 14) == 0 ||
+        Grant(writer, 0, 7, 1, 15) == 0 || PairDrawing(editor, writer) == 0) { return 1; }
+    Set32(0x50d00000 + editor * 192 + 4, 32);
+    Set32(0x50d00000 + writer * 192 + 4, 32);
+    if (Grant(editor, 0, 7, 1, 5) == 0 || PairDrawing(editor, writer) != 0 ||
+        Enroll(editor) < 0 || Member(owner, editor) != 1 || Member(owner, writer) != 0 ||
+        DesktopRequest(editor, 10) >= 0 || DesktopRequest(editor, 11) >= 0 ||
+        DesktopRequest(writer, 10) >= 0 || DesktopRequest(writer, 22) >= 0 ||
+        DesktopRequest(text, 27) >= 0 || DesktopRequest(files, 28) >= 0 ||
+        DesktopRequest(writer, 28) >= 0) { return 2; }
+    let chooser = UtilityRole(job, 11);
+    if (chooser < 0 || DesktopRequest(editor, 36) >= 0) { return 16; }
+    Set32(StateAt(editor) + 8, chooser + 1);
+    if (DesktopRequest(editor, 36) >= 0) { return 17; }
+    Set32(StateAt(chooser) + 4, editor + 1);
+    if (DesktopRequest(writer, 36) >= 0 || DesktopRequest(editor, 36) != 0 ||
+        DesktopRequest(editor, 36) >= 0 || DesktopRequest(chooser, 10) >= 0 ||
+        Notice(chooser) != 1 || DesktopRequest(editor, 22) != -1 || Notice(editor) != 0) { return 18; }
+    Collect(chooser);
+    let provisional = ProvisionalTest(job, editor);
+    if (provisional != 0) { return 20 + provisional; }
+    if (Offer(files, writer, file, 3, 0) >= 0 || Offer(files, editor, outside, 3, 0) >= 0 ||
+        Offer(files, editor, file, 1, 0) != 0 || Notice(editor) != 1) { return 3; }
+    let read = DesktopRequest(editor, 22);
+    Poke(editor, 0, read);
+    if (read < 1 || Lookup(editor, read, 3, 1) != file || DesktopRequest(editor, 27) >= 0 ||
+        DesktopRequest(writer, 28) >= 0 || Drop(editor, read) != 0) { return 4; }
+    if (Offer(files, editor, file, 3, 1) != 0) { return 5; }
+    let ticket = Get32(StateAt(editor) + 12);
+    let editable = DesktopRequest(editor, 22);
+    Poke(editor, 0, editable);
+    if (editable < 1 || Lookup(editor, editable, 3, 3) != file || Input(editor, 4) != 1 ||
+        DesktopRequest(editor, 27) != 0 || DesktopRequest(editor, 27) >= 0 ||
+        DesktopRequest(editor, 28) >= 0) { return 6; }
+    let copy = DesktopRequest(writer, 28);
+    if (copy < 1 || DesktopRequest(writer, 28) >= 0 || Lookup(writer, copy, 3, 2) != file ||
+        Lookup(writer, copy, 3, 1) >= 0 || GrantFile(writer, 6, 2, file, ticket) >= 0 ||
+        Drop(writer, copy) != 0 || Lookup(editor, editable, 3, 3) != file) { return 7; }
+    if (DesktopRequest(editor, 27) != 0) { return 8; }
+    let borrowed = DesktopRequest(writer, 28);
+    if (borrowed < 1 || Withdraw(2, ticket) != 1 || Lookup(writer, borrowed, 3, 2) != -10 ||
+        Lookup(editor, editable, 3, 3) != -10 || DesktopRequest(editor, 27) != -10) { return 9; }
+    if (Offer(files, editor, file, 3, 1) != 0) { return 10; }
+    let last = DesktopRequest(editor, 22);
+    Poke(editor, 0, last);
+    if (last < 1 || DesktopRequest(editor, 27) != 0 || Drop(editor, last) != 0 ||
+        DesktopRequest(writer, 28) != -10) { return 11; }
+    if (Offer(files, editor, file, 3, 1) != 0) { return 12; }
+    let h = DesktopRequest(editor, 22);
+    Poke(editor, 0, h);
+    if (h < 1 || DesktopRequest(editor, 27) != 0) { return 13; }
+    let final = DesktopRequest(writer, 28);
+    if (final < 1 || Lookup(writer, final, 3, 2) != file) { return 14; }
+    Collect(editor);
+    if (Lookup(writer, final, 3, 2) != -10 || Get32(StateAt(writer) + 24) != 0 ||
+        DesktopRequest(writer, 28) >= 0) { return 15; }
+    Collect(writer);
+    return 0;
+}
+
+int Present(int p, int app, int file, int kind, int rights) {
+    Output(p, 0, app);
+    Output(p, 4, Get32(OpenId(app) + 4));
+    Output(p, 8, file);
+    Output(p, 12, kind);
+    Output(p, 16, rights);
+    Output(p, 20, Get32(OpenId(file) + 4));
+    return DesktopRequest(p, 38);
+}
+// A graphical launch with no document has a settings handle of its own.
+// The same installation may be open in several processes simultaneously.
+int DesktopBindings(int job, int app, int file, int view) {
+    let a = UtilityRole(job, 16);
+    let b = Spawn(9, job);
+    let c = Spawn(9, job);
+    if (a < 0 || b < 0 || c < 0 || DesktopRequest(view, 43) != -1 || DesktopRequest(a, 10) != -1 ||
+        DesktopRequest(a, 30) != -1 || DesktopRequest(a, 38) != -1 || DesktopRequest(a, 39) != -1) { return 1; }
+    Output(a, 4, 0);
+    // The console reader is a possible recipient of grants, but the
+    // desktop launcher must not offer it a display connection.
+    let bytes = ReadCode(app);
+    if (DesktopRequest(a, 37) != 0 || bytes < 1) { return 2; }
+    let first = AttachImage(b, 2, app, bytes);
+    let second = AttachImage(c, 2, app, bytes);
+    if (first <= 65536 || second <= 65536 || first == second || Grant(b, 15, 6, 3, first) != 0 ||
+        Grant(c, 15, 6, 3, second) != 0 || Transfer(b, second, 0, 0) != -1 ||
+        Transfer(c, first, 0, 0) != -1 || Transfer(b, first, 0, 0) != 0 || Transfer(c, second, 0, 0) != 0 ||
+        Authorize(2, app, file, 1) >= 0 || GrantFile(b, 2, 1, file, first) >= 0) { return 3; }
+    Poke(b, 4, 154);
+    if (Transfer(b, first, 1, 1) != 1 || Transfer(c, second, 1, 1) != -8 ||
+        Transfer(c, second, 0, 0) != 1 || Peek(c, 4) != 154) { return 4; }
+    Set32(Base() + 4, 1);
+    if (Transfer(b, first, 0, 0) != -1 || Transfer(c, second, 0, 0) != -1) { return 5; }
+    Set32(Base() + 4, 2);
+    if (Drop(b, 15) != 0 || Transfer(b, first, 0, 0) != -1 || Transfer(c, second, 0, 0) != 1) { return 6; }
+    Name("Apps/Kit/Run reader", 19);
+    if (InstallNamed(13, 6, 12) != 0 || Transfer(c, second, 0, 0) != -1) { return 7; }
+    Collect(c); Collect(b); Collect(a);
+    if (Get32(Binding(first - 65537)) != 0 || Get32(Binding(second - 65537)) != 0) { return 8; }
+    return 0;
+}
+int ApprovalTest(int job, int view, int files, int plain, int outside) {
+    if (Empty("Apps", 4, 3) < 0 || Empty("Apps/Kit", 8, 3) < 0) { return 1; }
+    Name("Apps/Kit/Run reader", 19);
+    if (InstallNamed(13, 6, 12) != 0) { return 2; }
+    let app = Resolve(0, 12);
+    let dir = Empty("Users/ana/art", 13, 3);
+    let item = Empty("Users/ana/art/page", 18, 0);
+    let second = UtilityRole(job, 10);
+    if (app < 0 || dir < 0 || item < 0 || second < 0) { return 3; }
+    Output(view, 4, 0);
+    let next = DesktopRequest(view, 37);
+    if (next < 1 || Input(view, 8) != app || Input(view, 20) != Get32(OpenId(app) + 4) ||
+        Peek(view, 24) != 12 || DesktopRequest(files, 37) != -1) { return 4; }
+    Output(view, 4, next);
+    if (DesktopRequest(view, 37) != 0 || Present(files, app, plain, 0, 3) != -1 ||
+        Present(view, app, outside, 0, 1) != -8 || Present(view, app, item, 3, 3) != -8 ||
+        Present(view, app, item, 0, 2) != -1 || DesktopRequest(view, 39) != -1) { return 5; }
+    let hidden = Resolve(0, Name("reader", 6));
+    if (hidden < 0 || Present(view, hidden, plain, 0, 3) != -8) { return 6; }
+    // The queue head may be partway through a save. Neither opening
+    // the review nor trying to commit can touch the staged bytes.
+    Set32(35132, 1);
+    Set32(Stage(), 777);
+    if (Present(view, app, item, 0, 3) != -6 || Get32(Stage()) != 777) { return 7; }
+    Set32(35132, 0);
+    if (Present(view, app, item, 0, 1) != 0 || Peek(view, 24) != 18 || Peek(view, 160) != 12 ||
+        Authorize(2, app, item, 1) >= 0 || DesktopRequest(second, 39) != -1 ||
+        DesktopRequest(view, 42) != 0 || DesktopRequest(view, 39) != -1) { return 8; }
+    if (Present(view, app, item, 0, 1) != 0) { return 9; }
+    Set32(35132, 1);
+    Set32(Stage(), 411);
+    if (DesktopRequest(view, 39) != -6 || Get32(Stage()) != 411) { return 10; }
+    Set32(35132, 0);
+    // Changing user memory after review cannot widen or redirect a grant.
+    Output(view, 8, plain); Output(view, 16, 3);
+    Set32(Base() + 4, 1);
+    if (DesktopRequest(view, 39) != -1) { return 11; }
+    Set32(Base() + 4, 2);
+    let read = DesktopRequest(view, 39);
+    if (read < 1 || DesktopRequest(view, 39) != -1 || Authorize(2, app, item, 1) != read ||
+        Authorize(2, app, item, 3) >= 0 || Authorize(1, app, item, 1) >= 0 ||
+        Authorize(2, app, plain, 1) >= 0) { return 12; }
+    if (Present(view, app, item, 0, 3) != read || Present(second, app, item, 0, 3) != read) { return 13; }
+    let changed = DesktopRequest(second, 39);
+    if (changed < 1 || changed == read || DesktopRequest(view, 39) != -8 ||
+        Permits(read, item, 1) != 0 || Permits(changed, item, 3) != 1) { return 14; }
+    if (Present(view, app, item, 0, 1) != changed || Withdraw(2, changed) != 1 ||
+        DesktopRequest(view, 39) != -8 || Authorize(2, app, item, 1) >= 0) { return 15; }
+    if (Present(view, app, dir, 3, 3) != 0) { return 16; }
+    let folder = DesktopRequest(view, 39);
+    if (folder < 1 || Authorize(2, app, item, 3) != folder || Authorize(2, app, plain, 1) >= 0 ||
+        Withdraw(2, folder) != 1) { return 17; }
+    if (Present(view, app, item, 0, 3) != 0 || Move(item, "Users/ana/art/book", 18) != 0 ||
+        DesktopRequest(view, 39) != -8 || Authorize(2, app, item, 1) >= 0) { return 18; }
+    if (Present(view, app, item, 0, 3) != 0) { return 19; }
+    Name("Apps/Kit/Run hello", 18);
+    if (InstallNamed(13, 5, 12) != 0 || DesktopRequest(view, 39) != -8 ||
+        Authorize(2, app, item, 1) >= 0) { return 20; }
+    if (Present(second, app, dir, 3, 3) != 0) { return 21; }
+    Collect(second);
+    if (FindProposal(second) >= 0 || Authorize(2, app, item, 1) >= 0) { return 22; }
+    if (Present(view, app, dir, 3, 3) != 0 || Revoke(2, -1, -1) != 0 ||
+        DesktopRequest(view, 39) != -1) { return 23; }
+    let status = DesktopBindings(job, app, item, view);
+    return status == 0 ? 0 : 23 + status;
+}
+int FileChoices(int outside) {
+    let root = Empty("Users", 5, 3);
+    let home = Empty("Users/ana", 9, 3);
+    let id = Empty("Users/ana/plain", 15, 0);
+    let other = Empty("Users/ana/other", 15, 0);
+    if (root < 0 || home < 0 || id < 0 || other < 0) { return 1; }
+    let record = Base() + 256;
+    Set32(Base(), 2); Set32(Base() + 4, 2);
+    Put(record, 3); Set32(record + 4, home);
+    Put(record + 8, 97); Put(record + 9, 110); Put(record + 10, 97);
+    let job = NextJob();
+    let owner = Spawn(9, job);
+    let port = Create();
+    if (owner < 0 || port < 0 || Grant(owner, 0, 5, 2, port) != 0 || Unpin(port) != 0) { return 2; }
+    Set32(35628, owner + 1);
+    let files = UtilityRole(job, 5);
+    let text = UtilityRole(job, 6);
+    let view = UtilityRole(job, 10);
+    if (files < 0 || text < 0 || view < 0 || DesktopRequest(text, 10) != -1 || DesktopRequest(text, 70) != -1 ||
+        DesktopRequest(owner, 10) != -1 || DesktopRequest(text, 31) != -1) { return 3; }
+    let alerts = NotificationTest(owner, text, files);
+    if (alerts != 0) { return 90 + alerts; }
+    let profile = ProfileTest(job, owner, text);
+    if (profile != 0) { return 75 + profile; }
+    let draw = DrawingTest(owner, job, files, text, id, outside);
+    if (draw != 0) { return 100 + draw; }
+    let drag = DragTest(owner, job, files, text, id);
+    if (drag != 0) { return 30 + drag; }
+    let task = TaskTest(owner, job, files);
+    if (task != 0) { return 50 + task; }
+    let clipboard = ClipTest(job, text, files);
+    if (clipboard != 0) { return 20 + clipboard; }
+    Output(files, 0, 0); Output(files, 4, 0);
+    let cursor = DesktopRequest(files, 10);
+    if (cursor <= 0 || Input(files, 8) != id || Peek(files, 24) != 5) { return 4; }
+    Output(files, 4, cursor);
+    let end = DesktopRequest(files, 10);
+    if (end <= 0 || Input(files, 8) != other) { return 5; }
+    Output(files, 4, end);
+    if (DesktopRequest(files, 10) != 0) { return 6; }
+    Output(files, 8, outside); Output(files, 20, Get32(OpenId(outside) + 4));
+    if (DesktopRequest(files, 13) >= 0 || Notice(text) != 0) { return 7; }
+    Output(files, 8, id); Output(files, 20, 0);
+    if (DesktopRequest(files, 14) != -8) { return 8; }
+    Output(files, 20, Get32(OpenId(id) + 4));
+    if (DesktopRequest(files, 14) != 0 || Notice(text) != 1) { return 9; }
+    let ticket = Get32(StateAt(text) + 12);
+    Set32(Base() + 4, 0);
+    if (Notice(text) != 0 || DesktopRequest(text, 22) != 0 ||
+        Get32(StateAt(text) + 12) != ticket || DesktopRequest(files, 10) != -1) { return 20; }
+    Set32(Base() + 4, 2);
+    if (Notice(text) != 1) { return 21; }
+    if (GrantFile(files, 8, 1, id, ticket) == 0 || Permits(ticket, other, 1) != 0 ||
+        Permits(ticket, id, 2) != 0 || Withdraw(1, ticket) >= 0) { return 10; }
+    let handle = DesktopRequest(text, 22);
+    if (handle < 1 || Lookup(text, handle, 3, 1) != id || Lookup(text, handle, 3, 2) >= 0 ||
+        DesktopRequest(text, 22) != 0 || DesktopRequest(files, 13) != 0) { return 11; }
+    let grant = Get32(StateAt(text) + 12);
+    let writable = DesktopRequest(text, 22);
+    if (writable < 1 || Lookup(text, writable, 3, 3) != id || Drop(text, handle) != 0 ||
+        Permits(ticket, id, 1) != 0 || Permits(grant, id, 3) != 1) { return 12; }
+    Output(view, 4, 0);
+    if (DesktopRequest(view, 30) < 1 || Input(view, 8) != grant || Input(view, 16) != 6 ||
+        Input(view, 12) != 3 || DesktopRequest(view, 31) != 1 ||
+        Lookup(text, writable, 3, 1) != -10 || DesktopRequest(view, 31) >= 0 ||
+        DesktopRequest(owner, 90) != 11 || DesktopRequest(owner, 90) != 0) { return 13; }
+    DeskName(files, "../bad", 6);
+    if (DesktopRequest(files, 11) >= 0) { return 14; }
+    DeskName(files, "plain", 5);
+    if (DesktopRequest(files, 11) != -8) { return 15; }
+    DeskName(files, "copy", 4);
+    let copy = DesktopRequest(files, 11);
+    if (copy < 0 || Resolve(0, Name("Users/ana/copy", 14)) != copy) { return 16; }
+    Set32(Base() + 4, 1);
+    if (DesktopRequest(files, 10) != -1 || DesktopRequest(view, 30) != -1) { return 17; }
+    Set32(Base() + 4, 2);
+    if (DesktopRequest(files, 13) != 0) { return 18; }
+    let last = Get32(StateAt(text) + 12);
+    Collect(text);
+    if (Permits(last, id, 1) != 0) { return 19; }
+    let approval = ApprovalTest(job, view, files, id, outside);
+    if (approval != 0) { return approval + 123; }
+    Collect(view); Collect(files);
+    Set32(35628, 0);
+    Collect(owner);
+    Set32(Base(), 0); Set32(Base() + 4, 0);
+    return 0;
+}
+
+int KernelMain() {
+    if (Mount() != 0) { return 1; }
+    let pages = Count(0);
+    let app = Program("reader", 6);
+    let second = Program("hello", 5);
+    let dir = Empty("art", 3, 3);
+    let photo = Empty("art/one", 7, 0);
+    let outside = Empty("artist", 6, 0);
+    if (app < 0 || second < 0 || dir < 0 || photo < 0 || outside < 0) { return 2; }
+    let selected = FileChoices(outside);
+    if (selected != 0) { return 100 + selected; }
+    if (ReadCode(app) < 1) { return 90; }
+    let original = Release(OpenId(app));
+    let twin = Twin(1, Stage());
+    let edit = Approve(1, app, dir, 3);
+    if (edit < 1 || Authorize(1, app, photo, 3) != edit || Authorize(2, app, photo, 1) >= 0 ||
+        Authorize(1, app, outside, 1) >= 0 || Authorize(1, second, photo, 1) >= 0) { return 3; }
+    if (Approve(1, dir, photo, 1) >= 0 || Approve(1, app, second, 1) >= 0 ||
+        Path(0, Name("art/../artist", 13)) != 0 || Path(0, Name("art//one", 8)) != 0) { return 4; }
+    if (Move(second, "art/tool", 8) != 0 || Authorize(1, second, photo, 1) >= 0 ||
+        Authorize(1, app, second, 1) >= 0) { return 5; }
+    if (Publish(0, Name("clone", 5), 0, 0, 0, 2, app, 0) != 0 ||
+        Authorize(1, Resolve(0, 5), photo, 1) >= 0) { return 6; }
+    if (Move(app, "renamed", 7) != 0 || Authorize(1, app, photo, 3) != edit) { return 7; }
+    let job = NextJob();
+    let p = Spawn(9, job);
+    if (p < 0 || GrantFile(p, 2, 3, photo, edit) != 0 || Lookup(p, 2, 3, 3) != photo) { return 8; }
+    if (Grant(p, 15, 6, 3, edit) != 0 || Grant(p, 12, 6, 3, edit) == 0 ||
+        Transfer(p, edit, 0, 0) != 0 || Peek(p, 0) != 0) { return 23; }
+    Poke(p, 4, 200);
+    if (Transfer(p, edit, 1, 513) != -1 || Transfer(p, edit, 1, 1) != 1 ||
+        Transfer(p, edit, 1, 1) != -8 || Transfer(p, edit, 0, 0) != 1 ||
+        Peek(p, 4) != 200 || Peek(p, 0) != 1) { return 24; }
+    let sections = Sections(p, edit, app);
+    if (sections != 0) { return 50 + sections; }
+    if (Move(app, "again", 5) != 0 || Transfer(p, edit, 0, 0) != 1 || Peek(p, 4) != 200) { return 25; }
+    if (Move(photo, "away", 4) != 0 || Lookup(p, 2, 3, 1) != -10 || Move(photo, "art/back", 8) != 0) { return 9; }
+    let other = Approve(2, app, photo, 1);
+    if (other < 1 || Authorize(2, app, photo, 3) >= 0 || GrantFile(p, 4, 3, photo, other) == 0 ||
+        Revoke(1, app, dir) != 1 || Lookup(p, 2, 3, 1) != -10 || Permits(other, photo, 1) != 1) { return 10; }
+    // A synthetic subject with no local home cannot acquire state.
+    if (Transfer(p, edit, 0, 0) != -1 || Transfer(p, other, 0, 0) != -1) { return 26; }
+    let again = Approve(1, app, dir, 3);
+    if (again <= 0 || again == edit || Lookup(p, 2, 3, 1) != -10 || Authorize(1, app, photo, 3) != again) { return 11; }
+    Poke(p, 4, 0);
+    if (Transfer(p, again, 0, 0) != 1 || Peek(p, 4) != 200) { return 27; }
+    // Reader returns status 1 on a failed read. A revoked handle
+    // must allow the application to handle that failure itself.
+    Run(job, 1);
+    if (Collect(p) != 1) { return 29; }
+
+    // Bind the check to the exact staged bytes and subject, even when
+    // the object or the buffer changes between lookup and launch.
+    let n = ReadCode(app);
+    if (n < 1 || CheckImage(again, 1, app, photo, 3, n) != n ||
+        CheckImage(again, 2, app, photo, 3, n) >= 0 || OtherBytes(n) != 0 || Twin(1, Stage()) >= 0 ||
+        CheckImage(again, 1, app, photo, 3, n) >= 0) { return 12; }
+    if (Install(0, Name("local", 5), n) != 0) { return 13; }
+    let local = Resolve(0, 5);
+    let custom = Approve(1, local, photo, 3);
+    if (custom < 1 || ReadCode(local) != n || CheckImage(custom, 1, local, photo, 3, n) != n ||
+        ReadCode(app) != n || CheckImage(custom, 1, local, photo, 3, n) >= 0 || Count(0) >= pages) { return 14; }
+    if (ReplaceApp(1, app, outside, 1) == 0 || Authorize(1, app, photo, 3) != again) { return 15; }
+    if (ReplaceApp(1, app, second, 1) != 0 || Permits(again, photo, 1) != 0 ||
+        Authorize(1, app, photo, 3) <= 0 || Authorize(2, app, photo, 1) >= 0) { return 16; }
+    let next = Spawn(9, NextJob());
+    if (next < 0 || Transfer(next, Authorize(1, app, photo, 3), 0, 0) != 0) { return 28; }
+    Collect(next);
+    if (ReplaceApp(1, app, local, 0) != 0 || Authorize(1, app, photo, 1) >= 0) { return 17; }
+
+    // Delete and recreate both resources under the very same name.
+    if (Record(0, Name("art/back", 8), 0, 0, 1, 0, 0) != 0 || OpenId(photo) >= 0) { return 18; }
+    let fresh = Empty("art/back", 8, 0);
+    if (fresh < 0 || fresh == photo || Permits(custom, fresh, 1) != 0) { return 19; }
+    let before = Approve(1, local, fresh, 3);
+    if (before < 1 || Record(0, Name("local", 5), 0, 0, 1, 0, 0) != 0 ||
+        ReadCode(app) < 0 || Install(0, Name("local", 5), n) != 0 ||
+        Authorize(1, Resolve(0, 5), fresh, 3) >= 0 || Permits(before, fresh, 1) != 0) { return 20; }
+    // An exact remount is as untrusted as a copied or restored volume.
+    let held = Approve(1, app, dir, 3);
+    if (held < 1 || Mount() != 0 || Authorize(1, app, fresh, 1) >= 0 || Count(0) != pages) { return 21; }
+    if (Approve(1, app, dir, 3) < 1 || Permits(held, fresh, 1) != 0 ||
+        Revoke(1, -1, -1) != 1 || Count(0) != pages) { return 22; }
+    let fallback = Spawn(9, NextJob());
+    if (fallback < 0 || ReadCode(app) < 1 || Session(fallback, 1, app, 0) != 65536 ||
+        Transfer(fallback, 65536, 0, 0) != 0) { return 61; }
+    Collect(fallback);
+    if (Transfer(fallback, 65536, 0, 0) >= 0) { return 62; }
+    let reboot = Restart(app, original, twin);
+    if (reboot != 0) { return 64 + reboot; }
+    let box = Empty("Box", 3, 3);
+    if (box < 0 || Empty("Box/data", 8, 3) < 0 || Empty("Box/data/x", 10, 0) < 0) { return 30; }
+    let entry = Program("hello", 5);
+    if (entry < 0 || Move(entry, "Box/Run", 7) != 0) { return 31; }
+    let copyResult = Interrupted(box, entry, 0);
+    if (copyResult != 0) { return 32 + copyResult; }
+    let moveResult = Interrupted(box, entry, 1);
+    if (moveResult != 0) { return 40 + moveResult; }
+    if (Reject(8, -2) != 0 || Reject(12, 2147483647) != 0 || Reject(16, 0) != 0 ||
+        Reject(28, 0) != 0 || Reject(32, 47) != 0 || Reject(64, 2147483647) != 0 ||
+        Reject(68, -1) != 0 || Reject(72, 0) != 0 || Reject(76, 1) != 0) { return 47; }
+    let slot = 80 + 96 * 2;
+    if (Reject(slot, 47) != 0 || Reject(slot + 64, 0) != 0 || Reject(slot + 80, 2) != 0 ||
+        Reject(slot + 84, 7) != 0 || Reject(slot + 88, -1) != 0 ||
+        Reject(slot + 92, -1) != 0 || Reject(slot + 92, 2147483647) != 0) { return 48; }
+    let malformed = BadPackage();
+    if (malformed != 0) { return 160 + malformed; }
+    let graph = ClassGraph(Empty("tile", 4, 0));
+    if (graph != 0) { return 170 + graph; }
+    return Count(0) == pages ? 0 : 49;
+}

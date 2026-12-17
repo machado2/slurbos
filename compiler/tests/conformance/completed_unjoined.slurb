@@ -1,0 +1,8 @@
+//! local child must be joined with wait
+module Completion;
+int Work() => 42;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let child = start Work();
+    return child.IsCompleted() ? 0 : 1;
+}

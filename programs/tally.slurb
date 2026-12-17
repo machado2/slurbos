@@ -4,48 +4,27 @@ module Tally;
 // that a test can see which window the keys reach. Clear starts the count
 // again. Crash reads memory the process does not have, so the kernel
 // stops it, and the compositor has to carry on without it.
-// Widgets: 0 the count, 1 the last key, 2 Clear, 3 Crash.
-int Number(int at, int value) {
-    if (value >= 10) {
-        let n = Number(at, value / 10);
-        Poke(at + n, 48 + value % 10);
-        return n + 1;
-    }
-    Poke(at, 48 + value);
-    return 1;
-}
-int Show(int s, int count, int key) {
-    let at = UiChars(s, 0);
-    UiCopy(s, 0, "Keys: ");
-    UiStore(UiWidget(s, 0) + 20, 6 + Number(at + 6, count));
-    UiDraw(s, 0);
-    if (key >= 33 && key <= 126) {
-        UiCopy(s, 1, "Last: ");
-        Poke(UiChars(s, 1) + 6, key);
-        UiStore(UiWidget(s, 1) + 20, 7);
-    } else if (key == 32) {
-        UiCopy(s, 1, "Last: space");
-    } else if (key > 0) {
-        UiCopy(s, 1, "Last: code ");
-        UiStore(UiWidget(s, 1) + 20, 11 + Number(UiChars(s, 1) + 11, key));
-    } else {
-        UiCopy(s, 1, "Last: none");
-    }
-    return UiDraw(s, 1);
+int Show(int s, int total, int recent, int count, int key) {
+    UiLabelNumber(s, total, "Keys: ", count);
+    if (key >= 33 && key <= 126) { return UiLabelCharacter(s, recent, "Last: ", key); }
+    if (key == 32) { return UiSetText(s, recent, "Last: space", 0x202020); }
+    if (key > 0) { return UiLabelNumber(s, recent, "Last: code ", key); }
+    return UiSetText(s, recent, "Last: none", 0x202020);
 }
 
 int Window() {
     let s = UiWindow("Tally", 280, 168, 480, 360);
     if (s < 0) { return 1; }
     UiFill(s, 0, 0, 280, 168, UiPanel());
-    UiLabel(s, 16, 16, 248, "", 0x202020);
-    UiLabel(s, 16, 44, 248, "", 0x202020);
-    UiButton(s, 16, 120, 96, "Clear");
-    UiButton(s, 136, 120, 96, "Crash");
+    let total = UiLabel(s, 16, 16, 248, "", 0x202020);
+    let recent = UiLabel(s, 16, 44, 248, "", 0x202020);
+    let clear = UiButton(s, 16, 120, 96, "Clear");
+    let crash = UiButton(s, 136, 120, 96, "Crash");
+    if (crash < 0) { return 1; }
     UiDrawAll(s);
     let mut count = 0;
     let mut key = 0;
-    Show(s, count, key);
+    Show(s, total, recent, count, key);
     UiFlush(s);
     while (true) {
         let event = UiWait(s);
@@ -58,16 +37,16 @@ int Window() {
         if (kind == 1) {
             count += 1;
             key = event & 255;
-            Show(s, count, key);
+            Show(s, total, recent, count, key);
         }
         if (kind == 2) {
             let chosen = UiHandle(s, event);
-            if (chosen == 2) {
+            if (chosen == clear) {
                 count = 0;
                 key = 0;
-                Show(s, count, key);
+                Show(s, total, recent, count, key);
             }
-            if (chosen == 3) { return Peek(-1); }
+            if (chosen == crash) { return Peek(-1); }
         }
         UiFlush(s);
     }

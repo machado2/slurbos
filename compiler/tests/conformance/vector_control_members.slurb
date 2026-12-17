@@ -1,0 +1,17 @@
+//= 7 13 3\n
+module P;
+class Button {
+    public int Command;
+    public int Color;
+    public Button() { Command = 7; Color = 13; }
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let buttons = [Button()];
+    let numbers = [3];
+    let command = buttons[0].Command;
+    let color = buttons[0].Color;
+    let copy = numbers[0].Copy();
+    Print($"{command} {color} {copy}\n");
+    return 0;
+}

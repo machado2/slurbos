@@ -1,0 +1,83 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+
+import Forms.CompactCoffee;
+import Forms.RenderForms;
+
+// Minimum layouts reveal collisions that are easy to miss in the
+// normal guest frames. Exercise actual labels at both text sizes.
+void Compact(string base, Theme theme) {
+    let scale = Scale(100);
+    let mut font = Font(theme.TextSize);
+    CompactCoffee(base.Copy(), theme);
+    let mut app = Client(Blank(320, 216), "Untitled", theme);
+    let width = MinimumWidth(theme);
+    let height = MinimumHeight(theme);
+    app.Arrange(width, height, scale);
+    let mut frame = Canvas(Image(width, height, width + 3));
+    app.Draw(ref frame, ref font);
+    WritePpm($"{base}-studio.ppm", frame.View());
+    app.Form.Close();
+}
+
+// Render the exact states exercised through guest input, without any
+// platform-specific pixels. Padding here must not affect the result.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count != 1) { return 64; }
+    let prefix = args[0].Copy();
+    let theme = Theme(false, 18);
+    let scale = Scale(100);
+    let mut face = Font(theme.TextSize);
+
+    if (RenderForms(prefix.Copy()) != 0) { return 1; }
+    let mut app = Client(Blank(640, 432), "Drawing.sdraw", theme);
+    app.Path = "Drawing.sdraw";
+    app.Doc.Storage.ExportRevision = 1;
+    app.GrantedFile();
+    app.Arrange(1000, 680, scale);
+    let mut frame = Canvas(Image(1000, 680, 1004));
+    app.Draw(ref frame, ref face);
+    WritePpm($"{prefix}-export.ppm", frame.View());
+    let twice = Scale(200);
+    let mut large = Font(twice.Edge(theme.TextSize));
+    app.ArrangeFor(1000, 680, twice, scale);
+    app.Draw(ref frame, ref large);
+    WritePpm($"{prefix}-export200.ppm", frame.View());
+    app.Arrange(1000, 680, scale);
+    app.Bar.Files.ExportCommand.Enable(false);
+    app.Draw(ref frame, ref face);
+    WritePpm($"{prefix}-blank.ppm", frame.View());
+    app.Form.Close();
+    Compact($"{prefix}-tight", theme);
+    Compact($"{prefix}-larger", Theme(true, 24));
+    return 0;
+}

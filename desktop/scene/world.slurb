@@ -1,0 +1,144 @@
+module Scene;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Vertex;
+import Graphics.Mesh;
+import Graphics.Pipeline;
+import Graphics.RenderPass;
+import Graphics.Fragment;
+import Graphics.DepthBuffer;
+import Graphics.SoftwareDevice;
+import Graphics.Sampling;
+import Graphics.PixelFormat;
+import Graphics.ImageUse;
+import Graphics.ImageSpec;
+import Graphics.Provider;
+import Graphics.DeviceInfo;
+import Graphics.RenderDevice;
+import Graphics.DrawOptions;
+import Graphics.DrawCall;
+import Graphics.RenderBatch;
+import Graphics.RenderFrame;
+import Graphics.GraphicsError;
+
+// The reference material multiplies the stored color by an opaque tint.
+// Keep alpha unchanged, including for a texture drawn on a 2D canvas.
+public class Material : Copy {
+    int red; int green; int blue;
+    public bool Cull;
+    public Material(uint tint, bool cull) {
+        if ((tint >> 24) != (uint)255) { fail SceneError.Material; }
+        red = (int)((tint >> 16) & (uint)255);
+        green = (int)((tint >> 8) & (uint)255);
+        blue = (int)(tint & (uint)255);
+        Cull = cull;
+    }
+    public uint Tint() => Rgba(red, green, blue, 255);
+    public uint Shade(Fragment f) {
+        let c = f.Sample;
+        let r = (red * (int)((c >> 16) & (uint)255) + 127) / 255;
+        let g = (green * (int)((c >> 8) & (uint)255) + 127) / 255;
+        let b = (blue * (int)(c & (uint)255) + 127) / 255;
+        return ((c >> 24) << 24) | ((uint)r << 16) | ((uint)g << 8) | (uint)b;
+    }
+}
+
+public class Model {
+    public Mesh Shape;
+    public Image Texture;
+    public Transform Pose;
+    public Material Surface;
+    public Model(Mesh shape, Image texture, Transform pose, Material surface) {
+        Shape = shape; Texture = texture; Pose = pose; Surface = surface;
+    }
+}
+
+RenderPass Bind(in Model item, in Camera eye, Rect viewport) {
+    let combined = item.Pose.Then(eye.View);
+    let ratio = (double)viewport.Right / (double)viewport.Bottom;
+    let lens = eye.Lens.Copy();
+    let material = item.Surface.Copy();
+    let pipeline = Pipeline(material.Cull, true, true);
+    return RenderPass(viewport, viewport, pipeline,
+                      (p) => lens.Project(combined.Apply(p), ratio),
+                      (f) => material.Shade(f));
+}
+
+// This optional library depends only on Graphics. Neither the compositor
+// nor the GUI toolkit owns mesh data or needs a scene to present a frame.
+public class World {
+    Vector<string> names;
+    Vector<Model> items;
+    public uint Background;
+    public World(uint background) {
+        Background = background;
+        names = Vector<string>();
+        items = Vector<Model>();
+    }
+    int Find(string name) {
+        let mut i = 0;
+        while (i < names.Count) {
+            if (names[i] == name) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Add(string name, Model model) {
+        if (name == "" || Find(name.Copy()) >= 0) { fail SceneError.Name; }
+        names.Add(name);
+        items.Add(model);
+    }
+    public mut void Move(string name, Transform pose) {
+        let i = Find(name);
+        if (i < 0) { fail SceneError.Name; }
+        let item = items.GetMut(i);
+        item.Pose = pose;
+    }
+    public mut void SetTexture(string name, Image texture) {
+        let i = Find(name);
+        if (i < 0) { fail SceneError.Name; }
+        let item = items.GetMut(i);
+        item.Texture = texture;
+    }
+    public mut Model Remove(string name) {
+        let i = Find(name);
+        if (i < 0) { fail SceneError.Name; }
+        let old = names.RemoveAt(i);
+        return items.RemoveAt(i);
+    }
+    public RenderBatch Record(ImageSpec target, in Camera eye) {
+        let mut batch = RenderBatch(target, Background);
+        let ratio = (double)target.Width() / (double)target.Height();
+        foreach (item in items) {
+            let combined = item.Pose.Then(eye.View);
+            let lens = eye.Lens.Copy();
+            let mesh = item.Shape.Map((p) => lens.Project(combined.Apply(p), ratio));
+            let state = Pipeline(item.Surface.Cull, true, true);
+            let mut options = DrawOptions(target.Bounds(), item.Texture.Bounds(), state);
+            options.Tint = item.Surface.Tint();
+            batch.Draw(mesh, item.Texture.Clone(), options);
+        }
+        return batch;
+    }
+    public void Paint(ref SoftwareDevice device, ref Canvas frame, Rect area, in Camera eye) {
+        if (!device.Supports3D()) { fail GraphicsError.Unsupported; }
+        if (area.Empty() || area.Intersect(frame.View().Bounds()) != area) { fail SceneError.View; }
+        if (area.Intersect(frame.ClipBounds()).Empty()) { return; }
+        let w = area.Right - area.Left;
+        let h = area.Bottom - area.Top;
+        let viewport = Rect(0, 0, w, h);
+        let mut target = Canvas(Image(w, h, w));
+        let mut depth = DepthBuffer(w, h);
+        target.Clear(Background);
+        foreach (item in items) {
+            let pass = Bind(item, eye, viewport);
+            device.Submit(ref target, ref depth, item.Shape, item.Texture, pass);
+        }
+        // Publish only a complete scene. Even a shader or transform error
+        // in the last object leaves the previous window image available.
+        frame.DrawImage(target.View(), area);
+    }
+}

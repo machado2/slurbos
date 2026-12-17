@@ -1,0 +1,167 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+extern "native" long GetFocus();
+extern "native" int ImmSetCandidateWindow(long context, long form);
+extern "native" long ImmGetContext(long window);
+extern "native" int ImmReleaseContext(long window, long context);
+extern "native" int ImmGetCompositionStringW(long context, int part, long destination, int capacity);
+
+// Procedure can run inside another system call. Keep the text in this
+// process and send an opaque ticket through the message queue. No posted
+// integer is dereferenced. Retire unconsumed tickets with their window.
+class InputPacket {
+    public long Ticket;
+    public long Owner;
+    public Event Value;
+    public InputPacket(long id, long window, Event event) {
+        Ticket = id; Owner = window; Value = event;
+    }
+}
+static let inputSerial: Mutex<long> = Mutex<long>(0);
+static let deliveries: Mutex<Vector<InputPacket>> = Mutex<Vector<InputPacket>>(Vector<InputPacket>());
+
+long StartInput(long link) {
+    unsafe { return CoInitializeEx(0, 2) >= 0 ? 1 : 0; }
+}
+void StopInput(long keyboard) {
+    if (keyboard == 1) { unsafe { CoUninitialize(); } }
+}
+long WatchInput(long link, long window, long keyboard) => 0;
+void UnwatchInput(long window, long context) {
+    Withdraw(window);
+    let mut messages = deliveries.Lock();
+    let mut i = messages.Count;
+    while (i > 0) {
+        i -= 1;
+        if (messages[i].Owner == window) { let old = messages.RemoveAt(i); }
+    }
+}
+Event ConsumeInput(long window, long ticket) {
+    let mut messages = deliveries.Lock();
+    let mut i = 0;
+    while (i < messages.Count) {
+        if (messages[i].Owner == window && messages[i].Ticket == ticket) {
+            let packet = messages.RemoveAt(i);
+            return packet.Value;
+        }
+        i += 1;
+    }
+    return Event(window, Signal.Ignore, 0, 0, 0);
+}
+bool PostInput(long window, Event event) {
+    let mut ticket: long = 0;
+    {
+        let mut next = inputSerial.Lock();
+        *next = *next + 1;
+        ticket = *next;
+    }
+    {
+        let mut messages = deliveries.Lock();
+        if (messages.Count >= 256) { return false; }
+        messages.Add(InputPacket(ticket, window, event));
+    }
+    unsafe {
+        if (PostMessageW(window, 32775, ticket, 0) != 0) { return true; }
+    }
+    ConsumeInput(window, ticket);
+    return false;
+}
+
+class CompositionRead : Drop {
+    long window;
+    public long Context;
+    public CompositionRead(long handle) {
+        window = handle;
+        unsafe { Context = ImmGetContext(handle); }
+    }
+    mut void Drop() {
+        unsafe { if (Context != 0) { ImmReleaseContext(window, Context); } }
+    }
+}
+
+// CANDIDATEFORM uses client pixels. CFS_EXCLUDE asks the host to
+// keep the candidate list clear of the actual painted insertion bar.
+Buffer CandidateForm(Rect caret) {
+    let form = Buffer(32);
+    unsafe {
+        let data = (int*)form.Data;
+        *data = 0; *(data + 1) = 128;
+        *(data + 2) = caret.Left; *(data + 3) = caret.Bottom;
+        *(data + 4) = caret.Left; *(data + 5) = caret.Top;
+        *(data + 6) = caret.Right; *(data + 7) = caret.Bottom;
+    }
+    return form;
+}
+bool InputPosition(long window, long unused, Rect caret) {
+    // A thread can share its default input context between windows.
+    // A background repaint must never move the foreground candidate list.
+    unsafe { if (GetFocus() != window) { return false; } }
+    let input = CompositionRead(window);
+    if (input.Context == 0) { return false; }
+    let form = CandidateForm(caret);
+    unsafe { return ImmSetCandidateWindow(input.Context, form.Data) != 0; }
+}
+
+// Decode an entire update before announcing it. Split at a scalar
+// boundary so large commits take logarithmic concatenation depth.
+string ReadUnits(long address, int first, int end) {
+    unsafe {
+        let values = (ushort*)address;
+        if (end - first > 16) {
+            let mut mid = (first + end) / 2;
+            if (*(values + mid) >= 0xdc00 && *(values + mid) < 0xe000) { mid -= 1; }
+            let left = ReadUnits(address, first, mid);
+            let right = ReadUnits(address, mid, end);
+            return $"{left}{right}";
+        }
+        let mut i = first;
+        let mut result = "";
+        while (i < end) {
+            let mut scalar = (int)(*(values + i));
+            i += 1;
+            if (scalar >= 0xd800 && scalar < 0xdc00 && i < end) {
+                let low = (int)(*(values + i));
+                if (low < 0xdc00 || low >= 0xe000) { fail HostError.Read; }
+                scalar = 65536 + (scalar - 0xd800) * 1024 + (low - 0xdc00);
+                i += 1;
+            }
+            if (!Printable(scalar)) { fail HostError.Read; }
+            let ch = (char)scalar;
+            result = $"{result}{ch}";
+        }
+        return result;
+    }
+}
+Event FromUnits(long window, in Buffer units, int length, bool finalText) {
+    if (length < 0 || length > units.Length || length % 2 != 0) { fail HostError.Read; }
+    let mut result = Event(window, finalText ? Signal.Text : Signal.Compose, 0, 0, 0);
+    result.Text = ReadUnits(units.Data, 0, length / 2);
+    if (finalText && result.Text == "") { result.Kind = Signal.Compose; }
+    return result;
+}
+bool CompositionPart(long window, long context, int part) {
+    unsafe {
+        let length = ImmGetCompositionStringW(context, part, 0, 0);
+        if (length < 0 || length > 131072 || length % 2 != 0) { return false; }
+        let data = Buffer(length + 2);
+        if (ImmGetCompositionStringW(context, part, data.Data, length + 2) != length) { return false; }
+        return PostInput(window, FromUnits(window, in data, length, part == 2048));
+    }
+}
+bool Composition(long window, long flags) {
+    if (flags == 0) { return PostInput(window, Event(window, Signal.Compose, 0, 0, 0)); }
+    let input = CompositionRead(window);
+    if (input.Context == 0) { return false; }
+    let result = (flags & 2048) != 0;
+    if (result && !CompositionPart(window, input.Context, 2048)) { return false; }
+    if ((flags & 8) != 0) {
+        // A new partial string may accompany a committed clause. Never
+        // forward an already queued result for a second commit.
+        let part = try CompositionPart(window, input.Context, 8);
+        let posted = part catch (_) => false;
+        return result || posted;
+    }
+    return result;
+}

@@ -132,8 +132,14 @@ int ToolRequest(int op, int first, int end) {
         index += 1;
     }
     if (offset != end) { return Print("invalid arguments\n"); }
-    if (op == 36 || op == 54) {
-        if (op == 54 && index != 2) { return Print("invalid file grant\n"); }
+    if ((op >= 71 && op <= 79) || op == 94 || op == 95 || op == 100 || op == 102 || op == 103) {
+        if (index != 2 && !(op == 75 && index == 1)) { return Print("invalid arguments\n"); }
+    } else if (op == 38) {
+        if (index != 1 && index != 2) { return Print("invalid arguments\n"); }
+    } else if (op == 36 || op == 54 || op == 64) {
+        if ((op == 54 || op == 64) && index != 2) { return Print("invalid file grant\n"); }
+    } else if (op == 65 || op == 68 || op == 69) {
+        if (index < 1 || index > 3) { return Print("invalid file grant\n"); }
     } else if (op == 33 || op == 34 || op == 31) {
         if (index != (op == 31 ? 1 : 2)) { return Print("expected source and output paths\n"); }
     } else if (index != 1) { return Print("invalid arguments\n"); }

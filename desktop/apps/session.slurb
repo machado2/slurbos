@@ -1,0 +1,367 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.InputCaret;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+import Documents.FilePicker;
+import Documents.LoadPage;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.Expose;
+import Port.Assist;
+import Port.HostError;
+
+[ThreadBound]
+class Pane {
+    public Peer Host;
+    public Client App;
+    public FileWork Work;
+    public Canvas Back;
+    public Font Face;
+    bool marked;
+    int alert;
+    bool retryTitle;
+    public Pane(ref Desktop desktop, Image image, string path, Theme theme, bool visible) {
+        let caption = path == "" ? "Untitled" : Leaf(path.Copy());
+        let peer = desktop.OpenForSplit($"Slurb Draw - {caption}", 1000, 680, visible, 480);
+        let scale = Scale(desktop.ScalePercent(peer));
+        let opening = Scale(desktop.InitialPercent(peer));
+        let width = opening.Edge(1000);
+        let height = opening.Edge(680);
+        let mut app = Client(image, caption, theme);
+        app.Path = path;
+        app.ArrangeFor(width, height, scale, Scale(desktop.DisplayPercent(peer)));
+        if (app.Path != "") {
+            let shown = app.Doc.View.Destination();
+            let area = app.Doc.View.Area;
+            if (shown.Left < area.Left || shown.Top < area.Top) { app.Doc.View.Fit(); }
+        }
+        App = app;
+        Work = FileWork(peer);
+        Host = peer;
+        marked = false;
+        alert = 0;
+        retryTitle = false;
+        Back = Canvas(Image(width, height, width));
+        Face = Font(scale.Edge(theme.TextSize));
+    }
+    // A task switcher must also distinguish unsaved edits when the
+    // canvas is hidden. Only the committed history determines the mark.
+    public mut void UpdateTitle(in Desktop desktop, bool renamed) {
+        let dirty = App.Doc.Dirty();
+        // A conflict can arrive after focus moved to the other editor.
+        // Make the prompt visible in the task switcher as well.
+        let mut notice = 0;
+        if (App.Prompts.Count > 0 && App.Prompts[0].Purpose == Action.SaveAs) {
+            notice = App.Prompts[0].Changed ? 2 : 1;
+        }
+        if (!renamed && !retryTitle && dirty == marked && alert == notice) { return; }
+        alert = notice;
+        let name = App.Name.Copy();
+        let mut caption = dirty ? $"* Slurb Draw - {name}" : $"Slurb Draw - {name}";
+        if (notice == 2) { caption = $"{caption} [File changed]"; }
+        else if (notice == 1) { caption = $"{caption} [Save As]"; }
+        App.Form.SetTitle(caption.Copy());
+        retryTitle = !desktop.SetTitle(Host, caption);
+        marked = dirty;
+    }
+    public mut void Resize(int width, int height, Scale scale, Scale screen) {
+        if (width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+            (long)width * height > 16777216) { return; }
+        let box = Back.View().Bounds();
+        if (width == box.Right && height == box.Bottom && scale.Percent() == App.Ratio.Percent() &&
+            screen.Percent() == App.Display.Percent()) { return; }
+        let newFrame = Canvas(Image(width, height, width));
+        App.ArrangeFor(width, height, scale, screen);
+        Back = newFrame;
+        Face = Font(scale.Edge(App.Skin.TextSize));
+    }
+    public mut bool Handle(Event e) {
+        if (e.Kind == Signal.Appearance && e.Code != 0) {
+            App.Skin = Theme(e.Code == 2, App.Skin.TextSize);
+        }
+        if (e.Kind == Signal.Key && e.Code == 456) {
+            App.Skin = Theme(App.Skin.Paper != App.Skin.Surface, App.Skin.TextSize);
+            return true;
+        }
+        if (e.Kind == Signal.Assist) { return Assist(Host, App.Target(), App.Ratio, e); }
+        if (e.Kind == Signal.Resize) { Resize(e.X, e.Y, App.Ratio, App.Display); }
+        if (e.Kind == Signal.Scale) {
+            let box = Back.View().Bounds();
+            Resize(box.Right, box.Bottom, Scale(e.Code), Scale(e.X == 0 ? e.Code : e.X));
+        }
+        if (e.Kind == Signal.Blur) { App.LostFocus(); }
+        if (e.Kind == Signal.Close) { App.Target().RequestClose(); }
+        if (e.Kind == Signal.Key && e.Code == 27 && Work.Closing) {
+            Work.Closing = false; App.Status = "Close cancelled"; return true;
+        }
+        if (e.Kind == Signal.Key && e.Code == 27 && Work.Opening && !App.Doc.Active()) {
+            Work.Cancelled = true; App.Status = "Open cancelled"; return true;
+        }
+        if (e.Kind == Signal.Key) { App.Keyboard(e.Code); }
+        if (e.Kind == Signal.Compose) { InputText(App.Target(), e.Text, true); }
+        if (e.Kind == Signal.Text) { App.Text(e.Text, e.Code); }
+        if (e.Kind == Signal.Move && e.Code == 0) { return false; }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Move || e.Kind == Signal.Release) {
+            App.Point(e.X, e.Y, e.Kind != Signal.Release);
+        }
+        if (e.Kind == Signal.Wheel) { App.Wheel(e.X, e.Y, e.Code); }
+        return true;
+    }
+}
+void PaintPane(in Desktop desktop, ref Pane pane) {
+    pane.App.Draw(ref pane.Back, ref pane.Face);
+    desktop.Present(pane.Host, pane.Back.View());
+    desktop.PositionInput(pane.Host, InputCaret(pane.App.Target()));
+    Expose(pane.Host, pane.App.Target(), pane.App.Ratio);
+}
+
+void Problem(ref Client app, string message) {
+    if (app.Prompts.Count > 0) {
+        let ask = app.Prompts.GetMut(0);
+        ask.Message = message;
+    } else { app.Status = message; }
+}
+
+// Close and Open are returned only after a decision. SaveAs reports a
+// committed change of path so the host can update its title.
+// The host adapter never decides whether a drawing can be discarded.
+Action Resolve(ref Client app, ref FileWork work) {
+    let task = app.Drain();
+    if (task == Action.Idle || (task == Action.New && !app.TrustedPicker)) { return task; }
+    if (app.Prompts.Count > 0 && app.Prompts[0].Picking) {
+        if (task == Action.Cancel || task == Action.Close) { work.Cancelled = true; }
+        return Action.Idle;
+    }
+    if (work.Opening || app.Doc.Storage.Pending != 0) {
+        if (task == Action.Close) {
+            app.LostFocus();
+            app.Form.CancelClose();
+            work.Closing = true;
+            if (work.Opening) { work.Cancelled = true; }
+            app.Status = "Closing when file work finishes";
+        } else { app.Status = "File operation in progress"; }
+        return Action.Idle;
+    }
+    if (task == Action.Cancel) { app.Dismiss(); return Action.Idle; }
+    if (task == Action.Discard) {
+        if (app.Prompts.Count == 1 && app.Prompts[0].Purpose == Action.Close) { return Action.Close; }
+        return Action.Idle;
+    }
+    if (task == Action.Close) {
+        app.LostFocus();
+        if (!app.Doc.Dirty()) { return Action.Close; }
+        app.Ask(Action.Close);
+        return Action.Idle;
+    }
+    return FileCommand(ref app, ref work, task);
+}
+
+Action PathCommand(ref Client app, ref FileWork work, Action task) {
+    if (task == Action.Export && app.Doc.Active()) {
+        Problem(ref app, "Finish the stroke before exporting.");
+        return Action.Idle;
+    }
+    let layered = app.Doc.Book.Plan().Extended;
+    if (task == Action.Save && layered && app.Doc.Storage.Portable && FilePicker()) {
+        app.Ask(Action.SaveAs);
+        Problem(ref app, "Keep layers in a Slurb drawing.");
+        return Action.Idle;
+    }
+    if (task == Action.Open || task == Action.SaveAs || (task == Action.Save && app.Path == "") ||
+        (task == Action.Export && FilePicker())) {
+        app.Ask(task);
+        return Action.Idle;
+    }
+    let mut path = app.Path.Copy();
+    let mut closing = false;
+    let mut replace = app.Path != "";
+    let mut exporting = task == Action.Export;
+    if (task == Action.Accept && app.Prompts.Count > 0) {
+        let modal = app.Prompts[0];
+        if (modal.Purpose == Action.Open) { return Action.Open; }
+        closing = modal.CloseAfterSave;
+        exporting = modal.Purpose == Action.Export;
+        if (modal.AskPath) { path = modal.Path(); replace = false; }
+        else if (modal.Purpose == Action.SaveAs) { path = "Copy.sdraw"; replace = false; }
+    } else if (exporting) { path = "Drawing.png"; }
+    else if (task != Action.Save) { return Action.Idle; }
+    if (app.Doc.Active()) { Problem(ref app, "Finish the stroke before saving."); return Action.Idle; }
+    if (path == "") { Problem(ref app, "Enter a file path."); return Action.Idle; }
+    if (exporting && !PngPath(path.Copy())) { Problem(ref app, "Use a .png file name."); return Action.Idle; }
+    if (!exporting && !replace && PngPath(path.Copy())) {
+        Problem(ref app, "Use Export PNG for a .png file.");
+        return Action.Idle;
+    }
+    if (!exporting && replace && app.Doc.Storage.PngSource) {
+        if (FilePicker() || app.Doc.Storage.CopyRevision > 0) {
+            app.Dismiss();
+            app.Ask(Action.SaveAs);
+            app.Prompts.GetMut(0).CloseAfterSave = closing;
+        } else { Problem(ref app, "PNG needs a new drawing file."); }
+        return Action.Idle;
+    }
+    if (!exporting && layered && (replace ? app.Doc.Storage.Portable : PpmPath(path.Copy()))) {
+        if (replace && (FilePicker() || app.Doc.Storage.CopyRevision > 0)) {
+            app.Dismiss();
+            app.Ask(Action.SaveAs);
+            app.Prompts.GetMut(0).CloseAfterSave = closing;
+        }
+        Problem(ref app, "Save layers in a .sdraw file.");
+        return Action.Idle;
+    }
+    return StartWrite(ref app, ref work, path, replace, exporting, closing);
+}
+
+Action CompleteWrite(ref Client app, string path, bool replace, bool exporting, bool closing, bool saved) {
+    if (exporting) {
+        if (!saved) {
+            app.Status = "Export failed. Edits kept.";
+            Problem(ref app, FilePicker() ? "Cannot create PNG. Try a new path." : "Cannot write the PNG file.");
+            return Action.Idle;
+        }
+        app.Status = "Exported PNG";
+        app.Dismiss();
+        return Action.Idle;
+    }
+    if (!saved) {
+        app.Status = app.Doc.Storage.Conflict ? "File changed. Edits kept." : "Save failed. Edits kept.";
+        if (replace && app.Doc.Storage.Conflict && (FilePicker() || app.TrustedPicker || app.Doc.Storage.CopyRevision > 0)) {
+            // Leave the existing path and dirty state in place until a new
+            // destination has actually been created. Escape returns to editing.
+            app.Dismiss();
+            app.Ask(Action.SaveAs);
+            let trusted = app.TrustedPicker;
+            let copy = app.Prompts.GetMut(0);
+            copy.Conflict(closing);
+            if (trusted) { copy.ChooseCopy(); }
+        } else if (app.Doc.Storage.Conflict) { Problem(ref app, "File changed. Save cancelled."); }
+        else { Problem(ref app, replace ? "Save failed. Retry or cancel." : "Cannot create file. Try another path."); }
+        return Action.Idle;
+    }
+    if (!FilePicker() && !app.TrustedPicker && !replace) { app.Bar.Files.SaveAsCommand.Enable(false); }
+    app.Doc.Storage.PngSource = false;
+    app.Path = path.Copy();
+    let name = Leaf(path);
+    app.Name = name;
+    app.Status = app.Doc.Dirty() ? "Saved. Newer edits remain." : "Saved";
+    app.Dismiss();
+    return closing && !app.Doc.Dirty() ? Action.Close : (replace ? Action.Idle : Action.SaveAs);
+}
+
+// Both the host executor and the SlurbOS worker finish on the UI thread.
+Action FinishWrite(ref Client app, string path, bool replace, bool exporting, bool close, bool success, Action purpose) {
+    if (!success && purpose != Action.Idle && !app.Doc.Storage.Conflict &&
+        (purpose != Action.Close || close)) {
+        app.Ask(purpose);
+        let modal = app.Prompts.GetMut(0);
+        if (modal.AskPath) { modal.RestorePath(path.Copy()); }
+        modal.CloseAfterSave = close;
+    }
+    let result = CompleteWrite(ref app, path, replace, exporting, close, success);
+    if (success && close) {
+        if (!app.Doc.Dirty()) { return Action.Close; }
+        // Never discard an edit made after the accepted snapshot.
+        app.Ask(Action.Close);
+    }
+    return result;
+}
+
+void Add(ref Desktop desktop, ref Vector<Pane> panes, string path, Theme theme, bool visible) {
+    if (!FilePicker() && panes.Count >= 2) { fail DrawError.Extent; }
+    let mut storage = SaveState();
+    let page = path == "" ? Blank(640, 432) : LoadPage(path.Copy(), ref storage);
+    Install(ref desktop, ref panes, page, storage, path, theme, visible);
+}
+// A reader can deliver its owned image on the event thread. Only this
+// thread creates a peer or publishes an accessibility tree.
+void Install(ref Desktop desktop, ref Vector<Pane> panes, Image page, SaveState storage,
+             string path, Theme theme, bool visible) {
+    if (page.Stride() * page.Height() > 4194304) { fail DrawError.Extent; }
+    let mut pane = Pane(ref desktop, page, path, theme, visible);
+    pane.App.Doc.Attach(storage);
+    if (pane.App.Doc.Storage.PngSource) { pane.App.Status = "PNG imported. Save creates a drawing."; }
+    if (!FilePicker()) { pane.App.GrantedFile(); }
+    if (desktop.ViewLimit() == 1) { pane.App.Bar.Files.NewCommand.Enable(false); }
+    PaintPane(in desktop, ref pane);
+    panes.Add(pane);
+}
+int Locate(in Vector<Pane> panes, Event e) {
+    let mut i = 0;
+    while (i < panes.Count) {
+        if (panes[i].Host.Matches(e)) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+void Remove(ref Desktop desktop, ref Vector<Pane> panes, int i) {
+    let pane = panes.RemoveAt(i);
+    pane.App.Form.Close();
+    desktop.Close(pane.Host);
+}
+void Dispatch(ref Desktop desktop, ref Vector<Pane> panes, Event e, bool visible) {
+    let index = Locate(in panes, e);
+    if (index < 0) { return; }
+    let mut task = Action.Idle;
+    let theme = panes[index].App.Skin.Copy();
+    {
+        let pane = panes.GetMut(index);
+        if (!pane.Handle(e)) { return; }
+        task = Resolve(ref pane.App, ref pane.Work);
+        if (task != Action.Close) { pane.UpdateTitle(desktop, task == Action.SaveAs); }
+        if (task == Action.Open) {
+            let path = pane.App.Prompts[0].Path();
+            if (path == "") { Problem(ref pane.App, "Enter a file path."); }
+            else {
+                let result = try StartOpen(ref pane.Work, path, visible);
+                if (match result { Ok() => true, Err(_) => false }) {
+                    pane.App.Dismiss();
+                    pane.App.Status = "Opening...";
+                } else { Problem(ref pane.App, "Cannot start reading the file."); }
+            }
+        }
+    }
+    if (task == Action.Close) { Remove(ref desktop, ref panes, index); return; }
+    if (task == Action.New) {
+        let outcome = try Add(ref desktop, ref panes, "", theme, visible);
+        if (match outcome { Ok() => false, Err(_) => true }) {
+            let pane = panes.GetMut(index);
+            Problem(ref pane.App, FilePicker() ? "Can't create another drawing." : "Close another drawing first.");
+        }
+    }
+    let current = panes.GetMut(index);
+    if (e.Kind == Signal.Move && current.App.Doc.Active() && current.App.Prompts.Count == 0 &&
+        !current.App.Small && task == Action.Idle) {
+        let area = current.App.DrawMotion(ref current.Back);
+        desktop.Update(current.Host, current.Back.View(), area);
+    } else { PaintPane(in desktop, ref current); }
+}

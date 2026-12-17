@@ -1,0 +1,139 @@
+module Graphics;
+
+// Memory layout is part of the contract even when a device has no display.
+// Argb32 is the premultiplied, encoded color used by Canvas. Depth64 contains
+// a single double in [0, 1]. Do not silently substitute it for color data.
+public enum PixelFormat { Argb32, Depth64, Depth24, Rgba16Float, Depth32Float }
+public enum ImageUse { Canvas, Texture, ColorTarget, DepthTarget }
+public enum Provider { Software, Accelerated }
+
+public class ImageSpec : Copy, Equatable {
+    int width;
+    int height;
+    int pitch;
+    PixelFormat format;
+    public ImageSpec(int w, int h, int stride, PixelFormat kind) {
+        StorageSize(w, h, stride);
+        width = w; height = h; pitch = stride; format = kind;
+    }
+    public int Width() => width;
+    public int Height() => height;
+    public int Stride() => pitch;
+    public PixelFormat Format() => format;
+    public Rect Bounds() => Rect(0, 0, width, height);
+    public long Bytes() => (long)pitch * height *
+        (format == PixelFormat.Depth64 || format == PixelFormat.Rgba16Float ? 8 : 4);
+}
+
+public ImageSpec Describe(in Image source) =>
+    ImageSpec(source.Width(), source.Height(), source.Stride(), PixelFormat.Argb32);
+
+public class DeviceInfo : Copy {
+    public Provider Kind;
+    public bool CanRender3D;
+    public bool LinearFilter;
+    public PixelFormat Depth;
+    public int MaxSide;
+    public int MaxPixels;
+
+    public DeviceInfo(Provider kind, bool triangles, bool linear, PixelFormat depth, int side, int pixels) {
+        if (side < 1 || side > 16384 || pixels < 1 || pixels > 16777216) { fail GraphicsError.Limit; }
+        if (depth != PixelFormat.Depth64 && depth != PixelFormat.Depth24 &&
+            depth != PixelFormat.Depth32Float) { fail GraphicsError.BadTarget; }
+        Kind = kind; CanRender3D = triangles; LinearFilter = linear; Depth = depth;
+        MaxSide = side; MaxPixels = pixels;
+    }
+    public bool Supports(ImageSpec layout, ImageUse usage) {
+        if (layout.Stride() > MaxSide || layout.Height() > MaxSide ||
+            layout.Stride() * layout.Height() > MaxPixels) { return false; }
+        let fmt = layout.Format();
+        if (usage == ImageUse.Canvas) { return fmt == PixelFormat.Argb32; }
+        if (!CanRender3D) { return false; }
+        if (usage == ImageUse.DepthTarget) {
+            return fmt == Depth && layout.Stride() == layout.Width();
+        }
+        return fmt == PixelFormat.Argb32;
+    }
+}
+
+// Portable draws own only data. An arbitrary software shader can capture
+// UI state, so it stays on the caller's thread in SoftwareDevice.Submit.
+public interface RenderDevice {
+    DeviceInfo Capabilities();
+    mut Canvas Render(in RenderBatch batch);
+}
+
+public class DrawOptions : Clone {
+    public Rect Viewport;
+    public Rect Scissor;
+    public Rect Texels;
+    public Pipeline State;
+    public Sampling Filter;
+    public uint Tint;
+    public DrawOptions(Rect viewport, Rect texels, Pipeline state) {
+        Viewport = viewport; Scissor = viewport; Texels = texels;
+        State = state; Filter = Sampling.Nearest; Tint = Rgba(255, 255, 255, 255);
+    }
+    public void Validate(Rect target, Rect texture) {
+        if (Viewport.Empty() || Viewport.Intersect(target) != Viewport) { fail GraphicsError.BadTarget; }
+        if (Texels.Empty() || Texels.Intersect(texture) != Texels) { fail GraphicsError.BadImage; }
+        if (Component(Tint, 24) != 255) { fail GraphicsError.BadColor; }
+    }
+}
+
+public class DrawCall {
+    public Mesh Geometry;
+    public Image Texture;
+    public DrawOptions Options;
+    public DrawCall(Mesh shape, Image source, DrawOptions options) {
+        Geometry = shape; Texture = source; Options = options;
+    }
+}
+
+// Each recorded command owns all shader inputs. The attachments are new
+// and private, so a texture can never alias a target or a later UI edit.
+public class RenderBatch {
+    ImageSpec color;
+    uint background;
+    Vector<DrawCall> draws;
+    long inputBytes;
+
+    public RenderBatch(ImageSpec target, uint clear) {
+        if (target.Format() != PixelFormat.Argb32) { fail GraphicsError.BadTarget; }
+        CheckColor(clear);
+        color = target; background = clear;
+        draws = Vector<DrawCall>();
+        inputBytes = 0;
+    }
+    public ImageSpec Target() => color;
+    public uint Background() => background;
+    public int Count() => draws.Count;
+    public in DrawCall At(int index) => draws[index];
+    public long InputBytes() => inputBytes;
+    public long AttachmentBytes(DeviceInfo info) =>
+        color.Bytes() + ImageSpec(color.Width(), color.Height(), color.Width(), info.Depth).Bytes();
+    public mut void Draw(Mesh shape, Image source, DrawOptions options) {
+        options.Validate(color.Bounds(), source.Bounds());
+        let cost = shape.Bytes() + Describe(source).Bytes();
+        if (draws.Count >= 256 || cost > 67108864 - inputBytes) { fail GraphicsError.Limit; }
+        draws.Add(DrawCall(shape, source, options));
+        inputBytes += cost;
+    }
+    public void Validate(DeviceInfo info) {
+        let depth = ImageSpec(color.Width(), color.Height(), color.Width(), info.Depth);
+        if (!info.Supports(color, ImageUse.ColorTarget) || !info.Supports(depth, ImageUse.DepthTarget)) {
+            fail GraphicsError.Unsupported;
+        }
+        foreach (item in draws) {
+            if (!info.Supports(Describe(item.Texture), ImageUse.Texture) ||
+                (item.Options.Filter == Sampling.Bilinear && !info.LinearFilter)) { fail GraphicsError.Unsupported; }
+        }
+    }
+}
+
+public Canvas RenderFrame(ref RenderDevice device, in RenderBatch batch) {
+    batch.Validate(device.Capabilities());
+    let result = device.Render(in batch);
+    if (Describe(result.View()) != batch.Target()) { fail GraphicsError.BadTarget; }
+    return result;
+}

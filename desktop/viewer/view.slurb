@@ -1,0 +1,193 @@
+module Viewer;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Vertex;
+import Graphics.Mesh;
+import Graphics.Pipeline;
+import Graphics.RenderPass;
+import Graphics.Fragment;
+import Graphics.DepthBuffer;
+import Graphics.SoftwareDevice;
+import Graphics.Sampling;
+import Graphics.PixelFormat;
+import Graphics.ImageUse;
+import Graphics.ImageSpec;
+import Graphics.Provider;
+import Graphics.DeviceInfo;
+import Graphics.RenderDevice;
+import Graphics.DrawOptions;
+import Graphics.DrawCall;
+import Graphics.RenderBatch;
+import Graphics.RenderFrame;
+import Scene.World;
+import Scene.Camera;
+import Scene.Perspective;
+import Scene.Transform;
+import Scene.Model;
+import Scene.Material;
+import Graphics.Scale;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Control;
+import Gui.DrawingArea;
+import Gui.CheckBox;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.CancelInput;
+import Overlay.Arrange;
+import Overlay.Overlay;
+
+// The viewer has one top-level window. The callbacks post value samples
+// so the app can mutate its scene after toolkit dispatch has returned.
+static let turns: Mutex<Vector<Sample>> = Mutex<Vector<Sample>>(Vector<Sample>());
+void PostTurn(Sample event) {
+    let mut pending = turns.Lock();
+    pending.Add(event);
+}
+[ThreadBound]
+class ViewerWindow {
+    public Panel Form;
+    public bool Contrast;
+    public DrawingArea Surface;
+    public Button Reset;
+    public CheckBox Render;
+    public World Objects;
+    public SoftwareDevice Device;
+    Transform pose;
+    long model;
+    Transform saved;
+    int anchorX;
+    int anchorY;
+    bool moving;
+
+    public ViewerWindow(in Image page) {
+        let w = Panel("Slurb 3D");
+        Contrast = false;
+        let surface = DrawingArea(w, "Rotate the model");
+        surface.OnPointer(() => { PostTurn(surface.Current()); });
+        let reset = Button(w, "Reset");
+        reset.OnClick(() => { PostTurn(Sample(Phase.Idle, 0, 0)); });
+        let render = CheckBox(w, "Render 3D");
+        render.Check(true);
+        Form = w; Surface = surface; Reset = reset; Render = render;
+        Device = SoftwareDevice(true);
+        Objects = Cube(page);
+        pose = Home(); saved = pose; model = 1;
+        anchorX = 0; anchorY = 0; moving = false;
+    }
+    public long Revision() => model;
+    public Transform Pose() => pose;
+    public mut void Rotate(Transform next) { pose = next; model += 1; }
+    public mut void Texture(in Image page) {
+        Objects.SetTexture("Cube", Atlas(in page));
+        model += 1;
+    }
+    public mut void Drain(Scale ratio) {
+        let mut pending = turns.Lock();
+        while (pending.Count > 0) {
+            let event = pending.RemoveAt(0);
+            if (event.Kind == Phase.Idle) { Rotate(Home()); moving = false; }
+            if (event.Kind == Phase.Begin) {
+                anchorX = event.X; anchorY = event.Y; saved = pose; moving = true;
+            }
+            if (moving && event.Kind == Phase.Cancel) { Rotate(saved); moving = false; }
+            if (moving && (event.Kind == Phase.Drag || event.Kind == Phase.End)) {
+                let amount = (double)ratio.Edge(188);
+                let x = (double)(event.X - anchorX) / amount;
+                let y = (double)(event.Y - anchorY) / amount;
+                Rotate(saved.Turn(y, x, 0.0, 1.0));
+                if (event.Kind == Phase.End) { moving = false; }
+            }
+        }
+        if (!Render.IsChecked()) { Device.Disconnect(); }
+        else if (!Device.Supports3D()) { Device = SoftwareDevice(true); }
+    }
+    public mut void Press(int code) {
+        if (!Form.InteractiveNow()) { return; }
+        if (code == 27) { CancelInput(Form); return; }
+        if (!moving && (code == 2 || code == 6 || code == 14 || code == 16)) {
+            let x = code == 2 ? -0.12 : (code == 6 ? 0.12 : 0.0);
+            let y = code == 16 ? -0.12 : (code == 14 ? 0.12 : 0.0);
+            Rotate(pose.Turn(y, x, 0.0, 1.0));
+        } else { Key(Form, code); }
+    }
+}
+
+Rect Layout(ref ViewerWindow app, Rect bounds, Scale ratio) {
+    app.Drain(ratio);
+    let width = ratio.Logical(bounds.Right);
+    let height = ratio.Logical(bounds.Bottom);
+    let fits = width >= 200 && height >= 250;
+    app.Form.ShowContent(fits);
+    if (!fits) { return Rect(0, 0, 0, 0); }
+    let logical = Arrange(app.Form, app.Surface.View(), app.Reset.View(), app.Render.View(), width, height);
+    return ratio.Pixels(logical).Intersect(bounds);
+}
+
+Camera Lens(Rect area) {
+    // Fit the cube against the shorter screen dimension in a tall pane, too.
+    let w = area.Right - area.Left;
+    let h = area.Bottom - area.Top;
+    let focal = w < h ? 2.35 * (double)w / (double)h : 2.35;
+    return Camera(Transform().Shift(0.0, 0.0, -5.0), Perspective(focal, 0.1, 40.0));
+}
+
+RenderBatch Record(ref ViewerWindow app, Rect area) {
+    let w = area.Right - area.Left;
+    let h = area.Bottom - area.Top;
+    let eye = Lens(area);
+    app.Objects.Move("Cube", app.Pose());
+    return app.Objects.Record(ImageSpec(w, h, w, PixelFormat.Argb32), eye);
+}
+
+void Draw(ref ViewerWindow app, ref Canvas frame, Scale ratio) {
+    let area = Layout(ref app, frame.View().Bounds(), ratio);
+    frame.Clear(Rgba(255, 255, 255, 255));
+    if (!area.Empty() && app.Device.Supports3D()) {
+        let eye = Lens(area);
+        app.Objects.Move("Cube", app.Pose());
+        app.Objects.Paint(ref app.Device, ref frame, area, eye);
+    }
+    Overlay(app.Form, ref frame, ratio, area, app.Device.Supports3D(), app.Contrast);
+}
+
+// A revision represents a requested view, never a queued copy of its
+// geometry. A continuous drag may show completed frames while the next
+// position changes. A release, layout change or command supersedes them.
+class FrameRequests {
+    long generation;
+    long requested;
+    long submitted;
+    long active;
+    long skipped;
+    public FrameRequests() {
+        generation = 1; requested = 1; submitted = 0; active = 0; skipped = 0;
+    }
+    public bool Pending() => submitted != requested;
+    public long Skipped() => skipped;
+    public mut void Request(bool replace) {
+        if (Pending()) { skipped += 1; }
+        if (replace) { generation += 1; }
+        requested += 1;
+    }
+    public mut void Begin() {
+        Assert(Pending() && active == 0);
+        submitted = requested;
+        active = generation;
+    }
+    public mut bool Finish() {
+        Assert(active != 0);
+        let usable = active == generation;
+        if (!usable) { skipped += 1; }
+        active = 0;
+        return usable;
+    }
+}

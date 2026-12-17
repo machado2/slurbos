@@ -1,0 +1,62 @@
+module Port;
+extern "native" int GetCurrentProcessId();
+extern "native" long CreateFileW(long path, int access, int share, long security,
+    int disposition, int flags, long template);
+extern "native" int WriteFile(long handle, long data, int count, long written, long overlapped);
+extern "native" int FlushFileBuffers(long handle);
+extern "native" int CloseHandle(long handle);
+extern "native" int DeleteFileW(long path);
+extern "native" int MoveFileExW(long source, long target, int flags);
+
+extern "native" int ReadFile(long handle, long data, int count, long received, long overlapped);
+long OpenRead(string path) {
+    let file = Wide(path);
+    unsafe { return CreateFileW(file.Data, -2147483648, 1, 0, 3, 128, 0); }
+}
+int ReadBlock(long stream, long data, int count) {
+    let received = Buffer(4);
+    unsafe {
+        if (ReadFile(stream, data, count, received.Data, 0) == 0) { return -1; }
+        return *((int*)received.Data);
+    }
+}
+
+int Process() { unsafe { return GetCurrentProcessId(); } }
+long Exclusive(string path) {
+    let file = Wide(path);
+    unsafe { return CreateFileW(file.Data, 0x40000000, 0, 0, 1, 128, 0); }
+}
+// Serialize the comparison and publication across Draw processes.
+// A delete-on-close sibling also disappears if this process exits.
+// CREATE_NEW refuses an existing name without touching its contents.
+long LockRevision(string path) {
+    let file = Wide($"{path}.slurb-save.lock");
+    unsafe { return CreateFileW(file.Data, 0x40010000, 0, 0, 1, 0x04000100, 0); }
+}
+bool AppendBlock(long stream, long data, int count) {
+    let written = Buffer(4);
+    unsafe {
+        let n = (int*)written.Data;
+        let mut pos = 0;
+        while (pos < count) {
+            if (WriteFile(stream, data + pos, count - pos, written.Data, 0) == 0 || *n <= 0) { return false; }
+            pos += *n;
+        }
+        return true;
+    }
+}
+bool Finish(long stream, bool flush) {
+    unsafe {
+        let ok = !flush || FlushFileBuffers(stream) != 0;
+        return CloseHandle(stream) != 0 && ok;
+    }
+}
+bool Publish(string source, string target, bool replace) {
+    let from = Wide(source);
+    let to = Wide(target);
+    unsafe { return MoveFileExW(from.Data, to.Data, replace ? 9 : 8) != 0; }
+}
+void Abandon(string source) {
+    let file = Wide(source);
+    unsafe { DeleteFileW(file.Data); }
+}

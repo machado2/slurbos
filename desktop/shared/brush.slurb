@@ -1,0 +1,48 @@
+module Studio;
+
+// Pure integer geometry shared by both Slurb Draw targets. A half-pixel
+// sample and floor division agree with DrawImage even left of the page.
+// Callers use the wide path for transforms beyond the 32-bit range.
+int PageOffset(int pixel, int origin, int source, int shown) {
+    let n = ((pixel - origin) * 2 + 1) * source;
+    let d = shown * 2;
+    return n / d - (n % d < 0 ? 1 : 0);
+}
+int ZoomLevel(int current, bool closer) {
+    if (closer) {
+        if (current < 33) { return 33; }
+        if (current < 50) { return 50; }
+        if (current < 67) { return 67; }
+        if (current < 75) { return 75; }
+        if (current < 100) { return 100; }
+        if (current < 125) { return 125; }
+        if (current < 150) { return 150; }
+        if (current < 200) { return 200; }
+        if (current < 300) { return 300; }
+        if (current < 400) { return 400; }
+        if (current < 600) { return 600; }
+        if (current < 800) { return 800; }
+        if (current < 1200) { return 1200; }
+        return 1600;
+    }
+    if (current > 1200) { return 1200; }
+    if (current > 800) { return 800; }
+    if (current > 600) { return 600; }
+    if (current > 400) { return 400; }
+    if (current > 300) { return 300; }
+    if (current > 200) { return 200; }
+    if (current > 150) { return 150; }
+    if (current > 125) { return 125; }
+    if (current > 100) { return 100; }
+    if (current > 75) { return 75; }
+    if (current > 67) { return 67; }
+    if (current > 50) { return 50; }
+    if (current > 33) { return 33; }
+    return 25;
+}
+int BrushSpan(int radius, int y) {
+    let mut span = 0;
+    while ((span + 1) * (span + 1) + y * y <= radius * radius + radius) { span += 1; }
+    return span;
+}
+int BrushSize(int radius, bool eraser) => eraser ? radius + 3 : radius;

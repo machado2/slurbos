@@ -1,0 +1,346 @@
+module Applications;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Components.Prepare;
+import Components.Entry;
+import Components.Copy;
+import Components.Same;
+import Components.Text;
+import Components.Show;
+import Storage.Area;
+import Storage.Entries;
+import Storage.Active;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Below;
+import Storage.Path;
+import Storage.PathLimit;
+import Storage.Publish;
+import Storage.Record;
+import Storage.Size;
+import Storage.Payload;
+import Storage.ResultMessage;
+import Storage.Children;
+import Accounts.Home;
+import Accounts.Subject;
+
+// Discovery is an optional cache of filesystem object numbers. It
+// grants no rights, never stores a file path to execute, and is not
+// consulted for direct launch. A pin follows the actual entry object.
+int Cache() => 0x515aa000;
+int Item(int i) => Cache() + 16 + i * 4;
+int Pin(int i) => 0x515ad000 + i * 8;
+int Scratch() => 0x515ae000;
+int Invalidate() => Set32(Cache(), 0);
+int ResetDiscovery() {
+    Invalidate();
+    let mut i = 0;
+    while (i < 128) { Set32(Pin(i), 0); i += 1; }
+    return 0;
+}
+int Leaf(int a) {
+    let mut i = Fetch(a + 12);
+    while (i > 0 && Fetch(a + 15 + i) != 47) { i -= 1; }
+    return i;
+}
+int Visible(int a, int user) {
+    if (a < 0 || user < 1) { return 0; }
+    if (user == 1) { return 1; }
+    Text(Scratch(), "Apps", 4);
+    if (Below(a, Scratch(), 4) == 1) { return 1; }
+    let home = Home(user);
+    return home > 0 && Below(a, home + 16, Fetch(home + 12)) == 1 ? 1 : 0;
+}
+int Pinned(int user, int app) {
+    let mut i = 0;
+    while (i < 128) {
+        if (Get32(Pin(i)) == user && Get32(Pin(i) + 4) == app) { return Pin(i); }
+        i += 1;
+    }
+    return -1;
+}
+int DropPins(int app) {
+    let mut i = 0;
+    while (i < 128) {
+        if (Get32(Pin(i) + 4) == app) { Set32(Pin(i), 0); }
+        i += 1;
+    }
+    return Invalidate();
+}
+int Choose(int id, int enabled) {
+    let user = Subject();
+    let app = Entry(id);
+    if (Visible(OpenId(app), user) != 1 || Fetch(OpenId(app) + 15) != 2) { return Print("not found\n"); }
+    let pin = Pinned(user, app);
+    if (enabled == 0) {
+        if (pin < 0) { return Print("not pinned\n"); }
+        Set32(pin, 0);
+        Invalidate();
+        return Print("unpinned\n");
+    }
+    if (Prepare(app, app, 1) < 1) { return Print("cannot load application\n"); }
+    if (pin < 0) {
+        let mut i = 0;
+        while (i < 128 && Get32(Pin(i)) != 0 && OpenId(Get32(Pin(i) + 4)) >= 0) { i += 1; }
+        if (i == 128) { return Print("too many pins\n"); }
+        Set32(Pin(i), user);
+        Set32(Pin(i) + 4, app);
+    }
+    Invalidate();
+    return Print("pinned for this boot\n");
+}
+int Direct(int a, int path, int n) {
+    if (n <= 0 || Below(a, path, n) != 1) { return 0; }
+    return Leaf(a) == n + 1 ? 1 : 0;
+}
+int Count() => Get32(Cache() + 4);
+int Roots(int user) {
+    let home = Home(user);
+    if (home < 0) { return -1; }
+    let shared = Scratch() + 128;
+    let personal = Scratch() + 256;
+    Text(shared, "Apps", 4);
+    let mut prefix = 0;
+    if (home > 0) {
+        prefix = Copy(personal, home + 16, Fetch(home + 12));
+        Put(personal + prefix, 47);
+        prefix += 1;
+    }
+    return prefix + Text(personal + prefix, "Applications", 12);
+}
+// The permission picker enumerates eligible entries from metadata.
+// Loading is deferred until the selected program is reviewed. The
+// optional console index still validates every program it advertises.
+int Eligible(int user, int id, int prefix) {
+    let a = OpenId(id);
+    if (prefix < 1 || a < 0 || Fetch(a + 15) != 2 || Visible(a, user) != 1 ||
+        Path(a + 16, Fetch(a + 12)) != 1) { return 0; }
+    let shared = Scratch() + 128;
+    let personal = Scratch() + 256;
+    if (Direct(a, shared, 4) == 1 || Direct(a, personal, prefix) == 1 || Pinned(user, id) >= 0) { return 1; }
+    let n = Leaf(a) - 1;
+    if (n < 1) { return 0; }
+    let dir = Resolve(a + 16, n);
+    let parent = OpenId(dir);
+    if (parent < 0 || Fetch(parent + 15) != 3 ||
+        (Direct(parent, shared, 4) != 1 && Direct(parent, personal, prefix) != 1)) { return 0; }
+    return Entry(dir) == id ? 1 : 0;
+}
+int Build(int user) {
+    Invalidate();
+    Set32(Cache() + 4, 0);
+    let prefix = Roots(user);
+    if (prefix < 1) { return -1; }
+    let shared = Scratch() + 128;
+    let personal = Scratch() + 256;
+    let mut i = 0;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        let kind = Fetch(a + 15);
+        if (Fetch(a + 12) != 0 && (kind == 2 || kind == 3)) {
+            let id = Get32(a + 8) * Entries() + i;
+            let ordinary = Direct(a, shared, 4) == 1 || Direct(a, personal, prefix) == 1;
+            if (ordinary || (kind == 2 && Pinned(user, id) >= 0 && Visible(a, user) == 1)) {
+                let app = Entry(id);
+                // A pinned folder entry and its enclosing folder describe
+                // one application. Keep one stable entry in either order.
+                let mut j = 0;
+                while (j < Count() && Get32(Item(j)) != app) { j += 1; }
+                if (j == Count() && app >= 0 && Prepare(app, app, 0) > 0) {
+                    if (j >= 2048) { return -1; }
+                    Set32(Item(j), app);
+                    Set32(Cache() + 4, j + 1);
+                }
+            }
+        }
+        i += 1;
+    }
+    Set32(Cache(), user);
+    return Count();
+}
+int Discover(int user) {
+    if (Get32(Cache()) == user && user > 0) { return Count(); }
+    return user > 0 ? Build(user) : -1;
+}
+int Selected(int user, int index) {
+    if (user < 1 || user != Get32(Cache()) || index < 0 || index >= Count()) { return -1; }
+    let id = Get32(Item(index));
+    return Visible(OpenId(id), user) == 1 ? id : -1;
+}
+int ListApps(int command) {
+    if (command != 89) { Invalidate(); }
+    if (command == 91) { return Print("application index cleared\n"); }
+    let user = Subject();
+    let count = Discover(user);
+    if (count < 0) { return Print("cannot list applications\n"); }
+    if (count == 0) { return Print("no applications\n"); }
+    let home = Home(user);
+    let mut i = 0;
+    while (i < count) {
+        let id = Selected(user, i);
+        let a = OpenId(id);
+        if (a >= 0) {
+            if (Pinned(user, id) >= 0) { Print("pinned "); }
+            let skip = home > 0 && Below(a, home + 16, Fetch(home + 12)) == 1 ? Fetch(home + 12) + 1 : 0;
+            Write(47);
+            Show(a + 16 + skip, Fetch(a + 12) - skip);
+            Write(10);
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// A foreground installation operation keeps both spellings of every
+// path. This workspace is shared with the compiler comparison command,
+// which cannot run during a transfer. Files have at most 127 path bytes.
+// The entry goes last. A copy never replaces an existing destination.
+int Row(int i) => 0x50900000 + i * 288;
+int Order(int i) => 0x50a00000 + i * 4;
+int Before(int row) => row + 24;
+int After(int row) => row + 152;
+int Plan(int source, int program, int dest, int m) {
+    if (Resolve(dest, m) >= 0) { return -1; }
+    return Inventory(source, program, dest, m);
+}
+int Inventory(int source, int program, int dest, int m) {
+    let top = OpenId(source);
+    if (top < 0 || m <= 0 || m > PathLimit() || Path(dest, m) != 1) { return -1; }
+    let n = Fetch(top + 12);
+    if (m > n && Fetch(dest + n) == 47 && Same(dest, top + 16, n) == 1) { return -1; }
+    let samePlace = dest == top + 16 && n == m;
+    let mut tail = m;
+    while (tail > 0 && Fetch(dest + tail - 1) != 47) { tail -= 1; }
+    let mut i = 0;
+    let mut count = 0;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        let length = Fetch(a + 12);
+        if (length > 0 && (a == top || Below(a, top + 16, n) == 1)) {
+            let id = Get32(a + 8) * Entries() + i;
+            let kind = Fetch(a + 15);
+            if (count >= 2048 || kind == 1 || kind > 3) { return -1; }
+            let row = Row(count);
+            let old = Before(row);
+            let path = After(row);
+            Copy(old, a + 16, length);
+            Copy(path, dest, m);
+            let mut size = m + length - n;
+            // Keep the Run convention and rename a same-named entry
+            // with its enclosing folder. No other filename is rewritten.
+            if (!samePlace && id == program && source != program && !(length == n + 4 &&
+                Fetch(old + n + 1) == 82 && Fetch(old + n + 2) == 117 && Fetch(old + n + 3) == 110)) {
+                size = m + 1 + m - tail;
+                if (size > PathLimit()) { return -1; }
+                Put(path + m, 47);
+                Copy(path + m + 1, dest + tail, m - tail);
+            } else {
+                if (size > PathLimit()) { return -1; }
+                Copy(path + m, old + n, length - n);
+            }
+            Set32(row, id);
+            Set32(row + 4, kind);
+            Set32(row + 8, length);
+            Set32(row + 12, size);
+            Set32(row + 16, -1);
+            let rank = kind == 3 ? length : (id == program ? 256 : 255);
+            Set32(row + 20, rank);
+            let mut j = count;
+            while (j > 0 && Get32(Get32(Order(j - 1)) + 20) > rank) {
+                Set32(Order(j), Get32(Order(j - 1)));
+                j -= 1;
+            }
+            Set32(Order(j), row);
+            count += 1;
+        }
+        i += 1;
+    }
+    if (count < 1) { return -1; }
+    let last = Get32(Order(count - 1));
+    if (Get32(last) != program) { return -1; }
+    if (samePlace) { return count; }
+    // Check that an entry rename does not collide with a resource or
+    // make two implicit entry points at the destination.
+    i = 1;
+    while (i < count - 1) {
+        let r = Get32(Order(i));
+        let path = After(r);
+        let size = Get32(r + 12);
+        if ((size == Get32(last + 12) && Same(path, After(last), size) == 1) ||
+            (size == m + 1 + m - tail && Same(path + m + 1, dest + tail, m - tail) == 1)) { return -1; }
+        i += 1;
+    }
+    return count;
+}
+int MoveOrCopy(int row, int moving) {
+    let n = Get32(row + 12);
+    let old = Get32(row);
+    if (Resolve(Before(row), Get32(row + 8)) != old || Resolve(After(row), n) >= 0) { return 3; }
+    Copy(0, After(row), n);
+    let kind = Get32(row + 4);
+    let result = kind == 3 ? Record(0, n, 0, 0, 0, 0, 3) :
+        Publish(0, n, 0, 0, 0, moving != 0 ? 6 : kind, old, 0);
+    if (result == 0) { Set32(row + 16, Resolve(After(row), n)); }
+    return result;
+}
+int RemoveKnown(int path, int n, int id) {
+    if (id < 0 || Resolve(path, n) != id) { return 3; }
+    Copy(0, path, n);
+    return Record(0, n, 0, 0, 1, 0, 0);
+}
+int Undo(int count, int moving) {
+    let mut i = count;
+    while (i > 0) {
+        i -= 1;
+        let row = Get32(Order(i));
+        let id = Get32(row + 16);
+        let size = Get32(row + 12);
+        if (id < 0 || Resolve(After(row), size) != id) { return -1; }
+        if (moving == 1 && Get32(row + 4) != 3) {
+            let n = Get32(row + 8);
+            Copy(0, Before(row), n);
+            if (id != Get32(row) || Publish(0, n, 0, 0, 0, 6, id, 0) != 0) { return -1; }
+        } else if (RemoveKnown(After(row), size, id) != 0) { return -1; }
+    }
+    return 0;
+}
+int Reject(int count, int moving, int failure) {
+    if (failure == 5 || Undo(count, moving) < 0) { return Print("transfer incomplete, inspect both locations\n"); }
+    return ResultMessage(failure);
+}
+int TransferApp(int source, int dest, int m, int moving, int cwd, int length) {
+    let id = Entry(source);
+    if (id < 0 || Prepare(id, id, 1) < 1) { return Print("cannot load application\n"); }
+    if (Resolve(dest, m) >= 0) { return ResultMessage(7); }
+    let a = OpenId(source);
+    let n = Fetch(a + 12);
+    if (moving == 1 && length >= n && Same(a + 16, cwd, n) == 1 &&
+        (length == n || Fetch(cwd + n) == 47)) { return Print("current directory\n"); }
+    let count = Plan(source, id, dest, m);
+    if (count < 1) { return ResultMessage(3); }
+    let mut i = 0;
+    while (i < count) {
+        let result = MoveOrCopy(Get32(Order(i)), moving);
+        if (result != 0) { return Reject(i, moving, result); }
+        i += 1;
+    }
+    let app = Entry(Resolve(dest, m));
+    if (app < 0 || app != Get32(Get32(Order(count - 1)) + 16) || Prepare(app, app, 1) < 1) {
+        return Reject(count, moving, 3);
+    }
+    if (moving == 1) {
+        // Only empty source directories remain. Stop on an uncertain
+        // result. Never recursively remove an unverified path.
+        while (i > 0) {
+            i -= 1;
+            let row = Get32(Order(i));
+            if (Get32(row + 4) == 3 && RemoveKnown(Before(row), Get32(row + 8), Get32(row)) != 0) {
+                return Print("application moved, old folders remain\n");
+            }
+        }
+    }
+    return Print(moving != 0 ? "application moved\n" : "application copied\n");
+}

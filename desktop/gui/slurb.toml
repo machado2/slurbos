@@ -1,0 +1,17 @@
+[package]
+name = "gui"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+
+[[target]]
+name = "gui"
+kind = "dll"
+sources = ["registry.slurb", "controls.slurb", "layout.slurb", "paint.slurb", "input.slurb", "access.slurb", "extra.slurb", "slider.slurb", "radio.slurb", "memo.slurb", "constraints.slurb", "embedding.slurb"]
+
+[[target]]
+name = "controls"
+kind = "test"
+entry = "Controls.Main"
+sources = ["registry.slurb", "controls.slurb", "layout.slurb", "paint.slurb", "input.slurb", "access.slurb", "extra.slurb", "slider.slurb", "radio.slurb", "memo.slurb", "constraints.slurb", "embedding.slurb", "tests/controls.slurb"]

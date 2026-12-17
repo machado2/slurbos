@@ -311,7 +311,10 @@ sl_unhandled_handler: dq sl_%1
 sl_%1:
 %endmacro
 %macro sl_dataref 2
-    %ifidn __?OUTPUT_FORMAT?__,elf64
+    %ifdef SLURBOS
+        ; The static SLX link resolves all public slots in the same image.
+        lea %1,[rel %2]
+    %elifidn __?OUTPUT_FORMAT?__,elf64
         mov %1,[rel %2 wrt ..got]
     %elifdef PE_APPLICATION
         extern __imp_%2
@@ -542,6 +545,7 @@ sl_ref.%1:
         sub rsp,((%1+1)&~1)*8
     %endif
     %assign sl_spill 0
+    %assign sl_vectors 0
 %endmacro
 %macro sl_native_finish 0
     mov rsp,rbx
@@ -666,8 +670,10 @@ $%1:
         %assign sl_spill sl_spill+1
     %elif %3 == 1
         movq xmm%2,[rbx+16+%4]
+        %assign sl_vectors %2+1
     %elif %3 == 2
         movd xmm%2,[rbx+16+%4]
+        %assign sl_vectors %2+1
     %elif %2 == 0
         mov rdi,[rbx+16+%4]
     %elif %2 == 1
@@ -771,6 +777,14 @@ thread@%1:
     %ifdef PE_APPLICATION
         call $%1
     %else
+        ; A fixed foreign declaration may describe one call shape of an
+        ; external variadic function. SysV requires its XMM count in AL,
+        ; even for an integer-only list ending in a null pointer.
+        %if sl_vectors == 0
+            xor eax,eax
+        %else
+            mov eax,sl_vectors
+        %endif
         call $%1 wrt ..plt
     %endif
 %endmacro

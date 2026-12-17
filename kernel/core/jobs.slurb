@@ -1,7 +1,19 @@
 module Jobs;
 import Platform.Info;
+import Broker.Utility;
+import Broker.DisplayEntry;
+import Broker.Drawing;
+import Broker.Writer;
+import Broker.Enroll;
+import Broker.Clear;
+import Broker.StateAt;
+import Tty.Hidden;
+import Broker.ResetDesktop;
+import Broker.ResumeDesktop;
+import Platform.Extent;
 import Platform.Slots;
 import Platform.Put;
+import Platform.Byte;
 import Platform.Fetch;
 import Platform.Image;
 import Platform.Clock;
@@ -23,7 +35,12 @@ import Storage.ReadFile;
 import Storage.ReadAt;
 import Storage.Stage;
 import Storage.OpenId;
+import Storage.Size;
+import Storage.Payload;
 import Loader.Check;
+import Components.Entry;
+import Components.Prepare;
+import Components.ReadAsset;
 import Loader.Locate;
 import Loader.Length;
 import Loader.Named;
@@ -31,6 +48,18 @@ import Loader.Twin;
 import Processes.Spawn;
 import Processes.Launch;
 import Processes.Grant;
+import Processes.GrantFile;
+import Accounts.Home;
+import Accounts.Subject;
+import Accounts.DesktopAccount;
+import Session.ResetHome;
+import Settings.Session;
+import Access.ReadApproved;
+import Access.Authorize;
+import Processes.Lookup;
+import Processes.Spare;
+import Queues.Ready;
+import Waits.Node;
 import Processes.Budget;
 import Processes.Allow;
 import Processes.Poke;
@@ -345,46 +374,302 @@ int Paint() {
     return status;
 }
 
-// The compositor and two programs in windows, the form and the tally.
-// Program i gets the compositor's messages on handle 2 and sends on
-// handle 3; the compositor gets program i's messages on 2 + 2i and sends
-// to it on 3 + 2i. The form may print its order. The result is the
-// compositor's status, with the form's at 35644 and the tally's at 35660.
-int Windows() {
+// The viewer receives read-only images on 6 and acknowledges them on 7.
+// A separate pair on 8 and 9 serves the editor's background file writes.
+// Neither channel goes to the compositor. Release the launcher's pins
+// on all paths, including partial setup, so either peer can observe EOF.
+int LinkPeer(int editor, int peer, int first) {
+    let images = Create();
+    if (images < 0) { return -1; }
+    let replies = Create();
+    let ok = replies >= 0 && Grant(editor, first, 2, 2, images) == 0 && Grant(peer, first, 2, 1, images) == 0 &&
+        Grant(editor, first + 1, 2, 1, replies) == 0 && Grant(peer, first + 1, 2, 2, replies) == 0;
+    Unpin(images);
+    if (replies >= 0) { Unpin(replies); }
+    return ok ? 0 : -1;
+}
+
+// The desktop receives a private, non-transferable launch right at slot
+// zero. It pins the sending end of this session's introduction port.
+int Space(int owner) {
+    let job = Get32(Record(owner) + 36);
+    let mut running = 0;
+    let mut p = 0;
+    while (p < Get32(35120)) {
+        if (p != owner && State(p) != 0 && Get32(Record(p) + 36) == job && Hidden(p) == 0 && Writer(p) == 0) {
+            if (State(p) == 4) {
+                if (Get32(35132) == 0) { Collect(p); }
+            } else { running += 1; }
+        }
+        p += 1;
+    }
+    return running < 4 ? 1 : 0;
+}
+
+// A selection names an item on this boot volume's short menu. It never
+// supplies an executable path, a job, or a list of handles to inherit.
+int StartApp(int owner, int choice) {
+    let guest = Info(2) == 3;
+    let picker = guest && choice >= 4 && (choice & 255) == 4 && choice / 256 < 30;
+    let port = Lookup(owner, 0, 5, 2);
+    if (port < 0 || Lookup(owner, 2, 2, 1) != port || Get32(35628) != owner + 1) { return -1; }
+    if (choice < 0 && guest) { return Gate(owner, choice); }
+    if (guest && choice == 1) {
+        let draw = Drawing(owner);
+        return draw < 0 ? draw : 0;
+    }
+    if (guest && (choice == 5 || choice == 6 || choice == 7 || choice == 9 || choice == 10 || choice == 16)) {
+        let p = Utility(owner, choice, -1);
+        return p < 0 ? p : 0;
+    }
+    if (Subject() == 0 || (!picker && (choice < 1 || choice > 3))) { return -1; }
+    let job = Get32(Record(owner) + 36);
+    if (Space(owner) == 0) { return -2; }
+    let id = picker ? 36 : guest ? (choice == 2 ? 34 : 33) :
+                     (choice == 1 ? 31 : (choice == 2 ? 28 : 27));
+    let child = Spawn(id, job);
+    if (child < 0) { return -3; }
+    // Draw and the freestanding form write status lines. No client
+    // inherits console input, file grants or a right to start programs.
+    if ((guest && Enroll(child) < 0) || Grant(child, 3, 2, 2, port) != 0 ||
+        ((choice == 1 || (!guest && choice == 3)) && Grant(child, 1, 1, 2, 0) != 0)) {
+        Finish(child);
+        return -3;
+    }
+    let mut inbox = 0;
+    if (picker) {
+        inbox = Spare(owner);
+        let reply = Create();
+        if (inbox < 1 || reply < 0 || Grant(child, 4, 2, 2, reply) != 0 ||
+            Grant(owner, inbox, 2, 1, reply) != 0) {
+            if (reply >= 0) { Unpin(reply); }
+            Finish(child);
+            return -3;
+        }
+        Unpin(reply);
+        Poke(child, 0, choice / 256);
+    }
+    if (guest) {
+        let pages = Extent() / 3 * 2;
+        Allow(child, pages < 16384 ? pages : 16384);
+    } else {
+        Poke(child, 0, 1);
+        Allow(child, choice == 1 ? 1536 : 800);
+    }
+    // The new program is handling the event that opened it. Headless
+    // replay waits for the first blocking operation before advancing.
+    Set32(Node(child) + 40, 1);
+    Ready(child);
+    return inbox;
+}
+
+// Read the short versioned preference without lending the desktop any
+// filesystem handles. The command arguments have already been resolved.
+// 255 means first launch. 254 protects an unrelated or newer file.
+int KeyboardPath(int user) {
+    let home = Home(user);
+    if (home < 0) { return -1; }
+    let mut base = 0;
+    if (home > 0) {
+        while (base < Fetch(home + 12)) { Put(base, Fetch(home + 16 + base)); base += 1; }
+        Put(base, 47);
+        base += 1;
+    }
+    let mut i = 0;
+    while (i < 12) { Put(base + i, Byte("keyboard.cfg", i)); i += 1; }
+    return base + 12;
+}
+int KeyboardFile(int user) => Resolve(0, KeyboardPath(user));
+int KeyboardChoice(int id) {
+    if (id < 0) { return 255; }
+    let file = OpenId(id);
+    if (file < 0 || Fetch(file + 15) != 0 || Size(file) != 7) { return 254; }
+    let at = Payload(file);
+    let mut i = 0;
+    while (i < 5) {
+        if (Fetch(at + i) != Byte("SLK1-", i)) { return 254; }
+        i += 1;
+    }
+    let high = Fetch(at + 5) - 48;
+    let low = Fetch(at + 6) - 48;
+    return high >= 0 && high <= 2 && low >= 0 && low <= 9 ? high * 10 + low : 254;
+}
+int SaveKeyboard(int user, int id, int initial, int value) {
+    if (value < 0 || value >= 30 || initial == 254 || KeyboardFile(user) != id ||
+        KeyboardChoice(id) != initial) { return -101; }
+    if (initial == value) { return 0; }
+    let mut i = 0;
+    while (i < 5) { Put(110 + i, Byte("SLK1-", i)); i += 1; }
+    Put(115, 48 + value / 10);
+    Put(116, 48 + value % 10);
+    let n = KeyboardPath(user);
+    return n > 0 && Replace(0, n, 110, 7, 0, 0) == 0 ? 0 : -101;
+}
+
+// Keep the lock owner out of the display process. Only that user can
+// resume a workspace. Sign-out is refused while another app is live.
+int LockedUser() => 0x515b4000;
+int Gate(int owner, int action) {
+    let job = Get32(Record(owner) + 36);
+    if (action == -3) {
+        let mut i = 0;
+        while (i < Get32(35120)) {
+            if (i != owner && State(i) != 0 && State(i) != 4 && Get32(Record(i) + 36) == job) { return -2; }
+            i += 1;
+        }
+    }
+    let locked = Get32(LockedUser());
+    let result = DesktopAccount(owner, action, locked);
+    if (result < 0) { return result; }
+    if (action == -2) { Set32(LockedUser(), result); }
+    if (action == -3 || action == -4) {
+        Set32(LockedUser(), 0);
+        if (locked == 0) { ResetHome(); }
+        else { ResumeDesktop(owner); }
+    }
+    return result;
+}
+int Edit(int name, int length, int readOnly) {
+    if (Info(2) != 3 || Subject() == 0 || length < 1 || length > 127) { return -100; }
+    let layout = KeyboardChoice(KeyboardFile(Subject()));
     let job = NextJob();
+    let p = Spawn(37, job);
+    if (p < 0) { return -100; }
+    Clear(p);
+    if (Grant(p, 0, 7, 1, 13) != 0) { Finish(p); return -100; }
+    Set32(StateAt(p), Subject());
+    Poke(p, 0, 13); Poke(p, 1, readOnly);
+    Poke(p, 2, layout >= 0 && layout < 30 ? layout : 0);
+    Poke(p, 24, length);
+    let mut i = 0;
+    while (i < length) { Poke(p, 25 + i, Fetch(name + i)); i += 1; }
+    let pages = Extent() / 3 * 2;
+    Allow(p, pages < 16384 ? pages : 16384);
+    Run(job, 1);
+    return Finish(p);
+}
+
+int Desktop() {
+    let mut status = 1100;
+    while (status == 1100) { status = DesktopSession(); }
+    return status;
+}
+int DesktopSession() {
+    Set32(LockedUser(), 0);
+    let before = Subject();
+    if (before == 0 && Info(2) != 3) { return -100; }
+    let job = NextJob();
+    let owner = Spawn(26, job);
+    if (owner < 0) { return -100; }
+    let port = Create();
+    if (port < 0 || Grant(owner, 2, 2, 1, port) != 0 || Grant(owner, 0, 5, 2, port) != 0) {
+        if (port >= 0) { Unpin(port); }
+        Finish(owner);
+        return -100;
+    }
+    Unpin(port);
+    let pages = Extent() / 3 * 2;
+    Allow(owner, pages < 8192 ? pages : 8192);
+    let guest = Info(2) == 3;
+    let file = guest ? KeyboardFile(before) : -1;
+    let initial = guest ? KeyboardChoice(file) : 0;
+    Poke(owner, 0, guest ? 4 : 3);
+    Poke(owner, 1, initial);
+    Run(job, 1);
+    let mut p = 0;
+    while (p < Get32(35120)) {
+        if (p != owner && State(p) != 0 && Get32(Record(p) + 36) == job) { Finish(p); }
+        p += 1;
+    }
+    let result = Finish(owner);
+    ResetDesktop();
+    if (Subject() == 0) { ResetHome(); }
+    // Logout has already cleared the active subject. Apply the previous
+    // account's explicit choice only to the checked file it started with.
+    if (guest && before > 0 && Subject() == 0 && result >= 1101 && result <= 1130) {
+        return SaveKeyboard(before, file, initial, result - 1101) == 0 ? 1100 : -101;
+    }
+    if (guest && before == Subject() && result >= 1024 && result < 1054) {
+        return SaveKeyboard(before, file, initial, result - 1024);
+    }
+    return result;
+}
+
+// Grant the same introduction port to the demo clients. The compositor
+// accepts new connections at runtime and owns no application file grants.
+// The drawing process is the only recipient of the document and its
+// optional export, Save As or staging grants. The two client results
+// go to 35644 and 35660 respectively.
+int Windows(int mode, int document, int stage, int alternate) {
+    return WindowJob(mode, document, stage, alternate, NextJob(), -1, 0, 3);
+}
+int Document(int form, int id, int ticket, int rights) {
+    if (ticket != 0) { return GrantFile(form, 2, rights, id, ticket); }
+    return Grant(form, 2, 3, rights, id);
+}
+int WindowJob(int mode, int document, int stage, int alternate, int job, int installed, int ticket, int rights) {
     let compositor = Spawn(26, job);
-    let form = Spawn(27, job);
-    let tally = Spawn(28, job);
-    if (compositor < 0 || form < 0 || tally < 0) {
+    let single = (mode >= 6 && mode <= 8) || (mode == 12 && installed >= 0);
+    let paired = mode == 10 || mode == 11;
+    let form = installed >= 0 ? installed : Spawn(paired ? 32 : (single ? 32 + (mode - 6) : (mode == 4 ? 31 : 27)), job);
+    let tally = single ? -1 : Spawn(paired ? 34 : (mode == 5 ? 30 : 28), job);
+    let writing = (mode == 6 || paired) && document >= 0 && rights == 3;
+    let writer = writing ? Spawn(32, job) : -1;
+    let port = Create();
+    if (compositor < 0 || form < 0 || (!single && tally < 0) || port < 0 ||
+        Grant(compositor, 2, 2, 1, port) != 0 || Grant(form, 3, 2, 2, port) != 0 ||
+        (!single && Grant(tally, 3, 2, 2, port) != 0) ||
+        (mode == 11 && LinkPeer(form, tally, 6) != 0) ||
+        (writing && (writer < 0 || LinkPeer(form, writer, 8) != 0)) ||
+        (document >= 0 && ((mode != 4 && mode != 6 && mode != 12 && !paired) || Document(form, document, ticket, rights) != 0 ||
+            (mode == 4 && stage < 0) ||
+            (stage >= 0 && (stage == document || Grant(form, 4, 3, 3, stage) != 0)))) ||
+        (alternate >= 0 && ((mode != 6 && !paired) || document < 0 || stage < 0 || alternate == document ||
+            alternate == stage || Grant(form, 5, 3, 3, alternate) != 0))) {
+        if (port >= 0) { Unpin(port); }
         Finish(compositor);
         Finish(form);
         Finish(tally);
+        Finish(writer);
         return -100;
     }
-    let mut i = 0;
-    while (i < 2) {
-        let app = i == 0 ? form : tally;
-        let up = Create();
-        let down = Create();
-        if (up >= 0 && down >= 0) {
-            Grant(compositor, 2 + i * 2, 2, 1, up);
-            Grant(app, 3, 2, 2, up);
-            Grant(compositor, 3 + i * 2, 2, 2, down);
-            Grant(app, 2, 2, 1, down);
+    Unpin(port);
+    if (mode == 6 && rights == 1) { Poke(form, 0, 82); }
+    if (writing) {
+        // Both roles run the same immutable image. The writer starts
+        // with only its private channels. The editor delegates a write
+        // right for the selected destination with each complete order.
+        Poke(form, 0, 69);
+        Poke(writer, 0, 87);
+        let room = Extent() / 3;
+        Allow(writer, room < 8192 ? room : 8192);
+    }
+    let layout = Info(2) == 3 ? KeyboardChoice(KeyboardFile(Subject())) : 0;
+    Poke(compositor, 1, layout < 30 ? layout : 0);
+    // The foreground desktop application owns both page history and
+    // double-buffered windows. Bound it by 96 MiB and two thirds of RAM.
+    if (mode == 9 || paired) {
+        Poke(compositor, 0, paired ? 2 : 1);
+        if (!paired) {
+            Poke(form, 0, 1);
+            Poke(tally, 0, 1);
+            Allow(form, 800);
+            Allow(tally, 800);
         }
-        if (up >= 0) { Unpin(up); }
-        if (down >= 0) { Unpin(down); }
-        if (up < 0 || down < 0) {
-            Finish(compositor);
-            Finish(form);
-            Finish(tally);
-            return -100;
-        }
-        i += 1;
+        // One screen plus two independent pairs of 1020 x 732 buffers.
+        let budget = Extent() / 3 * 2;
+        Allow(compositor, budget < 4096 ? budget : 4096);
+    }
+    if (single || paired) {
+        let pages = Extent() / 3 * 2;
+        Allow(form, pages > 24576 ? 24576 : pages);
+        if (paired) { Allow(tally, pages > 16384 ? 16384 : pages); }
     }
     Grant(form, 1, 1, 2, 0);
+    if (mode == 5) { Grant(tally, 1, 1, 2, 0); }
     Run(job, 1);
     let status = Finish(compositor);
+    Finish(writer);
     Set32(35644, Finish(form));
     Set32(35660, Finish(tally));
     return status;
@@ -690,9 +975,9 @@ int ProbeLoader() {
 // Validate the very same staged bytes for both which and run.
 int ProgramFile(int first, int n) {
     if (Get32(13320) != 0) { return -1; }
-    let size = ReadFile(Resolve(first, n));
-    if (size < 32 || Check(1, 0x50100000, size) != 0) { return -1; }
-    return size;
+    let id = Entry(Resolve(first, n));
+    if (id < 0) { return -1; }
+    return Prepare(id, id, 1);
 }
 // Run the program the shell line names at an address, with the console.
 // A file of that name holding an executable comes first, then the boot
@@ -712,13 +997,28 @@ int RunNamed(int first, int n, int raw, int length, int input, int output, int w
     let job = NextJob();
     let mut p = -7;
     let size = ProgramFile(first, n);
-    if (size >= 0) {
-        p = Launch(1, 0x50100000, size, Twin(1, 0x50100000), job);
-    } else {
-        let program = Named(raw, length);
-        if (program >= 0) { p = Spawn(program, job); }
-    }
+    if (size == -14) { return -14; }
+    let program = size >= 0 ? Twin(1, Stage()) : Named(raw, length);
+    let builtIn = program >= 32 && program <= 34;
+    let graphical = Info(2) == 3 && (builtIn || (size > 0 && DisplayEntry(Stage(), size) == 1));
+    if (graphical && ((builtIn && program != 32 && input >= 0) || output >= 0)) { return -8; }
+    if (size >= 0) { p = Launch(1, Stage(), size, program, job); }
+    else if (program >= 0) { p = Spawn(program, job); }
     if (p < 0) { return p; }
+    if (size > 0) {
+        let id = Entry(Resolve(first, n));
+        let file = OpenId(id);
+        if (file >= 0 && Fetch(file + 15) == 2) {
+            let slot = Session(p, Subject(), id, 0);
+            if (slot < 1 || Grant(p, 15, 6, 3, slot) != 0) { Collect(p); return -4; }
+        }
+    }
+    if (graphical) {
+        let status = WindowJob(builtIn ? program - 26 : 12, input, -1, -1, job, p, 0, input < 0 || writable == 1 ? 3 : 1);
+        if (status != 0) { return -4; }
+        Set32(13408, Get32(35644));
+        return 0;
+    }
     Grant(p, 1, 1, 2, 0);
     if (input >= 0) { Grant(p, 2, 3, writable == 1 ? 3 : 1, input); }
     if (output >= 0) { Grant(p, 3, 3, 2, output); }
@@ -726,10 +1026,41 @@ int RunNamed(int first, int n, int raw, int length, int input, int output, int w
     Collect(p);
     return 0;
 }
+// An approved launch never falls back to a same-named program or
+// passes a directory object. A folder grant resolves a selected file.
+// Only the checked, byte-identical guest editor gets a presenter.
+int LaunchApproved(int user, int program, int document, int rights) {
+    let ticket = Authorize(user, program, document, rights);
+    if (ticket < 0) { return -9; }
+    let bytes = ReadApproved(ticket, user, program, document, rights);
+    if (bytes < 1) { return -9; }
+    let job = NextJob();
+    let twin = Twin(1, Stage());
+    let display = Info(2) == 3 && DisplayEntry(Stage(), bytes) == 1;
+    let p = Launch(1, Stage(), bytes, twin, job);
+    if (p < 0) { return p; }
+    if (Grant(p, 15, 6, 3, ticket) != 0) { Collect(p); return -9; }
+    if (display) {
+        let status = WindowJob(twin == 32 ? 6 : 12, document, -1, -1, job, p, ticket, rights);
+        if (status != 0) { return -4; }
+        Set32(13408, Get32(35644));
+        return 0;
+    }
+    if (Grant(p, 1, 1, 2, 0) != 0 || GrantFile(p, 2, rights, document, ticket) != 0) {
+        Collect(p);
+        return -9;
+    }
+    Run(job, 1);
+    Collect(p);
+    return 0;
+}
+
 // Where a name's program would come from: 1 a file, 0 the boot volume,
 // -1 nowhere.
 int Where(int first, int n, int raw, int length) {
-    if (ProgramFile(first, n) >= 0) { return 1; }
+    let size = ProgramFile(first, n);
+    if (size >= 0) { return 1; }
+    if (size == -14) { return -1; }
     return Named(raw, length) >= 0 ? 0 : -1;
 }
 // Copy a boot volume program into a file of its name. Returns the
@@ -737,7 +1068,10 @@ int Where(int first, int n, int raw, int length) {
 // a file.
 int InstallNamed(int first, int n, int length) {
     let program = Named(first, n);
-    if (program < 0) { return -1; }
+    if (program < 0) {
+        let bytes = ReadAsset(first, n);
+        return bytes < 0 ? -1 : Install(0, length, bytes);
+    }
     let at = Locate(program);
     let size = Length(program);
     if (size > 4194304) { return -2; }

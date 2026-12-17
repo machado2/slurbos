@@ -1,0 +1,265 @@
+module Tty;
+import Console.Print;
+import Console.Capture;
+import Console.ClearOutput;
+import Console.Output;
+import Console.OutputSize;
+import Console.Overflow;
+import Console.Emit;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Info;
+import Platform.Clock;
+import Platform.Cores;
+import Processes.State;
+import Processes.Record;
+import Processes.Peek;
+import Processes.Poke;
+import Processes.Grant;
+import Processes.Spawn;
+import Processes.Terminate;
+import Processes.Resume;
+import Processes.ResumeConsole;
+import Processes.Retire;
+import Processes.Collect;
+import Accounts.Subject;
+import Accounts.Mode;
+import Accounts.CanDispatch;
+import Queues.Ready;
+import Session.Base;
+import Session.Restore;
+import Session.Remember;
+import Session.Exchange;
+import Session.Transfer;
+import Tools.BeginCompiler;
+import Tools.CompilerOutput;
+import Storage.Stage;
+import Storage.Get32;
+import Storage.Set32;
+import Memory.Count;
+
+// The console yields its one interactive session to the graphical
+// terminal. No nested calls to Run. The command reader and compiler are
+// ordinary preemptible processes in the desktop job. Only the supervisor
+// owns this state. A client cannot select a shell image, job or account.
+//
+// Session +1024. Three process slots plus one, subject, unread input,
+// input position, signal (1 done, 2 waiting for input), output offset,
+// cancellation (1 interrupt, 2 detach), command data at +64..191.
+int Port() => Base() + 1024;
+int Document() => Port() + 192;
+int TerminalOwner() => Get32(Port()) - 1;
+int Shell() => Get32(Port() + 4) - 1;
+int Compiler() => Get32(Port() + 8) - 1;
+int Hidden(int p) => p >= 0 && (p == Shell() || p == Compiler()) ? 1 : 0;
+int Signalled(int p) => p == TerminalOwner() && Get32(Port() + 24) > 0 && Get32(Port() + 32) == 0 ? 1 : 0;
+int ResetTerminal() {
+    Capture(0);
+    let mut i = 0;
+    while (i < 324) { Set32(Port() + i, 0); i += 4; }
+    return ClearOutput();
+}
+int Connect(int p) {
+    if (TerminalOwner() >= 0 || Shell() >= 0 || Subject() == 0) { return -1; }
+    ResetTerminal();
+    Set32(Port(), p + 1);
+    return Set32(Port() + 12, Subject());
+}
+int Signal(int reason) {
+    Set32(Port() + 24, reason);
+    Set32(Port() + 28, 0);
+    if (TerminalOwner() >= 0 && Subject() == Get32(Port() + 12)) { Resume(TerminalOwner()); }
+    return 0;
+}
+int Key(int p) {
+    let i = Get32(Port() + 20);
+    if (i >= Get32(Port() + 16)) {
+        // The shell needs another line of a multiline Slurb statement.
+        Set32(Record(p), 8);
+        Set32(Port() + 36, 1);
+        Signal(2);
+        return -6;
+    }
+    Set32(Port() + 20, i + 1);
+    return Fetch(Port() + 64 + i);
+}
+int Submit(int p) {
+    if (Get32(Port() + 24) != 0 || Get32(Port() + 32) != 0 || Compiler() >= 0 ||
+        (Shell() >= 0 && (State(Shell()) != 8 || Get32(Port() + 36) == 0))) { return -6; }
+    let n = Peek(p, 0);
+    if (n < 0 || n > 127) { return -3; }
+    let mut i = 0;
+    while (i < n) {
+        let c = Peek(p, 1 + i);
+        if (c < 32 || c > 126) { return -3; }
+        Put(Port() + 64 + i, c);
+        i += 1;
+    }
+    Put(Port() + 64 + n, 13);
+    Set32(Port() + 16, n + 1);
+    Set32(Port() + 20, 0);
+    ClearOutput();
+    if (Shell() >= 0) {
+        let q = Shell();
+        Set32(Port() + 36, 0);
+        let first = Key(q);
+        ResumeConsole(q, first);
+        return Ready(q);
+    }
+    let q = Spawn(19, Get32(Record(p) + 36));
+    if (q < 0) { return -4; }
+    if (Grant(q, 1, 1, 3, 0) != 0) { Retire(q, 0); return -4; }
+    Set32(Port() + 4, q + 1);
+    Poke(q, 128, 1);
+    Poke(q, 134, Mode());
+    Poke(q, 135, 1);
+    Restore(q);
+    return Ready(q);
+}
+// A full chunk is 4096 bytes. The next call reports the final state.
+// Only the originating terminal can drain a transcript.
+int Drain(int p) {
+    let reason = Get32(Port() + 24);
+    if (reason == 0) { return Shell() >= 0 ? -6 : 0; }
+    let first = Get32(Port() + 28);
+    let length = OutputSize();
+    if (first < length) {
+        let n = length - first < 4096 ? length - first : 4096;
+        let mut i = 0;
+        while (i < n) { Poke(p, i, Fetch(Output() + first + i)); i += 1; }
+        Set32(Port() + 28, first + n);
+        return n;
+    }
+    Poke(p, 0, Overflow());
+    ClearOutput();
+    Set32(Port() + 24, 0);
+    let mode = Fetch(Document());
+    if (mode > 0) {
+        Poke(p, 1, mode - 1);
+        let n = Fetch(Document() + 1);
+        Poke(p, 24, n);
+        let mut i = 0;
+        while (i < n) { Poke(p, i + 25, Fetch(Document() + 2 + i)); i += 1; }
+        Put(Document(), 0);
+        return -12;
+    }
+    return reason == 2 ? -11 : 0;
+}
+int Cancel(int p, int detach) {
+    if (p != TerminalOwner()) { return -1; }
+    if (Shell() < 0) { return detach == 1 ? ResetTerminal() : 0; }
+    Set32(Port() + 32, detach + 1);
+    if (Compiler() >= 0) { Terminate(Compiler(), -9); }
+    Terminate(Shell(), -9);
+    if (detach == 1) { Set32(Port(), 0); }
+    return 0;
+}
+int Command(int p, int op) {
+    if (p != TerminalOwner() || Subject() != Get32(Port() + 12)) { return -1; }
+    if (Get32(Port() + 32) != 0) { return op == 61 ? -6 : -1; }
+    if (op == 60) { return Submit(p); }
+    if (op == 61) { return Drain(p); }
+    if (op == 62) { return Cancel(p, 0); }
+    if (op == 63) {
+        let n = Get32(Base() + 128);
+        if (n < 0 || n > 2048) { return -1; }
+        let mut i = 0;
+        while (i < n) { Poke(p, i, Fetch(Base() + 2048 + i)); i += 1; }
+        return n;
+    }
+    return -1;
+}
+
+// Only non-blocking diagnostics are handled here. File commands and
+// Slurb cells use the same Session.Exchange as a console login.
+int Number(int value) {
+    if (value > 9) { Number(value / 10); }
+    return Emit(48 + value % 10);
+}
+int Report(int p) {
+    let code = Peek(p, 129);
+    if (Get32(Record(p) + 16) != 0 || Peek(p, 128) != 1) { return Print("shell stopped\n"); }
+    Remember(p);
+    if (code == 0 || code == 2) { return 0; }
+    if (CanDispatch(code) == 0) { return Print("operator required\n"); }
+    if (code == 108 || code == 109) {
+        let n = Peek(p, 137);
+        if (n < 1 || n > 127) { return Print("invalid path\n"); }
+        Put(Document(), code - 107); Put(Document() + 1, n);
+        let mut i = 0;
+        while (i < n) { Put(Document() + 2 + i, Peek(p, 256 + i)); i += 1; }
+        return 0;
+    }
+    if (code == 12) { Print("arena "); Number(Info(4) / 1024); return Print(" KiB\n"); }
+    if (code == 16) { Number(Count(0)); return Print(" pages free\n"); }
+    if (code == 17) { Number(Clock() & 0x3fffffff); return Print(" ticks\n"); }
+    if (code == 19) { Number(Cores()); return Print(" online\n"); }
+    return Print("Use the boot console for that command.\n");
+}
+int Answer(int p, int value) {
+    if (ResumeConsole(p, value) != 0) { return -1; }
+    return Ready(p);
+}
+int Compile(int p) {
+    let bytes = Peek(p, 142) + Peek(p, 143) * 256;
+    if (bytes == 0 || Transfer(p, 64, Stage(), bytes, 0) < 0) { return Answer(p, -1); }
+    let q = BeginCompiler(bytes, 0, Get32(Record(p) + 36));
+    if (q < 0) { return Answer(p, -1); }
+    Set32(Port() + 8, q + 1);
+    return Ready(q);
+}
+int Compiled(int p, int q) {
+    let n = CompilerOutput(q, 1);
+    Set32(Port() + 8, 0);
+    if (n < -3) {
+        if (Transfer(p, 80, Stage(), -3 - n, 1) < 0) { return Answer(p, -1); }
+        return Answer(p, n);
+    }
+    if (n < 1 || n > 262144) {
+        Print("outside interactive compiler limits\n");
+        return Answer(p, -1);
+    }
+    return Answer(p, Transfer(p, 80, Stage(), n, 1));
+}
+int Step(int p) {
+    let q = Compiler();
+    if (Get32(Port() + 32) != 0) {
+        if (State(p) != 4 || (q >= 0 && State(q) != 4)) { return 0; }
+        if (q >= 0) { Collect(q); }
+        Retire(p, 0);
+        if (Get32(Port() + 32) == 2) { return ResetTerminal(); }
+        Set32(Port() + 4, 0);
+        Set32(Port() + 8, 0);
+        Set32(Port() + 32, 0);
+        Set32(Port() + 36, 0);
+        Print("^C\n");
+        return Signal(1);
+    }
+    if (Subject() == 0 || Subject() != Get32(Port() + 12)) { return 0; }
+    if (q >= 0) { return State(q) == 4 ? Compiled(p, q) : 0; }
+    if (State(p) == 4) {
+        Report(p);
+        Retire(p, 0);
+        Set32(Port() + 4, 0);
+        return Signal(1);
+    }
+    if (State(p) != 8 || Get32(Port() + 36) != 0) { return 0; }
+    let op = Peek(p, 136);
+    if (op == 20) { return Compile(p); }
+    if (op == 80 || op == 81 || op == 82 || op == 85 || op == 86) {
+        Print("Use Apps to lock or sign out. Set up accounts at the console.\n");
+        return Answer(p, -1);
+    }
+    return Answer(p, Exchange(p));
+}
+// One scheduler thread owns both the disk staging area and transcript.
+// Collect never runs while there are pending file transactions.
+int Pump() {
+    let p = Shell();
+    if (p < 0 || Get32(35132) != 0) { return 0; }
+    if (State(p) != 4 && State(p) != 8) { return 0; }
+    if (Compiler() >= 0 && State(Compiler()) != 4) { return 0; }
+    Capture(1);
+    Step(p);
+    return Capture(0);
+}

@@ -1,0 +1,130 @@
+// The same quarter-step scale drives the window frame, hit testing and
+// the panel. Keep content in device pixels. Let clients redraw on resize.
+int PanelTop(int c) => 768 - 8 * GateScale(c);
+int ClientTop(int c) => 1 + 6 * GateScale(c);
+int BorderHeight(int c) => 1 + ClientTop(c);
+int ClientLimit(int c) => (Session(c) ? PanelTop(c) : 768) - BorderHeight(c);
+int PaneHeight(int c) => PanelTop(c) - 4;
+int HeightSlot(int c, int i) => c + 2200 + i * 4;
+int FitFrame(int c, int i) {
+    if (!GuestMenu(c)) { return 0; }
+    let r = Record(c, i);
+    let limit = ClientLimit(c);
+    let preferred = Field(c, i, 44) != 0 ? Field(c, i, 16) : UiLoad(HeightSlot(c, i));
+    let height = preferred > limit ? limit : preferred;
+    if (Top(c, i) + height > limit) { UiStore(r + 24, limit - height); }
+    UiStore(r + 32, height);
+    return 0;
+}
+int ReflowFrames(int s, int c) {
+    if (Focus(c) >= 0) { CancelDrag(c, Focus(c)); }
+    UiStore(c + 3104, 0);
+    if (Workspace(c)) { return ArrangeSpace(s, c, true); }
+    let mut i = 0;
+    while (i < Windows()) {
+        if (Open(c, i) != 0) {
+            FitFrame(c, i);
+            if (High(c, i) != Field(c, i, 72)) { Configure(c, i); }
+        }
+        i += 1;
+    }
+    return 0;
+}
+int FrameButtons(int s, int c, int i, int right, int y, int q, bool active) {
+    let w = Wide(c, i);
+    if (w >= 20 * q) {
+        let ink = active ? 0xffffff : 0xd8dce0;
+        UiFill(s, right - GateSpan(q, 58), y + 4 * q, 3 * q, (q + 1) / 2, ink);
+        UiBox(s, right - GateSpan(q, 38), y + GateSpan(q, 6), 3 * q, 3 * q, ink);
+        if (Field(c, i, 44) != 0) {
+            UiBox(s, right - GateSpan(q, 41), y + GateSpan(q, 9), 3 * q, 3 * q, ink);
+        }
+    }
+    if (w >= 5 * q) {
+        UiFill(s, right - 5 * q, y + q, 4 * q, 4 * q, active ? 0xc04040 : 0x8a8a96);
+        if (q == 4) { UiText(s, right - 15, y + 3, "x", 0xffffff); }
+        else { ScaledLabel(s, right - 4 * q, y + q, q, "x", 0, 0, 0xffffff); }
+    }
+    return 0;
+}
+int ResizeGrip(int s, int right, int bottom, int q) {
+    let mut dy = 0;
+    let size = 3 * q;
+    while (dy < size) {
+        let mut dx = 0;
+        while (dx < size) {
+            let stripe = dx + dy + 1 - size;
+            if (stripe >= 0 && stripe < size && stripe % q < (q + 2) / 4) {
+                UiPut(s, right - size + dx, bottom - size + dy, 0x707884);
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    return 0;
+}
+
+// At larger text sizes shorten the labels before narrowing task buttons.
+// Keep the clock, alerts and end-of-bar actions out of the window list.
+int PanelY(int c) => PanelTop(c) + GateScale(c);
+bool OnPanel(int c, int y) => y >= PanelY(c) && y < 768 - GateScale(c);
+int AlertsX(int c) => GateScale(c) == 4 ? 660 : 856 - 36 * GateScale(c);
+int AlertsWidth(int c) => GateScale(c) == 4 ? 104 : 21 * GateScale(c);
+int ClockX(int c) => GateScale(c) == 4 ? 772 : 856 - 14 * GateScale(c);
+int PanelItem(int s, int c, int x, int w, string caption, bool enabled) {
+    let q = GateScale(c);
+    if (enabled) { Tile(s, x, PanelY(c), w, 6 * q, 0x33455a); }
+    let left = x + (w - TextLength(caption) * 2 * q) / 2;
+    return ScaledLabel(s, left, PanelY(c) + q, q, caption, 0, 0, enabled ? 0xf4f7fa : 0x92a4b8);
+}
+int BarLarge(int s, int c) {
+    let q = GateScale(c);
+    let y = PanelY(c);
+    UiFill(s, 0, PanelTop(c), 1024, 8 * q, 0x1a2939);
+    Tile(s, 6, y, 132, 6 * q, 0x0d6a65);
+    ScaledLabel(s, 72 - 4 * q, y + q, q, "Apps", 0, 0, 0xffffff);
+    TimeOfDay(s, c);
+    AlertsButton(s, c);
+    let count = LiveWindows(c);
+    if (count == 0) {
+        ScaledLabel(s, 170, y + q, q, "SlurbOS", 0, 0, 0xb4c6d5);
+        return PanelItem(s, c, 860, 158, "Esc Exit", true);
+    }
+    let step = StripStep(c, count);
+    let mut x = 144;
+    let mut i = 0;
+    while (i < Windows()) {
+        if (Open(c, i) != 0) {
+            let active = Focus(c) == i;
+            let room = (step - q * 3) / (2 * q);
+            Tile(s, x, y, step - q, q * 6, active ? 0x36566e : 0x273b50);
+            WindowLabel(s, c, i, x + q, y + q, room,
+                        Field(c, i, 40) != 0 ? 0x9aaebf : 0xf4f7fa);
+            if (active) { UiFill(s, x + q, y + q * 6 - q / 2, step - q * 3, q / 2, 0x67dbce); }
+            x += step;
+        }
+        i += 1;
+    }
+    return PanelItem(s, c, 860, 158, "Split", CanTile(c));
+}
+int SplitBarLarge(int s, int c) {
+    let q = GateScale(c);
+    let y = PanelY(c);
+    UiFill(s, 0, PanelTop(c), 1024, 8 * q, 0x1a2939);
+    let mut k = 0;
+    while (k < Count(c)) {
+        let i = Order(c, k);
+        let active = Focus(c) == i;
+        let x = 6 + 232 * k;
+        let room = (228 - 4 * q) / (2 * q);
+        if (active) { Tile(s, x, y, 228, 6 * q, 0x0d6a65); }
+        WindowLabel(s, c, i, x + 2 * q, y + q, room, active ? 0xffffff : 0xb4c6d5);
+        k += 1;
+    }
+    let pair = Count(c) == 2;
+    PanelItem(s, c, 470, 98, "Apps", true);
+    PanelItem(s, c, 572, 128, "Float", true);
+    PanelItem(s, c, 704, 104, "Size", pair);
+    PanelItem(s, c, 812, 100, UiLoad(c + 3140) == 1 ? "Back" : "Full", pair);
+    return PanelItem(s, c, 916, 102, "Close", Count(c) != 0);
+}

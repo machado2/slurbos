@@ -1,0 +1,145 @@
+module Symbols;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Rect;
+import Graphics.Rgba;
+import Graphics.Affine;
+import Graphics.Brush;
+import Graphics.Spread;
+import Graphics.Knot;
+import Graphics.Path;
+import Graphics.Pen;
+import Graphics.LineCap;
+import Graphics.LineJoin;
+import Graphics.FillRule;
+import Graphics.Scale;
+import Graphics.CoverageMask;
+import Graphics.Sampling;
+
+// The tool strokes fit an 18-unit square. Rasterize once per display
+// scale. Colors, integer placement and the destination clip can change.
+Pen Outline(double width) => Pen(width, LineCap.Round, LineJoin.Round, 4.0);
+
+CoverageMask PencilShape(Affine map, int side) {
+    let mut p = Path();
+    p.MoveTo(1.2, 16.8);
+    p.LineTo(2.2, 12.2);
+    p.LineTo(12.5, 1.9);
+    p.QuadraticTo(13.9, 0.5, 15.3, 1.9);
+    p.LineTo(16.1, 2.7);
+    p.QuadraticTo(17.5, 4.1, 16.1, 5.5);
+    p.LineTo(5.8, 15.8);
+    p.Close();
+    p.MoveTo(10.2, 4.2); p.LineTo(13.8, 7.8);
+    p.MoveTo(2.5, 12.4); p.LineTo(5.6, 15.5);
+    return p.StrokeMask(side, side, map, Outline(1.7));
+}
+CoverageMask EraserShape(Affine map, int side) {
+    let mut p = Path();
+    p.MoveTo(1.9, 9.2);
+    p.LineTo(9.0, 2.1);
+    p.QuadraticTo(10.4, 0.7, 11.8, 2.1);
+    p.LineTo(16.0, 6.3);
+    p.QuadraticTo(17.4, 7.7, 16.0, 9.1);
+    p.LineTo(8.9, 16.2);
+    p.LineTo(6.1, 16.2);
+    p.LineTo(1.9, 12.0);
+    p.QuadraticTo(0.5, 10.6, 1.9, 9.2);
+    p.Close();
+    p.MoveTo(5.6, 5.6); p.LineTo(12.5, 12.5);
+    p.MoveTo(8.8, 16.2); p.LineTo(17.0, 16.2);
+    return p.StrokeMask(side, side, map, Outline(1.7));
+}
+CoverageMask PanShape(Affine map, int side) {
+    let mut p = Path();
+    p.MoveTo(1.0, 9.0); p.LineTo(17.0, 9.0);
+    p.MoveTo(9.0, 1.0); p.LineTo(9.0, 17.0);
+    p.MoveTo(4.0, 6.0); p.LineTo(1.0, 9.0); p.LineTo(4.0, 12.0);
+    p.MoveTo(14.0, 6.0); p.LineTo(17.0, 9.0); p.LineTo(14.0, 12.0);
+    p.MoveTo(6.0, 4.0); p.LineTo(9.0, 1.0); p.LineTo(12.0, 4.0);
+    p.MoveTo(6.0, 14.0); p.LineTo(9.0, 17.0); p.LineTo(12.0, 14.0);
+    return p.StrokeMask(side, side, map, Outline(1.75));
+}
+CoverageMask CheckShape(Affine map, int side) {
+    let mut p = Path();
+    p.MoveTo(3.3, 9.0); p.LineTo(7.4, 13.2); p.LineTo(15.0, 4.6);
+    return p.StrokeMask(side, side, map, Outline(2.1));
+}
+
+class ToolIcons {
+    Scale display;
+    CoverageMask pencil;
+    CoverageMask eraser;
+    CoverageMask pan;
+    CoverageMask check;
+    CoverageMask line;
+    CoverageMask ends;
+    CoverageMask badge;
+
+    public ToolIcons(Scale scale) {
+        display = scale;
+        let ratio = (double)scale.Percent() / 100.0;
+        let map = Affine().Stretch(ratio, ratio);
+        let side = scale.Edge(18) + 1;
+        pencil = PencilShape(map, side);
+        eraser = EraserShape(map, side);
+        pan = PanShape(map, side);
+        check = CheckShape(map, side);
+        let mut path = Path();
+        path.MoveTo(3.0, 15.0); path.LineTo(15.0, 3.0);
+        line = path.StrokeMask(side, side, map, Outline(1.9));
+        let mut dots = Path();
+        dots.Ellipse(3.0, 15.0, 2.8, 2.8);
+        dots.Ellipse(15.0, 3.0, 2.8, 2.8);
+        ends = dots.FillMask(side, side, map, FillRule.NonZero);
+        let mut plate = Path();
+        plate.RoundedBox(0.0, 0.0, 32.0, 32.0, 9.0);
+        let wide = scale.Edge(32) + 1;
+        badge = plate.FillMask(wide, wide, map, FillRule.NonZero);
+    }
+    public void Pencil(ref Canvas c, int x, int y, uint ink) {
+        let brush = Brush(ink);
+        pencil.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+    }
+    public void Erase(ref Canvas c, int x, int y, uint ink) {
+        let brush = Brush(ink);
+        eraser.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+    }
+    public void Pan(ref Canvas c, int x, int y, uint ink) {
+        let brush = Brush(ink);
+        pan.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+    }
+    public void Check(ref Canvas c, int x, int y, uint ink) {
+        let brush = Brush(ink);
+        check.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+    }
+    public void Line(ref Canvas c, int x, int y, uint ink) {
+        let brush = Brush(ink);
+        line.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+        ends.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+    }
+    public void Badge(ref Canvas c, int x, int y, uint accent, uint ink) {
+        let mut brush = Brush(accent);
+        if (ink == Rgba(255, 255, 255, 255)) {
+            brush.Linear(3.0, 24.0, 28.0, 2.0, Rgba(9, 146, 130, 255));
+        }
+        badge.Paint(ref c, display.Edge(x), display.Edge(y), in brush);
+        Pencil(ref c, x + 7, y + 7, ink);
+    }
+}
+
+// Each drawing owns one set of shapes. Return the painter to keep the
+// rasterizer's types and the cached samples private to this module.
+public enum Icon { Pencil, Line, Eraser, Pan, Check, Badge }
+
+public fn(ref Canvas, Icon, int, int, uint, uint) -> void PrepareIcons(Scale scale) {
+    let marks = ToolIcons(scale);
+    return (canvas, icon, x, y, ink, accent) => {
+        if (icon == Icon.Pencil) { marks.Pencil(ref canvas, x, y, ink); }
+        else if (icon == Icon.Line) { marks.Line(ref canvas, x, y, ink); }
+        else if (icon == Icon.Eraser) { marks.Erase(ref canvas, x, y, ink); }
+        else if (icon == Icon.Pan) { marks.Pan(ref canvas, x, y, ink); }
+        else if (icon == Icon.Check) { marks.Check(ref canvas, x, y, ink); }
+        else { marks.Badge(ref canvas, x, y, accent, ink); }
+    };
+}

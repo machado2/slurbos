@@ -1,0 +1,271 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+// Win64 WNDCLASSW, MSG and BITMAPINFOHEADER. Keep all native layouts
+// and the callback on this side of the portable event boundary.
+extern "native" int MultiByteToWideChar(int cp, int flags, long bytes, int n, long wide, int count);
+extern "native" long GetModuleHandleW(long name);
+extern "native" long LoadCursorW(long instance, long identifier);
+extern "native" int RegisterClassW(long record);
+extern "native" int UnregisterClassW(long name, long instance);
+extern "native" int SetProcessDpiAwarenessContext(long context);
+extern "native" int GetDpiForWindow(long window);
+extern "native" int GetDpiForSystem();
+extern "native" int AdjustWindowRectExForDpi(long rect, int style, int menu, int extended, int dpi);
+extern "native" long CreateWindowExW(int extended, long name, long title, int style,
+    int x, int y, int w, int h, long parent, long menu, long instance, long param);
+extern "native" int SetWindowPos(long window, long after, int x, int y, int w, int h, int flags);
+extern "native" int SetWindowTextW(long window, long title);
+extern "native" int ShowWindow(long window, int how);
+extern "native" int IsWindowVisible(long window);
+extern "native" int DestroyWindow(long window);
+extern "native" long DefWindowProcW(long window, int message, long w, long l);
+extern "native" int PostMessageW(long window, int message, long w, long l);
+extern "native" int ValidateRect(long window, long area);
+extern "native" int GetMessageW(long message, long window, int first, int last);
+extern "native" int PeekMessageW(long message, long window, int first, int last, int remove);
+extern "native" int TranslateMessage(long message);
+extern "native" long DispatchMessageW(long message);
+extern "native" int GetKeyState(int key);
+extern "native" long SetCapture(long window);
+extern "native" long GetCapture();
+extern "native" int ReleaseCapture();
+extern "native" int ScreenToClient(long window, long point);
+extern "native" long GetDC(long window);
+extern "native" int ReleaseDC(long window, long dc);
+extern "native" int SetDIBitsToDevice(long dc, int x, int y, int w, int h, int sx, int sy,
+    int top, int rows, long pixels, long info, int usage);
+
+Buffer Wide(string text) {
+    let bytes = Utf8(text);
+    let result = Buffer(2 * (text.Utf8Bytes().Count + 1));
+    unsafe {
+        if (MultiByteToWideChar(65001, 8, bytes.Data, -1, result.Data, text.Utf8Bytes().Count + 1) == 0) {
+            fail HostError.Invalid;
+        }
+    }
+    return result;
+}
+
+// Reentrant host calls can happen during a move, size or close. Queue a
+// value, never call an application handler while inside the host callback.
+extern "native" long Procedure(long window, int message, long w, long l) {
+    if (message == 61 && (l & 4294967295) == 4294967292) {
+        let result = AccessibilityResult(window, w);
+        if (result != 0) { return result; }
+    }
+    if (message == 258 || message == 646) {
+        // A synchronously sent WM_CHAR or WM_IME_CHAR did not pass
+        // through ReadEvent. Queue its UTF-16 unit exactly once.
+        PostMessageW(window, 32777, w, l);
+        return 0;
+    }
+    if (message == 7 || message == 0x10d || (message == 0x282 && w == 5)) {
+        // Focus, beginning composition, or opening candidates. Let the
+        // UI loop refresh the current caret after native dispatch.
+        PostMessageW(window, 32769, 0, 0);
+    }
+    if (message == 0x281) {
+        // Slurb displays the preedit. Windows keeps its candidate UI.
+        return DefWindowProcW(window, message, w, l & 0x7fffffff);
+    }
+    if (message == 0x10f) {
+        let captured = try Composition(window, l);
+        if (match captured { Ok(done) => done, Err(_) => false }) { return 0; }
+    }
+    if (message == 0x10e) { PostMessageW(window, 32776, 0, 0); }
+    if (message == 265) {
+        if (w == 65535) { return 1; }
+        PostMessageW(window, 32774, w, 0);
+        return 0;
+    }
+    if (message == 15) {
+        ValidateRect(window, 0);
+        PostMessageW(window, 32769, 0, 0);
+        return 0;
+    }
+    if (message == 20) { return 1; }
+    // An iconic window has no drawable extent. Do not feed a zero
+    // size to layout or change the last useful client dimensions.
+    if (message == 5) {
+        if (w == 1 || IsWindowVisible(window) != 0) { PostMessageW(window, 32778, w == 1 ? 0 : 1, 0); }
+        if (w != 1) { PostMessageW(window, 32770, w, l); }
+        return 0;
+    }
+    if (message == 24) { PostMessageW(window, 32778, w, 0); }
+    if (message == 16) { PostMessageW(window, 32771, 0, 0); return 0; }
+    if (message == 8 || message == 31 || (message == 533 && l != 0)) {
+        PostMessageW(window, 32772, 0, 0);
+    }
+    if (message == 736 && l != 0) {
+        let r = (int*)l;
+        // Snapshot the event before SetWindowPos can cause a nested size
+        // or DPI change. The receiving loop may run several moves later.
+        PostMessageW(window, 32773, w, 0);
+        SetWindowPos(window, 0, *r, *(r + 1), *(r + 2) - *r, *(r + 3) - *(r + 1), 20);
+        return 0;
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
+long Connect() {
+    let name = Wide("Slurb.Client");
+    let wc = Buffer(72);
+    unsafe {
+        SetProcessDpiAwarenessContext(-4);
+        let instance = GetModuleHandleW(0);
+        let cb: native fn(long, int, long, long) -> long = Procedure;
+        let p = (long*)wc.Data;
+        *(p + 1) = (long)cb;
+        *(p + 3) = instance;
+        *(p + 5) = LoadCursorW(0, 32512);
+        *(p + 8) = name.Data;
+        let atom = RegisterClassW(wc.Data) & 65535;
+        if (atom == 0) { fail HostError.NoDisplay; }
+        return (long)atom;
+    }
+}
+void Disconnect(long link) {
+    unsafe { UnregisterClassW(link, GetModuleHandleW(0)); }
+}
+// Windows sends its own WM_DPICHANGED with the density at event time.
+int MovedDensity(long link, long window) => 0;
+int Density(long link, long window) {
+    unsafe { return DpiPercent(GetDpiForWindow(window) * 100); }
+}
+void ClientSize(long address, int style, int width, int height, int dpi, int enlargement) {
+    unsafe {
+        let rect = (int*)address;
+        *rect = 0; *(rect + 1) = 0;
+        let percent = InterfacePercent(DpiPercent(dpi * 100), enlargement);
+        *(rect + 2) = ScaledExtent(width, percent);
+        *(rect + 3) = ScaledExtent(height, percent);
+        if ((long)*(rect + 2) * *(rect + 3) > 16777216) { fail HostError.Invalid; }
+        if (AdjustWindowRectExForDpi(address, style, 0, 0, dpi) == 0) { fail HostError.Create; }
+    }
+}
+long Create(long link, string title, int width, int height, bool visible, int splitMinimum, int enlargement) {
+    let caption = Wide(title);
+    let area = Buffer(16);
+    unsafe {
+        let style = 0xcf0000;
+        let rect = (int*)area.Data;
+        let dpi = GetDpiForSystem();
+        ClientSize(area.Data, style, width, height, dpi, enlargement);
+        let window = CreateWindowExW(0, link, caption.Data, style, -2147483648, 0,
+            *(rect + 2) - *rect, *(rect + 3) - *(rect + 1), 0, 0, GetModuleHandleW(0), 0);
+        if (window == 0) { return 0; }
+        // CW_USEDEFAULT may choose a monitor with another density.
+        // Correct the client extent while the new window is still hidden.
+        let placed = GetDpiForWindow(window);
+        if (placed != dpi && placed > 0) {
+            let size = try ClientSize(area.Data, style, width, height, placed, enlargement);
+            size catch (err) => { DestroyWindow(window); fail err; };
+            if (SetWindowPos(window, 0, 0, 0, *(rect + 2) - *rect, *(rect + 3) - *(rect + 1), 22) == 0) {
+                DestroyWindow(window); fail HostError.Create;
+            }
+        }
+        if (visible) { ShowWindow(window, 5); }
+        return window;
+    }
+}
+bool RenameWindow(long link, long window, string title) {
+    let text = Wide(title);
+    unsafe { return SetWindowTextW(window, text.Data) != 0; }
+}
+void Destroy(long link, long handle) { unsafe { DestroyWindow(handle); } }
+void AskClose(long link, long handle) {
+    unsafe { if (PostMessageW(handle, 16, 0, 0) == 0) { fail HostError.Read; } }
+}
+void Show(long link, long window, in Image source, Rect area) {
+    let data = Pixels(in source, area);
+    let info = Buffer(40);
+    let w = area.Right - area.Left;
+    let h = area.Bottom - area.Top;
+    unsafe {
+        let p = (int*)info.Data;
+        *p = 40;
+        *(p + 1) = w;
+        *(p + 2) = 0 - h;
+        *(p + 3) = 0x200001;
+        let dc = GetDC(window);
+        if (dc == 0) { fail HostError.Present; }
+        let rows = SetDIBitsToDevice(dc, area.Left, area.Top, w, h, 0, 0, 0, h, data.Data, info.Data, 0);
+        ReleaseDC(window, dc);
+        if (rows == 0) { fail HostError.Present; }
+    }
+}
+int Signed16(long n) {
+    let v = (int)(n & 65535);
+    return v >= 32768 ? v - 65536 : v;
+}
+int KeyCode(int key) {
+    unsafe {
+        let shift = (GetKeyState(16) & 32768) != 0;
+        // AltGr layouts also set Control. Let the host translate them.
+        let ctrl = (GetKeyState(17) & 32768) != 0 && (GetKeyState(18) & 32768) == 0;
+        if (key == 9) { return shift ? 137 : 9; }
+        if (key == 8 || key == 13 || key == 27) { return key; }
+        if (key == 46) { return 127; }
+        if (key == 37) { return shift ? 130 : 2; }
+        if (key == 39) { return shift ? 134 : 6; }
+        if (key == 38) { return 16; }
+        if (key == 40) { return 14; }
+        if (key == 36) { return shift ? 129 : 1; }
+        if (key == 35) { return shift ? 133 : 5; }
+        if (ctrl && key >= 65 && key <= 90) { return (shift ? 384 : 256) + key; }
+        return 0;
+    }
+}
+Event ReadEvent(long link, bool block, in Vector<Peer> peers, in Vector<long> inputs) {
+    let msg = Buffer(48);
+    unsafe {
+        if (block) {
+            if (GetMessageW(msg.Data, 0, 0, 0) <= 0) { fail HostError.Read; }
+        } else if (PeekMessageW(msg.Data, 0, 0, 0, 1) == 0) {
+            return Event(0, Signal.Idle, 0, 0, 0);
+        }
+        let ptr = (long*)msg.Data;
+        let window = *ptr;
+        let m = *((int*)msg.Data + 2);
+        if (m == 18) { fail HostError.Read; }
+        let w = *(ptr + 2);
+        let l = *(ptr + 3);
+        if (m == 32778) { return Event(window, Signal.Visibility, 0, 0, w == 0 ? 0 : 1); }
+        if (m == 32769) { return Event(window, Signal.Paint, 0, 0, 0); }
+        if (m == 32770) { return Event(window, Signal.Resize, (int)(l & 65535), (int)((l >> 16) & 65535), 0); }
+        if (m == 32771) { return Event(window, Signal.Close, 0, 0, 0); }
+        if (m == 32772) { return Event(window, Signal.Blur, 0, 0, 0); }
+        if (m == 32773) {
+            let dpi = (int)(w & 65535);
+            if (dpi == 0) { return Event(0, Signal.Ignore, 0, 0, 0); }
+            return Event(window, Signal.Scale, 0, 0, DpiPercent(dpi * 100));
+        }
+        let x = Signed16(l);
+        let y = Signed16(l >> 16);
+        if (m == 513) { SetCapture(window); return Event(window, Signal.Press, x, y, 0); }
+        if (m == 514) {
+            if (GetCapture() == window) { ReleaseCapture(); }
+            return Event(window, Signal.Release, x, y, 0);
+        }
+        if (m == 512) { return Event(window, Signal.Move, x, y, (int)(w & 1)); }
+        if (m == 522) {
+            let pt = (int*)msg.Data;
+            *pt = x; *(pt + 1) = y;
+            ScreenToClient(window, msg.Data);
+            return Event(window, Signal.Wheel, *pt, *(pt + 1), Signed16(w >> 16));
+        }
+        if (m == 258 || m == 32777) { return Event(window, Signal.Unit16, 0, 0, (int)(w & 65535)); }
+        if (m == 32774 && w >= 0 && w <= 1114111) { return Character(window, (int)w); }
+        if (m == 32775) { return ConsumeInput(window, w); }
+        if (m == 32776) { return Event(window, Signal.Compose, 0, 0, 0); }
+        if (m == 256) {
+            let key = KeyCode((int)w);
+            if (key != 0) { return Event(window, Signal.Key, 0, 0, key); }
+        }
+        TranslateMessage(msg.Data);
+        DispatchMessageW(msg.Data);
+    }
+    return Event(0, Signal.Ignore, 0, 0, 0);
+}

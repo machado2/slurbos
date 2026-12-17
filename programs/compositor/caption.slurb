@@ -1,0 +1,136 @@
+// The small boot face supplies the base letters. Draw common Latin
+// marks above or below the same cell for either spelling of an accent.
+// UTF-8 framing is independent of the 55-byte transport chunks.
+int CueChar(int at, int end) {
+    let b = Peek(at);
+    if (b < 128) { return 65536 + (b < 32 || b == 127 ? 32 : b); }
+    if (b < 194 || b > 244 || at + 1 >= end) { return 65536 + 63; }
+    let a = Peek(at + 1);
+    if (a < 128 || a >= 192) { return 65536 + 63; }
+    if (b < 224) { return 131072 + (b & 31) * 64 + (a & 63); }
+    if (at + 2 >= end) { return 65536 + 63; }
+    let d = Peek(at + 2);
+    if (d < 128 || d >= 192) { return 65536 + 63; }
+    if (b < 240) {
+        let ch = (b & 15) * 4096 + (a & 63) * 64 + (d & 63);
+        if (ch < 2048 || (ch >= 55296 && ch <= 57343)) { return 196608 + 63; }
+        return 196608 + ch;
+    }
+    return at + 3 < end && (Peek(at + 3) & 192) == 128 ? 262144 + 63 : 196608 + 63;
+}
+int LatinBase(int ch) {
+    if (ch < 127) { return ch; }
+    if (ch >= 192 && ch < 256) {
+        return TextByte("AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy", ch - 192);
+    }
+    if (ch == 160) { return 32; }
+    if (ch == 183 || ch == 8226) { return 42; }
+    if (ch >= 8208 && ch <= 8212) { return 45; }
+    if (ch == 8216 || ch == 8217) { return 39; }
+    if (ch == 8220 || ch == 8221) { return 34; }
+    return 63;
+}
+int LatinMark(int ch) {
+    if (ch >= 768 && ch <= 772) { return ch - 767; }
+    if (ch == 776 || ch == 255) { return 5; }
+    if (ch == 807) { return 7; }
+    if (ch < 192 || ch > 255) { return 0; }
+    let n = ch & 31;
+    if (n < 6) { return n + 1; }
+    if (n == 7) { return 7; }
+    if (n >= 8 && n < 16) { return (n - 8) % 4 == 3 ? 5 : (n - 8) % 4 + 1; }
+    if (n == 17) { return 4; }
+    if (n >= 18 && n <= 22) { return n - 17; }
+    if (n >= 25 && n <= 28) { return n == 28 ? 5 : n - 24; }
+    return n == 29 ? 2 : 0;
+}
+int AccentCell(int s, int q, int x, int y, int ch, int mark, int ink) {
+    if (mark == 0) { return 0; }
+    let small = ch >= 97 && ch <= 122;
+    let line = small ? 2 : -1;
+    let first = mark == 1 ? 32 : (mark == 2 ? 8 : (mark == 3 ? 16 : 0));
+    let a = mark == 4 ? 50 : (mark == 5 ? 40 : (mark == 6 ? 16 : (mark == 7 ? 16 : first)));
+    let b = mark == 3 ? 40 : (mark == 4 ? 76 : (mark == 5 ? 0 : (mark == 6 ? 40 : (mark == 7 ? 48 : 16))));
+    let mut i = 0;
+    while (i < 2) {
+        let bits = i == 0 ? a : b;
+        let top = (mark == 7 ? 13 : line) + i;
+        let mut j = 1;
+        while (bits != 0 && j < 7) {
+            if ((bits & (128 >> j)) != 0) {
+                let left = GateSpan(q, j);
+                let high = top < 0 ? 0 - GateSpan(q, 1) : GateSpan(q, top);
+                UiFill(s, x + left, y + high, GateSpan(q, j + 1) - left, GateSpan(q, top + 1) - high, ink);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+int CueBreak(int first, int end, int width) {
+    let mut at = first;
+    let mut split = first;
+    let mut col = 0;
+    while (at < end) {
+        let code = CueChar(at, end);
+        let ch = code & 65535;
+        if (ch < 768 || ch > 879) {
+            if (col >= width) { return split > first ? split : at; }
+            col += 1;
+        }
+        at += code >> 16;
+        if (ch == 32) { split = at; }
+    }
+    return at;
+}
+int LatinRow(int s, int q, int x, int y, int first, int end, int columns, int ink) {
+    let mut at = first;
+    let mut col = x;
+    let mut base = 0;
+    while (at < end) {
+        let code = CueChar(at, end);
+        let ch = code & 65535;
+        let mark = LatinMark(ch);
+        if (ch >= 768 && ch <= 879) {
+            if (col > x) { AccentCell(s, q, col - q * 2, y, base, mark, ink); }
+        } else {
+            if (col >= x + 2 * q * columns) { break; }
+            base = LatinBase(ch);
+            ScaledGlyph(s, col, y, q, base, ink);
+            AccentCell(s, q, col, y, base, mark, ink);
+            col += q * 2;
+        }
+        at += code >> 16;
+    }
+    return 0;
+}
+int CueRow(int s, int q, int x, int y, int first, int end) =>
+    LatinRow(s, q, x, y, first, end, 220, 0xffffff);
+int WindowLabel(int s, int c, int i, int x, int y, int room, int ink) {
+    let q = GateScale(c);
+    if (room <= 0 || x >= UiLoad(s + 536) || x + 2 * q * room <= UiLoad(s + 528) ||
+        y >= UiLoad(s + 540) + 2 || y + 4 * q <= UiLoad(s + 532)) { return 0; }
+    let first = Title(c, i);
+    return LatinRow(s, q, x, y, first, first + Field(c, i, 36), room, ink);
+}
+int Caption(int s, int c) {
+    let y = UiLoad(c + 3772) - 1;
+    let height = CaptionHeight(c);
+    if (y < 0 || Reader(c) == 0 || y + height <= UiLoad(s + 532) || y >= UiLoad(s + 540)) { return 0; }
+    let q = GateScale(c);
+    let width = 924 / (q * 2);
+    let first = c + 1536 + UiLoad(c + 3788);
+    let end = c + 1536 + UiLoad(c + 3768);
+    let mid = CueBreak(first, end, width);
+    let next = CueBreak(mid, end, width);
+    UiStore(c + 3792, next - c - 1536);
+    Tile(s, 24, y, 976, height, 0xa1dfda);
+    Tile(s, 26, y + 2, 972, height - 4, 0x102233);
+    UiFill(s, 36, y + 10, 4, height - 20, 0x81e6d9);
+    let top = mid == end ? y + 9 + q * 3 : y + 10;
+    CueRow(s, q, 54, top, first, mid);
+    if (next > mid) { CueRow(s, q, 54, top + 5 * q, mid, next); }
+    if (next < end) { ScaledGlyph(s, 978, y + height / 2 - 8, 4, 62, 0x81e6d9); }
+    return 0;
+}

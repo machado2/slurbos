@@ -1,0 +1,35 @@
+module Documents;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+
+enum FileError { Extent, File, Stale }
+
+// The last saved revision and a pending write belong to this document.
+public class SaveState : Clone {
+    public DrawingInfo Notes;
+    // Moved into the editor during open. Empty for saves and exports.
+    public Vector<PixelLayer> Imported;
+    public bool Portable;
+    public bool PngSource;
+    public int ExportRevision;
+    public int FileRevision;
+    public int CopyRevision;
+    public bool UsingCopy;
+    public int ExpectedBytes;
+    public Vector<long> Expected;
+    public bool Conflict;
+    public long Clean;
+    public long Pending;
+    public long Saving;
+    public long Ticket;
+    public SaveState() {
+        Imported = Vector<PixelLayer>();
+        Notes = DrawingInfo(); Portable = false; PngSource = false; ExportRevision = 0;
+        Expected = Vector<long>(); ExpectedBytes = 0;
+        CopyRevision = 0; UsingCopy = false;
+        FileRevision = 0; Conflict = false;
+        Clean = 1; Pending = 0; Saving = 0; Ticket = 0;
+    }
+}

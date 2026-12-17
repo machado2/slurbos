@@ -1,0 +1,129 @@
+module Vulkan;
+
+// One subpass clears two private targets. The final color layout and the
+// external dependency make its writes visible to a subsequent copy.
+long RenderPassFor(in Session gpu, ref Resources keep) {
+    let targets = Block(72);
+    targets.I(4, 44); targets.I(8, 1); targets.I(12, 1);
+    targets.I(20, 2); targets.I(24, 1); targets.I(32, 6);
+    targets.I(40, 126); targets.I(44, 1); targets.I(48, 1);
+    targets.I(52, 1); targets.I(56, 2); targets.I(60, 1); targets.I(68, 3);
+    let bindings = Block(16);
+    bindings.I(4, 2); bindings.I(8, 1); bindings.I(12, 3);
+    let subpass = Block(72);
+    subpass.I(24, 1); subpass.H(32, bindings.Data); subpass.H(48, bindings.Data + 8);
+    let dependency = Block(28);
+    dependency.I(4, -1);
+    dependency.I(8, 0x400); dependency.I(12, 0x1000);
+    dependency.I(16, 0x100); dependency.I(20, 0x800);
+    let info = Info(38, 64);
+    info.I(20, 2); info.H(24, targets.Data);
+    info.I(32, 1); info.H(40, subpass.Data);
+    info.I(48, 1); info.H(56, dependency.Data);
+    return Create(in gpu, ref keep, "RenderPass", info);
+}
+
+long SamplerFor(in Session gpu, ref Resources keep, int mode) {
+    let info = Info(31, 80);
+    info.I(20, mode); info.I(24, mode);
+    info.I(32, 2); info.I(36, 2); info.I(40, 2); // clamp to edge
+    return Create(in gpu, ref keep, "Sampler", info);
+}
+
+class Programs {
+    public long Pass;
+    public long Layout;
+    public long Binding;
+    public long Nearest;
+    public long Linear;
+    long vertex;
+    long fragment;
+    Vector<long> pipelines;
+    public Programs(in Session gpu, ref Resources keep) {
+        let binding = Block(24);
+        binding.I(4, 1); binding.I(8, 1); binding.I(12, 16);
+        let layoutInfo = Info(32, 32);
+        layoutInfo.I(20, 1); layoutInfo.H(24, binding.Data);
+        let descriptor = Create(in gpu, ref keep, "DescriptorSetLayout", layoutInfo);
+        Binding = descriptor;
+        let set = Block(8);
+        set.H(0, descriptor);
+        let pipelineLayout = Info(30, 48);
+        pipelineLayout.I(20, 1); pipelineLayout.H(24, set.Data);
+        Layout = Create(in gpu, ref keep, "PipelineLayout", pipelineLayout);
+        Pass = RenderPassFor(in gpu, ref keep);
+        Nearest = SamplerFor(in gpu, ref keep, 0);
+        Linear = SamplerFor(in gpu, ref keep, 1);
+        let positions = VertexShader();
+        let colors = FragmentShader();
+        vertex = positions.Compile(in gpu, ref keep);
+        fragment = colors.Compile(in gpu, ref keep);
+        pipelines = Vector<long>();
+        while (pipelines.Count < 8) { pipelines.Add(0); }
+    }
+    // The three bits select back-face culling, depth testing and depth
+    // writes. Compile a combination once per device on first use.
+    public mut long Get(in Session gpu, ref Resources keep, bool cull, bool test, bool write) {
+        let slot = (cull ? 1 : 0) + (test ? 2 : 0) + (write ? 4 : 0);
+        if (pipelines[slot] == 0) {
+            let id = Build(in gpu, ref keep, cull, test, write);
+            pipelines.Set(slot, id);
+        }
+        return pipelines[slot].Copy();
+    }
+    long Build(in Session gpu, ref Resources keep, bool cull, bool test, bool write) {
+        let name = CString("main");
+        let stages = Info(18, 96);
+        stages.I(20, 1); stages.H(24, vertex); stages.H(32, name.Data);
+        stages.I(48, 18); stages.I(68, 16); stages.H(72, fragment); stages.H(80, name.Data);
+        // One 28-byte vertex contains vec4 position, vec2 UV and RGBA8.
+        let stream = Block(12);
+        stream.I(4, 28);
+        let inputs = Block(48);
+        inputs.I(8, 109);
+        inputs.I(16, 1); inputs.I(24, 103); inputs.I(28, 16);
+        inputs.I(32, 2); inputs.I(40, 37); inputs.I(44, 24);
+        let attributes = Info(19, 48);
+        attributes.I(20, 1); attributes.H(24, stream.Data);
+        attributes.I(32, 3); attributes.H(40, inputs.Data);
+        let triangles = Info(20, 32);
+        triangles.I(20, 3);
+        let viewport = Info(22, 48);
+        viewport.I(20, 1); viewport.I(32, 1);
+        let raster = Info(23, 64);
+        raster.I(32, cull ? 2 : 0); raster.F(56, 1.0);
+        let samples = Info(24, 48);
+        samples.I(20, 1);
+        let z = Info(25, 104);
+        z.I(20, test || write ? 1 : 0);
+        z.I(24, write ? 1 : 0);
+        z.I(28, test ? 1 : 7);
+        // Source-over in premultiplied encoded color for RGB and alpha.
+        let over = Block(32);
+        over.I(0, 1); over.I(4, 1); over.I(8, 7);
+        over.I(16, 1); over.I(20, 7); over.I(28, 15);
+        let blend = Info(26, 56);
+        blend.I(28, 1); blend.H(32, over.Data);
+        let states = Block(8);
+        states.I(4, 1); // viewport and scissor are command parameters
+        let dynamicState = Info(27, 32);
+        dynamicState.I(20, 2); dynamicState.H(24, states.Data);
+        let info = Info(28, 144);
+        info.I(20, 2); info.H(24, stages.Data); info.H(32, attributes.Data);
+        info.H(40, triangles.Data); info.H(56, viewport.Data); info.H(64, raster.Data);
+        info.H(72, samples.Data); info.H(80, z.Data); info.H(88, blend.Data);
+        info.H(96, dynamicState.Data); info.H(104, Layout); info.H(112, Pass);
+        info.I(136, -1);
+        let output = Block(8);
+        let destroy = gpu.Proc("vkDestroyPipeline");
+        unsafe {
+            let make = (native fn(long, long, int, long, long, long) -> int)gpu.Proc("vkCreateGraphicsPipelines");
+            let result = make(gpu.Device, 0, 1, info.Data, 0, output.Data);
+            let id = output.Handle(0);
+            if (id != 0) { keep.Keep(destroy, id); }
+            Check(result);
+            if (id == 0) { fail Fault.Invalid; }
+            return id;
+        }
+    }
+}

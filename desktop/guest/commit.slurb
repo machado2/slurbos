@@ -1,0 +1,46 @@
+module Grant;
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+import User.ReplaceFile;
+
+enum StagingError { Size, Memory }
+public class Staging : Drop {
+    public int Start;
+    int pages;
+    public Staging(int bytes) {
+        if (bytes < 0 || bytes > 1048576) { fail StagingError.Size; }
+        pages = bytes == 0 ? 1 : (bytes + 4095) / 4096;
+        Start = Reserve(pages);
+        if (Start < 0) { fail StagingError.Memory; }
+        if (Commit(Start, pages) != 0) { Unmap(Start, pages); fail StagingError.Memory; }
+    }
+    public void Write(in Vector<byte> data) {
+        if (data.Count > pages * 4096) { fail StagingError.Size; }
+        unsafe {
+            let p = (byte*)((long)134217728 * 4096 + Start);
+            let mut i = 0;
+            foreach (b in data) { *(p + i) = b; i += 1; }
+        }
+    }
+    public Vector<byte> Read(int n) {
+        if (n < 0 || n > pages * 4096) { fail StagingError.Size; }
+        let mut data = Vector<byte>();
+        unsafe {
+            let p = (byte*)((long)134217728 * 4096 + Start);
+            let mut i = 0;
+            while (i < n) { data.Add(*(p + i)); i += 1; }
+        }
+        return data;
+    }
+    mut void Drop() { Unmap(Start, pages); }
+}
+
+// The guest replaces one explicitly granted file from a complete private
+// buffer. The expected version is checked again at publication.
+public int CommitBytes(int handle, in Vector<byte> data, int revision) {
+    let n = data.Count;
+    let buffer = Staging(n);
+    buffer.Write(in data);
+    return ReplaceFile(handle, buffer.Start, n, revision);
+}

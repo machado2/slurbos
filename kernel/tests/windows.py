@@ -14,6 +14,7 @@ from paint import cursor  # noqa: E402
 from form import Form, Widget, GLYPHS, PANEL, ACCENT, LABEL, BUTTON, ENTER, ESCAPE, TAB, SPACE  # noqa: E402,F401
 
 DESK = 0x2f4f6f
+SWITCH, MAXIMIZE, RESTORE, MINIMIZE, CLOSE_WINDOW = 11, 12, 18, 21, 23
 
 
 class Canvas:
@@ -131,12 +132,14 @@ class Window:
     def __init__(self, app, x, y):
         self.app, self.x, self.y = app, x, y
         self.w, self.h = app.area
+        self.normal = None
 
 
 class Compositor:
     def __init__(self):
         self.windows = [Window(FormWindow(), 80, 80), Window(Tally(), 420, 320)]
         self.order = [0, 1]
+        self.hidden = set()
         self.focus = 1
         self.x, self.y, self.buttons = 512, 384, 0
         self.drag = self.dragged = self.ox = self.oy = 0
@@ -154,13 +157,31 @@ class Compositor:
         self.focus = self.order[-1] if self.order else None
         if closed and i == 0:
             self.printed += "closed\n"
-        if not self.order:
+        if not self.order and not self.hidden:
             self.result = 0
 
     def raise_(self, i):
-        self.order.remove(i)
+        if i in self.hidden:
+            self.hidden.remove(i)
+        else:
+            self.order.remove(i)
         self.order.append(i)
         self.focus = i
+
+    def minimize(self, i):
+        self.order.remove(i)
+        self.hidden.add(i)
+        self.focus = self.order[-1] if self.order else None
+
+    def maximize(self, i):
+        w = self.windows[i]
+        if w.normal:
+            w.x, w.y, w.w, w.h = w.normal
+            w.normal = None
+        else:
+            w.normal = w.x, w.y, w.w, w.h
+            w.x, w.y = 0, 0
+            w.w, w.h = w.app.most
 
     def under(self, x, y):
         for i in reversed(self.order):
@@ -223,9 +244,17 @@ class Compositor:
             if right - 20 <= x < right - 4 and w.y + 5 <= y < w.y + 21:
                 self.gone(i, True)
                 return
-            self.drag, self.ox, self.oy = 1, x - w.x, y - w.y
+            if right - 40 <= x < right - 24 and w.y + 5 <= y < w.y + 21:
+                self.maximize(i)
+                return
+            if right - 60 <= x < right - 44 and w.y + 5 <= y < w.y + 21:
+                self.minimize(i)
+                return
+            if not w.normal:
+                self.drag, self.ox, self.oy = 1, x - w.x, y - w.y
         elif right - 12 <= x < right and bottom - 12 <= y < bottom:
-            self.drag, self.ox, self.oy = 2, right - x, bottom - y
+            if not w.normal:
+                self.drag, self.ox, self.oy = 2, right - x, bottom - y
         elif w.x < x < right and y < bottom:
             self.drag = 3
             self.forward(i, x, y, buttons)
@@ -235,13 +264,25 @@ class Compositor:
             raise ValueError("the compositor has already ended")
         if kind == "p":
             self.pointer(*values)
+        elif values[0] == SWITCH and self.order:
+            self.raise_(self.order[0])
+        elif values[0] in (RESTORE, SWITCH):
+            if self.hidden:
+                self.raise_(min(self.hidden))
         elif self.focus is not None:
-            self.deliver(self.focus, "k", values[0])
+            if values[0] == MAXIMIZE:
+                self.maximize(self.focus)
+            elif values[0] == MINIMIZE:
+                self.minimize(self.focus)
+            elif values[0] == CLOSE_WINDOW:
+                self.gone(self.focus, True)
+            else:
+                self.deliver(self.focus, "k", values[0])
 
     def end(self):
         """The script ends with the windows still open."""
         self.result = -5
-        if 0 in self.order:
+        if 0 in self.order or 0 in self.hidden:
             self.printed += "closed\n"
 
     def frame(self):
@@ -251,8 +292,13 @@ class Compositor:
             x, y, active = w.x, w.y, i == self.focus
             screen.box(x, y, w.w + 2, w.h + 26, 0x101820)
             screen.fill(x + 1, y + 1, w.w, 24, 0x3060a0 if active else 0x6a7686)
-            title = w.app.title[:(w.w - 40) // 8]
+            title = w.app.title[:(w.w - 80) // 8]
             screen.write(x + 8, y + 5, title, 0xffffff if active else 0xd8dce0)
+            ink = 0xffffff if active else 0xd8dce0
+            screen.fill(x + w.w - 57, y + 17, 12, 2, ink)
+            screen.box(x + w.w - 37, y + 7, 12, 12, ink)
+            if w.normal:
+                screen.box(x + w.w - 40, y + 10, 12, 12, ink)
             screen.fill(x + w.w - 19, y + 5, 16, 16, 0xc04040 if active else 0x8a8a96)
             screen.write(x + w.w - 14, y + 4, "x", 0xffffff)
             surface = w.app.surface(w.w, w.h)
@@ -267,6 +313,98 @@ class Compositor:
             for dx in range(min(dy + 1, 9)):
                 screen.put(self.x + dx, self.y + dy, cursor(dx, dy))
         return screen.pixels
+
+
+class Card:
+    """What the compositor may show while a client edits its staging area."""
+
+    def __init__(self, title, area, color):
+        self.title, self.area, self.color = title, area, color
+        self.most = (360, 240) if title != "Resume" else area
+        self.paused = False
+
+    def surface(self, w, h):
+        target = Canvas(w, h, PANEL)
+        target.fill(0, 0, *(self.area if self.paused else (w, h)), self.color)
+        target.fill(12, 12, 48, 16, 0xffffff)
+        return target
+
+
+class CheckDesktop(Compositor):
+    def __init__(self):
+        super().__init__()
+        self.windows[1:] = [Window(Card("Left", (232, 144), 0x209b94), 420, 320),
+                            Window(Card("Right", (208, 128), 0xe9a441), 216, 144)]
+        self.order = [0, 1, 2]
+        self.focus = 2
+        self.cancel = True
+
+    def gone(self, i, closed):
+        if i in (1, 2) and closed:
+            if self.cancel:
+                self.printed += "close cancelled\n"
+                self.cancel = False
+                return
+            self.printed += "one closed\n"
+        super().gone(i, closed)
+
+    def forward(self, i, x, y, buttons):
+        if i == 0:
+            super().forward(i, x, y, buttons)
+
+    def deliver(self, i, kind, *values):
+        if i == 0:
+            return super().deliver(i, kind, *values)
+        key = chr(values[0])
+        if key == "s":
+            self.windows[i].app.paused = True
+            self.windows.append(Window(Card("Resume", (160, 80), 0x676181), 260, 180))
+            self.order.append(3)
+            self.focus = 3
+            self.printed += "paused\n"
+        elif key == "r" and i == 3:
+            self.gone(3, False)
+            self.windows[2].app.paused = False
+            self.printed += "late frame released\n"
+        elif key == "n" and i == 2:
+            self.windows[2] = Window(self.windows[2].app, 216, 144)
+            self.printed += "slot replaced\n"
+        elif key == "x":
+            self.status[1] = -1
+            for j in (1, 2, 3):
+                self.gone(j, False)
+
+
+def services():
+    """Compare every incremental path below to a clean composition."""
+    return {
+        "move past left edge": (Compositor, [*drag(300, 90, 38, 64), ("e",)]),
+        "minimize and zoom": (Compositor, [("k", MINIMIZE), *keys("A"), ("k", RESTORE),
+                                             ("k", MAXIMIZE), ("e",)]),
+        "both hidden": (Compositor, [*click(648, 332), ("k", MINIMIZE), ("e",)]),
+        "restore bounds": (Compositor, [*click(669, 332), *click(448, 12),
+                                          ("k", SWITCH), *keys("A"), ("e",)]),
+        "cancel and reuse": (CheckDesktop, [("k", CLOSE_WINDOW), *keys("nnn"), ("e",)]),
+        "close one": (CheckDesktop, [("k", CLOSE_WINDOW), ("k", CLOSE_WINDOW), ("e",)]),
+        "close all": (CheckDesktop, [("k", CLOSE_WINDOW)] * 4),
+        **stall_sessions(),
+    }
+
+
+def stall_sessions():
+    # No input on the first connection is consumed during this sequence.
+    # More than two queues of consecutive moves fit by coalescing. Preserve
+    # the release, drag the grip twice, switch to the form, then resume.
+    paused = [*keys("s"), *drag(278, 190, 746, 62), ("p", 270, 220, 1),
+              *(("p", 270 + i, 220, 1) for i in range(80)), ("p", 350, 220, 0),
+              *drag(419, 291, 444, 308), *drag(444, 308, 472, 322), *click(144, 93), *keys("Amy")]
+    resume = [*paused, *click(794, 62), *keys("r")]
+    return {
+        "private frame": (CheckDesktop, [*paused, *click(264, 154), ("e",)]),
+        "late frame": (CheckDesktop, [*resume, *click(264, 154), ("e",)]),
+        "crash while paused": (CheckDesktop, [*paused, *click(794, 62), *keys("xJo"), ("e",)]),
+        "crash after release": (CheckDesktop, [*resume, *click(264, 154), *keys("xJo"), ("e",)]),
+    }
 
 
 def keys(text):

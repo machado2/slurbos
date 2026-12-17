@@ -1,0 +1,130 @@
+module RunForms;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Label;
+import Gui.Choice;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Command;
+import Gui.GuiError;
+import Gui.Role;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.InputText;
+import Gui.CancelInput;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Position;
+import Gui.Paint;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.Rgba;
+import Graphics.WritePpm;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+import Forms.Coffee;
+import Forms.Tally;
+
+import Windowing.View;
+
+void Small(ref Canvas c, ref Font font, Theme theme) {
+    c.Clear(theme.Surface);
+    font.Draw(ref c, 8, 8, "Enlarge the window", theme.Ink);
+}
+
+void ShowCoffee(in Desktop screen, in View view, in Coffee app, Theme theme) {
+    let w = view.Ratio.Logical(view.Width);
+    let h = view.Ratio.Logical(view.Height);
+    let mut c = Canvas(Image(view.Width, view.Height, view.Width));
+    let mut font = Font(view.Ratio.Edge(theme.TextSize));
+    let fits = theme.TextSize == 18 ? (w >= 200 && h >= 180) :
+               (w >= 208 && h >= 7 * (theme.MinimumHeight() - 8) + 24);
+    view.Form.ShowContent(fits);
+    if (!fits) { Small(ref c, ref font, theme); }
+    else {
+        app.Arrange(w, h, theme);
+        app.Draw(ref c, ref font, view.Ratio, theme);
+    }
+    screen.Present(view.Host, c.View());
+}
+void ShowTally(in Desktop screen, in View view, in Tally app, Theme theme) {
+    let mut c = Canvas(Image(view.Width, view.Height, view.Width));
+    let mut font = Font(view.Ratio.Edge(theme.TextSize));
+    let fits = view.Ratio.Logical(view.Width) >= (theme.TextSize == 18 ? 150 : 200) &&
+               view.Ratio.Logical(view.Height) >= 3 * (theme.MinimumHeight() - 8) + 18;
+    view.Form.ShowContent(fits);
+    if (!fits) {
+        Small(ref c, ref font, theme);
+    } else {
+        app.Draw(ref c, ref font, view.Ratio, theme);
+    }
+    screen.Present(view.Host, c.View());
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "--help") {
+        Print("Usage  coffee\nOpens the order form and counter in separate windows.\n");
+        return 0;
+    }
+    if (args.Count == 0 || args[0] != "--probe") { return PresentForms(); }
+    // Probe the native adapter with hidden views and synthetic close requests.
+    let theme = Theme(false, 18);
+    let mut screen = Desktop();
+    let coffee = Coffee();
+    let tally = Tally();
+    let mut first = View(ref screen, coffee.Form, 400, 360, false);
+    let mut second = View(ref screen, tally.Form, 300, 200, false);
+    ShowCoffee(in screen, in first, in coffee, theme);
+    ShowTally(in screen, in second, in tally, theme);
+    {
+        let root = coffee.Form;
+        root.OnClose(() => { root.CancelClose(); });
+        screen.RequestClose(first.Host);
+        let mut e = screen.Wait();
+        while (e.Kind != Signal.Close) { e = screen.Wait(); }
+        if (!first.Handle(e) || !root.IsOpen() || second.Handle(e)) { return 1; }
+        InputText(root, "João", false);
+        Key(root, 13);
+        if (coffee.Status.Text() != "João  /  Medium  /  no milk") { return 2; }
+        ShowCoffee(in screen, in first, in coffee, theme);
+        if (args.Count > 1) {
+            // Normalize the display scale only for the cross-host reference.
+            let ratio = Scale(125);
+            let mut refFrame = Canvas(Image(500, 450, 503));
+            let mut face = Font(ratio.Edge(theme.TextSize));
+            coffee.Arrange(400, 360, theme);
+            coffee.Draw(ref refFrame, ref face, ratio, theme);
+            WritePpm(args[1].Copy(), refFrame.View());
+        }
+        root.OnClose(() => { root.Close(); });
+        screen.RequestClose(first.Host);
+        screen.RequestClose(second.Host);
+    }
+    while (coffee.Form.IsOpen() || tally.Form.IsOpen()) {
+        let e = screen.Wait();
+        if (first.Handle(e)) {
+            if (coffee.Form.IsOpen()) { ShowCoffee(in screen, in first, in coffee, theme); }
+            else { screen.Close(first.Host); ShowTally(in screen, in second, in tally, theme); }
+        } else if (second.Handle(e)) {
+            if (tally.Form.IsOpen()) {
+                if (e.Kind == Signal.Text && tally.Form.InteractiveNow()) { tally.Press(e.Text); }
+                ShowTally(in screen, in second, in tally, theme);
+            } else { screen.Close(second.Host); }
+        }
+    }
+    Print("Two native windows, canceled close and independent presentation passed.\n");
+    return 0;
+}

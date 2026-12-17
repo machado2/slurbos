@@ -1,0 +1,315 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.GraphicsError;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.ReadSdraw;
+import Graphics.Sdraw;
+import Graphics.SdrawLayers;
+import Graphics.PixelLayer;
+import Graphics.FlattenLayers;
+import Graphics.DrawingInfo;
+import Graphics.WritePpm;
+import Graphics.WriteRaster;
+
+// Offline sample document. Keep the artwork in the preview target only.
+// It exercises thin silhouettes, one-pixel details and exact 2x display.
+uint Ink(int rgb) => RGB(rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+void Block(ref Canvas page, int x, int y, int w, int h, int rgb) {
+    page.Fill(Rect(x, y, x + w, y + h), Ink(rgb));
+}
+void Ridge(ref Canvas page, Vector<int> path, int bottom, int rgb) {
+    let mut i = 2;
+    while (i < path.Count) {
+        let a = path[i - 2].Copy();
+        let b = path[i - 1].Copy();
+        let width = path[i].Copy() - a;
+        let rise = path[i + 1].Copy() - b;
+        let mut x = 0;
+        while (x < width) {
+            let y = b + rise * x / width;
+            Block(ref page, x + a, y, 1, bottom - y, rgb);
+            x += 1;
+        }
+        i += 2;
+    }
+}
+void Pine(ref Canvas page, int x, int ground, int h, int rgb) {
+    Block(ref page, x, ground - h, 1, h, rgb);
+    let mut y = 1;
+    while (y < h - 2) {
+        let span = (y + (y % 6) * 2) / 6;
+        Block(ref page, x - span, ground - h + y, span * 2 + 1, 1, rgb);
+        y += 1;
+    }
+}
+void Sky(ref Canvas page) {
+    let mut y = 0;
+    while (y < 126) {
+        let p = (y / 3) * 3;
+        let color = p < 66 ? RGB(94 + 150 * p / 66, 129 + 17 * p / 66, 180 - 48 * p / 66)
+                           : RGB(244 + (p - 66) / 6, 146 + (p - 66) * 4 / 3, 132 + (p - 66) / 2);
+        page.Fill(Rect(0, y, 320, y + 1), color);
+        y += 1;
+    }
+    foreach (radius in [45, 36, 28]) {
+        let r = radius.Copy();
+        page.Rounded(Rect(205 - r, 92 - r, 205 + r, 92 + r), r, Rgba(255, 236, 157, r == 28 ? 255 : 41));
+    }
+    page.Rounded(Rect(178, 65, 232, 119), 27, Ink(0xfff6c5));
+    Ridge(ref page, [0,44, 18,41, 28,32, 37,32, 40,35, 46,35, 56,43, 73,45, 94,48], 49, 0xe4a0a2);
+    Block(ref page, 0, 49, 105, 2, 0xffc19d);
+    Block(ref page, 50, 46, 20, 2, 0xffc19d);
+    Ridge(ref page, [189,54, 222,52, 238,47, 254,46, 261,41, 265,41, 277,29, 295,29, 307,36, 320,39], 55, 0xd997a2);
+    Block(ref page, 179, 55, 141, 2, 0xffc398);
+    Block(ref page, 243, 50, 67, 2, 0xffb08e);
+    Block(ref page, 159, 78, 32, 2, 0xffbc89);
+    Block(ref page, 151, 81, 13, 1, 0xffd096);
+    Block(ref page, 215, 95, 53, 2, 0xffd495);
+    Block(ref page, 194, 110, 45, 2, 0xffe4a1);
+    let wing = Ink(0x363c5b);
+    foreach (a in [121, 136, 149]) {
+        let x = a.Copy();
+        let top = x == 121 ? 49 : (x == 136 ? 40 : 44);
+        page.Line(x - 4, top - 2, x, top, wing);
+        page.Line(x, top, x + 3, top - 3, wing);
+    }
+    Ridge(ref page, [0,80, 53,82, 64,79, 85,91, 97,86, 110,98, 124,99, 134,106, 143,104, 173,120, 194,122, 201,126], 126, 0xb37786);
+    Ridge(ref page, [222,126, 232,118, 241,117, 257,104, 269,101, 284,87, 291,89, 311,70, 320,69], 126, 0xb37786);
+    Ridge(ref page, [0,65, 28,63, 73,105, 95,101, 108,109, 113,109, 126,119, 151,125], 126, 0x6b607e);
+    Ridge(ref page, [243,126, 259,117, 272,116, 283,102, 297,101, 312,91, 320,91], 126, 0x656080);
+}
+void Sea(ref Canvas page) {
+    let mut y = 0;
+    while (y < 90) {
+        let z = y / 3;
+        page.Fill(Rect(0, y + 126, 320, y + 127), RGB(76 - z * 2, 152 - z * 3, 166 - z * 2));
+        let dx = (17 * y + 5 * y * y) % 27 - 13;
+        if (y < 64 && y % 3 != 2) {
+            let w = 34 - y / 3 + (y % 7);
+            Block(ref page, 205 + dx - w, 126 + y, 2 * w, 1, y < 28 ? 0xf6b982 : 0xe38b71);
+            Block(ref page, 189 + dx, 126 + y, w, 1, y < 24 ? 0xfff2b4 : 0xffc16e);
+        }
+        let mut i = 0;
+        while (i < 5) {
+            let x = (i * 83 + y * y * 7 + y * 17) % 320;
+            let length = 3 + (x + y) % 16;
+            let shade = i == 2 ? Rgba(220, 253, 255, 68) : Rgba(36, 67, 110, 65);
+            page.Fill(Rect(x, 126 + y, x + length, 127 + y), shade);
+            i += 1;
+        }
+        y += 1;
+    }
+    Ridge(ref page, [252,132, 272,125, 287,123, 297,116, 309,114, 320,106], 133, 0x354962);
+    foreach (i in [289, 293, 298, 305, 309, 315, 319]) {
+        let x = i.Copy();
+        Pine(ref page, x, 127 - (x - 289) / 3, 7 + x % 8, 0x354962);
+    }
+    Block(ref page, 278, 135, 42, 1, 0x435779);
+    Block(ref page, 254, 138, 24, 1, 0xffba90);
+    Block(ref page, 244, 140, 1, 22, 0x2c405e);
+    Ridge(ref page, [229,159, 243,140], 160, 0xffecd3);
+    Ridge(ref page, [246,145, 255,159], 160, 0xffb37f);
+    Block(ref page, 228, 162, 29, 2, 0x3b3549);
+    Block(ref page, 231, 164, 23, 2, 0x232e46);
+    Block(ref page, 236, 169, 21, 1, 0x303f61);
+    Block(ref page, 222, 166, 12, 1, 0xffc786);
+}
+void Beacon(ref Canvas page) {
+    // The tower tapers toward the lantern room.
+    let mut y = 0;
+    while (y < 62) {
+        let r = 8 + y / 11;
+        let band = y / 14 % 2 != 0;
+        Block(ref page, 78 - r, 67 + y, 2 * r, 1, band ? 0xad4248 : 0xb88b83);
+        Block(ref page, 77, 67 + y, r + 1, 1, band ? 0xf75b34 : 0xffe4bb);
+        Block(ref page, 75 + r, 67 + y, 3, 1, band ? 0xff8050 : 0xfff6da);
+        y += 1;
+    }
+    Block(ref page, 76, 74, 3, 6, 0x403853);
+    Block(ref page, 77, 98, 3, 6, 0x403853);
+    Block(ref page, 74, 117, 7, 12, 0x403853);
+    Block(ref page, 65, 65, 26, 4, 0x22374d);
+    Block(ref page, 70, 50, 16, 15, 0x243549);
+    Block(ref page, 72, 53, 12, 9, 0xffb04b);
+    Block(ref page, 75, 53, 6, 9, 0xffffd5);
+    Block(ref page, 65, 60, 26, 1, 0x243549);
+    foreach (i in [65, 69, 73, 82, 86, 90]) { Block(ref page, i.Copy(), 60, 1, 5, 0x243549); }
+    Block(ref page, 77, 34, 2, 12, 0x203348);
+    Block(ref page, 78, 35, 9, 3, 0xea5842);
+    Ridge(ref page, [67,50, 76,43, 80,43, 90,50], 51, 0x763b49);
+    Ridge(ref page, [77,43, 81,43, 90,50], 51, 0xf36439);
+    Block(ref page, 66, 50, 25, 2, 0x243549);
+    Block(ref page, 26, 112, 40, 16, 0xc18d81);
+    Block(ref page, 55, 112, 12, 16, 0xffd9aa);
+    Block(ref page, 35, 99, 4, 10, 0x613d4a);
+    Ridge(ref page, [21,113, 30,104, 63,104, 70,113], 114, 0xb43e37);
+    Ridge(ref page, [53,114, 61,106, 69,114], 115, 0xffd9aa);
+    foreach (i in [30, 39, 48, 60]) { Block(ref page, i.Copy(), 117, 3, 5, 0x523649); }
+    Ridge(ref page, [0,112, 12,114, 30,123, 45,128, 59,128, 79,125, 97,128, 121,143, 141,152, 152,167], 168, 0x23354b);
+    Ridge(ref page, [0,113, 54,131, 91,127, 113,143, 129,145, 152,167], 168, 0x315364);
+    Ridge(ref page, [0,107, 22,118, 63,127, 86,125, 98,128, 117,143, 119,145], 135, 0x4c7371);
+    Ridge(ref page, [85,126, 97,127, 109,136], 132, 0xe79057);
+    foreach (i in [5, 14, 24, 31, 52, 99, 103, 113]) {
+        let x = i.Copy();
+        Pine(ref page, x, x < 80 ? 134 : 145, x < 34 ? 37 + x % 27 : 13 + x % 9, 0x193847);
+    }
+    Ridge(ref page, [0,120, 20,132, 30,145, 59,142, 92,153, 105,168, 153,174, 174,188, 190,203, 202,216], 216, 0x182b40);
+    Ridge(ref page, [0,160, 61,176, 80,195, 129,196, 154,216], 216, 0x101f34);
+    foreach (i in [0, 11, 32, 40, 49, 66, 89, 126, 138, 153]) {
+        let x = i.Copy();
+        Pine(ref page, x, 157 + x / 4, 70 - x / 3 + x % 9, 0x102839);
+    }
+    Ridge(ref page, [255,216, 268,207, 289,207, 298,195, 320,185], 216, 0x182b40);
+    Pine(ref page, 310, 204, 43, 0x102839);
+    Pine(ref page, 319, 198, 61, 0x102839);
+    Pine(ref page, 287, 215, 27, 0x102839);
+}
+void Frame(in Image page, bool contrast, string path, string prompt) {
+    let theme = Theme(contrast, contrast ? 22 : 18);
+    let mut app = Client(page.Clone(), "Cove.sdraw", theme);
+    app.Arrange(1000, 680, Scale(100));
+    app.Doc.View.SetZoom(200, app.Doc.View.CenterX(), app.Doc.View.CenterY());
+    let mut output = Canvas(Image(1000, 680, 1003));
+    let mut face = Font(theme.TextSize);
+    app.Draw(ref output, ref face);
+    WriteRaster(path, output.View());
+    if (prompt != "") {
+        app.Path = "Cove.sdraw";
+        app.Ask(Action.SaveAs);
+        let copy = app.Prompts.GetMut(0);
+        copy.Conflict(false);
+        if (face.Width(copy.Message.Copy()) > 392) { fail GraphicsError.BadExtent; }
+        app.Draw(ref output, ref face);
+        WriteRaster(prompt, output.View());
+        app.Dismiss();
+    }
+    app.Form.Close();
+}
+
+void Enlarged(in Image page, string path, string menu) {
+    let theme = Theme(false, 18);
+    let scale = Scale(200);
+    let mut app = Client(page.Clone(), "Cove.sdraw", theme);
+    app.ArrangeFor(1000, 680, scale, Scale(100));
+    if (app.Small) { fail GraphicsError.BadExtent; }
+    app.Doc.View.SetZoom(200, app.Doc.View.CenterX(), app.Doc.View.CenterY());
+    let mut output = Canvas(Image(1000, 680, 1003));
+    let mut face = Font(scale.Edge(theme.TextSize));
+    app.Draw(ref output, ref face);
+    WriteRaster(path, output.View());
+    if (menu != "") {
+        app.Bar.Files.More.Click();
+        app.Drain();
+        app.Draw(ref output, ref face);
+        WriteRaster(menu, output.View());
+    }
+    app.Form.Close();
+}
+
+// The three source planes reproduce the original cove exactly. Keep a
+// layered sample so the reader can hide the lighthouse or edit the sea.
+void Layers(in Image reference, string path, string document, in Vector<string> outputs) {
+    let mut sky = Canvas(Image(320, 216, 320));
+    Sky(ref sky);
+    let mut water = Canvas(Image(320, 216, 320));
+    Sea(ref water);
+    let mut shore = Canvas(Image(320, 216, 320));
+    Beacon(ref shore);
+    let mut layers = Vector<PixelLayer>();
+    layers.Add(PixelLayer(1, "Sky and hills", true, 100, sky.View().Clone()));
+    layers.Add(PixelLayer(2, "Sea and sailboat", true, 100, water.View().Clone()));
+    layers.Add(PixelLayer(3, "Lighthouse", true, 100, shore.View().Clone()));
+    let merged = FlattenLayers(in layers);
+    if (merged.Words() != reference.Words()) { fail GraphicsError.BadImage; }
+    if (document != "") {
+        let info = DrawingInfo();
+        File.WriteBytes(document, SdrawLayers(in layers, in info));
+    }
+    let mut app = Client(merged, "Cove.sdraw", Theme(false, 18));
+    app.Doc.Book.Load(ref layers);
+    app.Arrange(1176, 680, Scale(100));
+    app.Bar.Layers.Toggle.Click();
+    app.Drain();
+    app.Doc.View.SetZoom(200, app.Doc.View.CenterX(), app.Doc.View.CenterY());
+    let mut output = Canvas(Image(1176, 680, 1180));
+    let mut face = Font(18);
+    app.Draw(ref output, ref face);
+    WriteRaster(path, output.View());
+    if (outputs.Count >= 10) {
+        app.Bar.Layers.Toggle.Click(); app.Drain();
+        let scale = Scale(200);
+        app.ArrangeFor(505, 700, scale, Scale(100));
+        if (app.Small) { fail GraphicsError.BadExtent; }
+        app.Doc.View.SetZoom(100, app.Doc.View.CenterX(), app.Doc.View.CenterY());
+        app.Doc.View.Center();
+        let mut slim = Canvas(Image(505, 700, 508));
+        let mut large = Font(36);
+        app.Draw(ref slim, ref large);
+        WriteRaster(outputs[9].Copy(), slim.View());
+        if (outputs.Count > 10) {
+            app.Bar.Brush.Click(); app.Drain();
+            app.Draw(ref slim, ref large);
+            WriteRaster(outputs[10].Copy(), slim.View());
+        }
+        if (outputs.Count > 11) {
+            app.Bar.Layers.Toggle.Click(); app.Drain();
+            app.Draw(ref slim, ref large);
+            WriteRaster(outputs[11].Copy(), slim.View());
+        }
+        if (outputs.Count > 12) {
+            app.Bar.Layers.Rename.Click(); app.Drain();
+            app.Draw(ref slim, ref large);
+            WriteRaster(outputs[12].Copy(), slim.View());
+            app.Dismiss();
+        }
+    }
+    app.Form.Close();
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count < 3 || args.Count > 13) {
+        Print("Usage  preview page.ppm light.png contrast.png [page.sdraw [save-as.png [large.png [menu.png [layers.png [layers.sdraw [half.png [brush.png [dock.png [rename.png]]]]]]]]]]\n");
+        return 64;
+    }
+    let mut page = Canvas(Image(320, 216, 323));
+    Sky(ref page);
+    Sea(ref page);
+    Beacon(ref page);
+    WritePpm(args[0].Copy(), page.View());
+    let mut info = DrawingInfo();
+    let encoded = Sdraw(page.View(), in info);
+    if (args.Count >= 4) { File.WriteBytes(args[3].Copy(), encoded); }
+    let loaded = args.Count >= 4 ? ReadSdraw(args[3].Copy(), ref info) : ReadPpm(args[0].Copy());
+    Frame(loaded, false, args[1].Copy(), "");
+    Frame(loaded, true, args[2].Copy(), args.Count >= 5 ? args[4].Copy() : "");
+    if (args.Count >= 6) { Enlarged(loaded, args[5].Copy(), args.Count >= 7 ? args[6].Copy() : ""); }
+    if (args.Count >= 8) { Layers(loaded, args[7].Copy(), args.Count >= 9 ? args[8].Copy() : "", in args); }
+    return 0;
+}

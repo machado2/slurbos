@@ -1,0 +1,68 @@
+module Keyboard;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Port.Peer;
+import Port.Desktop;
+import Port.Describe;
+import Keymaps.LayoutName;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+import User.Get;
+import User.Send;
+import User.Set;
+
+// The preview keeps all input in the picker. Its optional reply channel
+// carries the settings version and the chosen layout, never the sample.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let current = Get(0);
+    let mut desktop = Desktop();
+    let peer = desktop.OpenForSplit("Keyboard layout", 864, 600, true, 390);
+    let mut picker = Picker(current);
+    let mut canvas = Canvas(Image(864, 600, 864));
+    let mut font = Font(18);
+    let mut scale = Scale(100);
+    picker.Arrange(864, 600);
+    while (!picker.Done) {
+        picker.Draw(ref canvas, ref font);
+        let selection = picker.Selected();
+        Describe(peer, picker.Form, scale, "Keyboard", selection >= 0 ? LayoutName(selection) : "No matches");
+        desktop.Present(peer, canvas.View());
+        let mut e = desktop.Wait();
+        while (e.Kind == Signal.Move && e.Code == 0) { e = desktop.Wait(); }
+        if (e.Kind == Signal.Close) { break; }
+        if (e.Kind == Signal.Key) {
+            if (e.Code == 8 && (e.X & 5) == 5) { picker.Contrast = !picker.Contrast; }
+            else { picker.KeyPress(e.Code, e.X); }
+        }
+        if (e.Kind == Signal.Appearance && e.Code != 0) { picker.Contrast = e.Code == 2; }
+        if (e.Kind == Signal.Scale) {
+            scale = Scale(e.Code); picker.Ratio = scale;
+            font = Font(scale.Edge(18));
+        }
+        if (e.Kind == Signal.Compose || e.Kind == Signal.Blur) { picker.Blur(); }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Release || e.Kind == Signal.Move) {
+            picker.Point(e.X, e.Y, e.Kind != Signal.Release);
+        }
+        if (e.Kind == Signal.Resize) {
+            canvas = Canvas(Image(e.X, e.Y, e.X));
+        }
+        if (e.Kind == Signal.Scale || e.Kind == Signal.Resize) {
+            picker.Arrange(scale.Logical(canvas.View().Width()), scale.Logical(canvas.View().Height()));
+        }
+    }
+    let choice = picker.Selected();
+    let use = picker.Applied;
+    picker.Close();
+    desktop.Close(peer);
+    if (!use) { return 0; }
+    Set(0, 1); Set(1, choice);
+    return Send(4, 2) == 0 ? 0 : 1;
+}

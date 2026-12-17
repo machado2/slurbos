@@ -1,0 +1,75 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Graphics.TextEdit;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Font;
+import Graphics.Affine;
+import Graphics.GlyphMask;
+
+// Adapters consume these changes after a whole UI dispatch. The caller
+// never has to hold a registry lock while notifying another process.
+public enum ChangeKind { Added, Removed, Order, Name, Value, State, Focus, Selection, Bounds }
+
+[ThreadBound]
+public class SemanticChange {
+    Control target;
+    public ChangeKind Kind;
+    public SemanticChange(Control control, ChangeKind change) { target = control; Kind = change; }
+    public bool Matches(Control control) => control == target;
+    public bool Identifies(in SemanticNode item) => item.Matches(target);
+}
+
+int LocateNode(in Vector<SemanticNode> list, in SemanticNode node) {
+    let mut i = 0;
+    while (i < list.Count) {
+        if (list[i].SameTarget(in node)) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+void CompareNodes(in SemanticNode old, in SemanticNode current, ref Vector<SemanticChange> events) {
+    if (!old.SameLabel(in current) || old.Name != current.Name) { events.Add(SemanticChange(current.Target(), ChangeKind.Name)); }
+    if (old.Value != current.Value) { events.Add(SemanticChange(current.Target(), ChangeKind.Value)); }
+    if (old.ReadOnly != current.ReadOnly || old.Checked != current.Checked || old.Enabled != current.Enabled || old.IsDefault != current.IsDefault) {
+        events.Add(SemanticChange(current.Target(), ChangeKind.State));
+    }
+    if (old.Focused != current.Focused) { events.Add(SemanticChange(current.Target(), ChangeKind.Focus)); }
+    if (old.Cursor != current.Cursor || old.Anchor != current.Anchor) {
+        events.Add(SemanticChange(current.Target(), ChangeKind.Selection));
+    }
+    if (old.Bounds != current.Bounds) { events.Add(SemanticChange(current.Target(), ChangeKind.Bounds)); }
+}
+
+[ThreadBound]
+public class Accessibility {
+    Panel panel;
+    public Vector<SemanticNode> Nodes;
+    public Accessibility(Panel source) {
+        panel = source;
+        Nodes = Vector<SemanticNode>();
+    }
+    public mut Vector<SemanticChange> Refresh(Scale scale) {
+        let mut events = Vector<SemanticChange>();
+        let mut next = Vector<SemanticNode>();
+        if (panel.IsOpen()) { next = Semantics(panel, scale); }
+        foreach (item in Nodes) {
+            if (LocateNode(in next, item) < 0) { events.Add(SemanticChange(item.Target(), ChangeKind.Removed)); }
+        }
+        let mut previous = -1;
+        foreach (item in next) {
+            let i = LocateNode(in (Nodes), item);
+            if (i < 0) { events.Add(SemanticChange(item.Target(), ChangeKind.Added)); }
+            else {
+                if (i < previous) { events.Add(SemanticChange(item.Target(), ChangeKind.Order)); }
+                CompareNodes(Nodes[i], item, ref events);
+                previous = i;
+            }
+        }
+        Nodes = next;
+        return events;
+    }
+}

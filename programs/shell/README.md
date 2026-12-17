@@ -52,6 +52,16 @@ Simple file commands can run directly. Expressions, declarations, blocks and cal
 
 The compiler also understands `[Command("name")]` in a regular Slurb module. It binds a unique local command spelling to one non-generic function with owned arguments. In a command statement, bare words containing letters, digits, `_`, `-`, `.` or `/` are strings. Quote other literal text with double quotes. Use braces for a typed value, including a number. A local of the same name shadows that spelling. An ordinary function call keeps its normal meaning. The file verbs in this guide come from the [shell prelude](prelude.slurb). A standalone application supplies its own commands, as in [commands.slurb](../../compiler/examples/commands.slurb).
 
+## Installed applications
+
+Use `apps` for the current launcher list and `run APP` for a direct launch. `libraries APP` shows the exact providers an executable or folder would use. The [offline walkthrough](../../desktop/installation.md) covers `install`, `copyapp`, `moveapp`, pins and index rebuilding. Use `components` to list the extra example files in the test image.
+
+## Temporary accounts and approved programs
+
+The development console starts with full access. Use `setowner NAME` once, then `adduser NAME` for each separate home. Supply temporary test codes when prompted. `users` lists the accounts and `whoami` reports the current user. At the prompt `lock` keeps session grants while `logout` clears them. Use `login NAME` to resume. Reboot returns to the development console with no account database.
+
+Follow the [permissions example](../../desktop/permissions.md#try-the-current-implementation) for `allow`, `launch`, `permissions`, `revoke`, `replaceapp` and `replacekeep`. Each authorized launch receives just the selected file. The operator can inspect other users' homes. A secondary user starts at the root of their own home.
+
 ## Files
 
 The working directory starts at `/`. Paths use forward slashes. A leading slash selects the root. `.` means the current directory and `..` goes up one level. Going above the root, traversing a missing parent or removing the working directory fails. The prompt accepts single or double quotes around a whole literal path. Use double quotes in Slurb code.

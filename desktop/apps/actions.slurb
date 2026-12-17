@@ -1,0 +1,63 @@
+module Studio;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Rgba;
+import Graphics.DrawingInfo;
+import Graphics.PixelLayer;
+import Graphics.Ppm;
+import Graphics.Png;
+import Graphics.Sdraw;
+import Graphics.SdrawLayers;
+import Graphics.PngAlpha;
+import Graphics.RasterExtension;
+import Documents.SaveState;
+import Documents.Publish;
+
+bool PpmPath(string name) => RasterExtension(name) == ".ppm";
+bool PngPath(string name) => RasterExtension(name) == ".png";
+
+Vector<byte> ExportBytes(in Image source, bool layered) {
+    if (layered) {
+        let mut y = 0;
+        while (y < source.Height()) {
+            let mut x = 0;
+            while (x < source.Width()) {
+                if ((source.Pixel(x, y) >> 24) != (uint)255) { return PngAlpha(in source); }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    return Png(in source, Rgba(255, 255, 255, 255));
+}
+bool Store(string path, in Revision source, bool replace, bool portable, ref SaveState state) {
+    if (replace && state.PngSource) { return false; }
+    if (source.Sheets.Count > 0) {
+        if (portable) { return false; }
+        let document = SdrawLayers(source.Sheets, state.Notes);
+        if (!Publish(path, in document, replace, false, ref state)) { return false; }
+        state.PngSource = false;
+        return true;
+    }
+    let bytes = portable ? Ppm(source.Layer.View(), Rgba(255, 255, 255, 255)) : Sdraw(source.Layer.View(), state.Notes);
+    return Publish(path, in bytes, replace, false, ref state);
+}
+bool Save(ref Picture picture, string path, bool replace) {
+    if (!replace && PngPath(path.Copy())) { return false; }
+    picture.Storage.Conflict = false;
+    let portable = replace ? picture.Storage.Portable : PpmPath(path.Copy());
+    let request = picture.BeginSave();
+    let result = try Store(path, in request, replace, portable, ref picture.Storage);
+    let ok = result catch (e) => false;
+    if (ok) { picture.Storage.Portable = portable; }
+    picture.FinishSave(request.Id, ok);
+    return ok;
+}
+bool ExportPng(ref Picture picture, string path) {
+    if (picture.Active() || picture.Storage.Pending != 0 || !PngPath(path.Copy())) { return false; }
+    let layered = picture.Book.Plan().Extended;
+    let data = ExportBytes(picture.Page(), layered);
+    return Publish(path, in data, false, true, ref picture.Storage);
+}

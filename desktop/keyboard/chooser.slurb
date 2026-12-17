@@ -1,0 +1,373 @@
+module Keyboard;
+import Gui.Panel;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Button;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.Control;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Theme;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.CancelInput;
+import Gui.Focused;
+import Gui.Position;
+import Gui.Paint;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Affine;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Keymaps.LayoutName;
+import Keymaps.LayoutCount;
+import Keymaps.LayoutCode;
+import Keymaps.LayoutHint;
+import Keymaps.Translate;
+import Keymaps.PositionOf;
+import Keymaps.VisibleKey;
+import Keymaps.JoinAccent;
+
+string Lower(string value) {
+    let mut result = "";
+    foreach (letter in value.Scalars()) {
+        let key = (int)letter;
+        let ch = (char)(key >= 65 && key <= 90 ? key + 32 : key);
+        result = $"{result}{ch}";
+    }
+    return result;
+}
+string Aliases(int layout) {
+    if (layout == 2) { return "br pt-br brasil portugues português abnt abnt2"; }
+    if (layout == 4) { return "pt-pt portugues português"; }
+    if (layout == 3) { return "gb british"; }
+    if (layout == 5 || layout == 6) { return "espanol español"; }
+    if (layout == 7 || layout == 8 || layout == 9 || layout == 12) { return "francais français"; }
+    if (layout == 10 || layout == 11) { return "deutsch"; }
+    return "";
+}
+bool Matches(int layout, string needle) {
+    if (needle == "") { return true; }
+    let name = LayoutName(layout);
+    let code = LayoutCode(layout);
+    let also = Aliases(layout);
+    return Lower($"{name} {code} {also}").Contains(needle);
+}
+
+[ThreadBound]
+public class Picker {
+    public Panel Form;
+    public TextField Search;
+    public TextField Sample;
+    public Button Accept;
+    public Button Cancel;
+    public Button Forward;
+    public Button Back;
+    public Button Clear;
+    public CheckBox Shift;
+    public CheckBox AltGr;
+    Vector<Button> rows;
+    Vector<int> results;
+    int index;
+    int pageSize;
+    int pending;
+    int highlight;
+    int width;
+    int height;
+    public Scale Ratio;
+    public bool Contrast;
+    public bool Done;
+    public bool Applied;
+
+    public Picker(int current) {
+        let form = Panel("Keyboard layout");
+        let search = TextField(form, "Find a language or layout");
+        let example = TextField(form, "Try typing here");
+        let mut choices = Vector<Button>();
+        let mut n = 0;
+        while (n < 8) {
+            let pick = ActionButton(form, "");
+            pick.CustomPaint(true);
+            choices.Add(pick);
+            n += 1;
+        }
+        let back = ActionButton(form, "Previous");
+        let next = ActionButton(form, "Next");
+        let shift = CheckBox(form, "Shift");
+        let alt = CheckBox(form, "AltGr");
+        let clear = ActionButton(form, "Clear");
+        let cancel = ActionButton(form, "Cancel");
+        let accept = ActionButton(form, "Use layout");
+        form.SetCancelButton(cancel);
+        form.SetDefaultButton(accept);
+        search.Focus();
+        Form = form; Search = search; Sample = example;
+        Accept = accept; Cancel = cancel; Clear = clear; Forward = next; Back = back;
+        Shift = shift; AltGr = alt;
+        rows = choices; results = Vector<int>();
+        index = current >= 0 && current < LayoutCount() ? current : 0;
+        pageSize = 8; pending = 0; highlight = -1;
+        Ratio = Scale(100); Contrast = false;
+        Done = false; Applied = false; width = 0; height = 0;
+        let mut i = 0;
+        while (i < LayoutCount()) { results.Add(i); i += 1; }
+    }
+    public int Selected() => results.Count == 0 ? -1 : results[index].Copy();
+    int First() => index / pageSize * pageSize;
+    public mut void CancelAccent() {
+        if (pending != 0) { InputText(Form, "", true); }
+        pending = 0;
+    }
+    public mut void Blur() {
+        CancelAccent();
+        CancelInput(Form); highlight = -1;
+    }
+    void UpdateRows() {
+        let first = First();
+        let mut i = 0;
+        while (i < rows.Count) {
+            let b = rows[i].Copy();
+            let visible = i < pageSize && first + i < results.Count;
+            b.Show(visible);
+            if (visible) {
+                b.SetText(LayoutName(results[first + i].Copy()));
+                b.Mark(first + i == index);
+            }
+            i += 1;
+        }
+        Back.Enable(first > 0);
+        Forward.Enable(first + pageSize < results.Count);
+        Accept.Enable(results.Count > 0);
+    }
+    mut void Select(int at) {
+        CancelAccent();
+        highlight = -1;
+        index = at >= results.Count ? results.Count - 1 : at;
+        if (index < 0) { index = 0; }
+        UpdateRows();
+    }
+    mut void Filter() {
+        let term = Lower(Search.Text().Trim());
+        let before = Selected();
+        let mut found = Vector<int>();
+        let mut next = 0;
+        let mut i = 0;
+        while (i < LayoutCount()) {
+            if (Matches(i, term.Copy())) {
+                if (i == before) { next = found.Count; }
+                found.Add(i);
+            }
+            i += 1;
+        }
+        results = found;
+        Select(next);
+    }
+    public mut void Dispatch() {
+        let owner = Form.Root();
+        let mut hit = TakeAction(owner);
+        while (hit != owner) {
+            if (hit == Cancel.View()) { Done = true; }
+            if (hit == Accept.View() && Selected() >= 0) { Applied = true; Done = true; }
+            if (hit == Back.View()) { Select(First() - pageSize); Search.Focus(); }
+            if (hit == Forward.View()) { Select(First() + pageSize); Search.Focus(); }
+            if (hit == Clear.View()) { CancelAccent(); Sample.SetText(""); Sample.Focus(); highlight = -1; }
+            let mut i = 0;
+            while (i < pageSize) {
+                if (hit == rows[i].View()) { Select(First() + i); Sample.Focus(); }
+                i += 1;
+            }
+            hit = TakeAction(owner);
+        }
+    }
+    public mut void Point(int x, int y, bool down) {
+        if (Done) { return; }
+        if (down) { CancelAccent(); }
+        Pointer(Form, Ratio, x, y, down);
+        Dispatch();
+    }
+    mut void Type(int code) {
+        if (code == 0) { return; }
+        if (code < 0) {
+            let visible = (char)VisibleKey(code);
+            if (pending == 0 - code) {
+                pending = 0;
+                InputText(Form, $"{visible}", false);
+                return;
+            }
+            pending = 0 - code;
+            InputText(Form, $"{visible}", true);
+            return;
+        }
+        let ch = (char)code;
+        if (pending == 0) { InputText(Form, $"{ch}", false); return; }
+        let accent = (char)VisibleKey(0 - pending);
+        let joined = JoinAccent(Selected(), code, pending);
+        pending = 0;
+        if (code == 32) { InputText(Form, $"{accent}", false); }
+        else if (joined != 0) { InputText(Form, $"{(char)joined}", false); }
+        else { InputText(Form, $"{accent}{ch}", false); }
+    }
+    public mut void KeyPress(int raw, int flags) {
+        if (Done) { return; }
+        let old = Search.Text();
+        let search = Focused(Search.View());
+        let sample = Focused(Sample.View());
+        if ((raw == 14 || raw == 16) && !sample) {
+            Select(index + (raw == 14 ? 1 : -1));
+            Search.Focus();
+            return;
+        }
+        if ((raw == 8 || raw == 27) && pending != 0) { CancelAccent(); return; }
+        if (raw >= 32 && (raw <= 126 || (raw >= 141 && raw <= 146) || raw >= 162) &&
+            (search || sample) && ((flags & 4) == 0 || (flags & 8) != 0)) {
+            // Search stays usable even while previewing another alphabet.
+            if (search) {
+                if (TextLine(Search.Text(), 18).Count() < 64) { Type(Translate(0, raw, flags)); }
+            } else if (Selected() >= 0 && TextLine(Sample.Text(), 18).Count() < 1024) {
+                highlight = PositionOf(raw);
+                Type(Translate(Selected(), raw, flags));
+            }
+        } else {
+            CancelAccent();
+            if (raw == 147 || raw == 148) { Key(Form, raw == 147 ? 1 : 5); }
+            else if ((flags & 4) != 0 && raw >= 1 && raw <= 26) { Key(Form, 320 + raw); }
+            else { Key(Form, raw == 10 ? 13 : raw); }
+        }
+        if (old != Search.Text()) { Filter(); }
+        Dispatch();
+    }
+    public void Close() {
+        let owner = Form.Root();
+        while (TakeAction(owner) != owner) {}
+        Form.Close();
+    }
+    bool Wide() => width >= 740 && height >= 496;
+    bool Compact() => width < 390 || height < 420;
+    bool Fits() => width >= 264 && height >= 244;
+    public mut void Arrange(int w, int h) {
+        width = w; height = h;
+        if (!Fits()) { return; }
+        let small = Compact();
+        let margin = small ? 10 : 20;
+        Search.SetPlaceholder(small ? "Find a layout" : "");
+        Sample.SetPlaceholder(small ? "Try typing here" : "");
+        let side = Wide() ? w * 37 / 100 : w;
+        let footer = h - (small ? 54 : 64);
+        let first = Wide() ? 146 : (small ? 56 : 88);
+        let nav = Wide() ? footer - 52 : footer - (small ? 98 : 150);
+        let fit = (nav - first - 8) / 34;
+        pageSize = fit > rows.Count ? rows.Count : (fit > 0 ? fit : 1);
+        let gap = (nav - first - 8) / pageSize;
+        let mut rules = Constraints(Form);
+        let accept = Accept.View();
+        let cancel = Cancel.View();
+        rules.Pin(accept, Edge.Right, margin);
+        rules.Pin(accept, Edge.Bottom, small ? 9 : 14);
+        rules.Height(accept, 36); rules.Width(accept, small ? 128 : 144);
+        rules.SameRow(cancel, accept); rules.Width(cancel, 100);
+        rules.Equal(cancel, Edge.Right, accept, Edge.Left, -12);
+        let field = Search.View();
+        rules.Pin(field, Edge.Left, margin);
+        rules.Pin(field, Edge.Top, first - 48);
+        rules.Height(field, 36); rules.Width(field, side - 2 * margin);
+        let prev = Back.View();
+        rules.Equal(prev, Edge.Left, field, Edge.Left, 0);
+        rules.Pin(prev, Edge.Top, nav); rules.Width(prev, 104); rules.Height(prev, 34);
+        let next = Forward.View();
+        rules.Equal(next, Edge.Right, field, Edge.Right, 0);
+        rules.SameRow(prev, next); rules.Width(next, 80);
+        let clear = Clear.View();
+        let test = Sample.View();
+        rules.Equal(clear, Edge.Right, accept, Edge.Right, 0);
+        rules.Pin(clear, Edge.Bottom, small ? 62 : 84); rules.Height(clear, 38); rules.Width(clear, 78);
+        rules.SameRow(test, clear);
+        rules.Equal(test, Edge.Right, clear, Edge.Left, -12);
+        rules.Pin(test, Edge.Left, Wide() ? side + 22 : margin);
+        rules.Place(Rect(0, 0, w, h));
+        let mut i = 0;
+        while (i < pageSize) {
+            let y = first + gap * i;
+            rows[i].Place(Rect(margin, y, side - margin, y + gap - 4));
+            i += 1;
+        }
+        Shift.Show(Wide()); AltGr.Show(Wide());
+        if (Wide()) {
+            let x = side + 22;
+            Shift.Place(Rect(x, 156, x + 102, 186));
+            AltGr.Place(Rect(x + 110, 156, x + 212, 186));
+        }
+        UpdateRows();
+    }
+    public void Draw(ref Canvas c, ref Font font) {
+        let t = Theme(Contrast, 18);
+        let r = Ratio;
+        c.Clear(t.Surface);
+        if (!Fits()) {
+            font.Draw(ref c, r.Edge(14), r.Edge(18), "Enlarge for keyboard setup", t.Ink);
+            font.Draw(ref c, r.Edge(14), r.Edge(52), "Esc to cancel", t.Dim);
+            return;
+        }
+        let side = Wide() ? width * 37 / 100 : width;
+        let footer = height - (Compact() ? 54 : 64);
+        let mut title = Font(r.Edge(26));
+        if (Wide()) {
+            c.Fill(r.Pixels(Rect(side, 0, width, footer)), t.Paper);
+            c.Fill(r.Pixels(Rect(side, 0, side + 1, footer)), t.Line);
+            title.Draw(ref c, r.Edge(20), r.Edge(20), "Keyboard layout", t.Ink);
+            font.Draw(ref c, r.Edge(20), r.Edge(65), "Find a language or layout", t.Dim);
+            if (Selected() >= 0) {
+                let x = side + 22;
+                let space = r.Edge(width - x - 20);
+                font.Draw(ref c, r.Edge(x), r.Edge(24), "Preview", t.Accent);
+                let name = title.Elide(LayoutName(Selected()), space);
+                title.Draw(ref c, r.Edge(x), r.Edge(58), name, t.Ink);
+                let detail = font.Elide(LayoutHint(Selected()), space);
+                font.Draw(ref c, r.Edge(x), r.Edge(103), detail, t.Dim);
+                let layer = (Shift.IsChecked() ? 1 : 0) + (AltGr.IsChecked() ? 8 : 0);
+                Diagram(ref c, ref font, Rect(x, 196, width - 20, footer - 102), r, t, Selected(), layer, highlight);
+            }
+            font.Draw(ref c, r.Edge(side + 22), r.Edge(footer - 92), "Try typing here", t.Ink);
+            font.Draw(ref c, r.Edge(20), r.Edge(footer + 22), "↑ ↓  Choose      Tab  Try      Enter  Apply", t.Dim);
+        } else if (!Compact()) {
+            font.Draw(ref c, r.Edge(20), r.Edge(10), "Find a language or layout", t.Dim);
+            if (Selected() >= 0) {
+                let name = font.Elide(LayoutName(Selected()), r.Edge(width - 100));
+                font.Draw(ref c, r.Edge(20), r.Edge(footer - 92), $"Try   {name}", t.Ink);
+            }
+        }
+        c.Fill(r.Pixels(Rect(0, footer, width, footer + 1)), t.Line);
+        if (results.Count == 0) {
+            font.Draw(ref c, r.Edge(16), r.Edge(Wide() ? 160 : (Compact() ? 59 : 94)), "No matching layouts", t.Dim);
+        } else {
+            let from = First();
+            let mut row = 0;
+            while (row < pageSize && from + row < results.Count) {
+                let b = rows[row].Copy();
+                let box = r.Pixels(Position(b.View()));
+                let active = index == from + row;
+                if (active || b.Pressed()) { c.Rounded(box, r.Edge(6), t.Selected); }
+                let label = font.Elide(b.Text(), box.Right - box.Left - r.Edge(34));
+                font.Draw(ref c, box.Left + r.Edge(10), (box.Top + box.Bottom - font.Height()) / 2,
+                          label, active ? t.Accent : t.Ink);
+                if (active) { font.Draw(ref c, box.Right - r.Edge(22), (box.Top + box.Bottom - font.Height()) / 2, "✓", t.Accent); }
+                row += 1;
+            }
+            let left = r.Pixels(Position(Back.View()));
+            let right = r.Pixels(Position(Forward.View()));
+            let page = from / pageSize + 1;
+            let total = (results.Count + pageSize - 1) / pageSize;
+            let info = $"{page} / {total}";
+            if (right.Left - left.Right >= font.Width(info.Copy()) + r.Edge(6)) {
+                font.Draw(ref c, (left.Right + right.Left - font.Width(info.Copy())) / 2, left.Top + r.Edge(8), info, t.Dim);
+            }
+        }
+        Paint(Form, ref c, ref font, r, t);
+    }
+}

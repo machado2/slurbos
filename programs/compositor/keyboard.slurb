@@ -1,0 +1,101 @@
+// The compositor remembers a chosen layout and an active one. Clients
+// receive a snapshot with each key. The labels here stay ASCII so they
+// can also appear in the freestanding recovery face.
+int Layout(int c) => UiLoad(c + 3184);
+int Preferred(int c) => UiLoad(c + 3188);
+int KeyboardInbox(int c) => UiLoad(c + 3196);
+string LayoutName(int c) {
+    let code = Layout(c);
+    if (code == 1) { return "US Intl"; }
+    if (code == 2) { return "ABNT2"; }
+    if (code == 3) { return "UK"; }
+    if (code == 4) { return "PT"; }
+    if (code == 5) { return "ES"; }
+    if (code == 6) { return "ES LA"; }
+    if (code == 7) { return "FR"; }
+    if (code == 8) { return "BE"; }
+    if (code == 9) { return "CA FR"; }
+    if (code == 10) { return "DE"; }
+    if (code == 11) { return "CH DE"; }
+    if (code == 12) { return "CH FR"; }
+    if (code == 13) { return "IT"; }
+    if (code == 14) { return "SE FI"; }
+    if (code == 15) { return "DA"; }
+    if (code == 16) { return "NO"; }
+    if (code == 17) { return "IS"; }
+    if (code == 18) { return "PL"; }
+    if (code == 19) { return "CZ"; }
+    if (code == 20) { return "SK"; }
+    if (code == 21) { return "HU"; }
+    if (code == 22) { return "RO"; }
+    if (code == 23) { return "HR SI"; }
+    if (code == 24) { return "TR Q"; }
+    if (code == 25) { return "DV"; }
+    if (code == 26) { return "CM"; }
+    if (code == 27) { return "RU"; }
+    if (code == 28) { return "UA"; }
+    if (code == 29) { return "EL"; }
+    return "US";
+}
+bool RichKeys(int c, int i) => i >= 0 && UiLoad(Peer(c, i) + 24) >= 2;
+int CancelAccent(int c, int i) {
+    if (RichKeys(c, i)) { return Queue(c, i, 16, 140, 0, 3); }
+    return 0;
+}
+int ChangeKeys(int s, int c) {
+    CancelAccent(c, Focus(c));
+    let configured = Preferred(c);
+    let current = Layout(c);
+    let next = configured == 0 ? (current + 1) % 3 : (current == 0 ? configured : 0);
+    UiStore(c + 3184, next);
+    return Compose(s, c, 0, 0, 1024, 768);
+}
+int UsSymbol(int key) {
+    if (key == 141 || key == 142) { return key == 141 ? 92 : 124; }
+    if (key == 143 || key == 144) { return key == 143 ? 47 : 63; }
+    if (key == 145 || key == 146) { return key == 145 ? 59 : 58; }
+    if (key == 147 || key == 148) { return key == 147 ? 1 : 5; }
+    return key >= 140 ? 0 : key;
+}
+
+int SendKey(int c, int i, int key) {
+    if (RichKeys(c, i)) {
+        return Queue(c, i, 16, key, Layout(c) * 16 + UiLoad(c + 3192), 4);
+    }
+    let plain = UsSymbol(key);
+    if (plain == 0) { return 0; }
+    return Queue(c, i, 16, plain, 0, 0);
+}
+
+// 3392 tracks an explicit choice for this session, 3396 remembers
+// whether the picker temporarily replaced the empty desktop menu.
+int OpenPicker(int s, int c) {
+    if (!GuestMenu(c)) { return 0; }
+    if (KeyboardInbox(c) > 0) { return MenuState(s, c, 0); }
+    let handle = OpenApp(4 + Preferred(c) * 256);
+    if (handle <= 0) {
+        UiStore(c + 3164, handle == -2 ? 2 : 3);
+        return RefreshBar(s, c);
+    }
+    UiStore(c + 3196, handle);
+    UiStore(c + 3396, LiveWindows(c) == 0 ? 1 : 0);
+    return MenuState(s, c, 0);
+}
+int ReadChoice(int s, int c) {
+    let handle = KeyboardInbox(c);
+    if (handle <= 0) { return 0; }
+    let n = ReceiveFor(handle, 0);
+    if (n == -6) { return 0; }
+    if (n >= 256) { Close(n >> 8); }
+    if (n == 2 && Get(0) == 1 && Get(1) < 30) {
+        let layout = Get(1);
+        CancelAccent(c, Focus(c));
+        UiStore(c + 3184, layout);
+        UiStore(c + 3188, layout);
+        UiStore(c + 3392, 1);
+    }
+    Close(handle);
+    UiStore(c + 3196, 0);
+    if (UiLoad(c + 3396) == 1 || LiveWindows(c) == 0) { MenuState(s, c, 1); }
+    return Compose(s, c, 0, 0, 1024, 768);
+}

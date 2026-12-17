@@ -1,0 +1,15 @@
+module Greeting;
+import Gui.Key;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count != 2) { Print("Usage: snapshot NAME OUTPUT.png\n"); return 1; }
+    let form = GreetingForm("Greeting");
+    form.Name.SetText(args[0].Copy());
+    if (!Key(form.Body, 13)) { return 2; }
+    let bytes = form.Render();
+    File.WriteBytes(args[1].Copy(), bytes);
+    Print($"{form.Message.Text()}\n");
+    form.Body.Close();
+    return 0;
+}

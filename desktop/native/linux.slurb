@@ -1,0 +1,489 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+
+// Xlib on x86-64. Only the portable event and BGRX surface escape.
+// An X event occupies 24 native longs, including its padding.
+extern "native" long XOpenDisplay(long name);
+extern "native" int XCloseDisplay(long link);
+extern "native" long XGetDefault(long link, long program, long option);
+extern "native" int XDefaultScreen(long link);
+extern "native" int XDefaultDepth(long link, int screen);
+extern "native" long XDefaultVisual(long link, int screen);
+extern "native" long XDefaultRootWindow(long link);
+extern "native" long XCreateSimpleWindow(long link, long parent, int x, int y, int w, int h,
+    int border, long edge, long background);
+extern "native" int XChangeProperty(long link, long window, long atom, long formatName,
+    int bits, int mode, long bytes, int count);
+extern "native" int XStoreName(long link, long window, long title);
+extern "native" int XSelectInput(long link, long window, long mask);
+extern "native" long XInternAtom(long link, long name, int existing);
+extern "native" int XSetWMProtocols(long link, long window, long protocols, int count);
+extern "native" int XMapWindow(long link, long window);
+extern "native" int XDestroyWindow(long link, long window);
+extern "native" int XFlush(long link);
+extern "native" int XNextEvent(long link, long e);
+extern "native" int XPending(long link);
+extern "native" int XLookupString(long e, long bytes, int size, long keysym, long compose);
+extern "native" int XSendEvent(long link, long window, int propagate, long mask, long e);
+extern "native" long XCreateImage(long link, long visual, int depth, int format, int offset,
+    long data, int w, int h, int pad, int stride);
+extern "native" int XDestroyImage(long image);
+extern "native" long XCreateGC(long link, long window, long mask, long values);
+extern "native" int XFreeGC(long link, long gc);
+extern "native" int XPutImage(long link, long window, long gc, long image,
+    int x, int y, int dx, int dy, int w, int h);
+
+// One input method per connection, one independent composition per
+// top-level window. Linux wchar_t holds a scalar in a 32-bit slot.
+extern "native" long setlocale(int category, long locale);
+extern "native" int XSupportsLocale();
+extern "native" long XSetLocaleModifiers(long modifiers);
+extern "native" long XOpenIM(long link, long database, long name, long kind);
+extern "native" int XCloseIM(long keyboard);
+extern "native" long XCreateIC(long keyboard, long style, long flags,
+    long client, long window, long focus, long target, long attribute, long value, long end);
+extern "native" long XGetICValues(long context, long filter, long mask, long end);
+extern "native" void XDestroyIC(long context);
+extern "native" void XSetICFocus(long context);
+extern "native" void XUnsetICFocus(long context);
+extern "native" long XwcResetIC(long context);
+extern "native" int XFree(long pointer);
+extern "native" int XFilterEvent(long e, long window);
+extern "native" int XwcLookupString(long context, long e, long output,
+    int count, long symbol, long status);
+extern "native" int XRefreshKeyboardMapping(long event);
+
+// XIMPreeditPosition | XIMStatusNothing is optional. Ask the input
+// method before offering a spot and fall back to its usual UI when
+// the style or its attributes are unavailable.
+extern "native" long XGetIMValues(long keyboard, long attribute, long target, long end);
+extern "native" long XVaCreateNestedList(int unused, long key, long value, long end);
+extern "native" long XSetICValues(long context, long key, long value, long end);
+
+bool SupportsSpot(long list) {
+    if (list == 0) { return false; }
+    unsafe {
+        let count = (int)*((ushort*)list);
+        let styles = (long*)*((long*)list + 1);
+        if ((long)styles == 0 || count > 1024) { return false; }
+        let mut i = 0;
+        while (i < count) {
+            if (*(styles + i) == 0x404) { return true; }
+            i += 1;
+        }
+    }
+    return false;
+}
+bool PositionedStyle(long keyboard) {
+    if (keyboard == 0) { return false; }
+    let name = Utf8("queryInputStyle");
+    let result = Buffer(8);
+    unsafe {
+        if (XGetIMValues(keyboard, name.Data, result.Data, 0) != 0) { return false; }
+        let list = *((long*)result.Data);
+        let supported = SupportsSpot(list);
+        if (list != 0) { XFree(list); }
+        return supported;
+    }
+}
+// Xlib may reference both fields until XCreateIC or XSetICValues
+// returns. Release the nested list before dropping its name and point.
+class SpotAttributes : Drop {
+    Buffer name;
+    public Buffer Point;
+    public long List;
+
+    public SpotAttributes(Rect caret) {
+        name = Utf8("spotLocation");
+        Point = Buffer(4);
+        unsafe {
+            let p = (short*)Point.Data;
+            *p = (short)caret.Left;
+            *(p + 1) = (short)caret.Bottom;
+            List = XVaCreateNestedList(0, name.Data, Point.Data, 0);
+        }
+    }
+    mut void Drop() { unsafe { if (List != 0) { XFree(List); } } }
+}
+long AtCaret(long keyboard, long window, long style, long client, long focus) {
+    if (!PositionedStyle(keyboard)) { return 0; }
+    let attrs = Utf8("preeditAttributes");
+    let spot = SpotAttributes(Rect(0, 0, 0, 0));
+    if (spot.List == 0) { return 0; }
+    unsafe { return XCreateIC(keyboard, style, 0x404, client, window, focus, window, attrs.Data, spot.List, 0); }
+}
+bool InputPosition(long window, long context, Rect caret) {
+    if (context == 0) { return false; }
+    let name = Utf8("inputStyle");
+    let style = Buffer(8);
+    unsafe {
+        if (XGetICValues(context, name.Data, style.Data, 0) != 0 ||
+            *((long*)style.Data) != 0x404) { return false; }
+    }
+    let attrs = Utf8("preeditAttributes");
+    let spot = SpotAttributes(caret);
+    if (spot.List == 0) { return false; }
+    unsafe { return XSetICValues(context, attrs.Data, spot.List, 0) == 0; }
+}
+
+long StartInput(long link) {
+    let empty = Buffer(1);
+    unsafe {
+        // Adopt the environment's character locale when the process
+        // still has the C startup default. Keep its number format intact.
+        let locale = (byte*)setlocale(0, 0);
+        if ((long)locale != 0 && *locale == (byte)67 && *(locale + 1) == (byte)0) {
+            setlocale(0, empty.Data);
+        }
+        if (XSupportsLocale() == 0 || XSetLocaleModifiers(empty.Data) == 0) { return 0; }
+        return XOpenIM(link, 0, 0, 0);
+    }
+}
+void StopInput(long keyboard) {
+    unsafe { if (keyboard != 0) { XCloseIM(keyboard); } }
+}
+long EventMask() => 1 + 4 + 8 + 64 + 32768 + 131072 + 2097152;
+long WatchInput(long link, long window, long keyboard) {
+    if (keyboard == 0) { return 0; }
+    let style = Utf8("inputStyle");
+    let client = Utf8("clientWindow");
+    let focus = Utf8("focusWindow");
+    let filter = Utf8("filterEvents");
+    let mask = Buffer(8);
+    unsafe {
+        // XIMPreeditNothing | XIMStatusNothing lets the input method
+        // manage its own candidate and preedit UI.
+        let mut context = AtCaret(keyboard, window, style.Data, client.Data, focus.Data);
+        if (context == 0) {
+            context = XCreateIC(keyboard, style.Data, 0x408, client.Data, window, focus.Data, window, 0, 0, 0);
+        }
+        if (context != 0) {
+            if (XGetICValues(context, filter.Data, mask.Data, 0) != 0) {
+                XDestroyIC(context);
+                return 0;
+            }
+            XSelectInput(link, window, EventMask() | *((long*)mask.Data));
+        }
+        return context;
+    }
+}
+void UnwatchInput(long window, long context) {
+    Withdraw(window);
+    StructureChanged(window);
+    unsafe { if (context != 0) { XDestroyIC(context); } }
+}
+void ResetInput(long context) {
+    unsafe {
+        if (context != 0) {
+            let abandoned = XwcResetIC(context);
+            if (abandoned != 0) { XFree(abandoned); }
+        }
+    }
+}
+long ContextFor(long window, in Vector<Peer> peers, in Vector<long> inputs) {
+    let mut index = 0;
+    while (index < peers.Count) {
+        if (peers[index].Handle() == window) { return inputs[index].Copy(); }
+        index += 1;
+    }
+    return 0;
+}
+
+long Connect() {
+    unsafe {
+        let link = XOpenDisplay(0);
+        if (link == 0) { fail HostError.NoDisplay; }
+        let screen = XDefaultScreen(link);
+        let visual = (long*)XDefaultVisual(link, screen);
+        if (XDefaultDepth(link, screen) != 24 || *(visual + 3) != 0xff0000 ||
+            *(visual + 4) != 0x00ff00 || *(visual + 5) != 0x0000ff) {
+            XCloseDisplay(link);
+            fail HostError.NoDisplay;
+        }
+        return link;
+    }
+}
+void Disconnect(long link) { EndAssist(link); unsafe { XCloseDisplay(link); } }
+// Xft.dpi is a logical desktop setting. Read the resource as decimal
+// text once per lookup without retaining an Xlib-owned pointer.
+int ResourcePercent(long address) {
+    if (address == 0) { return 100; }
+    unsafe {
+        let data = (byte*)address;
+        let mut whole = 0;
+        let mut fraction = 0;
+        let mut step = 0;
+        let mut seen = false;
+        let mut end = false;
+        let mut i = 0;
+        while (i < 32) {
+            let ch = (int)*(data + i);
+            if (ch == 0) {
+                return seen ? DpiPercent(whole * 100 + fraction) : 100;
+            }
+            if (ch == 9 || ch == 32) {
+                if (seen) { end = true; }
+            } else if (ch == 46 && seen && step == 0 && !end) {
+                step = 10;
+            } else if (ch >= 48 && ch <= 57 && !end) {
+                seen = true;
+                if (step == 0) {
+                    whole = whole * 10 + ch - 48;
+                    if (whole > 4096) { return 100; }
+                } else if (step > 0) {
+                    fraction += (ch - 48) * step;
+                    step = step == 10 ? 1 : -1;
+                }
+            } else { return 100; }
+            i += 1;
+        }
+    }
+    return 100;
+}
+int ResourceDensity(long link) {
+    let app = Utf8("Xft");
+    let name = Utf8("dpi");
+    unsafe { return ResourcePercent(XGetDefault(link, app.Data, name.Data)); }
+}
+int Density(long link, long window) {
+    let mapped = OutputDensity(link, window, false);
+    return mapped == 0 ? ResourceDensity(link) : mapped;
+}
+long Atom(long link, string name) {
+    let bytes = Utf8(name);
+    unsafe { return XInternAtom(link, bytes.Data, 0); }
+}
+bool RenameWindow(long link, long window, string title) {
+    let caption = Utf8(title.Copy());
+    let size = title.Utf8Bytes().Count;
+    let key = Atom(link, "_NET_WM_NAME");
+    let format = Atom(link, "UTF8_STRING");
+    unsafe {
+        XStoreName(link, window, caption.Data);
+        let result = XChangeProperty(link, window, key, format, 8, 0, caption.Data, size);
+        XFlush(link);
+        return result != 0;
+    }
+}
+long Create(long link, string title, int width, int height, bool visible, int splitMinimum, int enlargement) {
+    let percent = InterfacePercent(Density(link, 0), enlargement);
+    let w = ScaledExtent(width, percent);
+    let h = ScaledExtent(height, percent);
+    if ((long)w * h > 16777216) { fail HostError.Invalid; }
+    let protocols = Buffer(8);
+    unsafe {
+        let prop = (long*)protocols.Data;
+        *prop = Atom(link, "WM_DELETE_WINDOW");
+        let window = XCreateSimpleWindow(link, XDefaultRootWindow(link), 0, 0, w, h, 0, 0, 0xffffff);
+        if (window != 0) {
+            RenameWindow(link, window, title);
+            // KeyPress, both button edges, motion, expose, structure, focus.
+            XSelectInput(link, window, EventMask());
+            XSetWMProtocols(link, window, protocols.Data, 1);
+            if (visible) { XMapWindow(link, window); }
+            XFlush(link);
+        }
+        return window;
+    }
+}
+void Destroy(long link, long window) {
+    unsafe { XDestroyWindow(link, window); XFlush(link); }
+}
+void AskClose(long link, long window) {
+    let e = Buffer(192);
+    unsafe {
+        let p = (long*)e.Data;
+        *p = 33;
+        *(p + 3) = link;
+        *(p + 4) = window;
+        *(p + 5) = Atom(link, "WM_PROTOCOLS");
+        *(p + 6) = 32;
+        *(p + 7) = Atom(link, "WM_DELETE_WINDOW");
+        if (XSendEvent(link, window, 0, 0, e.Data) == 0) { fail HostError.Read; }
+        XFlush(link);
+    }
+}
+void Show(long link, long window, in Image source, Rect area) {
+    let data = Pixels(in source, area);
+    let w = area.Right - area.Left;
+    let h = area.Bottom - area.Top;
+    unsafe {
+        let visual = XDefaultVisual(link, XDefaultScreen(link));
+        let image = XCreateImage(link, visual, 24, 2, 0, data.Data, w, h, 32, w * 4);
+        if (image == 0) { fail HostError.Present; }
+        // Keep the buffer owned by Slurb. XDestroyImage would otherwise
+        // free its data pointer on both success and failure.
+        let info = (int*)image;
+        let gc = XCreateGC(link, window, 0, 0);
+        let ok = gc != 0 && *(info + 6) == 0 && *(info + 12) == 32 && *(info + 11) == w * 4;
+        if (ok) { XPutImage(link, window, gc, image, 0, 0, area.Left, area.Top, w, h); }
+        let record = (long*)image;
+        *(record + 2) = 0;
+        XDestroyImage(image);
+        if (gc != 0) { XFreeGC(link, gc); }
+        if (!ok) { fail HostError.Present; }
+        XFlush(link);
+    }
+}
+
+int KeyCode(long symbol, int state) {
+    let shift = (state & 1) != 0;
+    if (symbol == 0xfe20 || symbol == 0xff09) { return shift ? 137 : 9; }
+    if (symbol == 0xff08 || symbol == 0xff0d || symbol == 0xff1b) { return (int)symbol & 255; }
+    if (symbol == 0xff8d) { return 13; }
+    if (symbol == 0xffff) { return 127; }
+    if (symbol == 0xff51) { return shift ? 130 : 2; }
+    if (symbol == 0xff53) { return shift ? 134 : 6; }
+    if (symbol == 0xff52) { return 16; }
+    if (symbol == 0xff54) { return 14; }
+    if (symbol == 0xff50) { return shift ? 129 : 1; }
+    if (symbol == 0xff57) { return shift ? 133 : 5; }
+    if ((state & 4) != 0) {
+        let modifier = shift ? 384 : 256;
+        if (symbol >= 97 && symbol <= 122) { return (int)symbol - 32 + modifier; }
+        if (symbol >= 65 && symbol <= 90) { return (int)symbol + modifier; }
+    }
+    return 0;
+}
+int DeadMark(long symbol) {
+    if (symbol == 0xfe50) { return 768; }
+    if (symbol == 0xfe51) { return 769; }
+    if (symbol == 0xfe52) { return 770; }
+    if (symbol == 0xfe53) { return 771; }
+    if (symbol == 0xfe54) { return 772; }
+    if (symbol == 0xfe55) { return 774; }
+    if (symbol == 0xfe56) { return 775; }
+    if (symbol == 0xfe57) { return 776; }
+    if (symbol == 0xfe58) { return 778; }
+    if (symbol == 0xfe59) { return 779; }
+    if (symbol == 0xfe5a) { return 780; }
+    if (symbol == 0xfe5b) { return 807; }
+    if (symbol == 0xfe5c) { return 808; }
+    if (symbol == 0xfe6e) { return 806; }
+    return 0;
+}
+
+// Treat a multi-character commit as one edit. Never accept a partial
+// sequence, a control character disguised as text, or an invalid scalar.
+string WideRun(long address, int begin, int count) {
+    if (count > 16) {
+        let first = count / 2;
+        let left = WideRun(address, begin, first);
+        let right = WideRun(address, begin + first, count - first);
+        return $"{left}{right}";
+    }
+    let mut result = "";
+    unsafe {
+        let data = (int*)address;
+        let mut k = 0;
+        while (k < count) {
+            let ch = (char)(*(data + begin + k));
+            result = $"{result}{ch}";
+            k += 1;
+        }
+    }
+    return result;
+}
+Event Committed(long window, in Buffer data, int count) {
+    if (count <= 0 || count > 65536 || count > data.Length / 4) { return Event(window, Signal.Ignore, 0, 0, 0); }
+    unsafe {
+        let codes = (int*)data.Data;
+        if (count == 1) { return Character(window, *codes); }
+        let mut i = 0;
+        while (i < count) {
+            if (!Printable(*(codes + i))) { return Event(window, Signal.Ignore, 0, 0, 0); }
+            i += 1;
+        }
+    }
+    let mut result = Event(window, Signal.Text, 0, 0, 0);
+    result.Text = WideRun(data.Data, 0, count);
+    return result;
+}
+Event Typed(long window, long e, long context, int state) {
+    let symbol = Buffer(8);
+    let status = Buffer(4);
+    let mut data = Buffer(128);
+    unsafe {
+        let mut count = 0;
+        let mut result = 0;
+        if (context != 0) {
+            count = XwcLookupString(context, e, data.Data, 32, symbol.Data, status.Data);
+            result = *((int*)status.Data);
+            if (result == -1) {
+                // XBufferOverflow reports the required character count.
+                if (count <= 32 || count > 65536) { ResetInput(context); fail HostError.Read; }
+                let capacity = count;
+                data = Buffer(capacity * 4);
+                count = XwcLookupString(context, e, data.Data, capacity, symbol.Data, status.Data);
+                result = *((int*)status.Data);
+                if (result == -1 || count > capacity) { fail HostError.Read; }
+            } else if (count > 32) { fail HostError.Read; }
+        } else {
+            count = XLookupString(e, data.Data, 128, symbol.Data, 0);
+        }
+        let sym = *((long*)symbol.Data);
+        // An input method may commit text without reporting a key.
+        if (context == 0 || result == 3 || result == 4) {
+            let code = KeyCode(sym, state);
+            if (code != 0) { return Event(window, Signal.Key, 0, 0, code); }
+        }
+        if (context != 0 && (result == 2 || result == 4)) {
+            return Committed(window, in data, count);
+        }
+        if (context == 0 || result == 3) {
+            let mark = DeadMark(sym);
+            if (mark != 0) { return Event(window, Signal.Dead, 0, 0, mark); }
+            if (sym >= 0x1000100 && sym <= 0x110ffff) { return Character(window, (int)sym - 0x1000000); }
+            if (sym == 0x20ac) { return Character(window, 8364); }
+            if (context == 0 && count == 1) { return Character(window, (int)(*((byte*)data.Data))); }
+        }
+    }
+    return Event(window, Signal.Ignore, 0, 0, 0);
+}
+
+Event ReadEvent(long link, bool block, in Vector<Peer> peers, in Vector<long> inputs) {
+    let first = BeforeX(link, block, in peers);
+    if (first.Kind != Signal.Paint) { return first; }
+    let e = Buffer(192);
+    unsafe {
+        XNextEvent(link, e.Data);
+        if (XFilterEvent(e.Data, 0) != 0) { return Event(0, Signal.Ignore, 0, 0, 0); }
+        let p = (long*)e.Data;
+        let a = (int*)e.Data;
+        let window = *(p + 4);
+        let kind = *a;
+        if (kind == 12 && *(a + 14) == 0) { return Event(window, Signal.Paint, 0, 0, 0); }
+        if (kind == 18 || kind == 19) { return Event(*(p + 5), Signal.Visibility, 0, 0, kind == 19 ? 1 : 0); }
+        if (kind == 22) { return Event(*(p + 5), Signal.Resize, *(a + 14), *(a + 15), 0); }
+        if (kind == 34) { XRefreshKeyboardMapping(e.Data); return Event(0, Signal.Ignore, 0, 0, 0); }
+        if (kind == 9 || kind == 10) {
+            let context = ContextFor(window, in peers, in inputs);
+            if (context != 0) {
+                if (kind == 9) { XSetICFocus(context); }
+                else { ResetInput(context); XUnsetICFocus(context); }
+            }
+            return Event(window, kind == 10 ? Signal.Blur : Signal.Paint, 0, 0, 0);
+        }
+        if (kind == 33 && *(p + 5) == Atom(link, "WM_PROTOCOLS") && *(a + 12) == 32 &&
+            *(p + 7) == Atom(link, "WM_DELETE_WINDOW")) {
+            ResetInput(ContextFor(window, in peers, in inputs));
+            return Event(window, Signal.Close, 0, 0, 0);
+        }
+        let x = *(a + 16);
+        let y = *(a + 17);
+        let state = *(a + 20);
+        let button = *(a + 21);
+        if (kind == 4 && button == 1) {
+            ResetInput(ContextFor(window, in peers, in inputs));
+            return Event(window, Signal.Press, x, y, 0);
+        }
+        if (kind == 5 && button == 1) { return Event(window, Signal.Release, x, y, 0); }
+        if (kind == 4 && (button == 4 || button == 5)) {
+            return Event(window, Signal.Wheel, x, y, button == 4 ? 120 : -120);
+        }
+        if (kind == 6) { return Event(window, Signal.Move, x, y, (state & 256) == 0 ? 0 : 1); }
+        if (kind == 2) { return Typed(window, e.Data, ContextFor(window, in peers, in inputs), state); }
+    }
+    return Event(0, Signal.Ignore, 0, 0, 0);
+}

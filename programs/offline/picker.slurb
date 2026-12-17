@@ -1,0 +1,8 @@
+module Picker;
+import Ink.Color;
+
+// This app uses an incompatible version of Ink.
+int Main() {
+    if (Color() == 17) { return Print("picker copper\n"); }
+    return 2;
+}

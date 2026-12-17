@@ -1,0 +1,401 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+
+// Panels own controls and focus without acquiring a display or any native resources.
+[ThreadBound]
+public class Panel : Copy {
+    long key;
+    public Panel() { key = OpenPanel(""); }
+    public Panel(string title) {
+        key = OpenPanel(title);
+    }
+    public Control Root() => Resolve(key);
+    public string Title() => Caption(Resolve(key));
+    public void SetTitle(string text) { SetCaption(Resolve(key), text); }
+    public bool IsOpen() => Valid(key);
+    public void Close() { if (Valid(key)) { DestroyControl(Resolve(key)); } }
+    public void Detach() { if (IsOpen()) { ReleasePlacement(Resolve(key)); } }
+    public void OnClose(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public bool InteractiveNow() => IsOpen() && CanRoute(Resolve(key));
+    // Leave the panel title and close action available when a form
+    // cannot present its controls. Preserve each child's visible state.
+    public void ShowContent(bool show) {
+        if (!IsOpen()) { return; }
+        let handle = Resolve(key);
+        {
+            let all = nodes.Lock();
+            if (ContentShown(in all, handle) == show) { return; }
+        }
+        if (!show) { CancelOwned(handle); }
+        let mut all = nodes.Lock();
+        let i = Find(in all, handle);
+        if (i >= 0) {
+            let node = all.GetMut(i);
+            node.Details.SetContent(show);
+        }
+    }
+    public void RequestClose() {
+        if (!IsOpen() || !CanInput(Resolve(key))) { return; }
+        let mut handled = false;
+        let mut attached = false;
+        {
+            let handle = Resolve(key);
+            let mut all = nodes.Lock();
+            let i = Find(in all, handle);
+            if (i < 0) { return; }
+            let item = all.GetMut(i);
+            if (item.ClosePending || item.Busy) { return; }
+            item.ClosePending = true;
+            handled = item.Actions.Count != 0;
+            attached = item.Details.Placement != 0;
+        }
+        if (handled) {
+            let result = try Activate(Resolve(key));
+            if (IsOpen() && match result { Ok(_) => false, Err(_) => true }) { CancelClose(); }
+            result.OrPropagate();
+        } else if (attached) { Detach(); }
+        else { Close(); }
+    }
+    public void CancelClose() {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.ClosePending = false;
+    }
+    public void SetDefaultButton(Button button) { Default(Resolve(key), button.View(), false); }
+    public void SetCancelButton(Button button) { Default(Resolve(key), button.View(), true); }
+}
+
+// Only a presentation borrows a panel. A stamp prevents a late close
+// or a scope exit from detaching a subsequent presentation of that panel.
+void RequireFree(in Node node, Control owner) {
+    if (node.Details.Placement != 0 || node.Parent != owner || node.Modal != owner) { fail GuiError.AlreadyAttached; }
+}
+long Claim(Panel panel) {
+    let id = Fresh();
+    let owner = panel.Root();
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, owner);
+    RequireFree(all[i], owner);
+    let node = all.GetMut(i);
+    node.Details.AttachTo(id);
+    return id;
+}
+// Place is transactional and invokes no callbacks. Check for an existing
+// attachment before changing its bounds, then take the claim only once the
+// layout succeeds. A failed attempt has no input state to tear down.
+public Placement PlacePanel(Panel panel, in Constraints layout, Rect area) {
+    if (!layout.BelongsTo(panel)) { fail GuiError.ForeignControl; }
+    let owner = panel.Root();
+    {
+        let all = nodes.Lock();
+        RequireFree(all[Lookup(in all, owner)], owner);
+    }
+    layout.Place(area);
+    return Placement(panel);
+}
+long ClaimStamp(Panel panel) {
+    if (!panel.IsOpen()) { return 0; }
+    let owner = panel.Root();
+    let all = nodes.Lock();
+    return all[Lookup(in all, owner)].Details.Placement;
+}
+void ReleasePlacement(Control owner) {
+    let mut id: long = 0;
+    {
+        let all = nodes.Lock();
+        id = all[Lookup(in all, owner)].Details.Placement;
+    }
+    if (id != 0) {
+        let captured = ReleaseClaim(owner, id);
+        if (captured != owner) { Notify(captured); }
+    }
+}
+Control ReleaseClaim(Control owner, long id) {
+    {
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, owner);
+        let node = all.GetMut(i);
+        if (node.Details.Placement != id) { return owner; }
+        node.Details.Detach();
+        node.ClosePending = false;
+    }
+    // Clear capture and composition even on error paths. Avoid invoking
+    // application code from a destructor during unwinding.
+    return CancelTracking(owner);
+}
+
+[ThreadBound]
+public class Placement : Drop {
+    Panel panel;
+    long stamp;
+    public Placement(Panel body) {
+        stamp = Claim(body);
+        panel = body;
+    }
+    public bool IsOpen() => ClaimStamp(panel) == stamp;
+    public Panel Content() {
+        if (!IsOpen()) { fail GuiError.Closed; }
+        return panel;
+    }
+    public void RequestClose() { if (IsOpen()) { panel.RequestClose(); } }
+    public void Close() { if (IsOpen()) { panel.Detach(); } }
+    mut void Drop() { if (panel.IsOpen()) { ReleaseClaim(panel.Root(), stamp); } }
+}
+
+void Default(Control owner, Control button, bool cancel) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, button);
+    if (all[i].Owner != owner) { fail GuiError.ForeignControl; }
+    foreach (node in all) {
+        if (node.Owner == owner) {
+            if (cancel) { node.CancelButton = node.Key == button; }
+            else { node.DefaultButton = node.Key == button; }
+        }
+    }
+}
+
+[ThreadBound]
+public class Command : Copy {
+    long key;
+    public Command(Panel panel, string name) {
+        key = Create(panel.Root(), Role.Command, name);
+    }
+    public Control View() => Resolve(key);
+    public void OnExecute(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public void Enable(bool enabled) { SetEnabled(Resolve(key), enabled); }
+    public void Shortcut(int code) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let node = all.GetMut(i);
+        node.Shortcut = code;
+    }
+    public bool Execute() => Valid(key) && Activate(Resolve(key));
+}
+void Bind(Control key, Control command) {
+    let mut all = nodes.Lock();
+    let i = Lookup(in all, key);
+    let j = Lookup(in all, command);
+    if (all[i].Owner != all[j].Owner) { fail GuiError.ForeignControl; }
+    let node = all.GetMut(i);
+    node.Command = command;
+}
+[ThreadBound]
+public class Button : Copy {
+    long key;
+    public Button(Panel panel, string label) { key = Create(panel.Root(), Role.Button, label); }
+    public void SetText(string label) { SetCaption(Resolve(key), label); }
+    public string Text() => Caption(Resolve(key));
+    public Control View() => Resolve(key);
+    public bool Alive() => Valid(key);
+    public void Show(bool value) { Visible(Resolve(key), value); }
+    public void Remove() { DestroyControl(Resolve(key)); }
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Enable(bool enabled) { SetEnabled(Resolve(key), enabled); }
+    public void Focus() { FocusControl(Resolve(key)); }
+    public void OnClick(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public void Use(Command command) { Bind(Resolve(key), command.View()); }
+    // The application may paint an icon or swatch. The button retains
+    // its accessible name, focus, activation, and keyboard behavior.
+    public void CustomPaint(bool value) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Details.Customize(value);
+    }
+    public bool Pressed() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Pressed;
+    }
+    public void Mark(bool value) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Checked = value;
+    }
+    public bool Click() => Valid(key) && Activate(Resolve(key));
+}
+[ThreadBound]
+public class MenuItem : Copy {
+    long key;
+    public MenuItem(Panel panel, string label, Command command) {
+        let item = Create(panel.Root(), Role.MenuItem, label);
+        Bind(Resolve(item), command.View());
+        key = item;
+    }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public bool Choose() => Valid(key) && Activate(Resolve(key));
+}
+void LabelControl(Control label, Control target) {
+    let mut all = nodes.Lock();
+    let a = Lookup(in all, label);
+    let b = Lookup(in all, target);
+    if (all[a].Kind != Role.Label || !Focusable(all[b].Kind) || all[a].Owner != all[b].Owner) {
+        fail GuiError.ForeignControl;
+    }
+    // A visible label describes one target. Reassigning either end
+    // removes the prior relation so a click can never have two meanings.
+    foreach (item in all) {
+        if (item.Details.NameSource == label) { item.Details.NameSource = item.Key.Copy(); }
+    }
+    let child = all.GetMut(b);
+    child.Details.NameSource = label;
+}
+[ThreadBound]
+public class Label : Copy {
+    long key;
+    public Label(Panel panel, string label) { key = Create(panel.Root(), Role.Label, label); }
+    public void Describe(Control target) { LabelControl(Resolve(key), target); }
+    public void SetWrap(bool enabled) { SetWrapping(Resolve(key), enabled); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void SetText(string text) { SetCaption(Resolve(key), text); }
+    public string Text() => Caption(Resolve(key));
+    public void Remove() { DestroyControl(Resolve(key)); }
+}
+[ThreadBound]
+public class TextField : Copy {
+    long key;
+    public TextField(Panel panel, string name) { key = Create(panel.Root(), Role.Field, name); }
+    public void Enable(bool enabled) { SetEnabled(Resolve(key), enabled); }
+    // Hints affect only empty fields. The field's accessible name,
+    // editable value, selection and clipboard remain independent.
+    public void SetPlaceholder(string hint) {
+        if (hint.Contains("\n") || hint.Contains("\r")) { fail GuiError.BadSelection; }
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Details.Hint(hint);
+    }
+    public void Show(bool value) { Visible(Resolve(key), value); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Focus() { FocusControl(Resolve(key)); }
+    public string Text() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Editor.Text();
+    }
+    public void SetText(string value) {
+        if (value.Contains("\n") || value.Contains("\r")) { fail GuiError.BadSelection; }
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Editor = TextEdit(value);
+    }
+    public void Select(int first, int end) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Editor.Select(first, end);
+    }
+}
+[ThreadBound]
+public class CheckBox : Copy {
+    long key;
+    public CheckBox(Panel panel, string label) { key = Create(panel.Root(), Role.Check, label); }
+    public void Show(bool value) { Visible(Resolve(key), value); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public bool IsChecked() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        return all[i].Checked;
+    }
+    public void OnChange(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public void Check(bool value) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Checked = value;
+    }
+}
+[ThreadBound]
+public class Choice : Copy {
+    long key;
+    public Choice(Panel panel, string name) { key = Create(panel.Root(), Role.Choice, name); }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Add(string text) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        item.Items.Add(text);
+    }
+    public void Select(string text) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all.GetMut(i);
+        let mut n = 0;
+        while (n < item.Items.Count) {
+            if (item.Items[n] == text) { item.Selected = n; return; }
+            n += 1;
+        }
+        fail GuiError.BadSelection;
+    }
+    public string Selected() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        let i = Lookup(in all, handle);
+        let item = all[i];
+        if (item.Items.Count == 0) { fail GuiError.BadSelection; }
+        return item.Items[item.Selected].Copy();
+    }
+    public void OnChange(fn() -> void handler) { SetAction(Resolve(key), handler); }
+}
+
+// A handler can queue an object for a later dispatch that needs the
+// owning model. The queue lives on the panel. Removing a button, closing
+// the panel or reusing a registry slot cannot redirect an action.
+public void PostAction(Control owner, Control target) {
+    let mut all = nodes.Lock();
+    let root = Find(in all, owner);
+    let i = Find(in all, target);
+    if (root < 0 || i < 0 || all[root].Kind != Role.Panel || all[i].Owner != owner || target == owner) { return; }
+    let item = all.GetMut(root);
+    item.Details.Pending.Add(target);
+}
+public Control TakeAction(Control owner) {
+    let mut all = nodes.Lock();
+    let root = Find(in all, owner);
+    if (root < 0 || all[root].Kind != Role.Panel) { return owner; }
+    while (all[root].Details.Pending.Count > 0) {
+        let mut action = owner;
+        {
+            let item = all.GetMut(root);
+            action = item.Details.Pending.RemoveAt(0);
+        }
+        let index = Find(in all, action);
+        if (index >= 0 && all[index].Owner == owner) { return action; }
+    }
+    return owner;
+}
+public Button ActionButton(Panel form, string label) {
+    let owner = form.Root();
+    let button = Button(form, label);
+    let item = button.View();
+    button.OnClick(() => { PostAction(owner, item); });
+    return button;
+}

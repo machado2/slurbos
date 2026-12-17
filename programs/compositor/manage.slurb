@@ -1,0 +1,317 @@
+// The stacking list contains only visible windows. A hidden one keeps
+// its connection, committed image and original bounds.
+int RemoveVisible(int c, int i) {
+    let mut k = 0;
+    let mut j = 0;
+    while (k < Count(c)) {
+        if (Order(c, k) != i) {
+            Poke(c + 3076 + j, Order(c, k));
+            j += 1;
+        }
+        k += 1;
+    }
+    return UiStore(c + 3072, j);
+}
+int CancelDrag(int c, int i) {
+    if (UiLoad(c + 3104) == 0 || UiLoad(c + 3108) != i) { return 0; }
+    let drag = UiLoad(c + 3104);
+    UiStore(c + 3104, 0);
+    if (drag == 3) { Queue(c, i, 21, 0, 0, 0); }
+    if (drag == 2) { Configure(c, i); }
+    return 0;
+}
+int Activate(int s, int c, int i) {
+    let old = Focus(c);
+    if (old == i) { return 0; }
+    UiStore(c + 3100, i + 1);
+    if (old >= 0) {
+        CancelDrag(c, old);
+        Queue(c, old, 20, 0, 0, 0);
+        Compose(s, c, Left(c, old), Top(c, old), Wide(c, old) + 2, ClientTop(c));
+    }
+    if (i >= 0) {
+        Queue(c, i, 20, 1, 0, 0);
+        Whole(s, c, i);
+    }
+    return RefreshBar(s, c);
+}
+int Raise(int s, int c, int i) {
+    if (Focus(c) == i) { return 0; }
+    RemoveVisible(c, i);
+    UiStore(Record(c, i) + 40, 0);
+    Poke(c + 3076 + Count(c), i);
+    UiStore(c + 3072, Count(c) + 1);
+    return Activate(s, c, i);
+}
+int Minimize(int s, int c, int i) {
+    if (Field(c, i, 40) != 0) { return 0; }
+    RemoveVisible(c, i);
+    UiStore(Record(c, i) + 40, 1);
+    if (Focus(c) == i) { Activate(s, c, Count(c) > 0 ? Order(c, Count(c) - 1) : -1); }
+    return Whole(s, c, i);
+}
+int Gone(int s, int c, int i) {
+    if (Open(c, i) == 0) { return 0; }
+    if (Workspace(c) && Field(c, i, 40) == 0) { LeaveSpace(s, c, i); }
+    else { Minimize(s, c, i); }
+    let r = Record(c, i);
+    UiStore(r, 0);
+    Unmap(UiLoad(r + 4), (UiLoad(r + 8) * UiLoad(r + 16) + 4095) / 4096);
+    let dropped = UiDropImage(UiLoad(r + 56));
+    if (Session(c)) { RefreshBar(s, c); }
+    return dropped;
+}
+
+int Maximize(int s, int c, int i) {
+    CancelDrag(c, i);
+    let r = Record(c, i);
+    let x = Left(c, i);
+    let y = Top(c, i);
+    let w = Wide(c, i);
+    let h = High(c, i);
+    if (UiLoad(r + 44) == 0) {
+        CopyMemory(r + 92, r + 20, 16);
+        UiStore(r + 44, 1);
+        UiStore(r + 20, 1024);
+        UiStore(r + 24, 0);
+        UiStore(r + 28, UiLoad(r + 12) > 1022 ? 1022 : UiLoad(r + 12));
+        let limit = ClientLimit(c);
+        UiStore(r + 32, UiLoad(r + 16) > limit ? limit : UiLoad(r + 16));
+    } else {
+        CopyMemory(r + 20, r + 92, 16);
+        UiStore(r + 44, 0);
+        FitFrame(c, i);
+    }
+    Both(s, c, i, x, y, w + 2, h + BorderHeight(c));
+    return Configure(c, i);
+}
+int RequestClose(int c, int i) {
+    let r = Record(c, i);
+    if (UiLoad(r + 88) != 0) { return 0; }
+    UiStore(r + 88, 1);
+    return Queue(c, i, 19, 0, 0, 0);
+}
+
+int Key(int s, int c, int key) {
+    if (GuestMenu(c) && ConfirmingSpeech(c)) {
+        if (key == 121 || key == 89) { return AcceptSpeech(s, c); }
+        if (key == 4 && (UiLoad(c + 3192) & 5) == 5) { return 0; }
+        UiStore(c + 3800, 0);
+        if (key == 27) { return Prompt(s, c, "Speech cancelled."); }
+    }
+    if (GuestMenu(c) && (UiLoad(c + 3192) & 5) == 5 && ReviewKey(s, c, key) != 0) { return 0; }
+    if (GuestMenu(c) && key == 13 && (UiLoad(c + 3192) & 5) == 5) {
+        return Magnify(s, c, (Factor(c) + 1) % 3);
+    }
+    if (Locked(c)) { return GateKey(s, c, UsSymbol(key)); }
+    if (AlertsOpen(c)) { return AlertsKey(s, c, key); }
+    if (TasksVisible(c)) { return TasksKey(s, c, key); }
+    if (key == 140 && (GuestMenu(c) || RichKeys(c, Focus(c)))) { return ChangeKeys(s, c); }
+    if (Session(c) && (key == 7 || MenuOpen(c) || (key == 27 && LiveWindows(c) == 0))) { return AppKey(s, c, key); }
+    // Window management owns Ctrl+letter. Rich clients keep the
+    // distinct Ctrl+Shift+letter bindings on either kind of workspace.
+    if (key >= 1 && key <= 26 && (UiLoad(c + 3192) & 5) == 5 && RichKeys(c, Focus(c))) {
+        return SendKey(c, Focus(c), key);
+    }
+    if (Workspace(c)) { return SpaceKey(s, c, key); }
+    if (key == 20 && CanTile(c)) { return Beside(s, c, true); }
+    let i = Focus(c);
+    if (key == 11 && Count(c) > 1) { return Raise(s, c, Order(c, 0)); }
+    if (key == 18 || (key == 11 && i < 0)) {
+        let mut k = 0;
+        while (k < Windows()) {
+            if (Open(c, k) != 0 && Field(c, k, 40) != 0) { return Raise(s, c, k); }
+            k += 1;
+        }
+        return 0;
+    }
+    if (i < 0) { return 0; }
+    if (key == 11) { return 0; }
+    if (key == 21) { return Minimize(s, c, i); }
+    if (key == 12) { return Maximize(s, c, i); }
+    if (key == 23) { return RequestClose(c, i); }
+    return SendKey(c, i, key);
+}
+
+// The open window on top at x, y, or -1.
+int Under(int c, int x, int y) {
+    let mut k = Count(c) - 1;
+    while (k >= 0) {
+        let i = Order(c, k);
+        if (x >= Left(c, i) && y >= Top(c, i) && x < Left(c, i) + Wide(c, i) + 2 && y < Top(c, i) + High(c, i) + BorderHeight(c)) {
+            return i;
+        }
+        k -= 1;
+    }
+    return -1;
+}
+
+int Forward(int c, int i, int x, int y, int buttons) {
+    let mut cx = x - Left(c, i) - (Workspace(c) ? 0 : 1);
+    let mut cy = y - Top(c, i) - (Workspace(c) ? 0 : ClientTop(c));
+    if (cx < 0) { cx = 0; }
+    if (cy < 0) { cy = 0; }
+    if (cx > 1023) { cx = 1023; }
+    if (cy > 1023) { cy = 1023; }
+    return Queue(c, i, 17, cx, cy, buttons);
+}
+
+// The source retains its capture until release. Only the supervisor
+// can confirm a transfer from Files to a live editor in the same job.
+int DropTarget(int c, int x, int y) {
+    if (!Workspace(c)) {
+        let w = Under(c, x, y);
+        if (w < 0 || x <= Left(c, w) || y < Top(c, w) + ClientTop(c) ||
+            x > Left(c, w) + Wide(c, w) || y >= Top(c, w) + ClientTop(c) + High(c, w)) { return -1; }
+        return w;
+    }
+    let mut k = 0;
+    while (k < Count(c)) {
+        let i = Order(c, k);
+        if (Shown(c, i) && x >= Left(c, i) && y >= Top(c, i) &&
+            x < Left(c, i) + Wide(c, i) && y < Top(c, i) + High(c, i)) { return i; }
+        k += 1;
+    }
+    return -1;
+}
+int DragEvent(int c, int i, int x, int y, int buttons) {
+    if (buttons == 0) { UiStore(c + 3104, 0); }
+    if (Open(c, i) == 0) { return 0; }
+    if (GuestMenu(c) && buttons == 0) {
+        let target = DropTarget(c, x, y);
+        if (target >= 0 && target != i) {
+            Set(0, UiLoad(Peer(c, i) + 8));
+            Set(1, UiLoad(Peer(c, target) + 8));
+            let token = DesktopRequest(40);
+            if (token > 0) { return Queue(c, i, 22, token & 65535, token >> 16, 0); }
+        }
+    }
+    return Forward(c, i, x, y, buttons);
+}
+int WindowNotice(int s, int c) {
+    let mut i = 0;
+    while (i < Windows()) {
+        Set(i, Open(c, i) == 0 ? 0 : UiLoad(Peer(c, i) + 8));
+        i += 1;
+    }
+    let target = DesktopRequest(41) - 1;
+    if (target < 0 || target >= Windows() || Open(c, target) == 0) { return 0; }
+    if (Workspace(c)) { SelectPane(c, target); return ArrangeSpace(s, c, true); }
+    return Raise(s, c, target);
+}
+
+int Pointer(int s, int c, int event) {
+    let x = event & 1023;
+    let y = (event >> 10) & 1023;
+    let buttons = Buttons(c, (event >> 20) & 7);
+    let was = UiLoad(c + 3120);
+    UiStore(c + 3120, buttons);
+    UiMove(s, x, y);
+    if (Locked(c)) { return GatePointer(s, c, x, y, buttons, was); }
+    if (AlertsOpen(c)) {
+        if ((buttons & 1) == 1 && (was & 1) == 0) { return AlertsPointer(s, c, x, y); }
+        return 0;
+    }
+    if (UiLoad(c + 2064) != 0 && UiLoad(c + 3104) == 0 && (buttons & 1) == 1 && (was & 1) == 0 &&
+        x >= BannerLeft(c) && x < 1000 && y >= BannerTop(c) && y < PanelTop(c) - 10) { return OpenAlerts(s, c); }
+    if (TasksVisible(c)) {
+        if ((buttons & 1) == 1 && (was & 1) == 0) { return TasksPointer(s, c, x, y); }
+        return 0;
+    }
+    if (UiLoad(c + 3156) != 0) {
+        if ((buttons & 1) == 0) {
+            UiStore(c + 3156, 0);
+            if (!MenuOpen(c) && LiveWindows(c) == 0 && x >= 860 && x < 1018 && OnPanel(c, y)) {
+                return UiStore(c + 3160, 1);
+            }
+        }
+        return 0;
+    }
+    if (Session(c) && (MenuOpen(c) || (UiLoad(c + 3104) == 0 && y >= PanelTop(c) && !Workspace(c)))) {
+        if ((buttons & 1) == 0 || (was & 1) != 0) { return 0; }
+        return AppPointer(s, c, x, y);
+    }
+    if (Workspace(c)) { return SpacePointer(s, c, x, y, buttons, was); }
+    let drag = UiLoad(c + 3104);
+    let i = UiLoad(c + 3108);
+    if (drag == 1) {
+        if ((buttons & 1) == 0 && (x == 0 || x == 1023) && CanTile(c)) {
+            return Beside(s, c, x == 1023);
+        }
+        let w = Wide(c, i) + 2;
+        let h = High(c, i) + BorderHeight(c);
+        let mut nx = x - UiLoad(c + 3112);
+        let mut ny = y - UiLoad(c + 3116);
+        if (nx < 40 - w) { nx = 40 - w; }
+        if (nx > 984) { nx = 984; }
+        if (ny < 0) { ny = 0; }
+        let limit = ClientLimit(c);
+        if (ny > limit) { ny = limit; }
+        let ox = Left(c, i);
+        let oy = Top(c, i);
+        if (nx != ox || ny != oy) {
+            UiStore(Record(c, i) + 20, nx + 1024);
+            UiStore(Record(c, i) + 24, ny);
+            Both(s, c, i, ox, oy, w, h);
+        }
+        if ((buttons & 1) == 0) { UiStore(c + 3104, 0); }
+        return 0;
+    }
+    if (drag == 2) {
+        let ow = Wide(c, i);
+        let oh = High(c, i);
+        let mut nw = x + UiLoad(c + 3112) - Left(c, i) - 1;
+        let mut nh = y + UiLoad(c + 3116) - Top(c, i) - ClientTop(c);
+        if (nw < 160) { nw = 160; }
+        if (nh < 80) { nh = 80; }
+        if (nw > Field(c, i, 12)) { nw = Field(c, i, 12); }
+        if (nh > Field(c, i, 16)) { nh = Field(c, i, 16); }
+        if (GuestMenu(c) && nh > ClientLimit(c)) { nh = ClientLimit(c); }
+        if (nw != ow || nh != oh) {
+            UiStore(HeightSlot(c, i), nh);
+            UiStore(Record(c, i) + 28, nw);
+            UiStore(Record(c, i) + 32, nh);
+            Both(s, c, i, Left(c, i), Top(c, i), ow + 2, oh + BorderHeight(c));
+        }
+        if ((buttons & 1) == 0) {
+            UiStore(c + 3104, 0);
+            Configure(c, i);
+        }
+        return 0;
+    }
+    if (drag == 3) {
+        return DragEvent(c, i, x, y, buttons);
+    }
+    if ((buttons & 1) == 0 || (was & 1) != 0) { return 0; }
+    let w = Under(c, x, y);
+    if (w < 0) { return 0; }
+    Raise(s, c, w);
+    let left = Left(c, w);
+    let top = Top(c, w);
+    let right = left + 1 + Wide(c, w);
+    let bottom = top + ClientTop(c) + High(c, w);
+    let q = GateScale(c);
+    UiStore(c + 3108, w);
+    if (y < top + ClientTop(c)) {
+        if (y >= top + q + 1 && y < top + q * 5 + 1) {
+            if (Wide(c, w) >= q * 5 && x >= right - 5 * q && x < right - q) { return RequestClose(c, w); }
+            if (Wide(c, w) >= 20 * q && x >= right - 10 * q && x < right - 6 * q) { return Maximize(s, c, w); }
+            if (Wide(c, w) >= 20 * q && x >= right - 15 * q && x < right - 11 * q) { return Minimize(s, c, w); }
+        }
+        if (Field(c, w, 44) != 0) { return 0; }
+        UiStore(c + 3104, 1);
+        UiStore(c + 3176, left + 1024);
+        UiStore(c + 3180, top);
+        UiStore(c + 3112, x - left);
+        UiStore(c + 3116, y - top);
+    } else if (x >= right - q * 3 && y >= bottom - q * 3 && x < right && y < bottom) {
+        if (Field(c, w, 44) != 0) { return 0; }
+        UiStore(c + 3104, 2);
+        UiStore(c + 3112, right - x);
+        UiStore(c + 3116, bottom - y);
+    } else if (x > left && x < right && y < bottom) {
+        UiStore(c + 3104, 3);
+        Forward(c, w, x, y, buttons);
+    }
+    return 0;
+}

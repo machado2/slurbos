@@ -1,0 +1,43 @@
+module Port;
+import Graphics.TextLine;
+
+// A picker returns a path. Opening it, checking an existing revision and
+// publishing a replacement are separate decisions for the caller.
+public enum FileMode { Open, Save }
+public class FileDialog {
+    public FileMode Mode;
+    public string Title;
+    public string Description;
+    public string Suggested;
+    public string Folder;
+    public Vector<string> Extensions;
+    public FileDialog(FileMode mode, string title, string description, string suggested) {
+        Mode = mode; Title = title; Description = description;
+        let line = TextLine(suggested, 16);
+        let mut split = line.Count();
+        while (split > 0 && !PathSeparator(line.Key(split - 1))) { split -= 1; }
+        Folder = line.Slice(0, split);
+        Suggested = line.Slice(split, line.Count());
+        Extensions = Vector<string>();
+    }
+    public mut void Include(string extension) {
+        if (extension.Count == 0 || extension.Count > 32 || Extensions.Count == 32) { fail HostError.Invalid; }
+        foreach (b in extension.Utf8Bytes()) {
+            let n = (int)b;
+            if ((n < 48 || n > 57) && (n < 65 || n > 90) && (n < 97 || n > 122)) { fail HostError.Invalid; }
+        }
+        Extensions.Add(extension);
+    }
+}
+
+// A Peer is thread-bound. The worker receives only the platform parent
+// and an owned description. Keep the parent alive until the result is
+// consumed. Cancellation yields an empty path. Failure leaves typed
+// input available to applications without a working system service.
+public Thread<string> Browse(Peer parent, FileDialog request) {
+    let owner = parent.Handle();
+    // Native modal loops can stay open for an arbitrary amount of time.
+    // Give each one an independent thread so it cannot monopolize an
+    // executor worker needed by another document's read or save.
+    return spawn SelectPath(owner, request);
+}

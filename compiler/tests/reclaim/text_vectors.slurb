@@ -3,6 +3,7 @@ module P;
 int Round(int i) {
     let mut v = Vector<string>();
     v.Add($"a{i}"); v.Add($"b{i}"); v.Add("lit");
+    v.Reserve(96);
     let first = v[0].Copy();
     let copy = v[1].Copy();
     v.Set(0, $"c{i}");

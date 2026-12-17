@@ -1,0 +1,606 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Role;
+import Gui.SemanticNode;
+import Gui.Semantics;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+
+
+int Input(int pct, bool contrast) {
+    let scale = Scale(pct);
+    let theme = Theme(contrast, contrast ? 22 : 18);
+    let mut app = Client(Blank(320, 208), "Drawing", theme);
+    let w = scale.Edge(850);
+    let h = scale.Edge(610);
+    let mut frame = Canvas(Image(w, h, w + 5));
+    let mut face = Font(scale.Edge(theme.TextSize));
+    app.Arrange(w, h, scale);
+    app.Draw(ref frame, ref face);
+    let dest = app.Doc.View.Destination();
+    let x = dest.Left + scale.Edge(20);
+    let y = dest.Top + scale.Edge(25);
+    let u = app.Doc.View.X(x);
+    let v = app.Doc.View.Y(y);
+    app.Point(x, y, true);
+    app.Drain();
+    app.Point(x + 55, y, true);
+    app.Drain();
+    app.LostFocus();
+    app.Drain();
+    if (app.Doc.Active() || app.Doc.Dirty()) { return 1; }
+    app.Text("l", 108);
+    app.Drain();
+    if (app.Doc.Mode != Tool.Line) { return 2; }
+    let erase = scale.Pixels(Position(app.Bar.Eraser.View()));
+    app.Point(x, y, true);
+    app.Drain();
+    app.Point(erase.Left + 10, erase.Top + 8, false);
+    app.Drain();
+    if (!app.Doc.Dirty() || app.Doc.Mode != Tool.Line || app.Doc.Page().Pixel(u, v) != app.Doc.Color) { return 3; }
+    app.Keyboard(346);
+    app.Drain();
+    if (app.Doc.Dirty()) { return 4; }
+    app.Keyboard(345);
+    app.Drain();
+    if (!app.Doc.Dirty()) { return 5; }
+    app.Wheel(x, y, 60);
+    if (app.Doc.View.Zoom != 100) { return 6; }
+    app.Wheel(x, y, 60);
+    if (app.Doc.View.Zoom != 125 || app.Doc.View.X(x) != u || app.Doc.View.Y(y) != v) { return 7; }
+    app.Point(erase.Left + 10, erase.Top + 8, true);
+    app.Point(erase.Left + 10, erase.Top + 8, false);
+    app.Drain();
+    if (app.Doc.Mode != Tool.Eraser) { return 8; }
+    app.Form.RequestClose();
+    if (app.Drain() != Action.Close) { return 9; }
+    app.Ask(Action.Close);
+    app.Draw(ref frame, ref face);
+    if (app.Form.InteractiveNow() || app.Bar.Pencil.Click()) { return 10; }
+    app.Text("ação", 0);
+    if (app.Prompts[0].FileName.Text() != "ação.sdraw") { return 11; }
+    app.Keyboard(27);
+    if (app.Drain() != Action.Cancel) { return 12; }
+    app.Dismiss();
+    if (!app.Form.InteractiveNow() || !app.Doc.Dirty()) { return 13; }
+    app.Keyboard(339);
+    if (app.Drain() != Action.Save) { return 14; }
+    app.Path = "teste/ação.sdraw";
+    app.Keyboard(325);
+    if (app.Drain() != Action.Export) { return 15; }
+    app.Ask(Action.Export);
+    app.Draw(ref frame, ref face);
+    if (app.Prompts[0].FileName.Text() != "teste/ação.png") { return 16; }
+    app.Text("café", 0);
+    if (app.Prompts[0].FileName.Text() != "teste/café.png") { return 17; }
+    app.Dismiss();
+    app.Keyboard(467);
+    if (app.Drain() != Action.SaveAs) { return 58; }
+    app.Ask(Action.SaveAs);
+    app.Draw(ref frame, ref face);
+    if (app.Prompts[0].FileName.Text() != "teste/ação copy.sdraw") { return 59; }
+    app.Text("Café", 0);
+    if (app.Prompts[0].FileName.Text() != "teste/Café.sdraw") { return 63; }
+    app.Dismiss();
+    if (app.Path != "teste/ação.sdraw" || !app.Doc.Dirty() || !app.Doc.CanUndo()) { return 64; }
+    app.Arrange(scale.Edge(MinimumWidth(theme)), scale.Edge(MinimumHeight(theme)), scale);
+    if (app.Small || Position(app.Bar.Undo.View()).Left < Sidebar(theme) + 36) { return 18; }
+    let bottom = Position(app.Bar.Area.View()).Bottom;
+    foreach (chip in app.Bar.Palette) {
+        if (Position(chip.Item.View()).Bottom + 4 >= bottom) { return 56; }
+    }
+    let exportBox = scale.Pixels(Position(app.Bar.ExportPage.View()));
+    if (exportBox.Right - exportBox.Left < face.Width("Export PNG") + scale.Edge(6)) { return 57; }
+    let splitWidth = NarrowWidth(theme);
+    let splitHeight = MinimumHeight(theme) + theme.MinimumHeight() + 8;
+    app.Arrange(scale.Edge(splitWidth), scale.Edge(splitHeight), scale);
+    if (app.Small || Position(app.Bar.Area.View()).Top <= Header(theme)) { return 91; }
+    let second = scale.Pixels(Position(app.Bar.ExportPage.View()));
+    if (second.Right - second.Left < face.Width("Export PNG") + scale.Edge(6)) { return 92; }
+    if (Position(app.Bar.NewPage.View()).Top < Position(app.Bar.Redo.View()).Bottom + 8) { return 93; }
+    app.Point(second.Left + 6, second.Top + 6, true);
+    app.Point(second.Left + 6, second.Top + 6, false);
+    if (app.Drain() != Action.Export) { return 94; }
+    app.Arrange(scale.Edge(splitWidth - 1), scale.Edge(splitHeight), scale);
+    if (app.Small || app.Bar.ExportPage.Click()) { return 95; }
+    app.Arrange(scale.Edge(theme.TextSize > 20 ? 435 : 235), scale.Edge(CompactHeight(theme)), scale);
+    if (!app.Small || app.Bar.Files.More.Click()) { return 105; }
+    app.Arrange(120, 80, scale);
+    if (!app.Small || app.Bar.Pencil.Click() || app.Form.InteractiveNow()) { return 51; }
+    app.Form.RequestClose();
+    if (app.Drain() != Action.Close) { return 52; }
+    app.Ask(Action.Close);
+    if (app.Target().InteractiveNow()) { return 53; }
+    app.Keyboard(27);
+    if (app.Drain() != Action.Cancel) { return 54; }
+    app.Dismiss();
+    app.Arrange(w, h, scale);
+    if (!app.Form.InteractiveNow() || !app.Doc.Dirty()) { return 55; }
+    app.Form.Close();
+    let mut scratch = Client(Blank(64, 64), "Scratch", theme);
+    scratch.GrantedFile();
+    scratch.Arrange(w, h, scale);
+    scratch.Keyboard(467);
+    if (scratch.Drain() != Action.Idle || scratch.Bar.Files.SaveAsCommand.Execute()) { return 65; }
+    scratch.Keyboard(325);
+    if (scratch.Drain() != Action.Idle || scratch.Bar.ExportPage.Click()) { return 19; }
+    scratch.DesktopFiles();
+    scratch.Keyboard(467);
+    if (scratch.Drain() != Action.SaveAs) { return 153; }
+    scratch.Keyboard(335);
+    if (scratch.Drain() != Action.Open) { return 154; }
+    scratch.Keyboard(339);
+    if (scratch.Drain() != Action.Save) { return 155; }
+    scratch.Keyboard(325);
+    if (scratch.Drain() != Action.Export) { return 156; }
+    scratch.Ask(Action.Close);
+    if (scratch.Prompts[0].AskPath) { return 157; }
+    scratch.Keyboard(13);
+    if (scratch.Drain() != Action.Accept) { return 158; }
+    scratch.Dismiss();
+    scratch.Form.Close();
+
+    let mut alternate = Client(Blank(64, 64), "Drawing.sdraw", theme);
+    alternate.Path = "Drawing.sdraw";
+    alternate.Doc.Storage.CopyRevision = 1;
+    alternate.GrantedFile();
+    alternate.Arrange(w, h, scale);
+    if (alternate.Bar.OpenPage.Text() != "Copy" || !alternate.Bar.OpenPage.Click() ||
+        alternate.Drain() != Action.SaveAs) { return 66; }
+    alternate.Ask(Action.SaveAs);
+    if (alternate.Prompts.Count != 1 || alternate.Prompts[0].AskPath) { return 67; }
+    alternate.Keyboard(27);
+    if (alternate.Drain() != Action.Cancel) { return 68; }
+    alternate.Dismiss();
+    alternate.Form.Close();
+    return 0;
+}
+
+// Check the entire padded backing store after every turn, including the
+// old line disappearing, a clipped edge, and the page moving under pan.
+int Motion(int pct, int zoom) {
+    let scale = Scale(pct);
+    let skin = Theme(false, 18);
+    let mut app = Client(Blank(161, 113), "Region", skin);
+    app.Ratio = scale;
+    let area = Rect(9, 11, 307, 237);
+    app.Doc.View.Arrange(area, scale);
+    let x = app.Doc.View.CenterX();
+    let y = app.Doc.View.CenterY();
+    app.Doc.View.SetZoom(zoom, x, y);
+    let mut partial = Canvas(Image(314, 247, 319));
+    let mut reference = partial.Clone();
+    foreach (mode in [Tool.Pencil, Tool.Line, Tool.Eraser, Tool.Pan]) {
+        app.Doc.Mode = mode;
+        app.Doc.Begin(x, y);
+        Board(ref partial, scale, skin, app.Doc);
+        foreach (offset in [47, -11, 4, -209, 320, 0]) {
+            app.Doc.Drag(x + offset, y - offset / 2);
+            let dirty = app.DrawMotion(ref partial);
+            Board(ref reference, scale, skin, app.Doc);
+            if (reference.View().Words() != partial.View().Words()) { return 61; }
+            if (!dirty.Empty() && dirty.Intersect(area) != dirty) { return 62; }
+        }
+        app.Doc.End(x - 24, y - 10);
+    }
+    app.Form.Close();
+    return 0;
+}
+
+int InterfaceSize(int dpi, bool contrast) {
+    let theme = Theme(contrast, 18);
+    let screen = Scale(dpi);
+    let large = Scale(2 * dpi);
+    let width = screen.Edge(1000);
+    let height = screen.Edge(680);
+    let mut app = Client(Blank(240, 180), "Café.sdraw", theme);
+    app.Arrange(width, height, screen);
+    app.Doc.View.SetZoom(125, app.Doc.View.CenterX(), app.Doc.View.CenterY());
+    let page = app.Doc.View.Destination();
+    let original = app.Doc.Page().Clone();
+    let stamp = app.Doc.Version();
+    app.ArrangeFor(width, height, large, screen);
+    if (app.Small || app.Doc.View.Zoom != 125 || app.Bar.ExportPage.Click()) { return 96; }
+    let next = app.Doc.View.Destination();
+    if (page.Right - page.Left != next.Right - next.Left || page.Bottom - page.Top != next.Bottom - next.Top) {
+        return 97;
+    }
+    let mut canvas = Canvas(Image(width, height, width + 2));
+    let mut font = Font(large.Edge(theme.TextSize));
+    app.Draw(ref canvas, ref font);
+    let pencil = large.Pixels(Position(app.Bar.Pencil.View()));
+    if (pencil.Bottom - pencil.Top != large.Edge(theme.MinimumHeight())) { return 98; }
+    let x = app.Doc.View.CenterX();
+    let y = app.Doc.View.CenterY();
+    let trigger = large.Pixels(Position(app.Bar.Files.More.View()));
+    let cx = (trigger.Right + trigger.Left) / 2;
+    let cy = (trigger.Top + trigger.Bottom) / 2;
+    app.Point(cx, cy, true); app.Point(cx, cy, false);
+    if (app.Drain() != Action.Idle || !app.Bar.Files.Popup.IsOpen()) { return 99; }
+    app.Draw(ref canvas, ref font);
+    let px = x + screen.Edge(90);
+    app.Point(px, y + screen.Edge(36), true); app.Point(x, y, true); app.Point(x, y, false);
+    app.Drain();
+    if (app.Doc.Dirty() || app.Doc.Active() || app.Bar.Files.Popup.IsOpen()) { return 100; }
+    app.Bar.Files.NewCommand.Enable(false);
+    if (!app.Bar.Files.More.Click()) { return 101; }
+    app.Drain();
+    // New is disabled, so the first available entry is Open. One
+    // step up wraps directly to Export PNG.
+    app.Keyboard(16); app.Keyboard(13);
+    if (app.Drain() != Action.Export || app.Bar.Files.Popup.IsOpen()) { return 102; }
+    app.Bar.Files.More.Click(); app.Drain(); app.Keyboard(27);
+    if (app.Bar.Files.Popup.IsOpen() || app.Drain() != Action.Idle) { return 103; }
+    app.Bar.Files.More.Click(); app.Drain();
+    app.ArrangeFor(width, height, screen, screen);
+    if (app.Bar.Files.Popup.IsOpen() || app.Bar.Files.More.Click() || !app.Bar.ExportPage.Click() ||
+        app.Drain() != Action.Export || app.Doc.View.Zoom != 125 || app.Doc.Version() != stamp ||
+        app.Doc.Page().Words() != original.Words()) { return 104; }
+    app.Form.Close();
+    return 0;
+}
+
+int LayerControls(int percent) {
+    let scale = Scale(percent);
+    let mut app = Client(Blank(120, 96), "Layers", Theme(false, 18));
+    app.ArrangeFor(1000, 680, scale, Scale(100));
+    let mut frame = Canvas(Image(1000, 680, 1004));
+    let mut face = Font(scale.Edge(18));
+    let prior = app.Doc.View.Area;
+    app.Keyboard(460);
+    app.Drain();
+    app.Draw(ref frame, ref face);
+    if (!app.Bar.Layers.Open || app.Doc.Dirty() || app.Bar.Layers.Delete.Click()) { return 110; }
+    if ((app.Doc.View.Area == prior) != (percent == 200)) { return 111; }
+    let box = scale.Pixels(Position(app.Bar.Layers.Add.View()));
+    app.Point(box.Left + 8, box.Top + 8, true);
+    app.Point(box.Left + 8, box.Top + 8, false);
+    app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Items.Count != 2 || app.Doc.Book.Plan().Selected != 1) { return 112; }
+    if (!app.Bar.Layers.Rename.Click()) { return 113; }
+    app.Drain(); app.Draw(ref frame, ref face);
+    app.Text("Pão de açúcar", 0);
+    app.Keyboard(13); app.Drain();
+    if (app.Prompts.Count != 0 || app.Doc.Book.Plan().Items[1].Name != "Pão de açúcar") { return 114; }
+    app.Bar.Layers.Amount.Click(); app.Drain();
+    app.Text("101", 0);
+    app.Keyboard(13); app.Drain();
+    if (app.Prompts.Count != 1 || app.Doc.Book.Plan().Items[1].Opacity != 100) { return 115; }
+    app.Prompts[0].FileName.SetText("37");
+    app.Keyboard(13); app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Prompts.Count != 0 || app.Doc.Book.Plan().Items[1].Opacity != 37) { return 116; }
+    if (!app.Bar.Layers.Rows[0].Eye.Click()) { return 117; }
+    app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Items[1].Visible || !app.Bar.Layers.Down.Click()) { return 118; }
+    app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Selected != 0 || app.Doc.Book.Plan().Items[0].Visible) { return 119; }
+    if (!app.Bar.Layers.Delete.Click()) { return 120; }
+    app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Items.Count != 1 || app.Bar.Layers.Delete.Click()) { return 121; }
+    app.Keyboard(346); app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Items[0].Opacity != 37 || !app.Bar.Layers.Up.Click()) { return 122; }
+    app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Selected != 1) { return 123; }
+    let revision = app.Doc.Version();
+    if (percent == 200) {
+        if (!app.Bar.Layers.Next.Click()) { return 124; }
+        app.Drain(); app.Draw(ref frame, ref face);
+        if (app.Doc.Book.Plan().Selected != 0) { return 125; }
+        let x = prior.Left + 8;
+        let y = prior.Top + 20;
+        app.Point(x, y, true); app.Drain();
+        app.Point(x, y, false); app.Drain();
+    } else { app.Keyboard(27); app.Drain(); }
+    if (app.Bar.Layers.Open || app.Doc.View.Area != prior || app.Doc.Version() != revision ||
+        app.Doc.Active() || app.Bar.Layers.Add.Click()) { return 126; }
+    app.Form.Close();
+    return 0;
+}
+
+void TapTool(Button button, ref Client app) {
+    let box = app.Ratio.Pixels(Position(button.View()));
+    let x = (box.Left + box.Right) / 2;
+    let y = (box.Top + box.Bottom) / 2;
+    app.Point(x, y, true); app.Drain();
+    app.Point(x, y, false); app.Drain();
+}
+int HalfScreen(int pct, int width) {
+    let scale = Scale(pct);
+    let theme = Theme(pct == 125, 18);
+    let mut app = Client(Blank(96, 84), "Ação", theme);
+    let w = scale.Edge(width);
+    let h = scale.Edge(width == 236 ? 298 : 350);
+    let mut frame = Canvas(Image(w, h, w + 3));
+    let mut face = Font(scale.Edge(18));
+    app.ArrangeFor(w, h, scale, Scale(100));
+    if (app.Small || !StripLayout(theme, app.Bounds)) { return 130; }
+    app.Draw(ref frame, ref face);
+    foreach (item in [app.Bar.Undo, app.Bar.Redo, app.Bar.Files.More, app.Bar.SavePage, app.Bar.Pencil, app.Bar.Line,
+                       app.Bar.Eraser, app.Bar.Pan, app.Bar.Brush, app.Bar.Layers.Toggle, app.Bar.ZoomOut, app.Bar.Actual, app.Bar.ZoomIn, app.Bar.Fit]) {
+        let slot = scale.Pixels(Position(item.View()));
+        if (slot.Left < 0 || slot.Right > w || slot.Top < 0 || slot.Bottom > h ||
+            slot.Right - slot.Left < scale.Edge(28) || slot.Bottom - slot.Top < scale.Edge(30)) { return 131; }
+    }
+    TapTool(app.Bar.Actual, ref app);
+    let options = app.Bar.ZoomBounds(app.Skin);
+    if (!app.Bar.ZoomOptions.IsOpen() || options.Left < 0 || options.Top < 0 ||
+        options.Right > app.Bounds.Right || options.Bottom > app.Bounds.Bottom) { return 174; }
+    app.Draw(ref frame, ref face);
+    app.Keyboard(14); app.Keyboard(13); app.Drain();
+    if (app.Bar.MenuOpen() || !app.Doc.View.MatchTools || app.Doc.CanUndo()) { return 175; }
+    app.Keyboard(48); app.Drain();
+    TapTool(app.Bar.Brush, ref app);
+    app.Draw(ref frame, ref face);
+    if (!app.BrushOpen || !app.Bar.Larger.Click()) { return 132; }
+    let size = app.Doc.Radius;
+    app.Drain();
+    if (!app.BrushOpen || app.Doc.Radius != size + 1) { return 133; }
+    let chip = app.Bar.Palette[4].Item;
+    TapTool(chip, ref app);
+    if (app.BrushOpen || app.Doc.Color != app.Bar.Palette[4].Color || app.Doc.Dirty()) { return 134; }
+    TapTool(app.Bar.Line, ref app);
+    if (app.Doc.Mode != Tool.Line) { return 135; }
+    let x = app.Doc.View.CenterX();
+    let y = app.Doc.View.CenterY();
+    app.Point(x, y, true); app.Drain();
+    app.Point(x + 12, y + 8, false); app.Drain();
+    if (!app.Doc.Dirty() || app.Doc.Active()) { return 136; }
+    let pixels = app.Doc.Page().Clone();
+    TapTool(app.Bar.Layers.Toggle, ref app);
+    app.Draw(ref frame, ref face);
+    if (!app.Bar.Layers.Open || app.Bar.Eraser.Click() || app.Bar.Brush.Click()) { return 137; }
+    TapTool(app.Bar.Layers.Add, ref app);
+    app.Draw(ref frame, ref face);
+    if (app.Doc.Book.Plan().Items.Count != 2) { return 138; }
+    TapTool(app.Bar.Layers.Rename, ref app);
+    app.Draw(ref frame, ref face);
+    if (app.Prompts.Count != 1) { return 139; }
+    app.Text("Pôr do sol", 0); app.Keyboard(13); app.Drain();
+    if (app.Prompts.Count != 0 || app.Doc.Book.Plan().Items[1].Name != "Pôr do sol") { return 140; }
+    app.Keyboard(27); app.Drain();
+    if (app.Bar.Layers.Open || !app.Bar.Files.More.Click()) { return 141; }
+    app.Drain();
+    let popup = app.Bar.Files.Bounds(theme);
+    if (popup.Left < 0 || popup.Right > width || !app.Bar.Files.Popup.IsOpen()) { return 142; }
+    app.Keyboard(27); app.Drain();
+    app.Keyboard(66); app.Drain();
+    if (!app.BrushOpen) { return 143; }
+    let revision = app.Doc.Version();
+    let zoom = app.Doc.View.Zoom;
+    app.ArrangeFor(1000, 680, Scale(100), Scale(100));
+    if (app.BrushOpen || app.Bar.Brush.Click() || app.Doc.Version() != revision || app.Doc.View.Zoom != zoom ||
+        pixels.Words() != app.Doc.Page().Words()) { return 144; }
+    app.ArrangeFor(w, h, scale, Scale(100));
+    app.Ask(Action.Close);
+    app.Draw(ref frame, ref face);
+    app.Keyboard(27);
+    if (app.Drain() != Action.Cancel) { return 145; }
+    app.Dismiss();
+    app.Form.Close();
+    return 0;
+}
+int ScaleMoves() {
+    let mut app = Client(Blank(101, 83), "Two monitors", Theme(false, 18));
+    app.ArrangeFor(1000, 680, Scale(100), Scale(100));
+    let saved = app.Doc.Version();
+    let mut box = app.Doc.View.Destination();
+    let px = box.Left + 23;
+    let py = box.Top + 26;
+    app.Doc.Radius = 0;
+    app.Point(px, py, true); app.Drain();
+    app.Point(px, py, false); app.Drain();
+    if (!app.Doc.CanUndo() || app.Doc.Page().Pixel(23, 26) != app.Doc.Color) { return 161; }
+    let painted = app.Doc.Version();
+    app.ArrangeFor(1280, 860, Scale(188), Scale(125));
+    box = app.Doc.View.Destination();
+    if (app.Small || app.Doc.View.MatchTools || box.Right - box.Left != 101 ||
+        box.Bottom - box.Top != 83 || app.Doc.View.X(box.Left + 23) != 23) { return 162; }
+    TapTool(app.Bar.Actual, ref app);
+    if (!app.Bar.ZoomOptions.IsOpen()) { return 163; }
+    let mut canvas = Canvas(Image(1280, 860, 1282));
+    let mut face = Font(34);
+    app.Draw(ref canvas, ref face);
+    let trigger = app.Ratio.Pixels(app.Bar.ZoomBounds(app.Skin));
+    let x = trigger.Left + 18;
+    let y = trigger.Top + app.Ratio.Edge(app.Skin.MinimumHeight() + 9);
+    app.Point(x, y, true); app.Drain(); app.Point(x, y, false); app.Drain();
+    box = app.Doc.View.Destination();
+    if (app.Bar.MenuOpen() || !app.Doc.View.MatchTools || app.Doc.View.Zoom != 100 ||
+        box.Right - box.Left != 190 || box.Bottom - box.Top != 156) { return 164; }
+    app.Draw(ref canvas, ref face);
+    if (app.Bar.Actual.Text() != "Zoom options, 100%, Match tools") { return 165; }
+    app.ArrangeFor(1000, 680, Scale(125), Scale(125));
+    box = app.Doc.View.Destination();
+    if (box.Right - box.Left != 126 || box.Bottom - box.Top != 104) { return 166; }
+    app.Keyboard(48); app.Drain();
+    box = app.Doc.View.Destination();
+    if (app.Doc.View.MatchTools || box.Right - box.Left != 101 || box.Bottom - box.Top != 83) { return 167; }
+    app.Text("m", 109); app.Drain();
+    app.Text("z", 122); app.Drain();
+    if (!app.Bar.ZoomOptions.IsOpen() || !app.Doc.View.MatchTools) { return 168; }
+    app.Keyboard(13); app.Drain();
+    if (app.Bar.MenuOpen() || app.Doc.View.MatchTools) { return 169; }
+    app.Text("z", 122); app.Drain();
+    app.Point(app.Doc.View.CenterX(), app.Doc.View.CenterY(), true); app.Drain();
+    app.Point(app.Doc.View.CenterX(), app.Doc.View.CenterY(), false); app.Drain();
+    if (app.Bar.MenuOpen() || app.Doc.Version() != painted || !app.Doc.Dirty()) { return 170; }
+    app.Keyboard(346); app.Drain();
+    if (app.Doc.Dirty() || app.Doc.Version() != saved || !app.Doc.CanRedo() || app.Doc.CanUndo()) { return 171; }
+    app.Text("z", 122); app.Drain();
+    app.ArrangeFor(700, 498, Scale(150), Scale(150));
+    if (app.Bar.MenuOpen() || !app.Doc.CanRedo()) { return 172; }
+    app.Keyboard(345); app.Drain();
+    if (app.Doc.Version() != painted || app.Doc.Page().Pixel(23, 26) != app.Doc.Color) { return 173; }
+    app.Form.Close();
+    return 0;
+}
+int DragOpacity(int percent) {
+    let ratio = Scale(percent);
+    let mut app = Client(Blank(120, 80), "Opacity", Theme(false, 18));
+    let width = percent == 200 ? 500 : 1000;
+    let height = 680;
+    app.ArrangeFor(width, height, ratio, Scale(100));
+    app.Keyboard(460); app.Drain();
+    let mut frame = Canvas(Image(width, height, width + 9));
+    let mut face = Font(ratio.Edge(18));
+    app.Draw(ref frame, ref face);
+    let box = ratio.Pixels(Position(app.Bar.Layers.Opacity.View()));
+    let mid = box.Left + (box.Right - box.Left) / 2;
+    let y = box.Top + (box.Bottom - box.Top) / 2;
+    if (box.Left < 0 || box.Right > width || box.Bottom > height || box.Right - box.Left < 60) { return 183; }
+    let saved = app.Doc.Version();
+    let original = app.Doc.Page().Clone();
+    app.Point(mid, y, true); app.Drain();
+    app.Draw(ref frame, ref face);
+    let value = app.Bar.Layers.Opacity.Value();
+    if (value < 48 || value > 52 || !app.Doc.PreviewingOpacity() || app.Doc.Dirty() ||
+        app.Bar.Layers.Amount.Text() != $"{value}%" || app.Doc.Book.Plan().Items[0].Opacity != 100 ||
+        !app.Bar.Layers.Opacity.Captured() || app.Doc.Page().Words() != original.Words()) { return 184; }
+    app.Point(-30, y, true); app.Drain();
+    if (app.Bar.Layers.Opacity.Value() != 0 || !app.Bar.Layers.Open || !app.Doc.PreviewingOpacity()) { return 185; }
+    app.Keyboard(27); app.Drain();
+    app.Point(mid, y, false); app.Drain();
+    if (app.Doc.PreviewingOpacity() || app.Doc.Dirty() || !app.Bar.Layers.Open ||
+        app.Bar.Layers.Opacity.Value() != 100 || app.Doc.CanUndo()) { return 186; }
+    app.Point(mid, y, true); app.Drain();
+    app.LostFocus(); app.Drain();
+    if (app.Doc.PreviewingOpacity() || app.Bar.Layers.Opacity.Captured() || app.Doc.Version() != saved) { return 187; }
+    app.Point(mid, y, true); app.Drain();
+    app.Point(box.Left, y, true); app.Drain();
+    app.Point(mid, y, true); app.Drain();
+    app.Point(mid, y, false); app.Drain();
+    if (!app.Doc.Dirty() || app.Doc.PreviewingOpacity() || app.Doc.Book.Plan().Items[0].Opacity != value ||
+        !app.Doc.CanUndo() || app.Doc.Page().Words() == original.Words()) { return 188; }
+    app.Keyboard(346); app.Drain(); app.Draw(ref frame, ref face);
+    if (app.Doc.Version() != saved || app.Doc.CanUndo() || app.Doc.Dirty() || app.Doc.Page().Words() != original.Words() ||
+        app.Bar.Layers.Opacity.Value() != 100) { return 189; }
+    app.Bar.Layers.Opacity.Focus();
+    app.Keyboard(2); app.Drain();
+    if (app.Doc.Book.Plan().Items[0].Opacity != 99 || app.Doc.CanRedo()) { return 190; }
+    app.Form.Close();
+    return 0;
+}
+
+int PathLayout(int width, int percent) {
+    let ratio = Scale(percent);
+    let height = width == 236 ? 264 : 480;
+    let w = ratio.Edge(width); let h = ratio.Edge(height);
+    let mut app = Client(Blank(18, 12), "Untitled", Theme(percent == 125, 18));
+    app.ArrangeFor(w, h, ratio, Scale(100));
+    let mut frame = Canvas(Image(w, h, w + 3));
+    let mut face = Font(ratio.Edge(18));
+    foreach (action in [Action.Open, Action.Save, Action.SaveAs, Action.Export, Action.Close]) {
+        app.Ask(action);
+        app.Draw(ref frame, ref face);
+        let expected = action == Action.Close ? 5 : 4;
+        let tree = Semantics(app.Target(), ratio);
+        let mut slots = Vector<Rect>();
+        let mut discard = false;
+        foreach (item in tree) {
+            if (item.Kind == Role.Panel) { continue; }
+            if (item.Name == "Discard") { discard = true; }
+            let r = item.Bounds.Copy();
+            if (!item.Enabled || r.Left < 0 || r.Right > w || r.Top < 0 || r.Bottom > h ||
+                r.Bottom - r.Top < ratio.Edge(28) || r.Right - r.Left < ratio.Edge(64)) { return 191; }
+            foreach (other in slots) {
+                if (!other.Intersect(r).Empty()) { return 192; }
+            }
+            slots.Add(r);
+        }
+        if (slots.Count != expected || discard != (action == Action.Close)) { return 193; }
+        let browse = ratio.Pixels(Position(app.Prompts[0].Browse.View()));
+        let x = (browse.Left + browse.Right) / 2; let y = (browse.Top + browse.Bottom) / 2;
+        app.Point(x, y, true); app.Drain();
+        app.Point(x, y, false);
+        if (app.Drain() != Action.Browse || app.Drain() != Action.Idle) { return 194; }
+        {
+            let modal = app.Prompts.GetMut(0);
+            modal.FileName.SetText("Ação.png");
+            modal.BeginChoice();
+            if (modal.Browse.Click()) { return 195; }
+            modal.EndChoice("", false);
+            if (modal.FileName.Text() != "Ação.png" || modal.Picking) { return 196; }
+            modal.BeginChoice(); modal.EndChoice("folder/trailing ", true);
+            if (modal.Path() != "folder/trailing ") { return 197; }
+        }
+        app.Dismiss();
+    }
+    app.Ask(Action.RenameLayer);
+    if (app.Prompts[0].Browsable || app.Prompts[0].Browse.Click()) { return 198; }
+    app.Dismiss(); app.Form.Close();
+    return 0;
+}
+
+int RoundTrip() {
+    foreach (size in [100, 125, 200]) {
+        foreach (logical in [236, 435, 436, 880]) {
+            let dialog = PathLayout(logical.Copy(), size.Copy());
+            if (dialog != 0) { return dialog; }
+        }
+        let opacity = DragOpacity(size.Copy());
+        if (opacity != 0) { return opacity; }
+    }
+    let moved = ScaleMoves();
+    if (moved != 0) { return moved; }
+    let smallest = HalfScreen(125, 236);
+    if (smallest != 0) { return smallest; }
+    let half = HalfScreen(200, 252);
+    if (half != 0) { return half; }
+    let wide = LayerControls(100);
+    if (wide != 0) { return wide; }
+    let narrow = LayerControls(200);
+    if (narrow != 0) { return narrow; }
+    let normal = InterfaceSize(100, false);
+    if (normal != 0) { return normal; }
+    let contrast = InterfaceSize(125, true);
+    if (contrast != 0) { return contrast; }
+    if (Suggest("Lago.SdRaW", Action.Export) != "Lago.png" ||
+        Suggest("Café.PpM", Action.SaveAs) != "Café copy.sdraw" ||
+        Suggest("Lago.PnG", Action.SaveAs) != "Lago.sdraw" ||
+        Suggest("Ação.png", Action.Export) != "Ação copy.png") { return 71; }
+    if (Motion(100, 50) != 0 || Motion(125, 125) != 0 || Motion(200, 800) != 0) { return 60; }
+    let first = Input(100, false);
+    if (first != 0) { return first; }
+    let second = Input(125, true);
+    if (second != 0) { return second + 20; }
+    return Input(200, false);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let rounds = args.Count == 0 ? 1 : args[0].ParseInt();
+    if (rounds < 1) { return 72; }
+    let mut i = 0;
+    while (i < rounds) {
+        let status = RoundTrip();
+        if (status != 0) { return status; }
+        i += 1;
+    }
+    return 0;
+}

@@ -1,0 +1,105 @@
+module Graphics;
+
+int MixChannel(uint first, uint last, int shift, double t) {
+    let a = Component(first, shift);
+    return (int)((double)a + t * (double)(Component(last, shift) - a) + 0.5);
+}
+uint Mix(uint first, uint last, double t) =>
+    Pack(MixChannel(first, last, 16, t), MixChannel(first, last, 8, t),
+         MixChannel(first, last, 0, t), MixChannel(first, last, 24, t));
+
+public enum Spread { Pad, Repeat, Reflect }
+
+// Reduce to one mirrored period. At 2^53 and above, every representable
+// finite double is an even integer. Avoid converting a huge value to long.
+double SpreadValue(double value, Spread mode) {
+    if (mode == Spread.Pad) { return value; }
+    if (Absolute(value) >= 9007199254740992.0) { return 0.0; }
+    let mut t = value - 2.0 * (double)(long)(value * 0.5);
+    if (t < 0.0) { t = t + 2.0; }
+    if (mode == Spread.Reflect) { return t > 1.0 ? 2.0 - t : t; }
+    return t >= 1.0 ? t - 1.0 : t;
+}
+
+// Stops and interpolation use the same premultiplied channels as images.
+// The default extends endpoint colors outside the unit interval.
+public class Brush {
+    uint first;
+    uint last;
+    Vector<double> offsets;
+    Vector<uint> colors;
+    double x;
+    double y;
+    double dx;
+    double dy;
+    double radius;
+    Spread spread;
+    public Brush(uint color) {
+        CheckColor(color);
+        first = color; last = color; spread = Spread.Pad;
+        offsets = Vector<double>(); colors = Vector<uint>();
+        x = 0.0; y = 0.0; dx = 0.0; dy = 0.0; radius = 0.0;
+    }
+    public mut void SetSpread(Spread mode) { spread = mode; }
+    public bool Constant() => radius == 0.0 && dx == 0.0 && dy == 0.0;
+    public mut void Linear(double startX, double startY, double endX, double endY, uint end) {
+        CheckColor(end);
+        let vx = endX - startX;
+        let vy = endY - startY;
+        let square = vx * vx + vy * vy;
+        if (!InRange(startX) || !InRange(startY) || !InRange(endX) || !InRange(endY) ||
+            !(square > 0.000000000001)) { fail GraphicsError.BadGradient; }
+        last = end; x = startX; y = startY;
+        dx = vx / square; dy = vy / square;
+        radius = 0.0;
+    }
+    public mut void Radial(double centerX, double centerY, double r, uint end) {
+        CheckColor(end);
+        if (!InRange(centerX) || !InRange(centerY) || !InRange(r) || !(r > 0.000001)) {
+            fail GraphicsError.BadGradient;
+        }
+        last = end; x = centerX; y = centerY; radius = r; dx = 0.0; dy = 0.0;
+    }
+    public mut void Stop(double offset, uint color) {
+        CheckColor(color);
+        if (Constant() || !(offset > 0.0 && offset < 1.0) ||
+            (offsets.Count > 0 && offsets[offsets.Count - 1] >= offset)) { fail GraphicsError.BadGradient; }
+        if (offsets.Count >= 256) { fail GraphicsError.Limit; }
+        offsets.Add(offset);
+        colors.Add(color);
+    }
+    public uint Sample(double px, double py) {
+        if (Constant()) { return first; }
+        let u = px - x;
+        let v = py - y;
+        let position = radius > 0.0 ? Length2D(u, v) / radius : u * dx + v * dy;
+        if (!(position == position)) { fail GraphicsError.BadGradient; }
+        let t = SpreadValue(position, spread);
+        if (t <= 0.0) { return first; }
+        if (t >= 1.0) { return last; }
+        if (offsets.Count == 0) { return Mix(first, last, t); }
+        let mut lo = 0;
+        let mut hi = offsets.Count;
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2;
+            if (offsets[mid] < t) { lo = mid + 1; }
+            else { hi = mid; }
+        }
+        let a = lo == 0 ? 0.0 : offsets[lo - 1].Copy();
+        let b = lo == colors.Count ? 1.0 : offsets[lo].Copy();
+        let left = lo == 0 ? first : colors[lo - 1].Copy();
+        let right = lo == colors.Count ? last : colors[lo].Copy();
+        return Mix(left, right, (t - a) / (b - a));
+    }
+}
+
+public Brush LinearGradient(double x0, double y0, double x1, double y1, uint a, uint b) {
+    let mut brush = Brush(a);
+    brush.Linear(x0, y0, x1, y1, b);
+    return brush;
+}
+public Brush RadialGradient(double x, double y, double radius, uint a, uint b) {
+    let mut brush = Brush(a);
+    brush.Radial(x, y, radius, b);
+    return brush;
+}

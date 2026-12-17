@@ -1,0 +1,1074 @@
+module Controls;
+import Gui.Panel;
+import Gui.Placement;
+import Embedding.PanelGroup;
+import Gui.Control;
+import Gui.Button;
+import Gui.Label;
+import Gui.Choice;
+import Gui.TextField;
+import Gui.Slider;
+import Gui.CheckBox;
+import Gui.RadioButton;
+import Gui.RadioGroup;
+import Gui.Command;
+import Gui.MenuItem;
+import Gui.GuiError;
+import Gui.Role;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.SemanticNode;
+import Gui.Semantics;
+import Gui.Accessibility;
+import Gui.SemanticChange;
+import Gui.ChangeKind;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.Focused;
+import Gui.InputText;
+import Gui.CancelInput;
+
+import Gui.TextArea;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Paint;
+import Gui.PaintLayer;
+import Gui.InputCaret;
+import Gui.WrappedHeight;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.DrawingArea;
+import Gui.Menu;
+import Gui.Constraints;
+import Gui.Priority;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Dialog;
+
+// No host library or display required. Presentations retain no control
+// ownership and their teardown must not revoke a new placement.
+int Panels() {
+    let panel = Panel("Tools");
+    let name = TextField(panel, "Name");
+    let go = Button(panel, "Go");
+    let ink = DrawingArea(panel, "Pad");
+    ink.Place(Rect(30, 68, 178, 94));
+    let status = Label(panel, "");
+    go.OnClick(() => { status.SetText(name.Text()); });
+    ink.OnPointer(() => {
+        if (ink.Current().Kind == Phase.Cancel) { status.SetText("cancelled"); }
+    });
+    panel.SetDefaultButton(go);
+    name.Focus();
+    let mut rules = Constraints(panel);
+    rules.Pin(name.View(), Edge.Left, 4);
+    rules.Pin(name.View(), Edge.Top, 4);
+    rules.Width(name.View(), 84);
+    rules.Height(name.View(), 34);
+    rules.SameRow(go.View(), name.View());
+    rules.Equal(go.View(), Edge.Left, name.View(), Edge.Right, 8);
+    rules.Pin(go.View(), Edge.Right, 4);
+    let first = Rect(28, 18, 184, 100);
+    rules.Place(first);
+    let scale = Scale(100);
+    if (!InputText(panel, "Ana", false) || !Key(panel, 13) || status.Text() != "Ana") { return 90; }
+    let tree = Semantics(panel, scale);
+    if (tree[0].Kind != Role.Panel || tree[0].Bounds.Left != 28 || tree[0].Bounds.Bottom != 100) { return 91; }
+    let mut target = Canvas(Image(230, 120, 240));
+    let theme = Theme(false, 18);
+    target.Clear(theme.Surface);
+    let mut face = Font(18);
+    Paint(panel, ref target, ref face, scale, theme);
+    let sample = target.View().Pixel(140, 26);
+    if (sample == theme.Surface || target.View().Pixel(26, 26) != theme.Surface) { return 92; }
+    let old = Placement(panel);
+    let duplicate = try Placement(panel);
+    if (match duplicate { Err(error) => !error.Is<GuiError>(), _ => true }) { return 93; }
+    if (!old.IsOpen() || old.Content().Root() != panel.Root()) { return 94; }
+    Pointer(panel, scale, 40, 75, true);
+    if (!ink.Captured()) { return 95; }
+    old.RequestClose();
+    if (old.IsOpen() || !panel.IsOpen() || ink.Captured() || status.Text() != "cancelled") { return 96; }
+    {
+        let current = Placement(panel);
+        old.Close();
+        rules.Place(Rect(44, 6, 200, 88));
+        if (!current.IsOpen() || Position(go.View()).Left != 140 || name.Text() != "Ana") { return 97; }
+        name.SetText("Bia");
+        Pointer(panel, scale, 165, 15, true);
+        Pointer(panel, scale, 165, 15, false);
+        if (status.Text() != "Bia") { return 98; }
+        panel.ShowContent(false);
+    }
+    if (!panel.InteractiveNow() || target.View().Pixel(140, 26) != sample) { return 99; }
+    let again = Placement(panel);
+    panel.OnClose(() => { panel.CancelClose(); });
+    again.RequestClose();
+    if (!again.IsOpen()) { return 100; }
+    panel.OnClose(() => { panel.Detach(); });
+    again.RequestClose();
+    if (again.IsOpen() || !go.Click()) { return 101; }
+    panel.Close();
+    if (go.Alive() || go.Click()) { return 102; }
+    return 0;
+}
+
+Constraints FormRules(Panel panel, TextField field) {
+    let mut layout = Constraints(panel);
+    layout.Across(field.View(), 0);
+    layout.Pin(field.View(), Edge.Top, 2);
+    layout.Height(field.View(), 32);
+    return layout;
+}
+
+bool OnlyFocus(in Vector<SemanticNode> tree, Control expected) {
+    let mut found = false;
+    foreach (item in tree) {
+        if (item.Focused) {
+            if (found || !item.Matches(expected)) { return false; }
+            found = true;
+        }
+    }
+    return found;
+}
+
+int Embedded(int percent) {
+    let theme = Theme(false, 18);
+    let scale = Scale(percent);
+    let left = Panel("Palette");
+    let right = Panel("Properties");
+    let a = TextField(left, "Name");
+    let b = TextField(right, "Width");
+    let paint = DrawingArea(left, "Sample");
+    let log = Label(left, "");
+    paint.Place(Rect(4, 43, 113, 72));
+    paint.OnPointer(() => {
+        let point = paint.Current();
+        if (point.Kind == Phase.Cancel) { log.SetText("cancel"); }
+        if (point.Kind == Phase.End) { log.SetText($"end {point.X}"); }
+    });
+    let cross = Button(left, "Cross");
+    cross.Place(Rect(56, 74, 150, 108));
+    left.SetDefaultButton(cross);
+    cross.OnClick(() => { log.SetText("left"); });
+    let save = Button(right, "Save");
+    save.Place(Rect(107, 43, 207, 72));
+    save.OnClick(() => { log.SetText("right"); });
+    right.SetDefaultButton(save);
+    a.Focus();
+    b.Focus();
+    let cut = scale.Edge(105);
+    let x = scale.Edge(149);
+    let y = scale.Edge(58);
+    let mut group = PanelGroup();
+    let la = Rect(3, 3, 105, 110);
+    let rb = Rect(105, 3, 209, 110);
+    group.Add(left, FormRules(left, a), la);
+    // A rejected placement must not end a gesture on an unattached
+    // panel. Both an occupied area and an impossible layout can fail.
+    let loose = Panel("Scratch");
+    let pad = DrawingArea(loose, "Brush");
+    pad.Place(rb);
+    Pointer(loose, scale, x, y, true);
+    if (!pad.Captured()) { return 135; }
+    let overlap = try group.Add(loose, Constraints(loose), la);
+    if (match overlap { Ok() => true, Err(e) => !e.Is<GuiError>() }) { return 136; }
+    if (!pad.Captured()) { return 137; }
+    let mut big = Constraints(loose);
+    big.MinimumSize(240, 120);
+    let impossible = try group.Add(loose, big, rb);
+    if (match impossible { Ok() => true, Err(e) => !e.Is<GuiError>() }) { return 138; }
+    if (!pad.Captured()) { return 139; }
+    Pointer(loose, scale, x, y, false);
+    if (pad.Current().Kind != Phase.End) { return 140; }
+    loose.Close();
+    let duplicate = try group.Add(left, FormRules(left, a), rb);
+    if (match duplicate { Ok() => true, Err(e) => !e.Is<GuiError>() }) { return 141; }
+    if (Position(left.Root()) != la) { return 142; }
+    let collision = try group.Add(right, FormRules(right, b), Rect(104, 3, 200, 110));
+    if (match collision { Ok() => true, Err(e) => !e.Is<GuiError>() }) { return 110; }
+    group.Add(right, FormRules(right, b), rb);
+    if (!group.SendText("a", false) || a.Text() != "a" || b.Text() != "") { return 111; }
+    group.SendPointer(scale, cut, scale.Edge(20), true);
+    group.SendPointer(scale, cut, scale.Edge(20), false);
+    if (!group.SendText("b", false) || !group.SendKey(13) || log.Text() != "right" ||
+        b.Text() != "b" || a.Text() != "a") { return 112; }
+    let tree = group.Describe(scale);
+    let mut focused = 0;
+    let mut found = false;
+    foreach (item in tree) {
+        if (item.Matches(cross.View())) { found = item.Bounds.Right == cut; }
+        if (item.Focused) {
+            if (!item.Matches(b.View())) { return 113; }
+            focused += 1;
+        }
+    }
+    if (!found || focused != 1) { return 114; }
+    foreach (item in tree) {
+        if (item.Matches(a.View()) && !group.Invoke(item)) { return 129; }
+    }
+    if (!group.SendKey(13) || log.Text() != "left") { return 130; }
+    group.SendKey(9);
+    group.SendKey(9);
+    group.SendKey(9);
+    if (!OnlyFocus(group.Describe(scale), b.View())) { return 132; }
+    group.SendKey(137);
+    if (!OnlyFocus(group.Describe(scale), cross.View())) { return 133; }
+    group.SendKey(9);
+    group.SendKey(9);
+    group.SendKey(9);
+    if (!OnlyFocus(group.Describe(scale), a.View())) { return 134; }
+    let mut frame = Canvas(Image(426, 224, 432));
+    let mut face = Font(scale.Edge(theme.TextSize));
+    frame.Clear(theme.Surface);
+    let full = frame.ClipBounds();
+    group.Paint(ref frame, ref face, scale, theme);
+    if (frame.View().Pixel(cut, scale.Edge(92)) != theme.Surface ||
+        frame.View().Pixel(cut - 1, scale.Edge(92)) == theme.Surface || frame.ClipBounds() != full) { return 115; }
+    let mut wrong = Font(scale.Edge(theme.TextSize + 2));
+    let bad = try group.Paint(ref frame, ref wrong, scale, theme);
+    if (match bad { Ok() => true, Err(_) => false }) { return 116; }
+    if (frame.ClipBounds() != full) { return 117; }
+
+    group.SendPointer(scale, cut - 1, y, true);
+    group.SendPointer(scale, x, y, true);
+    group.SendPointer(scale, x, y, false);
+    if (log.Text() != $"end {x}" || paint.Captured()) { return 118; }
+    group.SendPointer(scale, cut - 1, scale.Edge(90), true);
+    group.SendPointer(scale, cut, scale.Edge(90), false);
+    if (log.Text() != $"end {x}") { return 119; }
+    group.SendPointer(scale, cut - 1, y, true);
+    if (!paint.Captured() || !group.Remove(left) || paint.Captured()) { return 120; }
+    if (group.Remove(left) || log.Text() != "cancel") { return 121; }
+    group.SendPointer(scale, x, y, true);
+    group.SendPointer(scale, x, y, false);
+    if (log.Text() != "cancel") { return 122; }
+    group.SendPointer(scale, x, y, true);
+    group.SendPointer(scale, x, y, false);
+    if (log.Text() != "right") { return 123; }
+    group.Add(left, FormRules(left, a), la);
+    foreach (item in tree) {
+        if (item.Matches(cross.View()) && (item.Invoke() || group.Invoke(item))) { return 131; }
+    }
+    if (!group.Focus(left) || !group.SendKey(13) || log.Text() != "left") { return 124; }
+    group.SendPointer(scale, cut - 1, y, true);
+    group.Cancel();
+    if (paint.Captured() || log.Text() != "cancel") { return 125; }
+    cross.OnClick(() => { left.Detach(); });
+    if (!group.SendKey(13) || !group.SendKey(13) || log.Text() != "right") { return 126; }
+    right.Close();
+    if (group.SendText("x", false) || group.Describe(scale).Count != 0) { return 127; }
+    if (a.Text() != "a") { return 128; }
+    left.Close();
+    return 0;
+}
+
+int HiddenContent() {
+    let w = Panel("Too narrow");
+    let scale = Scale(100);
+    let label = Label(w, "Waiting");
+    let area = DrawingArea(w, "Drawing");
+    area.Place(Rect(4, 4, 40, 25));
+    let run = Command(w, "Send");
+    run.Shortcut(339);
+    run.OnExecute(() => { label.SetText("Sent"); });
+    let send = Button(w, "Send");
+    send.Use(run);
+    send.Place(Rect(4, 26, 76, 58));
+    w.SetDefaultButton(send);
+    let name = TextField(w, "Name");
+    name.Place(Rect(80, 26, 160, 58));
+    let tree = Semantics(w, scale);
+    Pointer(w, scale, 5, 5, true);
+    if (!area.Captured()) { return 80; }
+    w.ShowContent(false);
+    if (area.Captured() || area.Current().Kind != Phase.Cancel || w.InteractiveNow()) { return 81; }
+    if (Semantics(w, scale).Count != 1 || Key(w, 339) || Key(w, 13) ||
+        Pointer(w, scale, 12, 30, true) || send.Click()) { return 82; }
+    foreach (item in tree) {
+        if (item.Kind == Role.Button && item.Invoke()) { return 83; }
+    }
+    if (label.Text() != "Waiting") { return 84; }
+    w.ShowContent(true);
+    name.Focus();
+    w.ShowContent(false);
+    if (InputText(w, "hidden", false) || name.Text() != "") { return 85; }
+    w.ShowContent(true);
+    if (!Key(w, 339) || label.Text() != "Sent") { return 86; }
+    w.ShowContent(false);
+    w.OnClose(() => { w.Close(); });
+    w.RequestClose();
+    if (w.IsOpen()) { return 87; }
+    return 0;
+}
+
+int Flexible() {
+    let w = Panel("Priority");
+    let first = TextField(w, "Message");
+    let second = Button(w, "Send");
+    let a = first.View();
+    let b = second.View();
+    let mut rules = Constraints(w);
+    rules.Pin(a, Edge.Left, 10);
+    rules.Pin(a, Edge.Top, 4);
+    rules.Height(a, 32);
+    rules.SameRow(b, a);
+    rules.Pin(b, Edge.Right, 10);
+    rules.AtLeast(a, Edge.Right, a, Edge.Left, 50);
+    rules.AtLeast(b, Edge.Right, b, Edge.Left, 40);
+    rules.AtLeast(b, Edge.Left, a, Edge.Right, 4);
+    // Weaker rules may be declared first. Under pressure reduce the
+    // gap, then the text field, then the button down to their minima.
+    rules.SetPriority(Priority.Weak);
+    rules.Equal(b, Edge.Left, a, Edge.Right, 20);
+    rules.SetPriority(Priority.Medium);
+    rules.Width(a, 110);
+    rules.SetPriority(Priority.Strong);
+    rules.Width(b, 80);
+    if (rules.PlaceWithReport(Rect(0, 0, 230, 40)) != 0) { return 71; }
+    if (rules.PlaceWithReport(Rect(0, 0, 220, 40)) != 1 ||
+        Position(a).Right != 120 || Position(b).Left != 130) { return 72; }
+    if (rules.PlaceWithReport(Rect(0, 0, 190, 40)) != 2 ||
+        Position(a).Right != 96 || Position(b).Left != 100) { return 73; }
+    if (rules.PlaceWithReport(Rect(0, 0, 120, 40)) != 3 ||
+        Position(a).Right != 60 || Position(b).Left != 64) { return 74; }
+    let before = Position(a);
+    let bad = try rules.Place(Rect(0, 0, 113, 40));
+    if (match bad { Ok() => true, Err(_) => Position(a) != before }) { return 75; }
+    if (rules.PlaceWithReport(Rect(3, 7, 233, 47)) != 0 || Position(a) != Rect(13, 11, 123, 43)) { return 76; }
+    rules.SetPriority(Priority.Strong);
+    rules.AtMost(b, Edge.Right, b, Edge.Left, 60);
+    rules.AtLeast(a, Edge.Right, a, Edge.Left, 300);
+    if (rules.PlaceWithReport(Rect(0, 0, 230, 40)) != 4 || Position(a).Right != 136) { return 77; }
+    let mut sizes = Constraints(w);
+    sizes.MinimumSize(100, 50);
+    sizes.SetPriority(Priority.Weak);
+    sizes.MinimumSize(150, 90);
+    let small = Rect(7, 5, 107, 55);
+    if (sizes.PlaceWithReport(small) != 2 || Position(w.Root()) != small) { return 135; }
+    let refused = try sizes.Place(Rect(7, 5, 106, 55));
+    if (match refused { Ok() => true, Err(_) => Position(w.Root()) != small }) { return 136; }
+    let invalid = try sizes.MinimumSize(-1, 10);
+    if (match invalid { Ok() => true, Err(_) => false }) { return 137; }
+    if (sizes.PlaceWithReport(Rect(7, 5, 157, 95)) != 0) { return 138; }
+    w.Close();
+    return 0;
+}
+
+int Layout() {
+    let w = Panel("Constraints");
+    let first = TextField(w, "First");
+    let second = Button(w, "Next");
+    let a = first.View();
+    let b = second.View();
+    let mut rules = Constraints(w);
+    // Deliberately define the dependent positions first.
+    rules.SameRow(b, a);
+    rules.Equal(b, Edge.Left, a, Edge.Right, 8);
+    rules.Pin(b, Edge.Right, 10);
+    rules.Pin(a, Edge.Left, 10);
+    rules.AtLeast(a, Edge.Right, a, Edge.Left, 60);
+    rules.AtMost(a, Edge.Right, a, Edge.Left, 200);
+    rules.Guide(a, Edge.Right, 50, -4);
+    rules.Height(a, 32);
+    rules.Pin(a, Edge.Top, 8);
+    rules.Place(Rect(5, 7, 406, 70));
+    if (Position(a) != Rect(15, 15, 201, 47) || Position(b) != Rect(209, 15, 396, 47)) { return 51; }
+    rules.Place(Rect(0, 0, 300, 50));
+    let original = Position(b);
+    let bad = try rules.Place(Rect(0, 0, 100, 50));
+    if (match bad { Ok() => true, Err(_) => Position(b) != original }) { return 52; }
+    rules.AtLeast(a, Edge.Right, b, Edge.Left, 1);
+    let cycle = try rules.Place(Rect(0, 0, 300, 50));
+    if (match cycle { Ok() => true, Err(_) => Position(b) != original }) { return 53; }
+    let other = Panel("Other");
+    let foreign = Button(other, "Other");
+    let wrong = try rules.SameRow(b, foreign.View());
+    if (match wrong { Ok() => true, Err(_) => false }) { return 54; }
+    let mut simple = Constraints(w);
+    simple.Across(a, 8); simple.Height(a, 24); simple.Pin(a, Edge.Top, 10);
+    simple.Below(b, a, 8); simple.Across(b, 8); simple.Height(b, 24);
+    second.Remove();
+    let left = Position(a);
+    let stale = try simple.Place(Rect(0, 0, 460, 100));
+    if (match stale { Ok() => true, Err(_) => Position(a) != left }) { return 55; }
+    other.Close();
+    w.Close();
+    return 0;
+}
+
+bool Changed(in Vector<SemanticChange> list, Control item, ChangeKind kind) {
+    foreach (event in list) {
+        if (event.Kind == kind && event.Matches(item)) { return true; }
+    }
+    return false;
+}
+
+int AccessibleForm() {
+    let w = Panel("Contact");
+    let text = TextField(w, "Full name");
+    let label = Label(w, "Name");
+    let save = Button(w, "Save");
+    let title = label.View();
+    let field = text.View();
+    label.Place(Rect(8, 12, 80, 40));
+    text.Place(Rect(92, 10, 220, 46));
+    label.Describe(field);
+    save.Place(Rect(10, 56, 90, 90));
+    w.SetDefaultButton(save);
+    let area = Panel("Other");
+    let another = TextField(area, "Text");
+    let invalid = try label.Describe(another.View());
+    if (match invalid { Ok(_) => true, Err(e) => !e.Is<GuiError>() }) { return 150; }
+    area.Close();
+    let mut access = Accessibility(w);
+    let scale = Scale(125);
+    let opened = access.Refresh(scale);
+    if (opened.Count != 4 || !Changed(in opened, field, ChangeKind.Added)) { return 151; }
+    if (access.Refresh(scale).Count != 0) { return 152; }
+    if (!Pointer(w, scale, 35, 32, true)) { return 153; }
+    Pointer(w, scale, 35, 32, false);
+    InputText(w, "João e cafe\u0301", false);
+    let typed = access.Refresh(scale);
+    if (!Changed(in typed, field, ChangeKind.Focus) || !Changed(in typed, field, ChangeKind.Selection) ||
+        !Changed(in typed, field, ChangeKind.Value)) { return 154; }
+    let mut found = false;
+    foreach (item in access.Nodes) {
+        if (item.Matches(save.View()) && !item.IsDefault) { return 155; }
+        if (item.Matches(field)) {
+            if (!item.NamedBy(title) || item.Name != "Name" || item.TextLength() != 11 ||
+                item.Cursor != 11 || item.TextRange(7, 11) != "cafe\u0301" ||
+                item.SelectText(-1, 1) || item.SelectText(0, 12) || !item.SelectText(11, 7)) { return 156; }
+            found = true;
+        }
+    }
+    let selected = access.Refresh(scale);
+    if (!found || selected.Count != 1 || !Changed(in selected, field, ChangeKind.Selection)) { return 157; }
+    foreach (item in access.Nodes) {
+        if (item.Matches(field)) {
+            if (item.SelectedText() != "cafe\u0301") { return 158; }
+            InputText(w, "teste", true);
+            if (item.SelectText(0, 3)) { return 159; }
+            InputText(w, "teste", false);
+            if (item.SelectText(0, 3)) { return 160; }
+        }
+    }
+    label.SetText("Recipient");
+    let renamed = access.Refresh(Scale(200));
+    if (!Changed(in renamed, field, ChangeKind.Name) || !Changed(in renamed, field, ChangeKind.Bounds) ||
+        !Changed(in renamed, field, ChangeKind.Value)) { return 161; }
+    label.Remove();
+    let gone = access.Refresh(scale);
+    if (!Changed(in gone, title, ChangeKind.Removed) || !Changed(in gone, field, ChangeKind.Name)) { return 162; }
+    foreach (item in access.Nodes) {
+        if (item.Matches(field) && (item.NamedBy(title) || item.Name != "Full name")) { return 163; }
+    }
+    w.Close();
+    let closed = access.Refresh(scale);
+    if (closed.Count != 3 || access.Nodes.Count != 0 || !Changed(in closed, field, ChangeKind.Removed)) { return 164; }
+    return 0;
+}
+
+int Reflow(int percent) {
+    let w = Panel("Message");
+    let scale = Scale(percent);
+    let theme = Theme(false, 18);
+    let mut font = Font(scale.Edge(theme.TextSize));
+    let mut canvas = Canvas(Image(scale.Edge(380), scale.Edge(220), scale.Edge(380) + 8));
+    let prompt = Label(w, "Confirmar o número do pedido");
+    prompt.SetWrap(true);
+    let height = WrappedHeight(prompt.Text(), 108, scale, theme);
+    if (height <= 18) { return 120; }
+    prompt.Place(Rect(0, 0, 108, height));
+    let edit = TextArea(w, "Notes");
+    edit.Place(Rect(10, 90, 100, 152));
+    edit.SetWrap(true);
+    edit.Focus();
+    let text = "cafe\u0301 teste longo para voce\u0302";
+    edit.SetText(text.Copy());
+    edit.Select(0, 0);
+    Paint(w, ref canvas, ref font, scale, theme);
+    let initial = InputCaret(w);
+    if (initial.Top != scale.Edge(90) + scale.Edge(6) || initial.Left != scale.Edge(10) + scale.Edge(8) ||
+        initial.Bottom - initial.Top != font.Height()) { return 214; }
+    Key(w, 5);
+    if (edit.Cursor() != 5) { return 121; }
+    // A soft end belongs to the row we just left, until a new motion.
+    Key(w, 1);
+    if (edit.Cursor() != 0) { return 122; }
+    Key(w, 133);
+    if (edit.Selected() != "cafe\u0301 ") { return 123; }
+    let x = scale.Edge(10) + scale.Edge(8);
+    let top = scale.Edge(90) + scale.Edge(6) + 1;
+    let second = top + font.Height() + scale.Edge(4);
+    Pointer(w, scale, x, top, true);
+    Pointer(w, scale, x, second, true);
+    Pointer(w, scale, x, second, false);
+    if (edit.Selected() != "cafe\u0301 " || edit.Cursor() != 5) { return 124; }
+    Key(w, 5);
+    if (edit.Cursor() != 11) { return 125; }
+    Key(w, 321);
+    if (edit.Selected() != text) { return 126; }
+    edit.SetReadOnly(true);
+    Key(w, 8); Key(w, 13); Key(w, 127);
+    if (!edit.IsReadOnly() || edit.Anchor() != 0 || InputText(w, "abc", false) ||
+        InputText(w, "x", true) || edit.Selected() != text || edit.Text() != text) { return 180; }
+    let mut found = false;
+    let list = Semantics(w, scale);
+    foreach (item in list) {
+        if (item.Matches(edit.View()) && item.ReadOnly && item.Enabled) { found = true; }
+    }
+    if (!found || !InputCaret(w).Empty()) { return 181; }
+    edit.SetReadOnly(false);
+    let firstAction = ActionButton(w, "Before");
+    firstAction.Click(); firstAction.Remove();
+    let action = ActionButton(w, "After");
+    if (!action.Click() || TakeAction(w.Root()) != action.View() || TakeAction(w.Root()) != w.Root()) { return 182; }
+    action.Remove();
+    edit.Focus();
+    Paint(w, ref canvas, ref font, scale, theme);
+    if (edit.FirstLine() < 1 || InputCaret(w).Empty()) { return 127; }
+    edit.Scroll(-100);
+    Paint(w, ref canvas, ref font, scale, theme);
+    if (edit.FirstLine() != 0 || !InputCaret(w).Empty()) { return 128; }
+    edit.Place(Rect(10, 90, 356, 152));
+    Paint(w, ref canvas, ref font, scale, theme);
+    if (edit.Selected() != text || edit.Text() != text) { return 129; }
+    edit.SetWrap(false);
+    edit.SetText("abcdef\na\nabcdef");
+    edit.Select(5, 5);
+    Paint(w, ref canvas, ref font, scale, theme);
+    Key(w, 14);
+    if (edit.Cursor() != 8) { return 130; }
+    Key(w, 14);
+    if (edit.Cursor() != 14) { return 131; }
+    w.Close();
+    return 0;
+}
+
+int Multiline(int percent) {
+    let w = Panel("Note");
+    let scale = Scale(percent);
+    let theme = Theme(true, 22);
+    let edit = TextArea(w, "Message");
+    edit.Place(Rect(10, 10, 250, 84));
+    edit.Focus();
+    InputText(w, "ação", false);
+    Key(w, 13);
+    InputText(w, "café", false);
+    Key(w, 13);
+    InputText(w, "fim", false);
+    if (edit.Text() != "ação\ncafé\nfim") { return 42; }
+    let mut c = Canvas(Image(scale.Edge(270), scale.Edge(100), scale.Edge(270) + 1));
+    let mut font = Font(scale.Edge(22));
+    Paint(w, ref c, ref font, scale, theme);
+    if (edit.FirstLine() != 1) { return 43; }
+    edit.Scroll(-1);
+    Paint(w, ref c, ref font, scale, theme);
+    if (edit.FirstLine() != 0) { return 44; }
+    Pointer(w, scale, scale.Edge(18), scale.Edge(20), true);
+    Pointer(w, scale, scale.Edge(220), scale.Edge(55), true);
+    Pointer(w, scale, scale.Edge(220), scale.Edge(55), false);
+    if (edit.Selected() != "ação\ncafé") { return 45; }
+    InputText(w, "ř", true);
+    if (edit.Text() != "ação\ncafé\nfim") { return 111; }
+    InputText(w, "", true);
+    if (edit.Selected() != "ação\ncafé") { return 112; }
+    InputText(w, "ç", true);
+    Paint(w, ref c, ref font, scale, theme);
+    Key(w, 27);
+    if (edit.Selected() != "ação\ncafé") { return 46; }
+    InputText(w, "é", false);
+    if (edit.Text() != "é\nfim") { return 47; }
+    Key(w, 14);
+    Key(w, 1);
+    Key(w, 8);
+    if (edit.Text() != "éfim") { return 48; }
+    Key(w, 321);
+    Key(w, 13);
+    Key(w, 16);
+    InputText(w, "start", false);
+    if (edit.Text() != "start\n") { return 49; }
+    w.Close();
+    return 0;
+}
+
+int Overlays() {
+    let w = Panel("Canvas");
+    let scale = Scale(125);
+    let area = DrawingArea(w, "Page");
+    area.Place(Rect(0, 0, 340, 220));
+    let log = Label(w, "");
+    area.OnPointer(() => {
+        let e = area.Current();
+        let c = e.Kind == Phase.Begin ? "B" : (e.Kind == Phase.Drag ? "D" : (e.Kind == Phase.Cancel ? "X" : "E"));
+        log.SetText($"{log.Text()}{c}");
+    });
+    let save = Button(w, "Save");
+    save.Place(Rect(20, 10, 140, 42));
+    let cmd = Command(w, "Save");
+    cmd.Shortcut(339);
+    cmd.OnExecute(() => { log.SetText($"{log.Text()}S"); });
+    save.Use(cmd);
+    Pointer(w, scale, 40, 30, true);
+    Pointer(w, scale, 40, 30, false);
+    if (log.Text() != "S") { return 31; }
+    Pointer(w, scale, 20, 100, true);
+    Pointer(w, scale, 40, 30, true);
+    if (!area.Captured() || area.Current().X != 40) { return 32; }
+    Pointer(w, scale, -50, -8, false);
+    if (log.Text() != "SBDE" || area.Captured() || area.Current().X != -50) { return 33; }
+    Pointer(w, scale, 20, 100, true);
+    let dialog = Dialog(w, "Save changes?");
+    if (log.Text() != "SBDEBX" || area.Captured()) { return 34; }
+    if (save.Click() || Key(w, 339) || w.InteractiveNow()) { return 35; }
+    w.RequestClose();
+    if (!w.IsOpen()) { return 36; }
+    let other = Panel("Other");
+    if (!other.InteractiveNow()) { return 37; }
+    dialog.Dismiss();
+    if (!w.InteractiveNow() || !Key(w, 339) || log.Text() != "SBDEBXS") { return 38; }
+    let mut menu = Menu(w);
+    let item = menu.Add("Save", cmd);
+    if (item.Choose()) { return 39; }
+    menu.Open(Rect(10, 10, 200, 52), Theme(false, 18));
+    if (!Key(w, 13) || item.Choose() || log.Text() != "SBDEBXSS") { return 40; }
+    let parent = Dialog(w, "New");
+    let child = Dialog(parent.Form, "Confirm");
+    w.Close();
+    if (parent.Form.IsOpen() || child.Form.IsOpen() || !other.IsOpen()) { return 41; }
+    other.Close();
+    return 0;
+}
+
+// The references survive the helper and can be reused after capture.
+Button Make(Panel window, TextField name, Label status) {
+    let save = Button(window, "Save");
+    save.OnClick(() => { status.SetText(name.Text()); });
+    return save;
+}
+
+int Interactions(int percent) {
+    let w = Panel("Shortcuts");
+    let scale = Scale(percent);
+    let name = TextField(w, "Customer");
+    name.Place(Rect(16, 16, 270, 48));
+    let enabled = CheckBox(w, "Enabled");
+    enabled.Place(Rect(16, 56, 160, 88));
+    let before = Label(w, "Order");
+    let save = Button(w, "Save");
+    save.Place(Rect(16, 96, 117, 128));
+    let other = Button(w, "Other");
+    other.Place(Rect(117, 96, 218, 128));
+    let status = Label(w, "");
+    let command = Command(w, "Save");
+    command.Shortcut(19);
+    command.OnExecute(() => {
+        let previous = status.Text();
+        status.SetText($"{previous}x");
+    });
+    save.Use(command);
+    w.SetDefaultButton(save);
+    name.Focus();
+    InputText(w, "ação", false);
+    InputText(w, "abc", true);
+    Key(w, 27);
+    if (name.Text() != "ação" || !Key(w, 13) || status.Text() != "x") { return 21; }
+    if (!Key(w, 19) || status.Text() != "xx") { return 22; }
+    Key(w, 9);
+    Key(w, 32);
+    if (!enabled.IsChecked()) { return 23; }
+    let edge = scale.Edge(117);
+    let top = scale.Edge(100);
+    Pointer(w, scale, edge - 1, top, true);
+    Pointer(w, scale, edge, top, false);
+    if (status.Text() != "xx") { return 24; }
+    Pointer(w, scale, edge - 1, top, true);
+    Pointer(w, scale, edge - 1, top, true);
+    Pointer(w, scale, edge - 1, top, false);
+    if (status.Text() != "xxx") { return 25; }
+    before.Remove();
+    let tree = Semantics(w, scale);
+    let mut found = false;
+    foreach (node in tree) {
+        if (node.Matches(save.View())) {
+            if (!node.Focused || node.Name != "Save" || node.Bounds.Right != edge || !node.Invoke()) { return 26; }
+            found = true;
+        }
+    }
+    if (!found || status.Text() != "xxxx") { return 27; }
+    Pointer(w, scale, edge - 1, top, true);
+    CancelInput(w);
+    Pointer(w, scale, edge - 1, top, false);
+    if (status.Text() != "xxxx") { return 28; }
+    command.Enable(false);
+    if (Key(w, 19)) { return 29; }
+    let modal = Dialog(w, "Blocked");
+    foreach (node in tree) { if (node.Invoke()) { return 63; } }
+    modal.Dismiss();
+    name.Show(false);
+    foreach (node in tree) {
+        if ((node.Matches(name.View()) || node.Matches(save.View())) && node.Invoke()) { return 64; }
+    }
+    name.Show(true);
+    foreach (node in tree) {
+        if (node.Matches(name.View()) && !node.Invoke()) { return 65; }
+    }
+    w.Close();
+    foreach (item in tree) { if (item.Invoke()) { return 30; } }
+    return 0;
+}
+
+int PopupLayer(int percent) {
+    let scale = Scale(percent);
+    let w = Panel("Menu test");
+    let result = Label(w, "Waiting");
+    result.Place(Rect(0, 94, 185, 122));
+    let disabled = Command(w, "Unavailable");
+    disabled.Enable(false);
+    let save = Command(w, "Do it");
+    save.OnExecute(() => { result.SetText("Menu"); });
+    let mut menu = Menu(w);
+    menu.Add("Disabled", disabled);
+    menu.Add("Do it", save);
+    // A later button occupies the entire menu rectangle.
+    let back = Button(w, "Underneath");
+    back.Place(Rect(18, 16, 168, 80));
+    back.OnClick(() => { result.SetText("Button"); });
+    let theme = Theme(false, 18);
+    menu.Open(Rect(18, 16, 168, 80), theme);
+    if (!menu.IsOpen() || !menu.Navigate(false)) { return 210; }
+    if (menu.FocusBounds() != Rect(18, 48, 168, 80)) { return 215; }
+    let mut canvas = Canvas(Image(400, 256, 401));
+    let mut face = Font(scale.Edge(theme.TextSize));
+    Paint(w, ref canvas, ref face, scale, theme);
+    let x = scale.Edge(38);
+    let y = scale.Edge(54);
+    if (canvas.View().Pixel(x, y) != theme.Selected) { return 211; }
+    Pointer(w, scale, x, scale.Edge(24), true);
+    Pointer(w, scale, x, scale.Edge(24), false);
+    if (result.Text() != "Waiting" || !menu.IsOpen()) { return 212; }
+    Pointer(w, scale, x, y, true); Pointer(w, scale, x, y, false);
+    if (result.Text() != "Menu" || menu.IsOpen() || !menu.FocusBounds().Empty()) { return 213; }
+    Pointer(w, scale, x, y, true); Pointer(w, scale, x, y, false);
+    if (result.Text() != "Button") { return 214; }
+    w.Close();
+    return 0;
+}
+
+int HintPixels(in Canvas canvas, Theme theme, Scale scale) {
+    let mut count = 0;
+    // Sample inside the field beyond the short input and the caret.
+    // Anti-aliased edges need not ever reach the exact ink colour.
+    let mut y = scale.Edge(10);
+    while (y < scale.Edge(38)) {
+        let mut x = scale.Edge(75);
+        while (x < scale.Edge(156)) {
+            if (canvas.View().Pixel(x, y) != theme.Paper) { count += 1; }
+            x += 1;
+        }
+        y += 1;
+    }
+    return count;
+}
+int Hints(int percent) {
+    let form = Panel("Sign up");
+    let field = TextField(form, "Name");
+    field.SetPlaceholder("Type your name");
+    field.Place(Rect(6, 6, 170, 42));
+    field.Focus();
+    let scale = Scale(percent);
+    let theme = Theme(percent == 200, 18);
+    let mut face = Font(scale.Edge(18));
+    let mut canvas = Canvas(Image(360, 100, 360));
+    Paint(form, ref canvas, ref face, scale, theme);
+    if (HintPixels(in canvas, theme, scale) == 0 || field.Text() != "") { return 215; }
+    let tree = Semantics(form, scale);
+    foreach (item in tree) {
+        if (item.Focused && (item.Name != "Name" || item.Value != "")) { return 216; }
+    }
+    InputText(form, "J", true);
+    Paint(form, ref canvas, ref face, scale, theme);
+    if (HintPixels(in canvas, theme, scale) != 0 || field.Text() != "") { return 217; }
+    InputText(form, "João", false);
+    Paint(form, ref canvas, ref face, scale, theme);
+    if (HintPixels(in canvas, theme, scale) != 0 || field.Text() != "João") { return 218; }
+    form.Close();
+    return 0;
+}
+
+int RadioInput(int percent) {
+    let panel = Panel("Share");
+    let scale = Scale(percent);
+    let log = Label(panel, "");
+    let first = Button(panel, "Before");
+    let levels = RadioGroup(panel);
+    let read = levels.Add("Read");
+    let write = levels.Add("Edit");
+    let other = RadioGroup(panel);
+    let session = other.Add("Session");
+    let justOnce = other.Add("Once");
+    let last = Button(panel, "After");
+    first.Place(Rect(8, 8, 100, 42));
+    read.Place(Rect(8, 50, 98, 84)); write.Place(Rect(108, 50, 198, 84));
+    session.Place(Rect(8, 92, 108, 126)); justOnce.Place(Rect(116, 92, 208, 126));
+    last.Place(Rect(8, 132, 100, 166));
+    read.OnSelect(() => { log.SetText($"{log.Text()}R"); });
+    write.OnSelect(() => { log.SetText($"{log.Text()}E"); });
+    if (!read.IsSelected() || write.IsSelected() || !session.IsSelected() || justOnce.IsSelected()) { return 241; }
+    first.Focus();
+    Key(panel, 9);
+    if (!Focused(read.View())) { return 242; }
+    Key(panel, 6); Key(panel, 32);
+    if (!Focused(write.View()) || read.IsSelected() || !write.IsSelected() || log.Text() != "E") { return 243; }
+    Key(panel, 9); Key(panel, 16);
+    if (!Focused(justOnce.View()) || !justOnce.IsSelected() || session.IsSelected() || !write.IsSelected()) { return 244; }
+    Key(panel, 137);
+    if (!Focused(write.View())) { return 245; }
+    Key(panel, 14);
+    if (!Focused(read.View()) || log.Text() != "ER") { return 246; }
+    let x = scale.Edge(117);
+    let y = scale.Edge(67);
+    Pointer(panel, scale, x, y, true);
+    Pointer(panel, scale, x, y, false);
+    if (!write.IsSelected() || read.IsSelected() || log.Text() != "ERE") { return 247; }
+    let mut frame = Canvas(Image(scale.Edge(220), scale.Edge(176), scale.Edge(220)));
+    let mut face = Font(scale.Edge(18));
+    let theme = Theme(percent == 125, 18);
+    Paint(panel, ref frame, ref face, scale, theme);
+    if (frame.View().Pixel(x, y) != theme.Accent || frame.View().Pixel(scale.Edge(17), y) != theme.Paper) { return 248; }
+    let saved = Semantics(panel, scale);
+    let mut seen = 0;
+    foreach (item in saved) {
+        if (item.Kind == Role.Radio) {
+            seen += 1;
+            if (item.Matches(read.View()) && (item.Checked || !item.Invoke() || !read.IsSelected())) { return 249; }
+        }
+    }
+    if (seen != 4 || log.Text() != "ERER") { return 250; }
+    write.Select();
+    if (read.IsSelected() || !write.IsSelected() || log.Text() != "ERER") { return 251; }
+    write.Enable(false);
+    first.Focus(); Key(panel, 9);
+    if (!Focused(read.View()) || write.Click()) { return 252; }
+    write.Remove();
+    foreach (item in saved) {
+        if (item.Kind == Role.Radio && item.Name == "Edit" && item.Invoke()) { return 253; }
+    }
+    read.OnSelect(() => { read.Remove(); });
+    if (!read.Click() || read.Click()) { return 254; }
+    panel.Close();
+    return 0;
+}
+
+int SliderInput(int percent) {
+    let panel = Panel("Mix");
+    let log = Label(panel, "");
+    let subject = Slider(panel, "Balance", -20, 80, 5);
+    let bounds = Rect(12, 24, 182, 58);
+    subject.Place(bounds);
+    let scale = Scale(percent);
+    let box = scale.Pixels(bounds);
+    let x = box.Left + (box.Right - box.Left) / 2;
+    let y = box.Top + (box.Bottom - box.Top) / 2;
+    subject.SetValue(-5);
+    subject.OnChange(() => {
+        let stage = subject.Stage();
+        let mark = stage == Phase.Begin ? "B" : (stage == Phase.Drag ? "D" : (stage == Phase.End ? "E" : "C"));
+        log.SetText($"{log.Text()}{mark}");
+    });
+    let invalid = try subject.SetValue(81);
+    if (match invalid { Ok() => true, Err(_) => false }) { return 223; }
+    if (subject.Value() != -5 || !Pointer(panel, scale, x, y, true)) { return 224; }
+    if (subject.Original() != -5 || subject.Value() != 30 || !subject.Captured() || log.Text() != "B") { return 225; }
+    Pointer(panel, scale, x, y, true);
+    Pointer(panel, scale, box.Right + 900, -50, true);
+    if (subject.Value() != 80 || log.Text() != "BD") { return 226; }
+    CancelInput(panel);
+    Pointer(panel, scale, x, y, false);
+    if (subject.Captured() || subject.Value() != -5 || log.Text() != "BDC") { return 227; }
+    Pointer(panel, scale, x, y, true);
+    Pointer(panel, scale, -300, y, false);
+    if (subject.Value() != -20 || log.Text() != "BDCBE" || subject.Captured()) { return 228; }
+    Key(panel, 2); Key(panel, 6); Key(panel, 16); Key(panel, 14);
+    if (subject.Value() != -15 || log.Text() != "BDCBEEEE") { return 229; }
+    Key(panel, 5); Key(panel, 1);
+    if (subject.Value() != -20 || subject.Original() != 80) { return 230; }
+    Pointer(panel, scale, x, y, true);
+    Key(panel, 27);
+    Pointer(panel, scale, x, y, false);
+    if (subject.Value() != -20 || subject.Stage() != Phase.Cancel || subject.Captured()) { return 231; }
+    let mut frame = Canvas(Image(scale.Edge(200), scale.Edge(80), scale.Edge(200) + 5));
+    let mut face = Font(scale.Edge(18));
+    let theme = Theme(percent == 125, 18);
+    Paint(panel, ref frame, ref face, scale, theme);
+    if (frame.View().Pixel(box.Left + scale.Edge(10), y) != theme.OnAccent) { return 232; }
+    let snapshot = Semantics(panel, scale);
+    let mut found = false;
+    foreach (item in snapshot) {
+        if (item.Matches(subject.View())) {
+            found = true;
+            if (item.Kind != Role.Slider || item.Minimum != -20 || item.Maximum != 80 ||
+                item.Increment != 5 || item.Number != -20 || item.Value != "-20" ||
+                item.SetNumber(-25) || !item.SetNumber(45) || subject.Original() != -20 ||
+                item.SetNumber(55) || subject.Value() != 45 || subject.Stage() != Phase.End) { return 233; }
+        }
+    }
+    if (!found) { return 234; }
+    Pointer(panel, scale, x, y, true);
+    subject.Enable(false);
+    Pointer(panel, scale, x, y, false);
+    if (subject.Value() != 45 || subject.Captured() || subject.Stage() != Phase.Cancel) { return 235; }
+    subject.Enable(true);
+    subject.OnChange(() => { subject.Remove(); });
+    subject.Focus();
+    if (!Key(panel, 6)) { return 236; }
+    let full = Slider(panel, "Full range", -2147483648, 2147483647, 2);
+    full.Place(bounds);
+    Pointer(panel, scale, box.Left, y, true);
+    if (full.Value() != -2147483648) { return 237; }
+    Pointer(panel, scale, box.Right - 1, y, false);
+    if (full.Value() != 2147483647) { return 238; }
+    Key(panel, 6);
+    if (full.Value() != 2147483647) { return 239; }
+    foreach (item in snapshot) {
+        if (item.Kind == Role.Slider && (item.Invoke() || item.SetNumber(10))) { return 240; }
+    }
+    panel.Close();
+    return 0;
+}
+
+int CaretPixels(int percent) {
+    let w = Panel("Caret");
+    let field = TextField(w, "Name");
+    field.Place(Rect(10, 9, 134, 47));
+    field.Focus();
+    let s = Scale(percent);
+    let theme = Theme(false, 18);
+    let mut font = Font(s.Edge(18));
+    let mut canvas = Canvas(Image(s.Edge(160), s.Edge(63), s.Edge(160) + 5));
+    if (!InputCaret(w).Empty()) { return 215; }
+    field.SetText("Jo");
+    Paint(w, ref canvas, ref font, s, theme);
+    let x = s.Edge(10) + s.Edge(8);
+    let before = InputCaret(w);
+    if (before.Left != x + font.Width("Jo") || before.Right != before.Left + 1) { return 216; }
+    InputText(w, "a\u0303", true);
+    Paint(w, ref canvas, ref font, s, theme);
+    let preview = InputCaret(w);
+    if (field.Text() != "Jo" || preview.Left != x + font.Width("Joã") ||
+        preview.Bottom - preview.Top != font.Height() || preview.Top != before.Top) { return 217; }
+    let mut y = preview.Top;
+    while (y < preview.Bottom) {
+        if (canvas.View().Pixel(preview.Left, y) != theme.Ink) { return 218; }
+        y += 1;
+    }
+    InputText(w, "", true);
+    Paint(w, ref canvas, ref font, s, theme);
+    if (InputCaret(w) != before) { return 219; }
+    field.SetText("João de Albuquerque da Silva");
+    Paint(w, ref canvas, ref font, s, theme);
+    if (InputCaret(w).Right != s.Edge(134) - s.Edge(8)) { return 220; }
+    PaintLayer(w, ref canvas, ref font, s, theme, false);
+    if (!InputCaret(w).Empty()) { return 221; }
+    Paint(w, ref canvas, ref font, s, theme);
+    field.Show(false);
+    if (!InputCaret(w).Empty()) { return 222; }
+    w.Close();
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let changes = AccessibleForm();
+    if (changes != 0) { return changes; }
+    let panels = Panels();
+    if (panels != 0) { return panels; }
+    let hidden = HiddenContent();
+    if (hidden != 0) { return hidden; }
+    let flexible = Flexible();
+    if (flexible != 0) { return flexible; }
+    let layout = Layout();
+    if (layout != 0) { return layout; }
+    let overlays = Overlays();
+    if (overlays != 0) { return overlays; }
+    foreach (percent in [100, 125, 200]) {
+        let radio = RadioInput(percent);
+        if (radio != 0) { return radio; }
+        let slider = SliderInput(percent);
+        if (slider != 0) { return slider; }
+        let carets = CaretPixels(percent);
+        if (carets != 0) { return carets; }
+        let hints = Hints(percent);
+        if (hints != 0) { return hints; }
+        let popup = PopupLayer(percent);
+        if (popup != 0) { return popup; }
+        let embedded = Embedded(percent);
+        if (embedded != 0) { return embedded; }
+        let reflow = Reflow(percent);
+        if (reflow != 0) { return reflow; }
+        let note = Multiline(percent);
+        if (note != 0) { return note; }
+        let result = Interactions(percent);
+        if (result != 0) { return result; }
+    }
+    let w = Panel("Coffee order");
+    let name = TextField(w, "Name");
+    let status = Label(w, "Ready");
+    let save = Make(w, name, status);
+    let extra = Label(w, "Another label");
+    name.SetText("João");
+    if (!save.Click() || status.Text() != "João") { return 1; }
+    extra.Remove();
+    name.SetText("ação");
+    if (!save.Click() || status.Text() != "ação") { return 2; }
+    let check = CheckBox(w, "Milk");
+    check.Check(true);
+    let size = Choice(w, "Size");
+    size.Add("Small"); size.Add("Medium"); size.Add("Large");
+    size.Select("Medium");
+    let commit = Command(w, "Commit");
+    commit.OnExecute(() => {
+        if (check.IsChecked()) { status.SetText(size.Selected()); }
+    });
+    save.Use(commit);
+    let menu = MenuItem(w, "Save", commit);
+    if (!save.Click() || status.Text() != "Medium") { return 3; }
+    commit.Enable(false);
+    if (menu.Choose() || save.Click() || commit.Execute()) { return 4; }
+    commit.Enable(true);
+    size.Select("Large");
+    if (!menu.Choose() || status.Text() != "Large") { return 5; }
+    let other = Panel("Other");
+    let replace = Button(other, "Run");
+    replace.OnClick(() => {
+        status.SetText("first");
+        replace.OnClick(() => { status.SetText("second"); });
+    });
+    replace.Click();
+    if (status.Text() != "first") { return 6; }
+    replace.Click();
+    if (status.Text() != "second") { return 7; }
+    let remove = Button(other, "Remove");
+    remove.OnClick(() => { remove.Remove(); });
+    if (!remove.Click() || remove.Alive() || remove.Click()) { return 8; }
+    other.OnClose(() => { other.CancelClose(); });
+    other.RequestClose();
+    if (!other.IsOpen()) { return 9; }
+    other.OnClose(() => { other.Close(); });
+    other.RequestClose();
+    if (other.IsOpen() || replace.Alive() || replace.Click()) { return 10; }
+    let later = Label(w, "Later");
+    w.Close();
+    if (save.Click() || save.Alive()) { return 11; }
+    let stale = try later.Text();
+    if (match stale { Ok(_) => true, Err(e) => !e.Is<GuiError>() }) { return 12; }
+    return 0;
+}

@@ -1,0 +1,244 @@
+module Releases;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Write;
+import Storage.Get32;
+import Storage.ResultMessage;
+import Storage.Payload;
+import Settings.Identify;
+import Settings.Key;
+import Settings.Owner;
+import Settings.Valid;
+import Settings.Length;
+import Settings.ImportSource;
+import Settings.Load;
+import Settings.Session;
+import Settings.Trial;
+import Settings.Commit;
+import Settings.ClearCache;
+import Settings.Discard;
+import Processes.Launch;
+import Processes.NextJob;
+import Processes.Grant;
+import Processes.Budget;
+import Processes.RunWithin;
+import Processes.Collect;
+import Accounts.Home;
+import Storage.Entries;
+import Storage.Active;
+import Storage.Area;
+import Storage.LastSequence;
+import Storage.OpenId;
+import Storage.Release;
+import Storage.Resolve;
+import Storage.ReadFile;
+import Storage.Window;
+import Storage.Publish;
+import Storage.CommitRelease;
+import Storage.Stage;
+import Storage.Size;
+import Storage.PathLimit;
+import Components.Copy;
+import Components.Number;
+import Components.Same;
+import Components.Show;
+import Components.Text;
+import Components.Revision;
+import Components.Prepare;
+import Components.Raw;
+import Access.ForgetCode;
+
+// An installation's entry is the single activation point. Rollback
+// archives contain the unlinked, unchanged entry. A separate operation
+// must explicitly restore any incompatible private dependencies.
+int Prefix(int program) {
+    Text(0, "Releases/", 9);
+    let n = 9 + Number(9, program);
+    Put(n, 46);
+    return n + 1;
+}
+int PathFor(int program, int release) {
+    let n = Prefix(program);
+    return n + Number(n, release);
+}
+int Numeric(int path, int n) {
+    let mut i = 0;
+    let mut value = 0;
+    if (n < 1 || n > 10 || Fetch(path) == 48) { return -1; }
+    while (i < n) {
+        let c = Fetch(path + i) - 48;
+        if (c < 0 || c > 9 || value > (LastSequence() - c) / 10) { return -1; }
+        value = value * 10 + c;
+        i += 1;
+    }
+    return value;
+}
+int Keep(int program) {
+    let file = OpenId(program);
+    if (file < 0 || Revision(program) < 1) { return 3; }
+    let release = Release(file);
+    let n = PathFor(program, release);
+    if (n > PathLimit()) { return 3; }
+    let prior = OpenId(Resolve(0, n));
+    let size = ReadFile(program);
+    if (size < 33 || Release(file) != release) { return 4; }
+    if (prior >= 0) {
+        // No installation or compiler command runs concurrently here.
+        if (Fetch(prior + 15) != 5 || Size(prior) != size ||
+            Window(Resolve(0, n), 0, size, 0x50900000) != size ||
+            Same(Stage(), 0x50900000, size) != 1) { return 3; }
+        return 0;
+    }
+    let folder = OpenId(Resolve(0, 8));
+    if (folder < 0) {
+        let created = Publish(0, 8, 0, 0, 0, 3, -1, 0);
+        if (created != 0) { return created; }
+        PathFor(program, release);
+    } else if (Fetch(folder + 15) != 3) { return 3; }
+    return Publish(0, n, Stage(), size, 0, 9, -1, 0);
+}
+int Archived(int a, int program) {
+    if (Fetch(a + 12) == 0 || Fetch(a + 15) != 5) { return -1; }
+    let n = Prefix(program);
+    if (n >= Fetch(a + 12) || Same(a + 16, 0, n) != 1) { return -1; }
+    return Numeric(a + 16 + n, Fetch(a + 12) - n);
+}
+int Decimal(int value) {
+    let n = Number(0, value);
+    return Show(0, n);
+}
+int List(int program) {
+    if (Revision(program) < 1) { return Print("not installed\n"); }
+    let current = Release(OpenId(program));
+    Print("active "); Decimal(current); Write(10);
+    let mut i = 0;
+    while (i < Entries()) {
+        let release = Archived(Area(Active(i)), program);
+        if (release > 0 && release != current) { Print("available "); Decimal(release); Write(10); }
+        i += 1;
+    }
+    return 0;
+}
+int RetireArchives(int program) {
+    let mut i = 0;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        if (Archived(a, program) > 0) {
+            let n = Copy(0, a + 16, Fetch(a + 12));
+            let outcome = Publish(0, n, 0, 0, 0, 10, -1, 0);
+            if (outcome != 0) { return outcome; }
+        }
+        i += 1;
+    }
+    return 0;
+}
+int Activate(int program, int release, int interrupt) {
+    let old = Revision(program);
+    if (old < 1 || release < 1 || release >= old || release == Release(OpenId(program))) { return 3; }
+    let n = PathFor(program, release);
+    let id = Resolve(0, n);
+    let file = OpenId(id);
+    if (file < 0 || Fetch(file + 15) != 5) { return 1; }
+    let saved = Keep(program);
+    if (saved != 0) { return saved; }
+    let bytes = Prepare(id, program, -2);
+    if (bytes <= 0) { return 3; }
+    let raw = Raw(id, bytes);
+    if (raw < 1 || Revision(program) != old) { return 3; }
+    let a = OpenId(program);
+    let count = Copy(0, a + 16, Fetch(a + 12));
+    let result = CommitRelease(0, count, raw, interrupt, release);
+    if (result == 0 || result == 5) { ForgetCode(program); }
+    return result;
+}
+
+int Describe(int a, int user, int scope) {
+    let state = Payload(a);
+    let home = Home(user);
+    let prefix = home > 0 ? Fetch(home + 12) + 1 : 0;
+    if (scope != 0) { Print(Same(state + 8, Key() + 8, 136) == 1 ? "active " : "inactive "); }
+    Write(47); Show(a + 16 + prefix, Fetch(a + 12) - prefix);
+    Print(" release "); Decimal(Get32(state + 16));
+    Print(" settings "); Decimal(Length(state, 0));
+    Print(" saves "); Decimal(Length(state, 1));
+    Print(" cache "); Decimal(Length(state, 2));
+    Print(" local "); Decimal(Length(state, 3));
+    return Write(10);
+}
+// Enumerate only this account's records. A path is useful for explicit
+// import and disposal. It does not convey a read or write capability.
+int Inspect(int user, int program, int choose) {
+    let owner = Owner(user);
+    if (owner < 0) { return -1; }
+    if (program >= 0 && (Prepare(program, program, 0) <= 0 || Identify(user, program) != 0)) {
+        if (choose == 0) { Print("cannot load application\n"); }
+        return -1;
+    }
+    let mut i = 0;
+    let mut found = -1;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        let state = Payload(a);
+        if (Fetch(a + 12) > 0 && Fetch(a + 15) == 4 && Get32(state + 8) == owner &&
+            (program < 0 || Get32(state + 12) == program) && Valid(state, Size(a)) == 1 &&
+            (choose == 0 || Same(state + 8, Key() + 8, 136) == 0)) {
+            if (choose == 0) { Describe(a, user, program >= 0 ? 1 : 0); }
+            else if (found >= 0) { return -1; }
+            found = Get32(a + 8) * Entries() + i;
+        }
+        i += 1;
+    }
+    if (choose == 0 && found < 0) { Print("no saved data\n"); }
+    return found;
+}
+// The only writable data in this job is a private trial version.
+// Timed out, interrupted or rejecting migration code cannot publish it.
+int Migrate(int user, int program, int source) {
+    if (Revision(program) < 1 || ImportSource(user, source) != 0) { return Print("invalid import source\n"); }
+    let size = Prepare(program, program, -1);
+    if (size < 1) { return Print("no compatible importer\n"); }
+    let job = NextJob();
+    let p = Launch(1, Stage(), size, -1, job);
+    if (p < 0) { return Print(p == -3 ? "cannot run here\n" : "import failed\n"); }
+    let ticket = Session(p, user, program, 1);
+    let a = Trial();
+    if (ticket < 0 || Load(a, Key()) != 0 || Grant(p, 15, 6, 3, ticket) != 0) {
+        Collect(p);
+        return Print("import failed\n");
+    }
+    let prior = Get32(a + 144);
+    Budget(p, 256);
+    let outcome = RunWithin(job, 1, 300, 4096);
+    let status = Collect(p);
+    if (outcome != 0 || status != 0 || Get32(a + 144) == prior) { return Print("import cancelled, data unchanged\n"); }
+    // Recheck the program and all providers before publishing. No file
+    // handles or directory grants were passed to the importer.
+    if (Prepare(program, program, 0) < 1 || Identify(user, program) != 0 ||
+        Same(Key() + 8, a + 8, 136) != 1 || Commit(user, a, prior, 0) < 1) {
+        return Print("could not confirm import\n");
+    }
+    return Print("data imported\n");
+}
+int Manage(int op, int user, int program, int arg, int n) {
+    if (op == 96) { Inspect(user, -1, 0); return 0; }
+    if (op == 99) { return Print(Discard(user, program) == 0 ? "saved data removed\n" : "cannot remove saved data\n"); }
+    if (Revision(program) < 1) { return Print("not installed\n"); }
+    if (op == 97) { Inspect(user, program, 0); return 0; }
+    if (op == 98) {
+        return Print(Prepare(program, program, 0) > 0 && ClearCache(user, program) == 0 ?
+            "cache cleared\n" : "could not clear cache\n");
+    }
+    if (op == 100) { return Migrate(user, program, Resolve(arg, n)); }
+    if (op == 101) { return List(program); }
+    if (op == 102) {
+        let status = Activate(program, Numeric(arg, n), 0);
+        if (status != 0) { return ResultMessage(status); }
+        return Print("release restored, grants cleared\n");
+    }
+    if (op == 106) {
+        let previous = Inspect(user, program, 1);
+        if (previous < 0) { return Print("choose a saved record with importdata\n"); }
+        return Migrate(user, program, previous);
+    }
+    return ResultMessage(3);
+}

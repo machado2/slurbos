@@ -1,0 +1,31 @@
+module Stalled;
+import Port.Peer;
+import Port.Desktop;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import User.Yield;
+
+// Deliberately leave the event queue unread. No normal image links
+// this client. The kernel must still schedule the display and Text.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut desktop = Desktop();
+    let peer = desktop.Open("Recovery test", 544, 252, true);
+    let mut c = Canvas(Image(544, 252, 544));
+    c.Clear(Rgba(75, 48, 102, 255));
+    let mut font = Font(22);
+    font.Draw(ref c, 36, 90, "This test app ignores Close.", Rgba(255, 255, 255, 255));
+    desktop.Present(peer, c.View());
+    while (true) { Yield(); }
+    return 0;
+}

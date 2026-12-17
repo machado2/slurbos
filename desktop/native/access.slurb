@@ -1,0 +1,112 @@
+module Port;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.Role;
+import Gui.Accessibility;
+import Gui.SemanticNode;
+import Gui.SemanticChange;
+import Gui.ChangeKind;
+import Gui.Semantics;
+
+// A host only sees the panel currently presented in this peer. The
+// original controls stay on their owning thread. Native child ordinals
+// expire on any structural change, including presentation reuse.
+[ThreadBound]
+class Publication {
+    public long Window;
+    public int Serial;
+    public Panel Body;
+    public Accessibility Tree;
+    public Publication(long window, int serial, Panel body) {
+        Window = window; Serial = serial; Body = body;
+        Tree = Accessibility(body);
+    }
+}
+static let published: Mutex<Vector<Publication>> = Mutex<Vector<Publication>>(Vector<Publication>());
+static let versions: Mutex<int> = Mutex<int>(0);
+int NextPublication() {
+    let mut id = versions.Lock();
+    if (*id == 2147483647) { fail HostError.Invalid; }
+    *id += 1;
+    return *id;
+}
+int PublicationFor(in Vector<Publication> list, long window) {
+    let mut i = 0;
+    while (i < list.Count) {
+        if (list[i].Window == window) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+void Withdraw(long window) {
+    let mut trees = published.Lock();
+    let i = PublicationFor(in trees, window);
+    if (i >= 0) { let old = trees.RemoveAt(i); }
+}
+public void Expose(Peer peer, Panel form, Scale scale) {
+    let window = peer.Handle();
+    if (!form.IsOpen()) { Withdraw(window); return; }
+    let mut fresh = false;
+    let mut changes = Vector<SemanticChange>();
+    let mut children = Vector<int>();
+    {
+        let mut trees = published.Lock();
+        let mut i = PublicationFor(in trees, window);
+        if (i >= 0 && (!trees[i].Body.IsOpen() || trees[i].Body.Root() != form.Root())) {
+            let old = trees.RemoveAt(i);
+            i = -1;
+        }
+        if (i < 0) {
+            i = trees.Count;
+            trees.Add(Publication(window, 0, form));
+            fresh = true;
+        }
+        let host = trees.GetMut(i);
+        changes = host.Tree.Refresh(scale);
+        foreach (change in changes) {
+            if (change.Kind == ChangeKind.Added || change.Kind == ChangeKind.Removed || change.Kind == ChangeKind.Order) {
+                fresh = true;
+            }
+        }
+        if (fresh) { host.Serial = NextPublication(); }
+        foreach (change in changes) {
+            if (fresh) { break; }
+            let mut at = 0;
+            while (at < host.Tree.Nodes.Count && !change.Identifies(host.Tree.Nodes[at])) { at += 1; }
+            children.Add(at);
+        }
+    }
+    if (fresh) { StructureChanged(window); return; }
+    let mut n = 0;
+    while (n < changes.Count) {
+        PropertyChanged(window, children[n].Copy(), changes[n].Kind);
+        n += 1;
+    }
+}
+
+// A native callback posts a request. Run the action on the UI loop,
+// outside both registry locks. A modal dialog may have opened since.
+public bool Assist(Peer peer, Panel panel, Scale scale, Event e) {
+    if (e.Kind != Signal.Assist || !peer.Matches(e) || !panel.IsOpen()) { return false; }
+    let live = Semantics(panel, scale);
+    if (e.X < 1 || e.X >= live.Count) { return false; }
+    {
+        let trees = published.Lock();
+        let i = PublicationFor(in trees, peer.Handle());
+        if (i < 0 || trees[i].Serial != e.Code || e.X >= trees[i].Tree.Nodes.Count) { return false; }
+        let old = trees[i].Tree.Nodes[e.X];
+        if (!old.SameTarget(live[e.X]) || old.Name != live[e.X].Name) { return false; }
+    }
+    if (e.Y == 4) { return live[e.X].Value == e.Text && live[e.X].SetNumber(e.Anchor); }
+    if (e.Y == 3) {
+        return live[e.X].Value == e.Text && live[e.X].SelectText(e.Anchor, e.Cursor);
+    }
+    if (e.Y == 1) { return live[e.X].Focus(); }
+    return e.Y == 2 && live[e.X].Invoke();
+}

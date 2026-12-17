@@ -1,0 +1,76 @@
+// Keep temporary login codes out of editable command lines, Slurb
+// expressions, saved history and redirected console output.
+int ClearCodes() {
+    let mut i = 0;
+    while (i < 128) { Set(768 + i, 0); i += 1; }
+    Set(138, 0);
+    return 0;
+}
+int ReadCode(int at) {
+    let mut n = 0;
+    let mut overflow = false;
+    while (true) {
+        let c = ReadKey();
+        if (c < 0 || c == 3 || c == 27) { PutChar(10); return -1; }
+        if (Get(131) == 1) {
+            Set(131, 0);
+            if (c == 10) { continue; }
+        }
+        if (c == 10 || c == 13) {
+            Set(131, c == 13 ? 1 : 0);
+            PutChar(10);
+            return overflow ? -1 : n;
+        }
+        if (c == 21) {
+            while (n > 0) { n -= 1; Set(at + n, 0); }
+            overflow = false;
+        } else if (c == 8 || c == 127) {
+            if (n > 0) { n -= 1; Set(at + n, 0); }
+        } else if (c >= 32 && c <= 126) {
+            if (n == 64) { overflow = true; }
+            else { Set(at + n, c); n += 1; }
+        }
+    }
+    return -1;
+}
+int Identify(int op, int first, int end) {
+    if (Get(135) == 1) { return Print("Set up accounts at the console.\n"); }
+    if (first >= end || end - first > 24) { return Print("invalid account name\n"); }
+    let mut i = first;
+    while (i < end) {
+        let c = Get(i);
+        if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) &&
+            c != 45 && c != 95) { return Print("invalid account name\n"); }
+        i += 1;
+    }
+    if ((op == 80 && Get(134) != 0) || (op == 81 && Get(134) != 1) ||
+        (op == 82 && Get(134) != 3)) { return Print("unavailable in this session\n"); }
+    SliceArg(0, first, end);
+    ClearCodes();
+    Print("Temporary code: ");
+    let n = ReadCode(768);
+    if (n < 4) { ClearCodes(); return Print("use 4 to 64 printable characters\n"); }
+    if (op != 82) {
+        Print("Repeat code: ");
+        let again = ReadCode(832);
+        let mut difference = again ^ n;
+        i = 0;
+        while (i < 64) { difference = difference | (Get(768 + i) ^ Get(832 + i)); i += 1; }
+        if (difference != 0) { ClearCodes(); return Print("codes differ\n"); }
+    }
+    Set(138, n);
+    Send(op);
+    return ClearCodes();
+}
+int IdentityCommand(int n) {
+    if (n > 9 && Matches(9, "setowner ") == 1) { return Identify(80, 9, n); }
+    if (n > 8 && Matches(8, "adduser ") == 1) { return Identify(81, 8, n); }
+    if (n > 6 && Matches(6, "login ") == 1) { return Identify(82, 6, n); }
+    if (Matches(n, "users") == 1) { Send(83); return 0; }
+    if (Matches(n, "whoami") == 1) { Send(84); return 0; }
+    if (Matches(n, "lock") == 1) { Send(85); return 0; }
+    if (Matches(n, "logout") == 1) { Send(86); return 0; }
+    if (Matches(n, "desktop") == 1) { return -1; }
+    if (Get(134) == 3) { return Print("locked, use users or login NAME\n"); }
+    return -1;
+}

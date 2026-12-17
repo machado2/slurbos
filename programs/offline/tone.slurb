@@ -1,0 +1,3 @@
+module Tone;
+int Init() => Print("Tone ready\n");
+int Level(int index) => index;

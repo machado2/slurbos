@@ -1,0 +1,2 @@
+module Ink;
+int Color(int index) => 70 + index;

@@ -1,0 +1,118 @@
+module Port;
+import User.Set;
+import User.SendFor;
+import Graphics.Scale;
+import Graphics.TextLine;
+import Graphics.Rect;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Modal.Index;
+import Reading.Voice;
+import Reading.Review;
+import Reading.FocusText;
+
+// A reader session belongs to the foreground peer. A menu, a lock or
+// a change of focus ends it. The compositor also checks its own epoch.
+[ThreadBound]
+class Listener {
+    public long Host;
+    public Panel Body;
+    public Voice Reader;
+    public Listener(long window, Panel form) {
+        Host = window; Body = form; Reader = Voice(form);
+    }
+}
+static let listeners: Mutex<Vector<Listener>> = Mutex<Vector<Listener>>(Vector<Listener>());
+int FindListener(in Vector<Listener> entries, long host) {
+    let mut i = 0;
+    while (i < entries.Count) {
+        if (entries[i].Host == host) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+void Forget(long host) {
+    let mut entries = listeners.Lock();
+    let i = FindListener(in entries, host);
+    if (i >= 0) { let gone = entries.RemoveAt(i); }
+}
+public int ReaderMode(Peer peer) => UiLoad((int)peer.Handle() + 968);
+public bool ReviewingStatus(Peer peer) => UiLoad((int)peer.Handle() + 972) == 4;
+Review Requested(int s) {
+    let cmd = UiLoad(s + 972);
+    UiStore(s + 972, 0);
+    if (cmd == 1) { return Review.Focus; }
+    if (cmd == 2) { return Review.Line; }
+    if (cmd == 3) { return Review.Selection; }
+    if (cmd == 4) { return Review.Status; }
+    if (cmd == 5) { return Review.Position; }
+    return Review.Update;
+}
+// Messages share the dedicated peer's ordered request channel with
+// frames. Four bounded pieces at most. Stop on backpressure. An
+// incomplete phrase can never replace a previously complete one.
+void Say(int s, string caption) {
+    if (caption == "" || UiLoad(s + 968) == 0) { return; }
+    let bytes = caption.Utf8Bytes();
+    let mut n = bytes.Count;
+    if (n > 220) {
+        n = 220;
+        while (n > 0 && ((int)bytes[n] & 192) == 128) { n -= 1; }
+    }
+    let mut at = 0;
+    while (at < n) {
+        let count = n - at > 55 ? 55 : n - at;
+        UiIdentity(s, 8);
+        UiShort(6, UiLoad(s + 976));
+        Set(8, at / 55 + (at + count == n ? 128 : 0));
+        let mut j = 0;
+        while (j < count) { Set(9 + j, (int)bytes[at + j]); j += 1; }
+        if (SendFor(UiLoad(UiLoad(s + 944) + 4), 9 + count, 0) != 0) { break; }
+        at += count;
+    }
+    let mut i = 0;
+    while (i < 64) { Set(i, 0); i += 1; }
+}
+int Prepare(ref Vector<Listener> entries, long host, Panel form) {
+    let mut i = FindListener(in entries, host);
+    if (i >= 0 && (!entries[i].Body.IsOpen() || entries[i].Body.Root() != form.Root())) {
+        let gone = entries.RemoveAt(i);
+        i = -1;
+    }
+    if (i < 0) { i = entries.Count; entries.Add(Listener(host, form)); }
+    return i;
+}
+public void Describe(Peer peer, Panel form, Scale scale, string context, string status) {
+    let host = peer.Handle();
+    let s = (int)host;
+    let mode = ReaderMode(peer);
+    if (mode == 0 || !form.IsOpen()) { return; }
+    let mut caption = "";
+    {
+        let mut entries = listeners.Lock();
+        let i = Prepare(ref entries, host, form);
+        let entry = entries.GetMut(i);
+        caption = entry.Reader.Describe(form, scale, context, status, mode, Requested(s));
+    }
+    Say(s, caption);
+}
+public void ReadEditor(Peer peer, Panel form, string title, string label, FocusText input, string status) {
+    let host = peer.Handle();
+    let s = (int)host;
+    let mode = ReaderMode(peer);
+    if (mode == 0 || !form.IsOpen()) { return; }
+    let mut caption = "";
+    {
+        let mut entries = listeners.Lock();
+        let i = Prepare(ref entries, host, form);
+        let entry = entries.GetMut(i);
+        caption = entry.Reader.Field(form.Root(), title, label, input, status, mode, Requested(s));
+    }
+    Say(s, caption);
+}
+public void Expose(Peer peer, Panel form, Scale scale) {
+    if (ReaderMode(peer) != 0 && form.IsOpen()) { Describe(peer, form, scale, form.Title(), ""); }
+}
+public bool Assist(Peer peer, Panel panel, Scale scale, Event e) => peer.Matches(e) && e.Kind == Signal.Assist;

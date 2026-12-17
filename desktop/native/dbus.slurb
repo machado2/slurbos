@@ -1,0 +1,301 @@
+module Port;
+
+// The desktop has no build-time or startup dependency on an assistive
+// service. Resolve libdbus only for a session with a bus address.
+extern "native" long dlopen(long name, int mode);
+extern "native" long dlsym(long handle, long symbol);
+extern "native" int dlclose(long handle);
+extern "native" int poll(long fds, ulong count, int timeout);
+extern "native" int XConnectionNumber(long display);
+extern "native" int XTranslateCoordinates(long display, long source, long destination,
+    int x, int y, long left, long top, long child);
+extern "native" int XGetWindowAttributes(long link, long window, long info);
+
+string HostName(long pointer) {
+    if (pointer == 0) { return ""; }
+    // Output names, bus members, unique bus names and our paths
+    // are ASCII. User text only goes out, encoded by Utf8.
+    let mut name = "";
+    let mut i = 0;
+    unsafe {
+        let bytes = (byte*)pointer;
+        while (i < 256) {
+            let c = (int)*(bytes + i);
+            if (c == 0) { return name; }
+            if (c < 32 || c >= 127) { return ""; }
+            let ch = (char)c;
+            name = $"{name}{ch}";
+            i += 1;
+        }
+    }
+    return "";
+}
+
+long Environment(string name) {
+    let key = Utf8(name);
+    unsafe { return getenv(key.Data); }
+}
+
+class HostLibrary : Drop {
+    long library;
+    public HostLibrary() { library = 0; }
+    public mut bool Load(string file) {
+        if (library == 0) {
+            let text = Utf8(file);
+            unsafe { library = dlopen(text.Data, 2); }
+        }
+        return library != 0;
+    }
+    public long Symbol(string name) {
+        let text = Utf8(name);
+        unsafe {
+            let result = dlsym(library, text.Data);
+            if (result == 0) { fail HostError.Read; }
+            return result;
+        }
+    }
+    mut void Drop() { unsafe { if (library != 0) { dlclose(library); } } }
+}
+static let busLibrary: Mutex<HostLibrary> = Mutex<HostLibrary>(HostLibrary());
+long DBus(string name) {
+    let library = busLibrary.Lock();
+    return library.Symbol($"dbus_{name}");
+}
+
+class PrivateBus : Drop {
+    public long Handle;
+    public PrivateBus(long address) {
+        Handle = address;
+        if (address != 0) {
+            unsafe {
+                let stay = (native fn(long, int) -> void)DBus("connection_set_exit_on_disconnect");
+                stay(address, 0);
+            }
+        }
+    }
+    mut void Drop() {
+        if (Handle != 0) {
+            unsafe {
+                let close = (native fn(long) -> void)DBus("connection_close");
+                let release = (native fn(long) -> void)DBus("connection_unref");
+                close(Handle); release(Handle);
+            }
+        }
+    }
+}
+
+// Iterators are stack-like cursors owned by the enclosing message.
+// x86-64 DBusMessageIter fits in 128 bytes, including reserved fields.
+class BusMessage : Drop {
+    public long Handle;
+    public BusMessage(long handle) { Handle = handle; }
+    mut void Drop() {
+        if (Handle != 0) {
+            unsafe {
+                let release = (native fn(long) -> void)DBus("message_unref");
+                release(Handle);
+            }
+        }
+    }
+    public int Kind() {
+        unsafe {
+            let get = (native fn(long) -> int)DBus("message_get_type");
+            return get(Handle);
+        }
+    }
+    public string Field(string field) {
+        unsafe {
+            let get = (native fn(long) -> long)DBus($"message_get_{field}");
+            return HostName(get(Handle));
+        }
+    }
+    public bool Matches(string signature) {
+        let sig = Utf8(signature);
+        unsafe {
+            let test = (native fn(long, long) -> int)DBus("message_has_signature");
+            return test(Handle, sig.Data) != 0;
+        }
+    }
+    public bool Send(long channel) {
+        if (Handle == 0) { return false; }
+        unsafe {
+            let send = (native fn(long, long, long) -> int)DBus("connection_send");
+            return send(channel, Handle, 0) != 0;
+        }
+    }
+    public BusMessage Reply() {
+        unsafe {
+            let reply = (native fn(long) -> long)DBus("message_new_method_return");
+            return BusMessage(reply(Handle));
+        }
+    }
+    public void Reject(long channel, string reason) {
+        let name = Utf8($"org.freedesktop.DBus.Error.{reason}");
+        let text = Utf8(reason);
+        unsafe {
+            let error = (native fn(long, long, long) -> long)DBus("message_new_error");
+            let reply = BusMessage(error(Handle, name.Data, text.Data));
+            reply.Send(channel);
+        }
+    }
+}
+BusMessage BusCall(string target, string path, string kind, string method) {
+    let service = Utf8(target);
+    let object = Utf8(path);
+    let category = Utf8(kind);
+    let name = Utf8(method);
+    unsafe {
+        let call = (native fn(long, long, long, long) -> long)DBus("message_new_method_call");
+        return BusMessage(call(service.Data, object.Data, category.Data, name.Data));
+    }
+}
+BusMessage BusSignal(string path, string kind, string signal) {
+    let object = Utf8(path);
+    let category = Utf8(kind);
+    let name = Utf8(signal);
+    unsafe {
+        let emit = (native fn(long, long, long) -> long)DBus("message_new_signal");
+        return BusMessage(emit(object.Data, category.Data, name.Data));
+    }
+}
+
+class BusReader {
+    Buffer iter;
+    public BusReader(in BusMessage message) {
+        iter = Buffer(128);
+        unsafe {
+            let beginIter = (native fn(long, long) -> int)DBus("message_iter_init");
+            beginIter(message.Handle, iter.Data);
+        }
+    }
+    public BusReader(in BusReader parent, int kind) {
+        if (parent.CurrentKind() != kind) { fail HostError.Invalid; }
+        iter = Buffer(128);
+        unsafe {
+            let descend = (native fn(long, long) -> void)DBus("message_iter_recurse");
+            descend(parent.iter.Data, iter.Data);
+        }
+    }
+    public int CurrentKind() {
+        unsafe {
+            let check = (native fn(long) -> int)DBus("message_iter_get_arg_type");
+            return check(iter.Data);
+        }
+    }
+    public bool Next() {
+        unsafe {
+            let step = (native fn(long) -> int)DBus("message_iter_next");
+            return step(iter.Data) != 0;
+        }
+    }
+    public long Read(int kind) {
+        let value = Buffer(8);
+        unsafe {
+            let check = (native fn(long) -> int)DBus("message_iter_get_arg_type");
+            if (check(iter.Data) != kind) { fail HostError.Invalid; }
+            let get = (native fn(long, long) -> void)DBus("message_iter_get_basic");
+            get(iter.Data, value.Data);
+            if (kind == 105) { return (long)*((int*)value.Data); }
+            return *((long*)value.Data);
+        }
+    }
+    public string Name() => HostName(Read(115));
+    public int Number() { unsafe { return (int)Read(105); } }
+    public int CoordinateType() { unsafe { return (int)Read(117); } }
+    public double RealValue() {
+        let nested = Buffer(128);
+        let data = Buffer(8);
+        unsafe {
+            let open = (native fn(long, long) -> void)DBus("message_iter_recurse");
+            let check = (native fn(long) -> int)DBus("message_iter_get_arg_type");
+            let get = (native fn(long, long) -> void)DBus("message_iter_get_basic");
+            if (check(iter.Data) != 118) { fail HostError.Invalid; }
+            open(iter.Data, nested.Data);
+            if (check(nested.Data) != 100) { fail HostError.Invalid; }
+            get(nested.Data, data.Data);
+            return *((double*)data.Data);
+        }
+    }
+    public int Id() {
+        let nested = Buffer(128);
+        let data = Buffer(8);
+        unsafe {
+            let open = (native fn(long, long) -> void)DBus("message_iter_recurse");
+            let check = (native fn(long) -> int)DBus("message_iter_get_arg_type");
+            let get = (native fn(long, long) -> void)DBus("message_iter_get_basic");
+            if (check(iter.Data) != 118) { return -1; }
+            open(iter.Data, nested.Data);
+            if (check(nested.Data) != 105) { return -1; }
+            get(nested.Data, data.Data);
+            return *((int*)data.Data);
+        }
+    }
+}
+
+// A message must be discarded on any failed append. Do not send a
+// partial reply or continue using a failed child iterator.
+class BusWriter {
+    Buffer iter;
+    public BusWriter(in BusMessage message) {
+        if (message.Handle == 0) { fail HostError.Memory; }
+        iter = Buffer(1032);
+        unsafe {
+            let beginIter = (native fn(long, long) -> void)DBus("message_iter_init_append");
+            beginIter(message.Handle, iter.Data);
+        }
+    }
+    long Top() {
+        unsafe { return iter.Data + (long)(*((int*)(iter.Data + 1024))) * 128; }
+    }
+    public void Begin(int kind, string signature) {
+        let sig = Utf8(signature.Copy());
+        let top = Top();
+        if (top >= iter.Data + 896) { fail HostError.Invalid; }
+        unsafe {
+            let open = (native fn(long, int, long, long) -> int)DBus("message_iter_open_container");
+            if (open(top, kind, signature == "" ? (long)0 : sig.Data, top + 128) == 0) { fail HostError.Memory; }
+            let depth = (int*)(iter.Data + 1024);
+            *depth = *depth + 1;
+        }
+    }
+    public void End() {
+        let top = Top();
+        if (top <= iter.Data) { fail HostError.Invalid; }
+        unsafe {
+            let close = (native fn(long, long) -> int)DBus("message_iter_close_container");
+            if (close(top - 128, top) == 0) { fail HostError.Memory; }
+            let depth = (int*)(iter.Data + 1024);
+            *depth = *depth - 1;
+        }
+    }
+    public void Basic(int kind, long value) {
+        let data = Buffer(8);
+        unsafe {
+            let dst = (long*)data.Data;
+            *dst = value;
+            let append = (native fn(long, int, long) -> int)DBus("message_iter_append_basic");
+            if (append(Top(), kind, data.Data) == 0) { fail HostError.Memory; }
+        }
+    }
+    public void Number(int n) { Basic(105, (long)n); }
+    public void Real(int n) {
+        let data = Buffer(8);
+        unsafe {
+            *((double*)data.Data) = (double)n;
+            Basic(100, *((long*)data.Data));
+        }
+    }
+    public void Unsigned(int n) { Basic(117, (long)n); }
+    public void Boolean(bool b) { Basic(98, b ? (long)1 : (long)0); }
+    public void Text(string text) { let bytes = Utf8(text); Basic(115, bytes.Data); }
+    public void Path(string path) { let bytes = Utf8(path); Basic(111, bytes.Data); }
+    public void Struct() { Begin(114, ""); }
+    public void Array(string element) { Begin(97, element); }
+    public void Variant(string kind) { Begin(118, kind); }
+    public void Entry() { Begin(101, ""); }
+    public void Object(string name, string path) {
+        Struct();
+        Text(name); Path(path);
+        End();
+    }
+}

@@ -1,0 +1,208 @@
+module Recovery;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Area;
+import Storage.Below;
+import Storage.Failure;
+import Storage.ResultMessage;
+import Console.Emit;
+import Storage.OpenId;
+import Storage.Resolve;
+import Storage.Entries;
+import Storage.Active;
+import Storage.Payload;
+import Storage.Size;
+import Storage.Stage;
+import Storage.Publish;
+import Storage.Window;
+import Storage.ChangePhase;
+import Storage.PathLimit;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.FrameRead;
+import Platform.FrameWrite;
+import Processes.Lookup;
+import Processes.Ticket;
+import Processes.Entry;
+import Processes.Translate;
+import Access.Locate;
+import Access.Row;
+import Access.Limit;
+import Accounts.Home;
+import Accounts.Subject;
+import Settings.Owner;
+import Components.Copy;
+import Settings.PrivateName;
+import Broker.Input;
+import Broker.Output;
+
+// A private recovery record is an SLR1 header and up to 64 KiB of
+// document bytes. The volume's two generations and checksums protect
+// the header and body together. These records are never program data,
+// ordinary files, installed executables or permission decisions.
+int Header() => 24;
+int Matches(int record, int owner, int id) {
+    if (record < 0 || Fetch(record + 15) != 6 || Size(record) < Header() ||
+        Size(record) > 65536 + Header()) { return 0; }
+    let a = Payload(record);
+    return Get32(a) == 0x31524c53 && Get32(a + 4) == owner && Get32(a + 8) == id &&
+        Get32(a + 12) > 0 && Get32(a + 16) == Size(record) - Header() && Get32(a + 20) == 0 ? 1 : 0;
+}
+int InUse(int id) {
+    let mut i = 0;
+    while (i < Limit()) {
+        let r = Row(i);
+        if (Get32(r) > 0 && Get32(r + 20) > 0 && Get32(r + 28) == id) { return 1; }
+        i += 1;
+    }
+    return 0;
+}
+int Find(int owner, int id) {
+    // Generation counters are local to a slot. Offer each unclaimed
+    // draft in stable slot order, without comparing unrelated counters.
+    let mut i = 0;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        if (Matches(a, owner, id) == 1) {
+            let record = Get32(a + 8) * Entries() + i;
+            if (InUse(record) == 0) { return record; }
+        }
+        i += 1;
+    }
+    return 0;
+}
+int Destination(int record) => PrivateName(Subject(), record, 114);
+
+
+int Transfer(int p, int address, int count, int read) {
+    if (count < 0 || count > 65536 || address < 0 || address % 4096 != 0 ||
+        address > 2147483647 - count) { return -3; }
+    let mut i = 0;
+    while (i < count) {
+        let size = count - i > 4096 ? 4096 : count - i;
+        let page = Translate(p, address + i, size, read);
+        if (page < 0) { return -3; }
+        let mut j = 0;
+        while (j < size) {
+            let offset = Stage() + Header() + i + j;
+            if (read == 1) { FrameWrite(page, j, Fetch(offset)); }
+            else { Put(offset, FrameRead(page, j)); }
+            j += 1;
+        }
+        i += size;
+    }
+    return 0;
+}
+
+int WriteDraft(int p, int row, int owner, int id, int address, int size, int version, int interrupt) {
+    if (version < 1 || Transfer(p, address, size, 0) != 0) { return -3; }
+    Set32(Stage(), 0x31524c53);
+    Set32(Stage() + 4, owner);
+    Set32(Stage() + 8, id);
+    Set32(Stage() + 12, version);
+    Set32(Stage() + 16, size);
+    Set32(Stage() + 20, 0);
+    let n = Destination(Get32(row + 28));
+    if (n < 1 || Publish(0, n, Stage(), size + Header(), interrupt, 11, -1, 0) != 0) { return -4; }
+    let saved = Resolve(0, n);
+    if (saved < 1) { return -4; }
+    Set32(row + 28, saved);
+    return 0;
+}
+
+
+// Reads acquire an exclusive claim on a single draft. A second editor
+// of the same file gets a separate record. Dropping the file handle or
+// losing its ticket releases the claim without deleting the record.
+int Draft(int p, int op) {
+    if (Get32(35132) != 0 || ChangePhase() != 0) { return -6; }
+    let h = Input(p, 0);
+    let id = Lookup(p, h, 3, 3);
+    if (id < 0) { return id; }
+    let user = Subject();
+    let owner = Owner(user);
+    let row = Locate(Ticket(Entry(p, h)));
+    if (user < 1 || owner < 0 || row < 0 || Get32(row + 4) != user ||
+        Get32(row + 12) != id || Get32(row + 20) != p + 1) { return -1; }
+    let mut claim = Get32(row + 28);
+    if (op == 76) { Set32(row + 28, 0); return 0; }
+    if (claim > 0 && Matches(OpenId(claim), owner, id) != 1) { return -1; }
+    if (op == 75) {
+        if (claim == 0) { return 0; }
+        let path = Destination(claim);
+        if (path <= 0 || Publish(0, path, 0, 0, -1, 10, -1, 0) != 0) { return -4; }
+        Set32(row + 28, 0);
+        return 0;
+    }
+    let address = Input(p, 8);
+    let capacity = Input(p, 4);
+    if (op == 74) { return WriteDraft(p, row, owner, id, address, capacity, Input(p, 12), -1); }
+    if (op != 73) { return -1; }
+    if (claim == 0) { claim = Find(owner, id); }
+    if (claim == 0) { return 0; }
+    let file = OpenId(claim);
+    if (Matches(file, owner, id) != 1) { return -1; }
+    let count = Size(file) - Header();
+    if (capacity < count) { return -3; }
+    if (Window(claim, Header(), count, Stage() + Header()) != count) { return -4; }
+    if (Transfer(p, address, count, 1) != 0) { return -3; }
+    Set32(row + 28, claim);
+    Output(p, 12, Get32(Payload(file) + 12));
+    // One represents an unsaved edit that cleared the whole document.
+    return count + 1;
+}
+
+// Only the console and its terminal shell may enumerate an account's
+// private records. A draft survives renames and deletions. A copy always
+// requires an unused ordinary path and leaves the draft untouched.
+int Relative(int a, int home) {
+    let prefix = home == 0 ? 0 : Fetch(home + 12);
+    if (a < 0 || Below(a, home + 16, prefix) != 1) { return Print("(removed)"); }
+    let mut i = prefix > 0 ? prefix + 1 : 0;
+    Emit(47);
+    while (i < Fetch(a + 12)) { Emit(Fetch(a + 16 + i)); i += 1; }
+    return 0;
+}
+int ListDrafts() {
+    let owner = Owner(Subject());
+    let home = Home(Subject());
+    if (owner < 0 || home < 0) { return -1; }
+    let mut n = 0;
+    let mut i = 0;
+    while (i < Entries()) {
+        let a = Area(Active(i));
+        if (Fetch(a + 15) == 6) {
+            let source = Get32(Payload(a) + 8);
+            if (Matches(a, owner, source) == 1) {
+                Relative(a, home); Print("  ");
+                Relative(OpenId(source), home);
+                if (InUse(Get32(a + 8) * Entries() + i) != 0) { Print("  (open)"); }
+                else if (OpenId(source) > 0 && Get32(OpenId(source) + 4) != Get32(Payload(a) + 12)) {
+                    Print("  (changed)");
+                }
+                Emit(10); n += 1;
+            }
+        }
+        i += 1;
+    }
+    if (n == 0) { Print("No drafts\n"); }
+    return 0;
+}
+int ManageDraft(int record, int destination, int length, int discard) {
+    let file = OpenId(record);
+    let owner = Owner(Subject());
+    if (file < 0 || owner < 0 || Fetch(file + 15) != 6 ||
+        Matches(file, owner, Get32(Payload(file) + 8)) == 0) { return Failure("draft not found\n"); }
+    if (InUse(record) != 0) { return Failure("draft in use\n"); }
+    if (discard != 0) {
+        let path = Destination(record);
+        if (path < 1) { return Failure("draft not found\n"); }
+        return ResultMessage(Publish(0, path, 0, 0, -1, 10, -1, 0));
+    }
+    if (length <= 0 || length > PathLimit()) { return ResultMessage(3); }
+    if (Resolve(destination, length) >= 0) { return ResultMessage(7); }
+    let bytes = Size(file) - Header();
+    if (Window(record, Header(), bytes, Stage()) != bytes) { return Failure("read failed\n"); }
+    Copy(0, destination, length);
+    return ResultMessage(Publish(0, length, Stage(), bytes, -1, 0, -1, 0));
+}

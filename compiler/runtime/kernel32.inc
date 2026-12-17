@@ -297,6 +297,23 @@ os_write:
     jne os_bad
     mov rcx,[rax+8]
     call os_release
+    ; A windowed program can start without a console. Discard output
+    ; only for an absent standard stream. A supplied handle still uses
+    ; WriteFile, including its actual errors and short writes.
+    test byte [run_flags],4
+    jz .write
+    cmp edi,1
+    jb .write
+    cmp edi,2
+    ja .write
+    test rcx,rcx
+    jz .absent
+    cmp rcx,-1
+    jne .write
+.absent:
+    mov rax,r12
+    jmp os_done
+.write:
     mov rdx,rbx
     mov r8d,r12d
     lea r9,[LOCAL(1)]

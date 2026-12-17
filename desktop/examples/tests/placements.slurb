@@ -1,0 +1,83 @@
+module Greeting;
+import Windowing.Presenter;
+import Gui.Panel;
+import Gui.Placement;
+import Windowing.Window;
+import Gui.Button;
+import Gui.Control;
+import Gui.Command;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Theme;
+import Gui.GuiError;
+import Gui.TextField;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Image;
+import Graphics.Affine;
+import Graphics.Scale;
+
+// All of this must work without a connection to the display.
+int Offline() {
+    let a = GreetingForm("One");
+    let b = GreetingForm("Two");
+    let mut views = Presenter(Theme(false, 18));
+    views.Present();
+    let wrong = try views.Add(Window(a.Body, b.Layout(), 300, 120));
+    if (match wrong { Err(e) => !e.Is<GuiError>(), _ => true }) { return 1; }
+    let large = try views.Add(a.Body, a.Layout(), 10000, 10000);
+    if (match large { Err(e) => !e.Is<GuiError>(), _ => true }) { return 2; }
+    views.Add(a.Body, a.Layout(), 360, 100);
+    let twice = try views.Add(a.Body, a.Layout(), 300, 120);
+    if (match twice { Err(e) => !e.Is<GuiError>(), _ => true }) { return 3; }
+    a.Body.Detach();
+    views.Add(b.Body, b.Layout(), 360, 100);
+    b.Body.Close();
+    let later = Window(a.Body, a.Layout(), 360, 100);
+    views.Present();
+    if (!later.IsOpen()) { return 4; }
+    later.Close();
+    {
+        let mut unused = Presenter(Theme(false, 18));
+        unused.Add(a.Body, a.Layout(), 360, 100);
+    }
+    let reclaimed = Window(a.Body, a.Layout(), 360, 100);
+    reclaimed.Close();
+    a.Body.Close();
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 0) { return Offline(); }
+    if (args.Count != 2) { return 5; }
+    let title = args[0].Copy();
+    let a = GreetingForm(title.Copy());
+    let b = GreetingForm($"Peer {title}");
+    let source = a.Body;
+    let peer = b.Body;
+    let field = a.Name;
+    let mirror = b.Name;
+    let accept = b.Greet;
+    a.Greet.OnClick(() => {
+        mirror.SetText(field.Text());
+        accept.Click();
+        peer.SetTitle($"{title} {peer.Title()}");
+    });
+    source.OnClose(() => {
+        peer.Detach();
+        source.Detach();
+    });
+    let mut views = Presenter(Theme(false, 18));
+    views.Add(Window(source, a.Layout(), 360, 100));
+    views.Add(peer, b.Layout(), 360, 100);
+    views.Present();
+    if (!source.IsOpen() || !peer.IsOpen() || field.Text() != mirror.Text()) { return 6; }
+    let again = Window(peer, b.Layout(), 360, 100);
+    again.Close();
+    File.WriteBytes(args[1].Copy(), b.Render());
+    source.Close();
+    peer.Close();
+    return 0;
+}

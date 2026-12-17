@@ -1,0 +1,9 @@
+//! use after move
+module Completion;
+int Work() => 42;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let worker = spawn Work();
+    let value = wait worker;
+    return worker.IsCompleted() ? 0 : 1;
+}

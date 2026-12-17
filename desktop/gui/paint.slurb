@@ -1,0 +1,227 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+import Graphics.Paragraph;
+import Graphics.Rgba;
+
+public class Theme : Copy {
+    public uint Surface;
+    public uint Paper;
+    public uint Ink;
+    public uint Dim;
+    public uint Line;
+    public uint Accent;
+    public uint Selected;
+    public uint OnAccent;
+    public int TextSize;
+    public int Radius;
+    public Theme(bool contrast, int textSize) {
+        if (textSize < 12 || textSize > 48) { fail GuiError.InvalidLayout; }
+        TextSize = textSize;
+        Radius = 6;
+        Surface = contrast ? Rgba(0, 0, 0, 255) : Rgba(247, 248, 250, 255);
+        Paper = contrast ? Surface : Rgba(255, 255, 255, 255);
+        Ink = contrast ? Rgba(255, 255, 255, 255) : Rgba(26, 39, 54, 255);
+        Dim = contrast ? Rgba(192, 192, 192, 255) : Rgba(92, 106, 123, 255);
+        Line = contrast ? Ink : Rgba(167, 179, 192, 255);
+        Accent = contrast ? Rgba(255, 234, 80, 255) : Rgba(12, 102, 96, 255);
+        Selected = contrast ? Rgba(47, 84, 140, 255) : Rgba(210, 237, 234, 255);
+        OnAccent = contrast ? Surface : Paper;
+    }
+    public int MinimumHeight() => TextSize + 12 > 32 ? TextSize + 12 : 32;
+}
+
+// Make a wrapped label participate in the same logical constraint
+// system as the surrounding controls. Round outward to fit the last row.
+public int WrappedHeight(string caption, int width, Scale scale, Theme theme) {
+    let pixels = scale.Edge(width);
+    if (pixels <= 0) { fail GuiError.InvalidLayout; }
+    let height = scale.Edge(theme.TextSize);
+    let lines = Paragraph(caption, height, pixels);
+    let required = lines.Count() * (height + scale.Edge(4)) - scale.Edge(4);
+    let logical = scale.Logical(required);
+    return scale.Edge(logical) >= required ? logical : logical + 1;
+}
+
+Rect Inset(Rect box, int pad) => Rect(box.Left + pad, box.Top + pad, box.Right - pad, box.Bottom - pad);
+void Frame(ref Canvas c, Rect box, int radius, int line, uint edge, uint fill) {
+    c.Rounded(box, radius, edge);
+    c.Rounded(Inset(box, line), radius > line ? radius - line : 0, fill);
+}
+void PaintNode(ref Node item, ref Canvas c, ref Font font, Scale scale, Theme theme, bool enabled, bool focused) {
+    let box = scale.Pixels(item.Bounds.Copy());
+    if (box.Empty() || c.ClipBounds().Intersect(box).Empty()) { return; }
+    item.Details.Size(theme.TextSize);
+    let ink = enabled ? theme.Ink : theme.Dim;
+    let line = scale.Edge(1) < 1 ? 1 : scale.Edge(1);
+    let pad = scale.Edge(8);
+    let radius = scale.Edge(theme.Radius);
+    let center = box.Top + (box.Bottom - box.Top) / 2;
+    let y = center - font.Height() / 2;
+    if (item.Details.Custom || item.Kind == Role.Canvas) {
+        if (focused && enabled) {
+            c.Outline(Inset(box, 0 - scale.Edge(2)), theme.Accent);
+        }
+        return;
+    }
+    if (focused && enabled && item.Kind != Role.MenuItem) {
+        let ring = scale.Edge(3);
+        Frame(ref c, Inset(box, 0 - ring), radius + ring, line, theme.Accent, theme.Surface);
+    }
+    c.Save(); c.Clip(box);
+    if (item.Kind == Role.Button || item.Kind == Role.MenuItem) {
+        let primary = item.DefaultButton && enabled;
+        let fill = item.Pressed ? theme.Selected : (primary ? theme.Accent : theme.Paper);
+        let edge = primary ? theme.Accent : theme.Line;
+        if (item.Kind == Role.Button) { Frame(ref c, box, radius, line, edge, fill); }
+        else if (focused || item.Pressed) {
+            c.Rounded(Inset(box, line), radius, theme.Selected);
+            c.Rounded(Rect(box.Left + line, box.Top + pad, box.Left + 4 * line, box.Bottom - pad),
+                      line, theme.Accent);
+        }
+        let menu = item.Kind == Role.MenuItem;
+        let margin = menu ? pad + 4 * line : 2 * line;
+        let name = font.Elide(item.Caption.Copy(), box.Right - box.Left - 2 * margin);
+        let x = box.Left + (menu ? margin : (box.Right - box.Left - font.Width(name.Copy())) / 2);
+        font.Draw(ref c, x, y, name, primary && !item.Pressed ? theme.OnAccent : ink);
+    } else if (item.Kind == Role.Slider) {
+        PaintSlider(in item, ref c, scale, theme, box, enabled);
+    } else if (item.Kind == Role.Multiline) {
+        Frame(ref c, box, radius, line, focused ? theme.Accent : theme.Line, theme.Paper);
+        DrawLines(ref item, ref c, ref font, scale, theme, box, focused);
+    } else if (item.Kind == Role.Field) {
+        Frame(ref c, box, radius, line, focused ? theme.Accent : theme.Line, theme.Paper);
+        if (item.Details.Placeholder != "" && !item.Editor.Composing() && item.Editor.Text() == "") {
+            let left = box.Left + pad + 3 * line;
+            let room = box.Right - pad - left;
+            if (room > 0) {
+                let hint = font.Elide(item.Details.Placeholder.Copy(), room);
+                font.Draw(ref c, left, y, hint, theme.Dim);
+            }
+        }
+        let field = Rect(box.Left + pad, box.Top + line, box.Right - pad, box.Bottom - line);
+        let caret = item.Editor.DrawWithCaret(ref c, ref font, field, ink, theme.Selected, focused);
+        item.Details.Locate(caret);
+    } else if (item.Kind == Role.Choice) {
+        Frame(ref c, box, radius, line, theme.Line, item.Pressed ? theme.Selected : theme.Paper);
+        let mut value = "";
+        if (item.Items.Count > 0) { value = item.Items[item.Selected].Copy(); }
+        let w = box.Right - box.Left;
+        let label = font.Width(value.Copy());
+        let compact = label + 3 * pad + scale.Edge(9) > w;
+        let margin = compact ? scale.Edge(3) : pad;
+        let half = compact ? scale.Edge(3) : scale.Edge(4);
+        let arrow = 2 * half + 1;
+        let room = w - margin * 3 - arrow;
+        let name = font.Elide(value, room);
+        font.Draw(ref c, box.Left + margin, y, name, ink);
+        if (room >= 0) {
+            let mid = box.Right - margin - half - 1;
+            let top = center - half / 2;
+            let mut i = 0;
+            while (i <= half) {
+                c.Fill(Rect(mid - half + i, top + i, mid + half + 1 - i, top + i + 1), theme.Dim);
+                i += 1;
+            }
+        }
+    } else if (item.Kind == Role.Check || item.Kind == Role.Radio) {
+        let side = scale.Edge(18);
+        let mark = Rect(box.Left, center - side / 2, box.Left + side, center - side / 2 + side);
+        let radio = item.Kind == Role.Radio;
+        Frame(ref c, mark, radio ? side / 2 : radius / 2, line, item.Checked ? theme.Accent : theme.Line, theme.Paper);
+        if (item.Checked) { c.Rounded(Inset(mark, scale.Edge(4)), radio ? scale.Edge(5) : line, theme.Accent); }
+        let caption = item.Caption.Copy();
+        let room = box.Right - box.Left - side;
+        let gap = room >= font.Width(caption.Copy()) + pad ? pad : scale.Edge(4);
+        let name = font.Elide(caption, room - gap);
+        font.Draw(ref c, box.Left + side + gap, y, name, ink);
+    } else if (item.Kind == Role.Label) {
+        if (item.Details.Wrap) {
+            let lines = Paragraph(item.Caption.Copy(), font.Height(), box.Right - box.Left);
+            let mut top = box.Top;
+            let mut row = 0;
+            while (row < lines.Count() && top < box.Bottom) {
+                lines.DrawRow(ref c, ref font, row, box.Left, top, ink);
+                top += font.Height() + scale.Edge(4);
+                row += 1;
+            }
+        } else {
+            let name = font.Elide(item.Caption.Copy(), box.Right - box.Left);
+            font.Draw(ref c, box.Left, y, name, ink);
+        }
+    }
+    c.Restore();
+}
+
+// Query after painting the active panel. A read-only selection or a
+// hidden caret has no insertion point to offer to an input method.
+public Rect InputCaret(Panel panel) {
+    let owner = panel.Root();
+    let empty = Rect(0, 0, 0, 0);
+    let all = nodes.Lock();
+    if (!ContentShown(in all, owner)) { return empty; }
+    let mut i = 0;
+    while (i < all.Count) {
+        let item = all[i];
+        if (item.Owner == owner && item.Focused && item.Visible && !item.Details.ReadOnly &&
+            (item.Kind == Role.Field || item.Kind == Role.Multiline) && Available(in all, i)) {
+            return item.Details.Caret;
+        }
+        i += 1;
+    }
+    return empty;
+}
+
+// Draw controls over any client background, including a custom viewport.
+public void Paint(Panel panel, ref Canvas target, ref Font font, Scale scale, Theme theme) {
+    PaintLayer(panel, ref target, ref font, scale, theme, true);
+}
+
+// An embedded panel remembers its focused child when the user switches
+// panels. Only the currently active panel shows a caret and focus ring.
+public void PaintLayer(Panel panel, ref Canvas target, ref Font font, Scale scale, Theme theme, bool active) {
+    let owner = panel.Root();
+    if (font.Height() != scale.Edge(theme.TextSize)) { fail GuiError.InvalidLayout; }
+    let mut all = nodes.Lock();
+    if (!ContentShown(in all, owner)) { return; }
+    let mut menu = Rect(0, 0, 0, 0);
+    let mut i = 0;
+    while (i < all.Count) {
+        if (all[i].Owner == owner && all[i].Visible && all[i].Kind == Role.MenuItem) {
+            menu = menu.Union(scale.Pixels(all[i].Bounds.Copy()));
+        } else if (all[i].Owner == owner && all[i].Visible && all[i].Kind != Role.Panel && all[i].Kind != Role.Command) {
+            let enabled = Available(in all, i);
+            let focused = active && all[i].Focused;
+            let item = all.GetMut(i);
+            PaintNode(ref item, ref target, ref font, scale, theme, enabled, focused);
+        }
+        i += 1;
+    }
+    // Treat the whole menu as one surface over the other controls.
+    // Its background must also cover a custom canvas or a white page.
+    if (menu.Empty()) { return; }
+    let border = scale.Edge(1) < 1 ? 1 : scale.Edge(1);
+    let frame = Inset(menu, 0 - scale.Edge(4));
+    let radius = scale.Edge(theme.Radius + 2);
+    let offset = scale.Edge(3);
+    target.Rounded(Rect(frame.Left, frame.Top + offset, frame.Right, frame.Bottom + offset),
+                   radius, Rgba(18, 35, 48, 44));
+    Frame(ref target, frame, radius, border, theme.Line, theme.Paper);
+    i = 0;
+    while (i < all.Count) {
+        if (all[i].Owner == owner && all[i].Visible && all[i].Kind == Role.MenuItem) {
+            let enabled = Available(in all, i);
+            let focused = active && all[i].Focused;
+            let item = all.GetMut(i);
+            PaintNode(ref item, ref target, ref font, scale, theme, enabled, focused);
+        }
+        i += 1;
+    }
+}

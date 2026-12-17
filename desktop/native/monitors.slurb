@@ -1,0 +1,141 @@
+module Port;
+import Graphics.Rect;
+
+// X11 has a display-wide Xft.dpi. An optional map gives a monitor a
+// different value without making assumptions about its physical size.
+// Example SLURB_OUTPUT_SCALES=eDP-1=150,HDMI-1=100
+int MonitorScale(string settings, string name) {
+    if (name == "") { return 0; }
+    let mut key = "";
+    let mut percent = 0;
+    let mut value = false;
+    let mut valid = true;
+    let mut fallback = 0;
+    let list = $"{settings},";
+    foreach (ch in list.Scalars()) {
+        let c = (int)ch;
+        if (c == 44) {
+            if (valid && percent >= 50 && percent <= 400) {
+                if (key == name) { return percent; }
+                if (key == "*") { fallback = percent; }
+            }
+            key = ""; percent = 0; value = false; valid = true;
+        } else if (valid) {
+            if (value) {
+                if (c < 48 || c > 57 || percent > 40) { valid = false; }
+                else { percent = percent * 10 + c - 48; }
+            } else if (c == 61) { value = true; }
+            else { key = $"{key}{ch}"; }
+        }
+    }
+    return fallback;
+}
+
+// RandR 1.5 XRRMonitorInfo, 56 bytes on x86-64. Select by intersection
+// with the client rectangle. A moving peer keeps its previous density
+// on a tie. Only an opening peer needs the primary monitor as a fallback.
+long BestMonitor(long records, int count, Rect client, bool moving) {
+    if (records == 0 || count < 1 || count > 256 || client.Empty()) { return 0; }
+    let mut best = (long)0;
+    let mut area = (long)0;
+    let mut i = 0;
+    unsafe {
+        while (i < count) {
+            let p = (int*)(records + (long)i * 56);
+            let x = *(p + 5);
+            let y = *(p + 6);
+            let w = *(p + 7);
+            let h = *(p + 8);
+            if (x >= -65536 && x <= 65536 && y >= -65536 && y <= 65536 &&
+                w > 0 && w <= 65536 && h > 0 && h <= 65536) {
+                let r = client.Intersect(Rect(x, y, x + w, y + h));
+                if (!r.Empty()) {
+                    let pixels = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+                    if (pixels == area && moving) { best = -1; }
+                    else if (pixels > area || (pixels == area && *(p + 2) != 0)) {
+                        best = *((long*)p); area = pixels;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    return best;
+}
+
+extern "native" long XGetAtomName(long link, long atom);
+
+Rect ClientOnRoot(long link, long window, long root) {
+    if (window == 0) { return Rect(0, 0, 1, 1); }
+    let info = Buffer(256);
+    unsafe {
+        let p = (int*)info.Data;
+        if (XGetWindowAttributes(link, window, info.Data) == 0 ||
+            XTranslateCoordinates(link, window, root, 0, 0, info.Data, info.Data + 4, info.Data + 16) == 0) {
+            return Rect(0, 0, 0, 0);
+        }
+        return Rect(*p, *(p + 1), *p + *(p + 2), *(p + 1) + *(p + 3));
+    }
+}
+
+// Keep the library alive until the X connections have closed. Xlib
+// may retain extension callbacks after the first version query.
+class MonitorLibrary {
+    HostLibrary library;
+    bool started;
+    string settings;
+    long version;
+    long query;
+    long release;
+
+    public MonitorLibrary() {
+        library = HostLibrary(); started = false; settings = "";
+        version = 0; query = 0; release = 0;
+    }
+    mut void Start() {
+        started = true;
+        settings = HostName(Environment("SLURB_OUTPUT_SCALES"));
+        if (settings == "" || !library.Load("libXrandr.so.2")) { return; }
+        version = library.Symbol("XRRQueryVersion");
+        release = library.Symbol("XRRFreeMonitors");
+        query = library.Symbol("XRRGetMonitors");
+    }
+
+    public mut int Select(long link, long window, bool moving) {
+        if (!started) { Start(); }
+        if (query == 0) { return -1; }
+        let memory = Buffer(16);
+        unsafe {
+            let data = (int*)memory.Data;
+            let check = (native fn(long, long, long) -> int)version;
+            if (check(link, memory.Data, memory.Data + 4) == 0 ||
+                *data < 1 || (*data == 1 && *(data + 1) < 5)) { return -1; }
+            let root = XDefaultRootWindow(link);
+            let client = ClientOnRoot(link, window, root);
+            if (client.Empty()) { return 0; }
+            let fetch = (native fn(long, long, int, long) -> long)query;
+            let freeList = (native fn(long) -> void)release;
+            let records = fetch(link, root, 1, memory.Data + 8);
+            if (records == 0) { return 0; }
+            let atom = BestMonitor(records, *(data + 2), client, moving);
+            freeList(records);
+            if (atom <= 0) { return (int)atom; }
+            let text = XGetAtomName(link, atom);
+            if (text == 0) { return 0; }
+            let name = HostName(text);
+            XFree(text);
+            return MonitorScale(settings, name);
+        }
+    }
+}
+
+static let monitorService: Mutex<MonitorLibrary> = Mutex<MonitorLibrary>(MonitorLibrary());
+
+int MovedDensity(long link, long window) => OutputDensity(link, window, true);
+int OutputDensity(long link, long window, bool moving) {
+    let mut library = monitorService.Lock();
+    let value = try library.Select(link, window, moving);
+    let scale = match value { Ok(n) => n, Err(_) => -1 };
+    if (scale < 0) { return 0; }
+    return scale == 0 ? ResourceDensity(link) : scale;
+}

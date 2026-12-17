@@ -1,0 +1,109 @@
+module Models;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Rgba;
+import Graphics.Vertex;
+import Graphics.Mesh;
+import Graphics.Pipeline;
+import Graphics.RenderPass;
+import Graphics.Fragment;
+import Graphics.DepthBuffer;
+import Graphics.SoftwareDevice;
+import Graphics.Sampling;
+import Graphics.PixelFormat;
+import Graphics.ImageUse;
+import Graphics.ImageSpec;
+import Graphics.Provider;
+import Graphics.DeviceInfo;
+import Graphics.RenderDevice;
+import Graphics.DrawOptions;
+import Graphics.DrawCall;
+import Graphics.RenderBatch;
+import Graphics.RenderFrame;
+import Graphics.GraphicsError;
+import Scene.World;
+import Scene.Camera;
+import Scene.Perspective;
+import Scene.Transform;
+import Scene.Model;
+import Scene.Material;
+import Scene.SceneError;
+
+Model Tile(Transform pose, uint color) {
+    let mut shape = Mesh();
+    shape.Add(Vertex(-1.0, 1.0, 0.0, 1.0, 0.0, 0.0));
+    shape.Add(Vertex(-1.0,-1.0, 0.0, 1.0, 0.0, 1.0));
+    shape.Add(Vertex( 1.0,-1.0, 0.0, 1.0, 1.0, 1.0));
+    shape.Add(Vertex( 1.0, 1.0, 0.0, 1.0, 1.0, 0.0));
+    shape.Triangle(0, 1, 2); shape.Triangle(0, 2, 3);
+    let mut texture = Image(1, 1, 3);
+    texture.Store(0, 0, Rgba(255, 255, 255, 255));
+    return Model(shape, texture, pose, Material(color, true));
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let identity = Transform();
+    let turn = identity.Turn(0.0, 0.0, 3.0, 3.0).Stretch(1.0, 2.0, 1.0).Shift(4.0, 8.0, 0.0);
+    let p = turn.Apply(Vertex(1.0, 2.0, 0.0, 1.0, 0.25, 0.5));
+    if (p.X != 2.0 || p.Y != 10.0 || p.U != 0.25 || p.V != 0.5) { return 1; }
+    let invalid = try identity.Turn(0.0, 0.0, 0.0, 0.0);
+    if (match invalid { Ok(_) => true, Err(e) => !e.Is<SceneError>() }) { return 2; }
+    let badLens = try Perspective(1.0, 2.0, 1.0);
+    if (match badLens { Ok(_) => true, Err(_) => false }) { return 3; }
+    let eye = Camera(identity.Shift(0.0, 0.0, -2.0), Perspective(1.0, 1.0, 8.0));
+    let white = Rgba(255, 255, 255, 255);
+    let red = Rgba(204, 53, 27, 255);
+    let blue = Rgba(12, 54, 188, 255);
+    let mut world = World(white);
+    world.Add("front", Tile(identity, red));
+    world.Add("back", Tile(identity.Shift(0.0, 0.0, -2.0), blue));
+    let duplicate = try world.Add("back", Tile(identity, blue));
+    if (match duplicate { Ok() => true, Err(_) => false }) { return 4; }
+    let mut device = SoftwareDevice(true);
+    let mut frame = Canvas(Image(46, 29, 49));
+    let view = Rect(3, 5, 43, 25);
+    world.Paint(ref device, ref frame, view, eye);
+    if (frame.Damage() != view || device.Completed() != 2) { return 5; }
+    let recording = world.Record(ImageSpec(40, 20, 43, PixelFormat.Argb32), eye);
+    if (recording.Count() != 2) { return 15; }
+    if (frame.View().Pixel(23, 15) != red || frame.View().Pixel(17, 15) != white ||
+        frame.View().Pixel(18, 10) != red || frame.View().Pixel(23, 9) != white) { return 6; }
+    world.Move("front", identity.Shift(2.0, 0.0, 0.0));
+    // Edits after recording must leave every pixel in flight intact.
+    let recorded = RenderFrame(ref device, recording);
+    let mut compare = Canvas(Image(46, 29, 49));
+    compare.DrawImage(recorded.View(), view);
+    if (compare.View().Words() != frame.View().Words() || device.Completed() != 3) { return 16; }
+    frame.Acknowledge();
+    frame.Save(); frame.Clip(Rect(20, 12, 27, 18));
+    world.Paint(ref device, ref frame, view, eye);
+    frame.Restore();
+    if (frame.View().Pixel(23, 15) != blue || frame.View().Pixel(18, 10) != red ||
+        frame.Damage() != Rect(20, 12, 27, 18)) { return 7; }
+    let mut page = Image(2, 2, 4);
+    let black = Rgba(0, 0, 0, 255);
+    page.Paint(page.Bounds(), black, true);
+    world.SetTexture("back", page);
+    world.Paint(ref device, ref frame, view, eye);
+    if (frame.View().Pixel(23, 15) != black || frame.View().Pixel(18, 10) != white) { return 13; }
+    let gone = try world.SetTexture("missing", Image(1, 1, 1));
+    if (match gone { Ok() => true, Err(_) => false }) { return 14; }
+    let snapshot = frame.View().Clone();
+    world.Move("back", identity.Shift(2000000.0, 0.0, 0.0));
+    frame.Acknowledge();
+    let broken = try world.Paint(ref device, ref frame, view, eye);
+    if (match broken { Ok() => true, Err(_) => false }) { return 8; }
+    if (frame.View().Words() != snapshot.Words() || !frame.Damage().Empty()) { return 9; }
+    let removed = world.Remove("back");
+    let stale = try world.Move("back", identity);
+    if (match stale { Ok() => true, Err(_) => false }) { return 10; }
+    device.Disconnect();
+    let lost = try world.Paint(ref device, ref frame, view, eye);
+    if (match lost { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 11; }
+    frame.Outline(view, red);
+    if (frame.View().Pixel(3, 5) != red) { return 12; }
+    return 0;
+}

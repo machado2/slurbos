@@ -242,6 +242,31 @@ screen_device_copy:
     rep movsb
     ret
 screen_device_show:
+%ifdef TRACE_SCREEN
+    ; Test builds alone may send damage and the affected rows to a pipe.
+    ; Keep the host's native window and the normal kernel output untouched.
+    cmp dword [screen_window],0
+    jne .native
+    sub rsp,40
+    mov dword [rsp],"SRF1"
+    mov [rsp+4],edi                     ; x, y, width, height
+    mov [rsp+8],esi
+    mov [rsp+12],edx
+    mov [rsp+16],ecx
+    mov rcx,rsp
+    mov edx,20
+    call native_stderr
+    mov eax,[rsp+8]
+    imul eax,SCREEN_WIDTH*4
+    lea rcx,[surface]
+    add rcx,rax
+    mov edx,[rsp+16]
+    imul edx,SCREEN_WIDTH*4
+    call native_stderr
+    add rsp,40
+    ret
+.native:
+%endif
     cmp dword [screen_window],0
     je .done
     sub rsp,8

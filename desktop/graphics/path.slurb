@@ -1,0 +1,474 @@
+module Graphics;
+
+// Flatten after measuring the curve in device space. Each control point
+// is compared to the straight chord elevated to a cubic. The convex hull
+// property bounds the deviation, even for loops and reversing tangents.
+bool Flat(Knot a, Knot b, Knot c, Knot d, Affine m) {
+    let u = a.Map(m);
+    let v = b.Map(m);
+    let w = c.Map(m);
+    let z = d.Map(m);
+    let x = 3.0 * v.X - 2.0 * u.X - z.X;
+    let y = 3.0 * v.Y - 2.0 * u.Y - z.Y;
+    let p = 3.0 * w.X - 2.0 * z.X - u.X;
+    let q = 3.0 * w.Y - 2.0 * z.Y - u.Y;
+    return x * x + y * y <= 0.140625 && p * p + q * q <= 0.140625;
+}
+
+public enum LineCap { Butt, Round, Square }
+public enum LineJoin { Bevel, Round, Miter }
+
+// Limit the miter length as a multiple of the pen radius. Reject invalid
+// styles before they can be applied to a partially drawn path.
+public class Pen : Copy {
+    double width;
+    LineCap cap;
+    LineJoin cornerStyle;
+    double limit;
+    public Pen(double size, LineCap ending, LineJoin corner, double miterLimit) {
+        if (!InRange(size) || !(size * 0.5 > 0.0) || !InRange(miterLimit) || !(miterLimit >= 1.0)) {
+            fail GraphicsError.BadPath;
+        }
+        width = size; cap = ending; cornerStyle = corner; limit = miterLimit;
+    }
+    public double Width() => width;
+    public LineCap Cap() => cap;
+    public LineJoin Join() => cornerStyle;
+    public double Limit() => limit;
+}
+
+// Walk the flattened contour in local units. A positive phase consumes
+// that much of the pattern at the start of every contour. If the number
+// of entries is odd the second traversal exchanges paint and gaps.
+class DashCursor {
+    Vector<double> spans;
+    int cycle;
+    int firstIndex;
+    double initial;
+    int index;
+    public double Remaining;
+    public DashCursor(Vector<double> lengths, double phase) {
+        if (!InRange(phase)) { fail GraphicsError.BadPath; }
+        if (lengths.Count > 256) { fail GraphicsError.Limit; }
+        let mut total = 0.0;
+        foreach (length in lengths) {
+            if (!InRange(length) || !(length >= 0.000001)) { fail GraphicsError.BadPath; }
+            total = total + length;
+        }
+        cycle = lengths.Count * (1 + lengths.Count % 2);
+        firstIndex = 0;
+        initial = 0.0;
+        if (cycle > 0) {
+            if (lengths.Count % 2 != 0) { total = total + total; }
+            let mut skip = phase - (double)(long)(phase / total) * total;
+            if (skip < 0.0) { skip = skip + total; }
+            while (firstIndex < cycle && skip >= lengths[firstIndex % lengths.Count]) {
+                skip = skip - lengths[firstIndex % lengths.Count].Copy();
+                firstIndex += 1;
+            }
+            if (firstIndex == cycle) { firstIndex = 0; skip = 0.0; }
+            initial = lengths[firstIndex % lengths.Count].Copy() - skip;
+        }
+        spans = lengths;
+        index = firstIndex;
+        Remaining = initial;
+    }
+    public bool Solid() => cycle == 0;
+    public bool Paint() => index % 2 == 0;
+    public mut void Restart() { index = firstIndex; Remaining = initial; }
+    public mut void Next() {
+        index = (index + 1) % cycle;
+        Remaining = spans[index % spans.Count].Copy();
+    }
+}
+
+// Build all stroke pieces in path space. One nonzero fill is the union
+// across all subpaths, so crossing a translucent stroke paints only once.
+class PathBuilder {
+    Edges edges;
+    Affine matrix;
+    double radius;
+    Vector<Knot> circle;
+    int emitted;
+    Pen pen;
+    Knot initial;
+    Knot previous;
+    bool started;
+    bool firstInk;
+    bool lastInk;
+    DashCursor dash;
+    Vector<Path> capture;
+    public PathBuilder(Rect bounds, Affine m, bool stroke, Pen style, DashCursor cursor) {
+        dash = cursor;
+        capture = Vector<Path>();
+        firstInk = false;
+        lastInk = false;
+        let r = stroke ? style.Width() * 0.5 : 0.0;
+        pen = style;
+        initial = Knot(0.0, 0.0);
+        previous = initial;
+        started = false;
+        edges = Edges(bounds);
+        matrix = m;
+        radius = r;
+        circle = Vector<Knot>();
+        emitted = 0;
+        if (!bounds.Empty() && r > 0.0 && (style.Cap() == LineCap.Round || style.Join() == LineJoin.Round)) {
+            let w = Length2D(m.X(r, 0.0) - m.X(0.0, 0.0), m.Y(r, 0.0) - m.Y(0.0, 0.0));
+            let h = Length2D(m.X(0.0, r) - m.X(0.0, 0.0), m.Y(0.0, r) - m.Y(0.0, 0.0));
+            let mut count = 8;
+            while ((double)(count * count) < 40.0 * (w + h)) {
+                if (count >= 16384) { fail GraphicsError.Limit; }
+                count *= 2;
+            }
+            let mut i = 0;
+            while (i < count) {
+                let angle = 6.283185307179586 * (double)i / (double)count;
+                circle.Add(Knot(r * Sine(angle + 1.5707963267948966), r * Sine(angle)));
+                i += 1;
+            }
+        }
+    }
+    mut void Charge(int count) {
+        emitted += count;
+        if (emitted > 262144) { fail GraphicsError.Limit; }
+    }
+    mut void Cap(Knot center) {
+        if (radius == 0.0) { return; }
+        Charge(circle.Count);
+        let tail = circle[circle.Count - 1].Copy();
+        let mut a = Knot(center.X + tail.X, center.Y + tail.Y).Map(matrix);
+        foreach (offset in circle) {
+            let b = Knot(center.X + offset.X, center.Y + offset.Y).Map(matrix);
+            edges.Add(a, b);
+            a = b;
+        }
+    }
+    // Every strip, cap and corner winds in the same direction, including
+    // left turns. Reflection by the drawing matrix reverses all of them.
+    mut void Strip(Knot a, Knot b, Knot normal) {
+        Charge(4);
+        let x = normal.X * radius;
+        let y = normal.Y * radius;
+        let p = Knot(a.X + x, a.Y + y).Map(matrix);
+        let q = Knot(b.X + x, b.Y + y).Map(matrix);
+        let r = Knot(b.X - x, b.Y - y).Map(matrix);
+        let s = Knot(a.X - x, a.Y - y).Map(matrix);
+        edges.Add(p, q); edges.Add(q, r); edges.Add(r, s); edges.Add(s, p);
+    }
+    mut void EndCap(Knot center, Knot normal) {
+        if (pen.Cap() == LineCap.Round) { Cap(center); }
+        else if (pen.Cap() == LineCap.Square) {
+            let tip = Knot(center.X - normal.Y * radius, center.Y + normal.X * radius);
+            Strip(center, tip, normal);
+        }
+    }
+    mut void Corner(Knot center, Knot before, Knot after) {
+        if (pen.Join() == LineJoin.Round) { Cap(center); return; }
+        let turn = before.X * after.Y - before.Y * after.X;
+        if (turn == 0.0) { return; }
+        let a = turn > 0.0 ? before : Knot(0.0 - after.X, 0.0 - after.Y);
+        let b = turn > 0.0 ? after : Knot(0.0 - before.X, 0.0 - before.Y);
+        let o = center.Map(matrix);
+        let p = Knot(center.X + radius * a.X, center.Y + radius * a.Y).Map(matrix);
+        let q = Knot(center.X + radius * b.X, center.Y + radius * b.Y).Map(matrix);
+        let x = a.X + b.X;
+        let y = a.Y + b.Y;
+        let size = x * x + y * y;
+        // Project the bisector onto either outer normal. Its intersection
+        // with both offset lines has length 2r / |a+b|. Bevel sharp turns
+        // before dividing, including near-reversals.
+        if (pen.Join() == LineJoin.Miter && size * pen.Limit() * pen.Limit() >= 4.0) {
+            let length = 2.0 * radius / size;
+            let tip = Knot(center.X + x * length, center.Y + y * length).Map(matrix);
+            Charge(4);
+            edges.Add(o, p); edges.Add(p, tip); edges.Add(tip, q); edges.Add(q, o);
+        } else {
+            Charge(3);
+            edges.Add(o, p); edges.Add(p, q); edges.Add(q, o);
+        }
+    }
+    // Defer the first and last cap until we know whether the seam is
+    // a continuous painted join. A gap ending on a corner has no join.
+    mut void Span(Knot a, Knot b, Knot normal, bool ink) {
+        if (!started) { initial = normal; firstInk = ink; started = true; }
+        else if (ink && lastInk) { Corner(a, previous, normal); }
+        else if (lastInk) { EndCap(a, previous); }
+        else if (ink) { EndCap(a, Knot(0.0 - normal.X, 0.0 - normal.Y)); }
+        if (ink) { Strip(a, b, normal); }
+        previous = normal;
+        lastInk = ink;
+    }
+    public mut void Line(Knot a, Knot b) {
+        if (capture.Count != 0) {
+            b.Map(matrix);
+            let result = capture.GetMut(0);
+            result.LineTo(b.X, b.Y);
+            return;
+        }
+        if (radius == 0.0) {
+            Charge(1);
+            edges.Add(a.Map(matrix), b.Map(matrix));
+            return;
+        }
+        let dx = b.X - a.X;
+        let dy = b.Y - a.Y;
+        let length = Length2D(dx, dy);
+        if (length == 0.0) { return; }
+        let normal = Knot(dy / length, (0.0 - dx) / length);
+        if (dash.Solid()) { Span(a, b, normal, true); return; }
+        let mut at = 0.0;
+        let mut point = a;
+        while (at < length) {
+            let left = length - at;
+            let step = dash.Remaining;
+            if (step < left) {
+                let next = at + step;
+                if (next <= at) { fail GraphicsError.Limit; }
+                let t = next / length;
+                let split = Knot(a.X + dx * t, a.Y + dy * t);
+                Span(point, split, normal, dash.Paint());
+                dash.Next();
+                point = split;
+                at = next;
+            } else {
+                Span(point, b, normal, dash.Paint());
+                if (step == left) { dash.Next(); }
+                else { dash.Remaining = step - left; }
+                break;
+            }
+        }
+    }
+    public mut void Finish(Knot home, Knot last, bool closed) {
+        if (capture.Count != 0) { return; }
+        if (radius == 0.0) { Line(last, home); return; }
+        if (closed) { Line(last, home); }
+        if (started) {
+            if (closed && firstInk && lastInk) { Corner(home, previous, initial); }
+            else {
+                if (firstInk) { EndCap(home, Knot(0.0 - initial.X, 0.0 - initial.Y)); }
+                if (lastInk) { EndCap(last, previous); }
+            }
+        } else if (pen.Cap() == LineCap.Round && !closed && dash.Paint()) {
+            Cap(home);
+        }
+        started = false;
+        dash.Restart();
+    }
+    public mut void Curve(Knot a, Knot b, Knot c, Knot d, int depth) {
+        if (Flat(a, b, c, d, matrix)) { Line(a, d); return; }
+        if (depth >= 16) { fail GraphicsError.Limit; }
+        let ab = a.Mid(b);
+        let bc = b.Mid(c);
+        let cd = c.Mid(d);
+        let abc = ab.Mid(bc);
+        let bcd = bc.Mid(cd);
+        let mid = abc.Mid(bcd);
+        Curve(a, ab, abc, mid, depth + 1);
+        Curve(mid, bcd, cd, d, depth + 1);
+    }
+    mut void Build(in Vector<int> verbs, in Vector<Knot> points) {
+        let mut home = Knot(0.0, 0.0);
+        let mut prev = home;
+        let mut active = false;
+        let mut segment = false;
+        let mut k = 0;
+        foreach (verb in verbs) {
+            if (verb == 0) {
+                if (active && segment) { Finish(home, prev, false); }
+                home = points[k].Copy();
+                k += 1;
+                prev = home; active = true; segment = false;
+                if (capture.Count != 0) {
+                    home.Map(matrix);
+                    let result = capture.GetMut(0);
+                    result.MoveTo(home.X, home.Y);
+                }
+            } else if (verb == 4) {
+                if (capture.Count != 0) {
+                    let result = capture.GetMut(0);
+                    result.Close();
+                } else if (segment) { Finish(home, prev, true); }
+                active = false;
+            } else {
+                segment = true;
+                let last = points[k + verb - 1].Copy();
+                if (verb == 1) { Line(prev, last); }
+                else if (verb == 2) {
+                    let control = points[k].Copy();
+                    let b = Knot((prev.X + 2.0 * control.X) / 3.0, (prev.Y + 2.0 * control.Y) / 3.0);
+                    let d = Knot((last.X + 2.0 * control.X) / 3.0, (last.Y + 2.0 * control.Y) / 3.0);
+                    Curve(prev, b, d, last, 0);
+                } else {
+                    Curve(prev, points[k].Copy(), points[k + 1].Copy(), last, 0);
+                }
+                k += verb;
+                prev = last;
+            }
+        }
+        if (active && segment) { Finish(home, prev, false); }
+    }
+    // Run exactly the same subdivision as the direct renderer, stopping
+    // before implicit closure, dashing or stroke expansion.
+    public mut Path Flatten(in Vector<int> verbs, in Vector<Knot> points) {
+        matrix.Inverse();
+        capture.Add(Path());
+        Build(in verbs, in points);
+        return capture.RemoveAt(0);
+    }
+    public mut CoverageMask Mask(int w, int h, FillRule rule, in Vector<int> verbs, in Vector<Knot> points) {
+        matrix.Inverse();
+        Build(in verbs, in points);
+        return CoverageMask(w, h, matrix, edges.Samples(rule));
+    }
+    public mut void PaintImage(ref Canvas c, in Image source, Affine fromImage, Sampling filter, FillRule rule,
+                               in Vector<int> verbs, in Vector<Knot> points) {
+        matrix.Inverse();
+        fromImage.Inverse();
+        let inverse = fromImage.Then(matrix).Inverse();
+        if (c.ClipBounds().Empty()) { return; }
+        Build(in verbs, in points);
+        edges.Texture(ref c, in source, inverse, filter, rule);
+    }
+    public mut void Paint(ref Canvas c, in Brush brush, FillRule rule,
+                          in Vector<int> verbs, in Vector<Knot> points) {
+        let inverse = matrix.Inverse();
+        if (c.ClipBounds().Empty()) { return; }
+        Build(in verbs, in points);
+        let empty = Vector<uint>();
+        edges.Paint(ref c, in brush, inverse, rule, in empty, Sampler(0, 0, 0, Sampling.Nearest));
+    }
+}
+
+// Geometry is reusable. Fill closes each open contour implicitly. Stroke
+// leaves open contours open and closes only explicit Close commands.
+public class Path : Clone {
+    Vector<int> verbs;
+    Vector<Knot> points;
+    bool drawing;
+    public Path() { verbs = Vector<int>(); points = Vector<Knot>(); drawing = false; }
+    void Room(int n) { if (verbs.Count + n > 32768) { fail GraphicsError.Limit; } }
+    void Current() { if (!drawing) { fail GraphicsError.BadPath; } }
+    public mut void MoveTo(double x, double y) {
+        Room(1);
+        points.Add(Knot(x, y)); verbs.Add(0); drawing = true;
+    }
+    public mut void LineTo(double x, double y) {
+        Current(); Room(1);
+        points.Add(Knot(x, y)); verbs.Add(1);
+    }
+    public mut void QuadraticTo(double cx, double cy, double x, double y) {
+        Current(); Room(1);
+        let c = Knot(cx, cy);
+        let d = Knot(x, y);
+        points.Add(c); points.Add(d); verbs.Add(2);
+    }
+    public mut void CubicTo(double ax, double ay, double bx, double by, double x, double y) {
+        Current(); Room(1);
+        let a = Knot(ax, ay);
+        let b = Knot(bx, by);
+        let d = Knot(x, y);
+        points.Add(a); points.Add(b); points.Add(d); verbs.Add(3);
+    }
+    public mut void Close() { Current(); Room(1); verbs.Add(4); drawing = false; }
+    public mut void Box(double left, double top, double right, double bottom) {
+        Room(5);
+        if (!InRange(left) || !InRange(top) || !InRange(right) || !InRange(bottom) ||
+            left >= right || top >= bottom) { fail GraphicsError.BadPath; }
+        MoveTo(left, top); LineTo(right, top); LineTo(right, bottom);
+        LineTo(left, bottom); Close();
+    }
+    public mut void RoundedBox(double left, double top, double right, double bottom, double radius) {
+        if (!InRange(left) || !InRange(top) || !InRange(right) || !InRange(bottom) ||
+            left >= right || top >= bottom || !InRange(radius) || !(radius >= 0.0)) {
+            fail GraphicsError.BadPath;
+        }
+        if (radius == 0.0) { Box(left, top, right, bottom); return; }
+        Room(10);
+        let mut r = radius;
+        if (r * 2.0 > right - left) { r = (right - left) * 0.5; }
+        if (r * 2.0 > bottom - top) { r = (bottom - top) * 0.5; }
+        let t = r * 0.4477152501692064;
+        MoveTo(left + r, top);
+        LineTo(right - r, top);
+        CubicTo(right - t, top, right, top + t, right, top + r);
+        LineTo(right, bottom - r);
+        CubicTo(right, bottom - t, right - t, bottom, right - r, bottom);
+        LineTo(left + r, bottom);
+        CubicTo(left + t, bottom, left, bottom - t, left, bottom - r);
+        LineTo(left, top + r);
+        CubicTo(left, top + t, left + t, top, left + r, top);
+        Close();
+    }
+    public mut void Ellipse(double x, double y, double rx, double ry) {
+        Room(6);
+        if (!InRange(x - rx) || !InRange(y - ry) || !InRange(x + rx) ||
+            !InRange(y + ry) || !(rx > 0.0 && ry > 0.0)) { fail GraphicsError.BadPath; }
+        let kx = rx * 0.5522847498307936;
+        let ky = ry * 0.5522847498307936;
+        MoveTo(x + rx, y);
+        CubicTo(x + rx, y + ky, x + kx, y + ry, x, y + ry);
+        CubicTo(x - kx, y + ry, x - rx, y + ky, x - rx, y);
+        CubicTo(x - rx, y - ky, x - kx, y - ry, x, y - ry);
+        CubicTo(x + kx, y - ry, x + rx, y - ky, x + rx, y);
+        Close();
+    }
+    in Vector<int> Verbs() => verbs;
+    in Vector<Knot> Points() => points;
+    // The map determines the subdivision tolerance only. The returned
+    // line segments are still in local units so a caller can reposition,
+    // fill and stroke the result without transforming the paint twice.
+    public Path Flatten(Affine device) {
+        let pen = Pen(1.0, LineCap.Butt, LineJoin.Bevel, 1.0);
+        let mut builder = PathBuilder(Rect(0, 0, 0, 0), device, false, pen, DashCursor(Vector<double>(), 0.0));
+        return builder.Flatten(Verbs(), Points());
+    }
+    // Capture at a chosen pixel scale. A mask owns only the coverage
+    // values and the brush transform, so the path can change afterwards.
+    public CoverageMask FillMask(int w, int h, Affine matrix, FillRule rule) {
+        MaskSize(w, h);
+        let pen = Pen(1.0, LineCap.Butt, LineJoin.Bevel, 1.0);
+        let mut builder = PathBuilder(Rect(0, 0, w, h), matrix, false, pen, DashCursor(Vector<double>(), 0.0));
+        return builder.Mask(w, h, rule, Verbs(), Points());
+    }
+    public CoverageMask StrokeMask(int w, int h, Affine matrix, Pen pen, Vector<double> lengths, double phase) {
+        MaskSize(w, h);
+        let mut builder = PathBuilder(Rect(0, 0, w, h), matrix, true, pen, DashCursor(lengths, phase));
+        return builder.Mask(w, h, FillRule.NonZero, Verbs(), Points());
+    }
+    public CoverageMask StrokeMask(int w, int h, Affine matrix, Pen pen) {
+        return StrokeMask(w, h, matrix, pen, Vector<double>(), 0.0);
+    }
+    public void Fill(ref Canvas c, in Brush brush, Affine matrix, FillRule rule) {
+        let pen = Pen(1.0, LineCap.Butt, LineJoin.Bevel, 1.0);
+        let mut builder = PathBuilder(c.ClipBounds(), matrix.Then(c.Transform()), false, pen,
+                                      DashCursor(Vector<double>(), 0.0));
+        builder.Paint(ref c, in brush, rule, Verbs(), Points());
+    }
+    // Use one coverage pass for the outline, including holes, and one
+    // texture sample for each covered pixel. The image-to-local map
+    // positions the borrowed image independently of the path geometry.
+    public void FillImage(ref Canvas c, in Image source, Affine matrix, FillRule rule,
+                          Affine fromImage, Sampling filter) {
+        let pen = Pen(1.0, LineCap.Butt, LineJoin.Bevel, 1.0);
+        let mut builder = PathBuilder(c.ClipBounds(), matrix.Then(c.Transform()), false, pen,
+                                      DashCursor(Vector<double>(), 0.0));
+        builder.PaintImage(ref c, in source, fromImage, filter, rule, Verbs(), Points());
+    }
+    void DrawStroke(ref Canvas c, in Brush brush, Affine matrix, Pen pen, Vector<double> lengths, double phase) {
+        let mut builder = PathBuilder(c.ClipBounds(), matrix.Then(c.Transform()), true, pen,
+                                      DashCursor(lengths, phase));
+        builder.Paint(ref c, in brush, FillRule.NonZero, Verbs(), Points());
+    }
+    public void Stroke(ref Canvas c, in Brush brush, Affine matrix, double width) {
+        StrokeWith(ref c, in brush, matrix, Pen(width, LineCap.Round, LineJoin.Round, 4.0));
+    }
+    public void StrokeWith(ref Canvas c, in Brush brush, Affine matrix, Pen pen) {
+        DrawStroke(ref c, in brush, matrix, pen, Vector<double>(), 0.0);
+    }
+    public void StrokeDashed(ref Canvas c, in Brush brush, Affine matrix, Pen pen,
+                             Vector<double> lengths, double phase) {
+        if (lengths.Count == 0) { fail GraphicsError.BadPath; }
+        DrawStroke(ref c, in brush, matrix, pen, lengths, phase);
+    }
+}

@@ -1,0 +1,61 @@
+module Forms;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Label;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Theme;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Graphics.WritePpm;
+
+public void CompactCoffee(string base, Theme theme) {
+    let scale = Scale(100);
+    let mut font = Font(theme.TextSize);
+    let coffee = Coffee();
+    let h = 7 * (theme.MinimumHeight() - 8) + 24;
+    let mut order = Canvas(Image(208, h, 211));
+    coffee.Arrange(208, h, theme);
+    coffee.Draw(ref order, ref font, scale, theme);
+    WritePpm($"{base}-coffee.ppm", order.View());
+    coffee.Form.Close();
+}
+
+public int RenderForms(string prefix) {
+    let theme = Theme(false, 18);
+    let scale = Scale(100);
+    let mut face = Font(theme.TextSize);
+    let twice = Scale(200);
+    let mut large = Font(twice.Edge(theme.TextSize));
+    let tally = Tally();
+    let mut count = Canvas(Image(300, 200, 301));
+    tally.Draw(ref count, ref face, scale, theme);
+    WritePpm($"{prefix}-initial.ppm", count.View());
+    tally.Press("7");
+    tally.Draw(ref count, ref face, scale, theme);
+    WritePpm($"{prefix}-tally.ppm", count.View());
+    tally.Draw(ref count, ref large, twice, theme);
+    WritePpm($"{prefix}-tally200.ppm", count.View());
+    tally.Form.Close();
+
+    let coffee = Coffee();
+    let mut order = Canvas(Image(400, 360, 402));
+    coffee.Arrange(400, 360, theme);
+    InputText(coffee.Form, "ada", false);
+    Key(coffee.Form, 13);
+    if (coffee.Status.Text() != "ada  /  Medium  /  no milk") { return 1; }
+    coffee.Draw(ref order, ref face, scale, theme);
+    WritePpm($"{prefix}-order.ppm", order.View());
+    coffee.Arrange(200, 180, theme);
+    coffee.Draw(ref order, ref large, twice, theme);
+    WritePpm($"{prefix}-order200.ppm", order.View());
+    coffee.Form.Close();
+
+    return 0;
+}

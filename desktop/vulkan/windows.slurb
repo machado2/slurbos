@@ -1,0 +1,27 @@
+module Vulkan;
+extern "native" long LoadLibraryExA(long name, long file, int options);
+extern "native" long GetProcAddress(long library, long name);
+extern "native" int FreeLibrary(long library);
+
+long OpenLoader() {
+    let name = CString("vulkan-1.dll");
+    // Only the Windows system directory may provide the loader.
+    unsafe { return LoadLibraryExA(name.Data, 0, 0x800); }
+}
+long Lookup(long library, long name) { unsafe { return GetProcAddress(library, name); } }
+void Unload(long library) { unsafe { FreeLibrary(library); } }
+
+extern "native" int QueryPerformanceCounter(long record);
+extern "native" int QueryPerformanceFrequency(long record);
+long Timestamp() {
+    let ticks = Block(8);
+    let freq = Block(8);
+    unsafe {
+        if (QueryPerformanceFrequency(freq.Data) == 0 || QueryPerformanceCounter(ticks.Data) == 0) {
+            return 0;
+        }
+        let counter = *((long*)ticks.Data);
+        let hz = *((long*)freq.Data);
+        return (counter / hz) * 1000000 + (counter % hz) * 1000000 / hz;
+    }
+}

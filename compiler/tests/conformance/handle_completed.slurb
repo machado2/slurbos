@@ -1,0 +1,45 @@
+//= local thread pool root failed\n
+module Completion;
+
+enum Failure { Expected }
+static let gate: Mutex<bool> = Mutex(false);
+int Work() => 7;
+int Blocked() {
+    while (!*gate.Lock()) { Timer.Sleep(1); }
+    return 11;
+}
+int Broken() { fail Failure.Expected; }
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let local = start Work();
+    let early = local.IsCompleted();
+    Task.Yield();
+    let ready = local.IsCompleted() && local.IsCompleted();
+    let value = wait local;
+    Assert(!early && ready && value.OrPropagate() == 7);
+    let active = spawn Blocked();
+    Assert(!active.IsCompleted());
+    *gate.Lock() = true;
+    while (!active.IsCompleted()) { Timer.Sleep(1); }
+    let owned = active;
+    Assert(owned.IsCompleted());
+    let answer = wait owned;
+    Assert(answer.OrPropagate() == 11);
+    let pool = Executor.Submit(() => Work());
+    while (!pool.IsCompleted()) { Timer.Sleep(1); }
+    let result = wait pool;
+    Assert(result.OrPropagate() == 7);
+    let root = Executor.SubmitLocal(() => Work());
+    Assert(!root.IsCompleted());
+    Task.Yield();
+    Assert(root.IsCompleted());
+    let last = wait root;
+    Assert(last.OrPropagate() == 7);
+    let failed = spawn Broken();
+    while (!failed.IsCompleted()) { Timer.Sleep(1); }
+    let error = wait failed;
+    Assert(match error { Ok(_) => false, Err(e) => e.Is<Failure>() });
+    Print("local thread pool root failed\n");
+    return 0;
+}

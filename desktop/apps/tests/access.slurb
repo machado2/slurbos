@@ -1,0 +1,107 @@
+module AccessProbe;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Scale;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Button;
+import Gui.Command;
+import Gui.CheckBox;
+import Gui.RadioGroup;
+import Gui.RadioButton;
+import Gui.Label;
+import Gui.Slider;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Position;
+import Port.Peer;
+import Port.Desktop;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+import Port.Expose;
+import Port.Assist;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut desktop = Desktop();
+    let peer = desktop.Open("Slurb accessibility test", 380, 208, false);
+    let panel = Panel("Order form");
+    let label = Label(panel, "Customer");
+    let name = TextField(panel, "Name");
+    name.SetText("João");
+    label.Describe(name.View());
+    let enabled = CheckBox(panel, "Milk");
+    let submit = Button(panel, "Order");
+    let count = Label(panel, "Waiting");
+    let next = Button(panel, "Next");
+    let level = Slider(panel, "Balance", -20, 80, 5);
+    let rights = RadioGroup(panel);
+    let read = rights.Add("Read");
+    let edit = rights.Add("Edit");
+    read.Place(Rect(10, 160, 134, 194));
+    edit.Place(Rect(146, 160, 260, 194));
+    edit.OnSelect(() => { count.SetText("Editing"); });
+    level.SetValue(15);
+    level.OnChange(() => {
+        if (level.Stage() == Phase.End) { count.SetText($"Level {level.Value()}"); }
+    });
+    label.Place(Rect(10, 10, 100, 44));
+    name.Place(Rect(110, 10, 360, 44));
+    enabled.Place(Rect(10, 56, 105, 90));
+    submit.Place(Rect(120, 56, 230, 90));
+    count.Place(Rect(10, 110, 164, 146));
+    level.Place(Rect(170, 110, 360, 146));
+    next.Place(Rect(250, 56, 360, 90));
+    next.OnClick(() => { count.SetText("Continue"); });
+    submit.OnClick(() => {
+        count.SetText("Ordered");
+        submit.Enable(false);
+    });
+    name.Focus();
+    panel.SetDefaultButton(submit);
+    let scale = Scale(desktop.ScalePercent(peer));
+    Expose(peer, panel, scale);
+    let handle = peer.Handle();
+    Print($"Ready {handle} {scale.Percent()}\n");
+    let mut ordered = false;
+    while (panel.IsOpen()) {
+        let event = desktop.Wait();
+        if (event.Kind == Signal.Close) { break; }
+        if (event.Kind == Signal.Assist && Assist(peer, panel, scale, event)) {
+            if (count.Text() == "Continue") {
+                if (!enabled.IsChecked() || !ordered || level.Value() != -5 || !edit.IsSelected() || read.IsSelected()) { return 1; }
+                let dialog = Panel("Replacement");
+                let finish = Button(dialog, "Finish");
+                finish.Place(Rect(10, 10, 100, 44));
+                finish.OnClick(() => { dialog.Close(); });
+                // Filler and a new button at the same ordinal, caption
+                // and location as the button the external client used.
+                let a = Label(dialog, "A");
+                let b = Label(dialog, "B");
+                let c = Label(dialog, "C");
+                let d = Label(dialog, "D");
+                let again = Button(dialog, "Next");
+                again.Place(Rect(250, 56, 360, 90));
+                again.OnClick(() => { count.SetText("Wrong panel"); });
+                if (Assist(peer, dialog, scale, event)) { return 2; }
+                Expose(peer, dialog, scale);
+                if (Assist(peer, dialog, scale, event)) { return 3; }
+                Print("Replaced\n");
+                while (dialog.IsOpen()) {
+                    let request = desktop.Wait();
+                    if (request.Kind == Signal.Close) { return 4; }
+                    Assist(peer, dialog, scale, request);
+                }
+                break;
+            }
+            if (count.Text() == "Ordered") { ordered = true; }
+            Expose(peer, panel, scale);
+            Print("Applied\n");
+        }
+    }
+    let done = count.Text() == "Continue" && enabled.IsChecked();
+    panel.Close();
+    desktop.Close(peer);
+    return done ? 0 : 1;
+}

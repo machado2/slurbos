@@ -1,0 +1,510 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadSdraw;
+import Graphics.Sdraw;
+import Graphics.DrawingInfo;
+import Graphics.WritePpm;
+import Graphics.PixelLayer;
+import Documents.SaveState;
+import Documents.LoadPage;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+import Port.SendPoint;
+import Port.SendResize;
+import Port.SendText;
+import Port.CheckText;
+import Port.Micros;
+
+// An executor barrier in the test target holds file I/O while real
+// key and pointer dispatch continues on the application thread.
+static let barrier: Mutex<int> = Mutex<int>(0);
+
+int Gate() { let guard = barrier.Lock(); return *guard; }
+
+void BeforeFileIO() {
+    {
+        let mut gate = barrier.Lock();
+        if (*gate == 1) { *gate = 2; }
+    }
+    while (Gate() == 2) { Timer.Sleep(1); }
+}
+
+bool Entered() {
+    let deadline = Micros() + 3000000;
+    while (Gate() == 1 && Micros() < deadline) { Timer.Sleep(1); }
+    return Gate() == 2;
+}
+void Shortcut(ref Desktop host, ref Vector<Pane> windows, Peer target, int key) {
+    Dispatch(ref host, ref windows, Event(target.Handle(), Signal.Key, 0, 0, key), false);
+}
+void Dot(ref Desktop host, ref Vector<Pane> windows, int index, int px) {
+    let peer = windows[index].Host.Copy();
+    let r = windows[index].App.Doc.View.Destination();
+    let scale = windows[index].App.Display.Copy();
+    let x = r.Left + scale.Edge(px);
+    let y = r.Top + scale.Edge(120);
+    Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Press, x, y, 1), false);
+    Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Release, x, y, 0), false);
+}
+
+int Delayed(ref Desktop host, ref Vector<Pane> windows, string path) {
+    let file = $"{path}.delayed.sdraw";
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    let peer = windows[0].Host.Copy();
+    Dot(ref host, ref windows, 0, 110);
+    let original = windows[0].App.Doc.Page().Clone();
+    PressKey(ref host, ref windows, peer, 339);
+    windows[0].App.Prompts[0].FileName.SetText(file.Copy());
+    *barrier.Lock() = 1;
+    Shortcut(ref host, ref windows, peer, 13);
+    let started = Entered() && Busy(in windows) && windows[0].App.Doc.Storage.Pending > 0;
+    if (started) {
+        Dot(ref host, ref windows, 0, 180);
+        Shortcut(ref host, ref windows, peer, 339);
+        Shortcut(ref host, ref windows, peer, 334);
+        if (windows.Count == 2) { Dot(ref host, ref windows, 1, 250); }
+        Collect(ref host, ref windows);
+    }
+    let active = Busy(in windows) && windows.Count == 2 && windows[1].App.Doc.Dirty() &&
+                 windows[0].App.Prompts.Count == 0 && windows[0].Work.Jobs.Count == 1;
+    *barrier.Lock() = 0;
+    Settle(ref host, ref windows);
+    if (!started || !active) { return 95; }
+    let mut notes = DrawingInfo();
+    let onDisk = ReadSdraw(file.Copy(), ref notes);
+    let leaf = Leaf(file.Copy());
+    if (onDisk.Words() != original.Words() || onDisk.Words() == windows[0].App.Doc.Page().Words() ||
+        !windows[0].App.Doc.Dirty() || windows[0].App.Form.Title() != $"* Slurb Draw - {leaf}" ||
+        windows[0].App.Path != file || windows[0].App.Doc.Storage.Pending != 0) { return 96; }
+    PressKey(ref host, ref windows, peer, 346);
+    if (windows[0].App.Doc.Dirty() || windows[0].App.Doc.Page().Words() != original.Words()) { return 97; }
+    PressKey(ref host, ref windows, peer, 345);
+    if (!windows[0].App.Doc.Dirty()) { return 98; }
+    Remove(ref host, ref windows, 1);
+    // The application must not discard the edit made while closing.
+    *barrier.Lock() = 1;
+    Shortcut(ref host, ref windows, peer, 339);
+    let began = Entered();
+    Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Close, 0, 0, 0), false);
+    let waiting = windows.Count == 1 && windows[0].Work.Closing;
+    Shortcut(ref host, ref windows, peer, 27);
+    let cancelled = windows.Count == 1 && !windows[0].Work.Closing;
+    Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Close, 0, 0, 0), false);
+    if (windows.Count == 1) { Dot(ref host, ref windows, 0, 310); }
+    *barrier.Lock() = 0;
+    Settle(ref host, ref windows);
+    if (!began || !waiting || !cancelled || windows.Count != 1 || !windows[0].App.Doc.Dirty() ||
+        windows[0].App.Prompts.Count != 1 || windows[0].App.Prompts[0].Purpose != Action.Close) { return 99; }
+    let latest = windows[0].App.Doc.Page().Clone();
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows.Count != 0 || ReadSdraw(file, ref notes).Words() != latest.Words()) { return 100; }
+    return 0;
+}
+
+int LayeredFile(ref Desktop host, ref Vector<Pane> windows, string path) {
+    let original = $"{path}.paper.ppm";
+    let layered = $"{path}.multi.sdraw";
+    let png = $"{path}.multi.png";
+    let paper = Blank(320, 216);
+    WritePpm(original.Copy(), in paper);
+    Add(ref host, ref windows, original.Copy(), Theme(false, 18), false);
+    let peer = windows[0].Host.Copy();
+    PressKey(ref host, ref windows, peer, 460);
+    if (!windows[0].App.Bar.Layers.Open || !windows[0].App.Bar.Layers.Add.Click()) { return 104; }
+    Update(ref host, ref windows, peer);
+    Dot(ref host, ref windows, 0, 120);
+    windows[0].App.Bar.Layers.Rename.Click();
+    Update(ref host, ref windows, peer);
+    windows[0].App.Prompts[0].FileName.SetText("Tinta azul");
+    PressKey(ref host, ref windows, peer, 13);
+    PressKey(ref host, ref windows, peer, 339);
+    if (windows[0].App.Prompts.Count != 1 || windows[0].App.Prompts[0].Purpose != Action.SaveAs) { return 105; }
+    windows[0].App.Prompts[0].FileName.SetText($"{path}.lossy.ppm");
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows[0].App.Prompts.Count != 1 || !windows[0].App.Doc.Dirty()) { return 106; }
+    windows[0].App.Prompts[0].FileName.SetText(layered.Copy());
+    *barrier.Lock() = 1;
+    Shortcut(ref host, ref windows, peer, 13);
+    let started = Entered();
+    if (started) {
+        windows[0].App.Bar.Layers.Less.Click();
+        Dispatch(ref host, ref windows, Event(peer.Handle(), Signal.Paint, 0, 0, 0), false);
+    }
+    *barrier.Lock() = 0;
+    Settle(ref host, ref windows);
+    if (!started || windows[0].App.Path != layered || !windows[0].App.Doc.Dirty() ||
+        windows[0].App.Doc.Storage.Portable || windows[0].App.Doc.Book.Plan().Items[1].Opacity != 95) { return 107; }
+    PressKey(ref host, ref windows, peer, 335);
+    windows[0].App.Prompts[0].FileName.SetText(layered.Copy());
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows.Count != 2 || windows[1].App.Doc.Book.Plan().Items.Count != 2 ||
+        windows[1].App.Doc.Book.Plan().Items[1].Name != "Tinta azul" ||
+        windows[1].App.Doc.Book.Plan().Items[1].Opacity != 100 || windows[1].App.Doc.Dirty() ||
+        windows[1].App.Doc.Page().Pixel(120, 120) != RGB(24, 50, 66)) { return 108; }
+    PressKey(ref host, ref windows, peer, 325);
+    windows[0].App.Prompts[0].FileName.SetText(png);
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows[0].App.Status != "Exported PNG" || windows[0].App.Path != layered ||
+        !windows[0].App.Doc.Dirty()) { return 109; }
+    Remove(ref host, ref windows, 1);
+    Remove(ref host, ref windows, 0);
+    return 0;
+}
+
+int ImportedPng(ref Desktop host, ref Vector<Pane> windows, string path) {
+    let png = $"{path}.multi.png";
+    let copy = $"{path}.imported.sdraw";
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    let owner = windows[0].Host.Copy();
+    PressKey(ref host, ref windows, owner, 335);
+    windows[0].App.Prompts[0].FileName.SetText(png.Copy());
+    PressKey(ref host, ref windows, owner, 13);
+    if (windows.Count != 2) {
+        let issue = windows[0].App.Status.Copy();
+        Print($"PNG open did not create a window. {issue}\n");
+        return 110;
+    }
+    if (windows[1].App.Path != png) { return 117; }
+    if (!windows[1].App.Doc.Storage.PngSource) { return 118; }
+    if (!windows[1].App.Doc.Book.Plan().Extended || windows[1].App.Doc.Dirty()) { return 119; }
+    let pixel = windows[1].App.Doc.Page().Pixel(120, 120);
+    if (pixel != RGB(36, 61, 76)) { Print($"Imported pixel {pixel}\n"); return 120; }
+    let peer = windows[1].Host.Copy();
+    let before = windows[1].App.Doc.Page().Clone();
+    Dot(ref host, ref windows, 1, 173);
+    PressKey(ref host, ref windows, peer, 339);
+    if (windows[1].App.Prompts.Count != 1 || windows[1].App.Prompts[0].Purpose != Action.SaveAs ||
+        windows[1].App.Prompts[0].FileName.Text() != $"{path}.multi.sdraw") { return 111; }
+    // The suggested drawing already exists. Keep both the PNG and the
+    // existing drawing, and leave this edit available after Escape.
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows[1].App.Prompts.Count != 1 || !windows[1].App.Doc.Storage.PngSource ||
+        !windows[1].App.Doc.Dirty() || windows[1].App.Path != png) { return 112; }
+    PressKey(ref host, ref windows, peer, 27);
+    host.RequestClose(peer);
+    Receive(ref host, ref windows, peer, Signal.Close);
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows.Count != 2 || windows[1].App.Prompts.Count != 1 ||
+        !windows[1].App.Prompts[0].CloseAfterSave || windows[1].App.Prompts[0].Purpose != Action.SaveAs) { return 113; }
+    PressKey(ref host, ref windows, peer, 27);
+    PressKey(ref host, ref windows, peer, 339);
+    windows[1].App.Prompts[0].FileName.SetText(copy.Copy());
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows[1].App.Doc.Storage.PngSource || windows[1].App.Doc.Dirty() ||
+        windows[1].App.Path != copy || windows[1].App.Doc.Storage.ExpectedBytes == 0) { return 114; }
+    Dot(ref host, ref windows, 1, 211);
+    PressKey(ref host, ref windows, peer, 339);
+    if (windows[1].App.Doc.Dirty() || windows[1].App.Prompts.Count != 0 || windows[1].App.Path != copy) { return 115; }
+    let mut a = SaveState();
+    let mut b = SaveState();
+    let source = LoadPage(png, ref a);
+    let loaded = LoadPage(copy, ref b);
+    if (source.Words() != before.Words() || !a.PngSource || b.PngSource ||
+        loaded.Words() != windows[1].App.Doc.Page().Words() || loaded.Pixel(173, 120) != RGB(24, 50, 66) ||
+        loaded.Pixel(211, 120) != RGB(24, 50, 66)) { return 116; }
+    Remove(ref host, ref windows, 1);
+    Remove(ref host, ref windows, 0);
+    return 0;
+}
+
+int DelayedOpen(ref Desktop host, ref Vector<Pane> windows, string file) {
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    let peer = windows[0].Host.Copy();
+    foreach (cancel in [true, false]) {
+        PressKey(ref host, ref windows, peer, 335);
+        windows[0].App.Prompts[0].FileName.SetText(file.Copy());
+        *barrier.Lock() = 1;
+        Shortcut(ref host, ref windows, peer, 13);
+        let started = Entered() && Busy(in windows) && windows[0].Work.Opening;
+        if (started) {
+            Dot(ref host, ref windows, 0, cancel ? 80 : 170);
+            if (cancel) { Shortcut(ref host, ref windows, peer, 27); }
+        }
+        *barrier.Lock() = 0;
+        Settle(ref host, ref windows);
+        if (!started || windows.Count != (cancel ? 1 : 2) || !windows[0].App.Doc.Dirty() ||
+            windows[0].App.Prompts.Count != 0 || windows[0].Work.Opening) { return 101; }
+    }
+    if (windows[1].App.Path != file || windows[1].App.Doc.Dirty()) { return 102; }
+    Remove(ref host, ref windows, 1);
+    PressKey(ref host, ref windows, peer, 335);
+    windows[0].App.Prompts[0].FileName.SetText($"{file}.missing");
+    PressKey(ref host, ref windows, peer, 13);
+    if (windows.Count != 1 || windows[0].App.Prompts.Count != 1 || !windows[0].App.Doc.Dirty() ||
+        windows[0].App.Prompts[0].FileName.Text() != $"{file}.missing") { return 103; }
+    PressKey(ref host, ref windows, peer, 27);
+    Remove(ref host, ref windows, 0);
+    return 0;
+}
+
+void Settle(ref Desktop host, ref Vector<Pane> windows) {
+    while (Busy(in windows)) {
+        Collect(ref host, ref windows);
+        if (Busy(in windows)) { Timer.Sleep(2); }
+    }
+}
+void Receive(ref Desktop host, ref Vector<Pane> windows, Peer target, Signal kind) {
+    while (true) {
+        let e = host.Wait();
+        let done = target.Matches(e) && e.Kind == kind;
+        Dispatch(ref host, ref windows, e, false);
+        Settle(ref host, ref windows);
+        if (done) { return; }
+    }
+}
+void Update(ref Desktop host, ref Vector<Pane> windows, Peer target) {
+    let e = Event(target.Handle(), Signal.Paint, 0, 0, 0);
+    Dispatch(ref host, ref windows, e, false);
+    Settle(ref host, ref windows);
+}
+void PressKey(ref Desktop host, ref Vector<Pane> windows, Peer target, int code) {
+    let e = Event(target.Handle(), Signal.Key, 0, 0, code);
+    Dispatch(ref host, ref windows, e, false);
+    Settle(ref host, ref windows);
+}
+
+// Time the same captured stroke with and without clipped submission.
+// Both runs include input dispatch, drawing and the call to the OS.
+// The device may scan out later, so this is not display latency.
+long Replay(ref Desktop host, ref Vector<Pane> windows, Peer target, bool clip) {
+    let box = windows[0].App.Doc.View.Destination();
+    let ratio = windows[0].App.Ratio.Copy();
+    let x = box.Left + ratio.Edge(44);
+    let y = box.Top + ratio.Edge(72);
+    Dispatch(ref host, ref windows, Event(target.Handle(), Signal.Press, x, y, 1), false);
+    let began = Micros();
+    let mut i = 0;
+    while (i < 48) {
+        i += 1;
+        let move = Event(target.Handle(), Signal.Move, x + ratio.Edge(9 * i), y + ratio.Edge(4 * i), 1);
+        if (clip) { Dispatch(ref host, ref windows, move, false); }
+        else {
+            let pane = windows.GetMut(0);
+            if (!pane.Handle(move) || Resolve(ref pane.App, ref pane.Work) != Action.Idle) { fail HostError.Read; }
+            PaintPane(in host, ref pane);
+        }
+    }
+    return Micros() - began;
+}
+int Measure(ref Desktop host, ref Vector<Pane> windows, Peer target) {
+    let full = Replay(ref host, ref windows, target, false);
+    let reference = windows[0].Back.View().Clone();
+    if (!windows[0].App.Doc.Active()) { return 70; }
+    PressKey(ref host, ref windows, target, 27);
+    let partial = Replay(ref host, ref windows, target, true);
+    if (!windows[0].App.Doc.Active() || reference.Words() != windows[0].Back.View().Words()) { return 71; }
+    let size = reference.Bounds();
+    Print($"48 pencil moves in {size.Right} x {size.Bottom}, full {full} us, clipped {partial} us. Pixels agree.\n");
+    PressKey(ref host, ref windows, target, 27);
+    Remove(ref host, ref windows, 0);
+    return 0;
+}
+
+// Open the same name twice with Ctrl+O. Each host peer and undo history
+// stays independent. Accepting the suggested copy must change only its owner.
+int Twins(ref Desktop host, ref Vector<Pane> windows, string path) {
+    let shared = $"{path}.twins.sdraw";
+    let backup = $"{path}.twins copy.sdraw";
+    File.WriteBytes(shared.Copy(), File.ReadBytes(path));
+    Add(ref host, ref windows, shared.Copy(), Theme(false, 18), false);
+    let first = windows[0].Host.Copy();
+    PressKey(ref host, ref windows, first, 335);
+    windows[0].App.Prompts[0].FileName.SetText(shared.Copy());
+    PressKey(ref host, ref windows, first, 13);
+    if (windows.Count != 2 || windows[1].App.Path != shared) { return 84; }
+    let second = windows[1].Host.Copy();
+    foreach (index in [0, 1]) {
+        let i = index.Copy();
+        let peer = windows[i].Host.Copy();
+        let box = windows[i].App.Doc.View.Destination();
+        let ratio = windows[i].App.Ratio.Copy();
+        let x = box.Left + ratio.Edge(90 + i * 160);
+        let y = box.Top + ratio.Edge(300);
+        SendPoint(peer, x, y, true);
+        Receive(ref host, ref windows, peer, Signal.Press);
+        SendPoint(peer, x, y, false);
+        Receive(ref host, ref windows, peer, Signal.Release);
+        if (!windows[i].App.Doc.Dirty()) { return 85; }
+    }
+    PressKey(ref host, ref windows, first, 339);
+    if (windows[0].App.Doc.Dirty() || !windows[1].App.Doc.Dirty()) { return 86; }
+    PressKey(ref host, ref windows, second, 339);
+    if (windows[1].App.Prompts.Count != 1 || windows[1].App.Prompts[0].Purpose != Action.SaveAs ||
+        windows[1].App.Prompts[0].FileName.Text() != backup || !windows[1].App.Doc.Dirty()) { return 87; }
+    PressKey(ref host, ref windows, second, 13);
+    if (windows[1].App.Path != backup || windows[1].App.Doc.Dirty() || windows[0].App.Path != shared) {
+        return 88;
+    }
+    let mut notes = DrawingInfo();
+    let a = ReadSdraw(shared, ref notes);
+    let b = ReadSdraw(backup, ref notes);
+    if (a.Words() != windows[0].App.Doc.Page().Words() || b.Words() != windows[1].App.Doc.Page().Words() ||
+        a.Words() == b.Words()) { return 89; }
+    Remove(ref host, ref windows, 1);
+    Remove(ref host, ref windows, 0);
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count >= 3 && args[0] == "--chooser") { return ChooseInDraw(args); }
+    if (args.Count != 1) { return 64; }
+    if (!CheckText()) { return 72; }
+    let path = args[0].Copy();
+    let mut host = Desktop();
+    let mut windows = Vector<Pane>();
+    Add(ref host, ref windows, "", Theme(false, 18), false);
+    let first = windows[0].Host.Copy();
+    if (path == "--measure") { return Measure(ref host, ref windows, first); }
+    let ratio = windows[0].App.Ratio.Copy();
+    let width = ratio.Edge(970);
+    let height = ratio.Edge(664);
+    SendResize(first, width, height);
+    while (windows[0].Back.View().Width() != width) { Receive(ref host, ref windows, first, Signal.Resize); }
+    if (windows[0].Back.View().Height() != height) { return 1; }
+    let box = windows[0].App.Doc.View.Destination();
+    SendPoint(first, box.Left + ratio.Edge(50), box.Top + ratio.Edge(50), true);
+    Receive(ref host, ref windows, first, Signal.Press);
+    if (!windows[0].App.Doc.Active()) { return 2; }
+    SendPoint(first, box.Left + ratio.Edge(400), box.Top + ratio.Edge(220), false);
+    Receive(ref host, ref windows, first, Signal.Release);
+    if (!windows[0].App.Doc.Dirty() || windows[0].App.Doc.Active()) { return 3; }
+    if (windows[0].App.Form.Title() != "* Slurb Draw - Untitled") { return 94; }
+    let before = windows[0].App.Doc.Page().Clone();
+    if (before.Pixel(50, 50) != RGB(24, 50, 66)) { return 4; }
+    host.RequestClose(first);
+    Receive(ref host, ref windows, first, Signal.Close);
+    if (windows.Count != 1 || windows[0].App.Prompts.Count != 1) { return 5; }
+    PressKey(ref host, ref windows, first, 27);
+    if (!windows[0].App.Form.InteractiveNow()) { return 6; }
+    // Export twice to the same path. The second attempt must stay in the
+    // dialog and preserve both the existing PNG and the unsaved edits.
+    PressKey(ref host, ref windows, first, 325);
+    let png = $"{path}.png";
+    windows[0].App.Prompts[0].FileName.SetText(png.Copy());
+    PressKey(ref host, ref windows, first, 13);
+    if (windows[0].App.Prompts.Count != 0 || windows[0].App.Path != "" ||
+        !windows[0].App.Doc.Dirty() || windows[0].App.Status != "Exported PNG" ||
+        windows[0].App.Form.Title() != "* Slurb Draw - Untitled") { return 74; }
+    windows[0].App.Bar.ExportPage.Click();
+    Update(ref host, ref windows, first);
+    windows[0].App.Prompts[0].FileName.SetText(png);
+    PressKey(ref host, ref windows, first, 13);
+    if (windows[0].App.Prompts.Count != 1 || !windows[0].App.Doc.Dirty()) { return 75; }
+    PressKey(ref host, ref windows, first, 27);
+    PressKey(ref host, ref windows, first, 339);
+    let text = SendText(first);
+    Receive(ref host, ref windows, first, Signal.Text);
+    if (windows[0].App.Prompts[0].FileName.Text() != $"{text}.sdraw") { return 73; }
+    windows[0].App.Prompts[0].FileName.SetText($"{path}/missing/drawing.sdraw");
+    PressKey(ref host, ref windows, first, 13);
+    if (windows[0].App.Prompts.Count != 1 || !windows[0].App.Doc.Dirty()) { return 7; }
+    windows[0].App.Prompts[0].FileName.SetText(path.Copy());
+    PressKey(ref host, ref windows, first, 13);
+    if (windows[0].App.Doc.Dirty() || windows[0].App.Prompts.Count != 0) { return 8; }
+    let mut notes = DrawingInfo();
+    if (ReadSdraw(path.Copy(), ref notes).Words() != before.Words()) { return 9; }
+    windows[0].App.Bar.NewPage.Click();
+    Update(ref host, ref windows, first);
+    if (windows.Count != 2) { return 10; }
+    let second = windows[1].Host.Copy();
+    if (windows[1].App.Doc.Page().Pixel(50, 50) != RGB(255, 255, 255)) { return 11; }
+    host.RequestClose(first);
+    Receive(ref host, ref windows, first, Signal.Close);
+    if (windows.Count != 1 || !windows[0].App.Form.IsOpen()) { return 12; }
+    PressKey(ref host, ref windows, second, 335);
+    windows[0].App.Prompts[0].FileName.SetText(path.Copy());
+    PressKey(ref host, ref windows, second, 13);
+    if (windows.Count != 2 || windows[1].App.Doc.Page().Words() != before.Words()) { return 13; }
+    let last = windows[1].Host.Copy();
+    // Change the path in this window. An occupied name must fail even
+    // when it happens to be the name of this very document.
+    PressKey(ref host, ref windows, last, 467);
+    if (windows[1].App.Prompts.Count != 1 || windows[1].App.Prompts[0].Purpose != Action.SaveAs) { return 76; }
+    windows[1].App.Prompts[0].FileName.SetText(path.Copy());
+    PressKey(ref host, ref windows, last, 13);
+    if (windows[1].App.Prompts.Count != 1) { return 77; }
+    let revised = $"{path}.edit.sdraw";
+    windows[1].App.Prompts[0].FileName.SetText(revised.Copy());
+    PressKey(ref host, ref windows, last, 13);
+    let leaf = Leaf(revised.Copy());
+    if (windows[1].App.Path != revised || windows[1].App.Name != leaf ||
+        windows[1].App.Form.Title() != $"Slurb Draw - {leaf}") { return 78; }
+
+    let r = windows[1].App.Doc.View.Destination();
+    let x = r.Left + ratio.Edge(30);
+    let y = r.Top + ratio.Edge(290);
+    SendPoint(last, x, y, true);
+    Receive(ref host, ref windows, last, Signal.Press);
+    SendPoint(last, x, y, false);
+    Receive(ref host, ref windows, last, Signal.Release);
+    if (!windows[1].App.Doc.Dirty()) { return 79; }
+    let local = windows[1].App.Doc.Page().Clone();
+    // Simulate an external editor replacing only the new destination.
+    let other = Blank(11, 5);
+    File.WriteBytes(revised.Copy(), Sdraw(in other, in notes));
+    PressKey(ref host, ref windows, last, 339);
+    if (windows[1].App.Prompts.Count != 1 || windows[1].App.Prompts[0].Purpose != Action.SaveAs ||
+        windows[1].App.Prompts[0].CloseAfterSave || !windows[1].App.Doc.Storage.Conflict) { return 80; }
+    PressKey(ref host, ref windows, last, 27);
+    if (windows[1].App.Path != revised || !windows[1].App.Doc.Dirty() ||
+        !windows[1].App.Doc.CanUndo() || !windows[1].App.Form.InteractiveNow()) { return 81; }
+    host.RequestClose(last);
+    Receive(ref host, ref windows, last, Signal.Close);
+    PressKey(ref host, ref windows, last, 13);
+    if (windows.Count != 2 || windows[1].App.Prompts.Count != 1 ||
+        !windows[1].App.Prompts[0].CloseAfterSave) { return 82; }
+    let kept = $"{path}.kept.sdraw";
+    windows[1].App.Prompts[0].FileName.SetText(kept.Copy());
+    PressKey(ref host, ref windows, last, 13);
+    if (windows.Count != 1 || ReadSdraw(kept, ref notes).Words() != local.Words() ||
+        ReadSdraw(revised, ref notes).Words() != other.Words()) { return 83; }
+    host.RequestClose(second);
+    Receive(ref host, ref windows, second, Signal.Close);
+    if (windows.Count != 0) { return 14; }
+    let delayed = Delayed(ref host, ref windows, path.Copy());
+    if (delayed != 0) { return delayed; }
+    Print("Delayed save, later edits, overlapping input, undo, redo and close passed.\n");
+    let reads = DelayedOpen(ref host, ref windows, path.Copy());
+    if (reads != 0) { return reads; }
+    Print("Delayed open, cancellation, retry and independent window passed.\n");
+    let files = LayeredFile(ref host, ref windows, path.Copy());
+    if (files != 0) { return files; }
+    Print("Layered Save As, later opacity edit, reopened snapshots and PNG export passed.\n");
+    let imported = ImportedPng(ref host, ref windows, path.Copy());
+    if (imported != 0) { return imported; }
+    Print("PNG import, occupied name, cancelled close and later saves retained the original.\n");
+    let twins = Twins(ref host, ref windows, path);
+    if (twins != 0) { return twins; }
+    Print("Native resize, pointer, text input, canceled close, PNG export, failed save, retry, reopen, concurrent windows, conflict and Save As passed.\n");
+    return 0;
+}

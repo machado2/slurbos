@@ -1,0 +1,117 @@
+module Studio;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.HostError;
+
+import User.FileSize;
+import User.Get;
+import User.Set;
+import User.ReadSettings;
+import User.WriteSettings;
+import User.Wait;
+import Preview.Publishing;
+import Preview.StopPublishing;
+import Preview.Pump;
+import Preview.Update;
+
+// Only a protected launch can supply this non-transferable handle.
+// Preserve any record written by an unknown version of the app.
+class InterfaceSetting {
+    int version;
+    public int Initial;
+    public InterfaceSetting() {
+        Initial = 100;
+        version = -1;
+        let count = ReadSettings(15);
+        if (count == 0) { version = FieldAt(0); }
+        else if (count == 5 && FieldAt(4) == 0x31554953 && Get(8) <= 4) {
+            version = FieldAt(0);
+            Initial = 100 + 25 * Get(8);
+        }
+    }
+    public void Remember(int percent) {
+        if (version < 0 || percent == Initial || percent < 100 || percent > 200 || percent % 25 != 0) { return; }
+        PutField(0, version); PutField(4, 0x31554953); Set(8, (percent - 100) / 25);
+        if (WriteSettings(15, 5) < 0) { Print("studio could not save interface size\n"); }
+    }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let role = Get(0);
+    if (role == 87) { return Writer(); }
+    let preferences = InterfaceSetting();
+    let mut linked = Publishing();
+    let mut sent = (long)0;
+    let mut busy = false;
+    let mut desktop = Desktop();
+    desktop.SetEnlargement(preferences.Initial);
+    let mut windows = Vector<Pane>();
+    let theme = Theme(false, 18);
+    if (role == 83) { OpenFromFiles(ref desktop, ref windows, theme); }
+    else {
+        let path = FileSize(2) < 0 ? "" : "Drawing.sdraw";
+        Add(ref desktop, ref windows, path, theme, true);
+        windows.GetMut(0).Work.Online = role == 69;
+    }
+    if (role == 82) {
+        let pane = windows.GetMut(0);
+        pane.App.Path = "";
+        pane.App.Name = "Drawing.sdraw (read only)";
+        pane.App.Bar.Files.SaveCommand.Enable(false);
+        pane.App.Status = "Read only. Edits stay in memory.";
+        pane.UpdateTitle(desktop, true);
+        PaintPane(in desktop, ref pane);
+    }
+    Print("studio ready\n");
+    while (windows.Count > 0) {
+        Collect(ref desktop, ref windows);
+        if (windows.Count == 0) { break; }
+        if (linked) {
+            let version = windows[0].App.Doc.Version();
+            let event = Pump(version, windows[0].App.Doc.Page(), ref sent, ref busy);
+            if (event == Update.Closed) { StopPublishing(); linked = false; }
+            if (event != Update.Input) { continue; }
+        }
+        // Wait on the writer, preview acknowledgement and compositor
+        // together. Poll drains any local scale or close events first.
+        let e = desktop.Poll();
+        if (e.Kind == Signal.Idle) { Wait(-1); continue; }
+        if (e.Kind == Signal.Ignore) { continue; }
+        Dispatch(ref desktop, ref windows, e, true);
+    }
+    if (linked) { StopPublishing(); }
+    preferences.Remember(desktop.Enlargement());
+    return 0;
+}

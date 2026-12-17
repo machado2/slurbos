@@ -1,0 +1,594 @@
+module Desk;
+import Configuration.Configure;
+import Port.Desktop;
+import Port.Describe;
+import Port.ReviewingStatus;
+import Port.Event;
+import Port.Signal;
+import Port.Peer;
+import Port.HostError;
+import User.DesktopRequest;
+import User.Wait;
+import User.FileSize;
+import User.FileVersion;
+import User.ReadAt;
+import User.Get;
+import User.Set;
+import User.Close;
+import Grant.CommitBytes;
+import Grant.Staging;
+import Documents.TextLimit;
+import Documents.Editor;
+import Documents.SpokenStatus;
+import Documents.Book;
+import Documents.Tools;
+import Documents.Page;
+import Documents.Revision;
+import Documents.TextFile;
+import Documents.Preview;
+import Documents.DraftChoice;
+import Documents.Journal;
+import Documents.CheckpointTimer;
+import User.Ticks;
+import Documents.Request;
+import Documents.TextError;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Theme;
+import Gui.TextArea;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+import Folders.ListTools;
+import Folders.ReviewCard;
+import Folders.Directory;
+import Folders.Browser;
+import Folders.Action;
+import Folders.View;
+import Folders.Item;
+import Folders.IsDrawing;
+import Folders.IsPng;
+import Gui.TextField;
+import Gui.CheckBox;
+import Gui.RadioGroup;
+import Gui.RadioButton;
+
+// Scratch bytes belong to this process until the next system call.
+// Consume all values before fetching a document or dispatching input.
+int ReadWord(int at) => Get(at) | (Get(at + 1) << 8) | (Get(at + 2) << 16) | (Get(at + 3) << 24);
+void Word(int at, int value) {
+    Set(at, value & 255);
+    Set(at + 1, (value >> 8) & 255);
+    Set(at + 2, (value >> 16) & 255);
+    Set(at + 3, (value >> 24) & 127);
+}
+string NameAt(int at) {
+    let n = Get(at);
+    let mut data = Vector<byte>();
+    let mut i = 0;
+    while (i < n) { data.Add((byte)Get(at + 1 + i)); i += 1; }
+    let decoded = try TextFile(in data);
+    return match decoded { Ok(file) => file.Content.Copy(), Err(_) => "(invalid name)" };
+}
+// A missing glyph, malformed UTF-8 or trailing space can otherwise
+// make two different decisions look the same. Escape the ambiguous
+// bytes, including a literal percent sign, in permission reviews.
+string ReviewName(int at) {
+    let name = NameAt(at);
+    let line = TextLine(name.Copy(), 18);
+    let bytes = name.Utf8Bytes();
+    let n = Get(at);
+    let mut exact = n > 0 && bytes.Count == n;
+    let mut i = 0;
+    while (exact && i < n) {
+        let ch = Get(at + 1 + i);
+        if ((int)bytes[i] != ch || ch == 37 || (ch == 32 && (i == n - 1 || Get(at + i + 2) == 47))) {
+            exact = false;
+        }
+        i += 1;
+    }
+    i = 0;
+    while (exact && i < line.Count()) {
+        if (line.Missing(i) || line.ScalarOffset(i + 1) - line.ScalarOffset(i) > 1) { exact = false; }
+        i += 1;
+    }
+    if (exact) { return name.Copy(); }
+    let hex = TextLine("0123456789ABCDEF", 18);
+    let mut raw = Vector<byte>();
+    i = 0;
+    while (i < n) {
+        let ch = Get(at + i + 1);
+        if (ch >= 33 && ch <= 126 && ch != 37) { raw.Add((byte)ch); }
+        else {
+            raw.Add((byte)37);
+            let high = ch >> 4;
+            let low = ch & 15;
+            raw.Add((byte)hex.Key(high)); raw.Add((byte)hex.Key(low));
+        }
+        i += 1;
+    }
+    let escaped = TextFile(in raw);
+    return escaped.Content.Copy();
+}
+bool PutName(string name) {
+    let bytes = name.Utf8Bytes();
+    if (bytes.Count < 1 || bytes.Count > 127) { return false; }
+    Set(24, bytes.Count);
+    let mut i = 0;
+    foreach (b in bytes) { Set(25 + i, (int)b); i += 1; }
+    return true;
+}
+string Problem(int result) {
+    if (result == -2) { return "Close another app and try again"; }
+    if (result == -8) { return "Name taken or file changed. Refresh first."; }
+    if (result == -3) { return "Invalid name or path too long"; }
+    if (result == -4) { return "No space or permission slots"; }
+    if (result == -6) { return "Busy. Try again."; }
+    if (result == -10) { return "Request ended"; }
+    if (result == -12) { return "Cannot load this application"; }
+    return "Unavailable. Refresh and retry.";
+}
+string ApplicationName(int role) {
+    if (role == 6) { return "Text"; }
+    if (role == 9) { return "Terminal"; }
+    if (role == 14) { return "Draw"; }
+    let title = ReviewName(160);
+    return title == "" ? "Removed app" : title.Copy();
+}
+Item Decision() {
+    let name = ReviewName(24);
+    let role = ReadWord(16);
+    let app = ApplicationName(role);
+    let rights = ReadWord(12) == 1 ? "Read" : "Edit";
+    let until = role == 0 ? "session" : (role == 14 ? "window" : "tab");
+    let detail = ReadWord(20) == 1 ? $"{rights}   ·   {until}" :
+        (ReadWord(20) == 2 ? "Refresh to check" : "Inactive");
+    let resource = name == "" ? "Removed file" : name.Copy();
+    return Item(ReadWord(8), 0, false, $"{app}   /   {resource}", detail);
+}
+void Reload(ref Browser b) {
+    let mut items = Vector<Item>();
+    let mut files = Vector<Item>();
+    let mut cursor = 0;
+    if (b.List.Parent() < 0) { b.Replace(items); return; }
+    while (true) {
+        Word(0, b.List.Parent());
+        Word(4, cursor);
+        cursor = DesktopRequest(b.Mode == View.Permissions ? 30 : (b.Mode == View.Installed || b.Mode == View.Applications ? 37 : 10));
+        if (cursor <= 0) { break; }
+        if (b.Mode == View.Permissions) { items.Add(Decision()); }
+        else if (b.Mode == View.Installed || b.Mode == View.Applications) { items.Add(Item(ReadWord(8), ReadWord(20), false, ReviewName(24), "App")); }
+        else {
+            let id = ReadWord(8);
+            let version = ReadWord(20);
+            let name = b.Mode == View.Target ? ReviewName(24) : NameAt(24);
+            let size = ReadWord(16);
+            if (ReadWord(12) == 3) { items.Add(Item(id, version, true, name, "Folder")); }
+            else { files.Add(Item(id, version, false, name, $"{size} bytes")); }
+        }
+    }
+    foreach (item in files) { items.Add(item.Copy()); }
+    b.Replace(items);
+    if (cursor < 0) { b.Message(Problem(cursor)); }
+}
+// Use an existing Drawings folder when possible. For a first save
+// delay creation until approval. Up still returns to the real home.
+void Drawings(ref Browser b) {
+    let mut i = 0;
+    while (i < b.List.Count()) {
+        let item = b.List.At(i);
+        if (item.Name == "Drawings") {
+            if (item.Folder) {
+                b.List.Select(i);
+                b.List.Enter();
+                Reload(ref b);
+            }
+            return;
+        }
+        i += 1;
+    }
+    if (b.Mode == View.Save) { b.List.PendingDrawings(); Reload(ref b); }
+}
+int PrepareFolder(ref Browser b) {
+    let parent = b.List.Parent();
+    if (parent >= 0) { return parent; }
+    Word(0, 0);
+    PutName("Drawings");
+    let created = DesktopRequest(12);
+    if (created < 0 && created != -8) { return created; }
+    b.List.Up();
+    Reload(ref b);
+    Drawings(ref b);
+    let destination = b.List.Parent();
+    return destination > 0 && destination == created ? destination : -6;
+}
+bool Dispatch(ref Browser b) {
+    let action = b.Take();
+    if (action == Action.None) { return false; }
+    if (action == Action.Close) { return true; }
+    if (action == Action.Refresh) { Reload(ref b); return false; }
+    if (action == Action.Launch) {
+        let program = b.List.Selected();
+        Word(8, program.Object);
+        Word(20, program.Version);
+        let outcome = DesktopRequest(43);
+        if (outcome == 0) { return true; }
+        b.Message(Problem(outcome));
+        return false;
+    }
+    if (action == Action.Review) {
+        let chosen = b.List.Selected();
+        Word(0, b.Program.Object); Word(4, b.Program.Version);
+        Word(8, chosen.Object); Word(12, chosen.Folder ? 3 : 0);
+        Word(16, b.Controls.Edit.IsSelected() ? 3 : 1);
+        Word(20, chosen.Version);
+        let previous = DesktopRequest(38);
+        if (previous < 0) { b.Message(Problem(previous)); return false; }
+        let app = ReviewName(160);
+        let path = ReviewName(24);
+        b.Confirm(app, path, previous > 0);
+        return false;
+    }
+    if (action == Action.CancelReview) {
+        DesktopRequest(42);
+        b.TryAgain();
+        return false;
+    }
+    if (action == Action.Allow) {
+        let result = DesktopRequest(39);
+        if (result == -6) { b.Message(Problem(result)); return false; }
+        b.ShowGrants(result > 0 ? result : 0);
+        Reload(ref b);
+        b.Message(result > 0 ? "Access granted until logout" : Problem(result));
+        return false;
+    }
+    if (action == Action.Open || action == Action.Revoke) {
+        let row = b.List.Selected();
+        Word(8, row.Object);
+        Word(20, row.Version);
+        let drawing = b.Mode == View.Files && IsDrawing(row.Name.Copy());
+        let target = drawing ? 34 : (b.Mode == View.Files && b.Controls.Separate.IsChecked() ? 15 : 13);
+        let readOnly = b.Controls.ReadOnly.IsChecked() || ((drawing || b.Drawing) && IsPng(row.Name.Copy()));
+        let op = action == Action.Revoke ? 31 : target + (readOnly ? 1 : 0);
+        let result = DesktopRequest(op);
+        if (result < 0) { b.Message(Problem(result)); return false; }
+        if (b.Mode == View.Open) { return true; }
+        if (action == Action.Revoke) { Reload(ref b); b.Message("Access revoked"); }
+        else if (drawing) { b.Message($"Opened {row.Name} in Draw"); }
+        else { b.Message($"Sent {row.Name} to Text"); }
+        return false;
+    }
+    if (action == Action.Create || action == Action.Folder || action == Action.Save) {
+        let name = b.Drawing ? b.OutputName() : b.Controls.Name.Text();
+        if (b.Drawing && name == "") {
+            b.Message(b.Exporting ? "Use a new .png name" : "Use a new .sdraw name");
+            return false;
+        }
+        if (name.Utf8Bytes().Count > 127) { b.Message("Enter a shorter name"); return false; }
+        let folder = PrepareFolder(ref b);
+        if (folder < 0) { b.Message(Problem(folder)); return false; }
+        if (!PutName(name.Copy())) { b.Message("Enter a short name"); return false; }
+        Word(0, folder);
+        let result = DesktopRequest(action == Action.Save ? 17 : (action == Action.Create ? 11 : 12));
+        if (result < 0) {
+            b.Message(result == -8 ? "Already exists. Choose another name." : Problem(result));
+            return false;
+        }
+        if (action == Action.Save) { return true; }
+        b.Highlight = result;
+        Reload(ref b);
+        b.Message($"Created {name}");
+    }
+    return false;
+}
+
+void DropFile(ref Browser b, int row, int token) {
+    b.Blur();
+    if (row < 0 || row >= b.List.Count()) { return; }
+    let file = b.List.At(row);
+    Word(0, token);
+    Set(4, b.Controls.ReadOnly.IsChecked() ? 1 : 0);
+    Word(8, file.Object);
+    Word(20, file.Version);
+    let result = DesktopRequest(18);
+    b.Message(result == 0 ? $"Sent {file.Name} to Text" : Problem(result));
+}
+int Files(View view) {
+    let context = view == View.Open || view == View.Save ? Get(1) : 0;
+    let draw = context == 20 || context == 21 || context == 32 || context == 33;
+    let suggestion = draw && view == View.Save ? NameAt(24) : "";
+    let mut desktop = Desktop();
+    let mut b = Browser(view);
+    if (draw) { b.ForDrawing(context == 32, context == 33); }
+    let peer = desktop.OpenForSplit(b.Form.Title(), 730, 528, true, 356);
+    let mut canvas = Canvas(Image(730, 528, 730));
+    let mut scale = Scale(100);
+    let mut font = Font(18);
+    let mut contrast = false;
+    b.Arrange(730, 528);
+    Reload(ref b);
+    if (draw) {
+        Drawings(ref b);
+        if (view == View.Save) { b.Suggest(suggestion); }
+    }
+    let mut source = -1;
+    let mut dirty = true;
+    while (true) {
+        if (dirty) {
+            b.Draw(ref canvas, ref font, scale, Theme(contrast, 18));
+            Describe(peer, b.Form, scale, b.Form.Title(), b.Controls.Status.Text());
+            desktop.Present(peer, canvas.View());
+            dirty = false;
+        }
+        let e = desktop.Poll();
+        if (e.Kind == Signal.Idle) {
+            let answer = Wait(-1);
+            if (answer == 0x60000000 && (view == View.Save || view == View.Open)) { break; }
+            continue;
+        }
+        if (e.Kind == Signal.Ignore || (e.Kind == Signal.Move && e.Code == 0)) { continue; }
+        if (e.Kind == Signal.Close) { break; }
+        if (e.Kind == Signal.Blur) { b.Blur(); source = -1; }
+        if (e.Kind == Signal.FileDrop) { DropFile(ref b, source, e.Code); source = -1; }
+        if (e.Kind == Signal.Text || e.Kind == Signal.Compose) { b.Text(e.Text.Copy(), e.Kind == Signal.Compose); }
+        if (e.Kind == Signal.Key) {
+            if (e.Code == 456) { contrast = !contrast; }
+            else { b.KeyPress(e.Code); }
+        }
+        if (e.Kind == Signal.Press || e.Kind == Signal.Release || e.Kind == Signal.Move) {
+            b.Point(scale, e.X, e.Y, e.Kind != Signal.Release);
+            if (e.Kind == Signal.Press) { source = b.Dragging; }
+            if (e.Kind == Signal.Release) { source = -1; }
+        }
+        if (e.Kind == Signal.Appearance && e.Code != 0) { contrast = e.Code == 2; }
+        if (e.Kind == Signal.Scale) { scale = Scale(e.Code); font = Font(scale.Edge(18)); }
+        if (e.Kind == Signal.Resize) { canvas = Canvas(Image(e.X, e.Y, e.X)); }
+        if (e.Kind == Signal.Resize || e.Kind == Signal.Scale) {
+            b.Arrange(scale.Logical(canvas.View().Width()), scale.Logical(canvas.View().Height()));
+        }
+        if (Dispatch(ref b)) { break; }
+        dirty = true;
+    }
+    b.Close();
+    desktop.Close(peer);
+    return 0;
+}
+
+enum ReadError { Changed, TooLarge, Failed }
+TextFile Load(int handle, int version) {
+    if (version < 1 || FileVersion(handle) != version) { fail ReadError.Changed; }
+    let n = FileSize(handle);
+    if (n < 0) { fail ReadError.Failed; }
+    if (n > TextLimit()) { fail ReadError.TooLarge; }
+    let mut bytes = Vector<byte>();
+    let mut at = 0;
+    while (at < n) {
+        let size = n - at > 4096 ? 4096 : n - at;
+        if (ReadAt(handle, at, size) != size) { fail ReadError.Failed; }
+        let mut i = 0;
+        while (i < size) { bytes.Add((byte)Get(i)); i += 1; }
+        at += size;
+    }
+    if (FileVersion(handle) != version) { fail ReadError.Changed; }
+    return TextFile(in bytes);
+}
+class Snapshot {
+    public string Value;
+    public Vector<byte> Bytes;
+    public Snapshot() { Value = ""; Bytes = Vector<byte>(); }
+    public Snapshot(in Editor e) {
+        Value = e.Field.Text();
+        Bytes = e.Tabs.Encode();
+    }
+}
+
+bool Publish(ref Editor e, in Snapshot saved, int handle, int version, string name) {
+    let data = saved.Bytes;
+    let n = CommitBytes(handle, in data, version);
+    DesktopRequest(n == data.Count ? 91 : (n == -8 ? 92 : 93));
+    if (n == data.Count) {
+        e.Published(name, handle, version + 1, saved.Value.Copy());
+        return true;
+    }
+    if (n == -8) { e.Message("Changed elsewhere. Use Save as."); }
+    else if (n == -10) { e.Message("Access revoked. Use Save as."); }
+    else { e.Message("Save failed. Your edits are still here."); }
+    return false;
+}
+bool OpenInto(ref Editor e, string name, int handle, int version, bool readOnly) {
+    let file = Load(handle, version);
+    return e.Add(name, handle, version, readOnly, file);
+}
+bool Offer(ref Editor e, in Snapshot saved) {
+    let handle = DesktopRequest(22);
+    if (handle == 0) { return false; }
+    if (handle < 0) {
+        if (!e.Tabs.Waiting) { return false; }
+        e.Pick(false);
+        e.Message(handle == -10 ? "Access revoked" : "Cancelled");
+        return true;
+    }
+    let save = ReadWord(4) != 0;
+    let readOnly = ReadWord(12) == 1;
+    let version = ReadWord(20);
+    let name = NameAt(24);
+    e.Pick(false);
+    if (save) {
+        if (!Publish(ref e, in saved, handle, version, name)) { Close(handle); }
+    } else {
+        let file = try OpenInto(ref e, name, handle, version, readOnly);
+        let opened = match file { Ok(ok) => ok, Err(_) => false };
+        if (!opened) { Close(handle); e.Message("Open failed. Check UTF-8, size and access."); }
+    }
+    return true;
+}
+void Pick(ref Editor e, bool save) {
+    let result = DesktopRequest(save ? 21 : 20);
+    if (result < 0) { e.Message(Problem(result)); }
+    else { e.Pick(true); }
+}
+void ReleaseClosed(ref Editor e) {
+    let mut old = e.Tabs.Released();
+    while (old >= 0) { ReleaseFile(old); old = e.Tabs.Released(); }
+}
+string ClipboardText() {
+    let buffer = Staging(TextLimit());
+    Word(0, buffer.Start); Word(4, TextLimit());
+    let n = DesktopRequest(26);
+    if (n < 0) { fail ReadError.Failed; }
+    if (n == 0) { return ""; }
+    let bytes = buffer.Read(n);
+    let data = TextFile(in bytes);
+    return data.Content.Copy();
+}
+bool CopyText(string value) {
+    let mut bytes = Vector<byte>();
+    foreach (b in value.Utf8Bytes()) { bytes.Add(b); }
+    let buffer = Staging(bytes.Count);
+    buffer.Write(in bytes);
+    Word(0, buffer.Start); Word(4, bytes.Count);
+    return DesktopRequest(25) == bytes.Count;
+}
+bool Transfer(ref Editor e, Request action) {
+    if (action == Request.Paste) {
+        let value = ClipboardText();
+        if (value == "") { e.Message("Clipboard is empty"); return true; }
+        e.Text(value, false);
+        return true;
+    }
+    let value = e.Field.Selected();
+    if (value == "") { e.Message("Select text to copy"); return true; }
+    if (!CopyText(value)) { return false; }
+    if (action == Request.Cut) { e.Text("", false); }
+    else { e.Message("Copied to clipboard"); }
+    return true;
+}
+
+void Capture(ref Snapshot target, in Editor e) { *target = Snapshot(in e); }
+int Text() {
+    let mut desktop = Desktop();
+    let mut e = Editor();
+    let mut preview = Preview();
+    let mut timer = CheckpointTimer();
+    let peer = desktop.OpenForSplit("Text", 780, 540, true, 352);
+    let mut canvas = Canvas(Image(780, 540, 780));
+    let mut scale = Scale(100);
+    let mut font = Font(18);
+    let mut saved = Snapshot();
+    let mut contrast = false;
+    let mut title = "";
+    let mut dirty = true;
+    e.Arrange(780, 540);
+    while (true) {
+        if (!preview.Visible() && Offer(ref e, in saved)) { dirty = true; saved = Snapshot(); }
+        if (InspectText(ref e, ref preview) != 0) { dirty = true; }
+        ReleaseClosed(ref e);
+        if (dirty) {
+            DesktopRequest(!preview.Visible() && e.Tabs.CanOpen() ? 24 : 23);
+            let label = e.Tabs.Dirty() ? "Text  *" : "Text";
+            if (title != label) { desktop.SetTitle(peer, label.Copy()); title = label; }
+            if (preview.Visible()) { preview.Draw(ref canvas, ref font, scale, Theme(contrast, 18)); }
+            else { e.Draw(ref canvas, ref font, scale, Theme(contrast, 18)); }
+            if (preview.Visible()) { Describe(peer, preview.Form, scale, preview.Form.Title(), preview.Summary()); }
+            else { Describe(peer, e.Form, scale, $"Text, {e.Tabs.Name()}", SpokenStatus(in e, ReviewingStatus(peer))); }
+            desktop.Present(peer, canvas.View());
+            dirty = false;
+        }
+        let index = PendingText(in e.Tabs);
+        let delay = timer.Next(index, index < 0 ? 0 : Ticks());
+        if (delay == 0) {
+            timer.Reset();
+            dirty = CheckpointText(ref e, index);
+            continue;
+        }
+        let event = desktop.Poll();
+        if (event.Kind == Signal.Idle) {
+            if (Wait(delay) == 0 && index >= 0) {
+                timer.Reset();
+                dirty = CheckpointText(ref e, index);
+            }
+            continue;
+        }
+        if (event.Kind == Signal.Ignore || (event.Kind == Signal.Move && event.Code == 0)) { continue; }
+        if (event.Kind == Signal.Appearance) {
+            if (event.Code != 0) { contrast = event.Code == 2; }
+            dirty = true; continue;
+        }
+        if (preview.Visible() && event.Kind != Signal.Scale && event.Kind != Signal.Resize) {
+            if (event.Kind == Signal.Key && event.Code == 456) { contrast = !contrast; }
+            else { PreviewEvent(ref preview, scale, event.Copy()); ChooseText(ref e, ref preview); }
+            dirty = true;
+            continue;
+        }
+        if (event.Kind == Signal.Close) { e.CloseTab(true); }
+        if (event.Kind == Signal.Blur) { e.Blur(); }
+        if (event.Kind == Signal.Text || event.Kind == Signal.Compose) {
+            e.Text(event.Text.Copy(), event.Kind == Signal.Compose);
+        }
+        if (event.Kind == Signal.Key) {
+            if (event.Code == 456) { contrast = !contrast; }
+            else { e.KeyPress(event.Code); }
+        }
+        if (event.Kind == Signal.Press || event.Kind == Signal.Release || event.Kind == Signal.Move) {
+            e.Point(scale, event.X, event.Y, event.Kind != Signal.Release);
+        }
+        if (event.Kind == Signal.Scale) { scale = Scale(event.Code); font = Font(scale.Edge(18)); }
+        if (event.Kind == Signal.Resize) { canvas = Canvas(Image(event.X, event.Y, event.X)); }
+        if (event.Kind == Signal.Resize || event.Kind == Signal.Scale) {
+            e.Arrange(scale.Logical(canvas.View().Width()), scale.Logical(canvas.View().Height()));
+        }
+        let action = e.Take();
+        if (action == Request.Close) { break; }
+        if (action == Request.Copy || action == Request.Paste || action == Request.Cut) {
+            let result = try Transfer(ref e, action);
+            if (match result { Ok(ok) => !ok, Err(_) => true }) { e.Message("Clipboard unavailable"); }
+        }
+        if (action == Request.Open) { Pick(ref e, false); }
+        if (action == Request.Save || action == Request.SaveAs) {
+            let result = try Capture(ref saved, in e);
+            if (match result { Ok() => false, Err(_) => true }) {
+                e.Message("Encoded file too large. Limit is 64 KiB.");
+            } else if (action == Request.SaveAs) { Pick(ref e, true); }
+            else {
+                let handle = e.Tabs.Handle();
+                let version = e.Tabs.Version();
+                let name = e.Tabs.Name();
+                Publish(ref e, in saved, handle, version, name);
+                saved = Snapshot();
+            }
+        }
+        dirty = true;
+    }
+    ReleaseClosed(ref e);
+    foreach (page in e.Tabs.Pages) { if (page.Handle >= 0) { ReleaseFile(page.Handle); } }
+    preview.Close();
+    e.Close();
+    desktop.Close(peer);
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let role = Get(0);
+    if (role == 13) { return ConsoleEdit(); }
+    if (role == 5) { return Files(View.Files); }
+    if (role == 6) { return Text(); }
+    if (role == 7) { return Configure(); }
+    if (role == 9) { return ShellView(); }
+    if (role == 10) { return Files(View.Permissions); }
+    if (role == 16) { return Files(View.Applications); }
+    if (role == 11) { return Files(View.Open); }
+    if (role == 12) { return Files(View.Save); }
+    return 1;
+}

@@ -1,0 +1,29 @@
+[package]
+name = "slurbvk"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../graphics", target = "graphics" }
+
+[[target]]
+name = "adapter"
+kind = "test"
+entry = "Vulkan.Main"
+sources = ["binding.slurb", "session.slurb", "memory.slurb", "shaders.slurb", "pipeline.slurb", "frame.slurb", "resident.slurb", "commands.slurb", "submission.slurb", "device.slurb", "select.slurb", "test.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+
+[[target]]
+name = "slurbvk"
+kind = "dll"
+sources = ["binding.slurb", "session.slurb", "memory.slurb", "shaders.slurb", "pipeline.slurb", "frame.slurb", "resident.slurb", "commands.slurb", "submission.slurb", "device.slurb", "select.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]

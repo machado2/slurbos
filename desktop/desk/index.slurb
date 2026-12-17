@@ -1,0 +1,109 @@
+module Modal;
+import Graphics.TextLine;
+
+// All public positions are editable clusters. The separate scalar
+// array lets a search compare the actual source even when the font
+// displays the same missing-glyph symbol for two different characters.
+int Low(int a, int b) => a < b ? a : b;
+int High(int a, int b) => a > b ? a : b;
+int Bound(int n, int first, int last) => Low(High(n, first), last);
+int Kind(int c) {
+    if (c <= 32) { return 0; }
+    if (c >= 128 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+        (c >= 48 && c <= 57) || c == 95) { return 1; }
+    return 2;
+}
+
+public class Index {
+    public TextLine Text;
+    public Vector<int> Raw;
+    Vector<int> starts;
+    public Index(string value) {
+        let line = TextLine(value.Copy(), 18);
+        let mut scalars = Vector<int>();
+        let mut rows = Vector<int>();
+        rows.Add(0);
+        let mut at = 0;
+        foreach (ch in value.Scalars()) {
+            if ((int)ch == 10) { rows.Add(at + 1); }
+            scalars.Add((int)ch);
+            if (at < line.Count() && line.ScalarOffset(at + 1) == scalars.Count) { at += 1; }
+        }
+        Text = line; Raw = scalars; starts = rows;
+    }
+    public int Count() => Text.Count();
+    public int Rows() => starts.Count;
+    public int Code(int at) {
+        if (at < 0 || at >= Count()) { return -1; }
+        return Raw[Text.ScalarOffset(at)].Copy();
+    }
+    public int Row(int at) {
+        let mut first = 0;
+        let mut end = starts.Count;
+        while (first + 1 < end) {
+            let mid = (first + end) / 2;
+            if (starts[mid] <= at) { first = mid; }
+            else { end = mid; }
+        }
+        return first;
+    }
+    public int Start(int row) => starts[Bound(row, 0, Rows() - 1)].Copy();
+    public int End(int row) => row + 1 < Rows() ? Start(row + 1) - 1 : Count();
+    public int Last(int row) => High(Start(row), End(row) - 1);
+    public int Nonblank(int row) {
+        let mut i = Start(row);
+        let end = End(row);
+        while (i < end && (Code(i) == 32 || Code(i) == 9)) { i += 1; }
+        return i;
+    }
+    public int MoveWord(int at, int motion, int count) {
+        let mut i = at;
+        let mut remaining = count;
+        while (remaining > 0) {
+            if (motion == 98) {
+                if (i <= 0) { return 0; }
+                i -= 1;
+                while (i > 0 && Kind(Code(i)) == 0) { i -= 1; }
+                let kind = Kind(Code(i));
+                while (i > 0 && Kind(Code(i - 1)) == kind) { i -= 1; }
+            } else {
+                if (i >= Count()) { return Count(); }
+                if (motion == 119) {
+                    let kind = Kind(Code(i));
+                    while (i < Count() && Kind(Code(i)) == kind) { i += 1; }
+                } else { i += 1; }
+                while (i < Count() && Kind(Code(i)) == 0) { i += 1; }
+                if (motion == 101 && i < Count()) {
+                    let kind = Kind(Code(i));
+                    while (i + 1 < Count() && Kind(Code(i + 1)) == kind) { i += 1; }
+                }
+            }
+            remaining -= 1;
+        }
+        return i;
+    }
+    public bool Matches(int first, in Index part) {
+        if (first < 0 || first + part.Count() > Count()) { return false; }
+        let a = Text.ScalarOffset(first);
+        if (Text.ScalarOffset(first + part.Count()) - a != part.Raw.Count) { return false; }
+        let mut i = 0;
+        while (i < part.Raw.Count) {
+            if (Raw[a + i] != part.Raw[i]) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+    public int Find(int cursor, string value, int direction) {
+        let n = Count();
+        let part = Index(value);
+        if (n == 0 || part.Count() == 0 || part.Count() > n) { return -1; }
+        let mut i = 0;
+        let mut at = cursor;
+        while (i < n) {
+            at = (at + direction + n) % n;
+            if (Code(at) == part.Code(0) && Matches(at, in part)) { return at; }
+            i += 1;
+        }
+        return -1;
+    }
+}

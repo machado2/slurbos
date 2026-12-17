@@ -1,0 +1,113 @@
+module Vulkan;
+import Graphics.Rect;
+import Graphics.DrawCall;
+import Graphics.ImageSpec;
+
+long Begin(in Session gpu, ref Resources keep) {
+    let poolInfo = Info(39, 24);
+    poolInfo.I(20, gpu.Family);
+    let pool = Create(in gpu, ref keep, "CommandPool", poolInfo);
+    let alloc = Info(40, 32);
+    alloc.H(16, pool); alloc.I(28, 1);
+    let info = Info(42, 32);
+    info.I(16, 1); // one-time submission
+    let output = Block(8);
+    unsafe {
+        let reserve = (native fn(long, long, long) -> int)gpu.Proc("vkAllocateCommandBuffers");
+        Check(reserve(gpu.Device, alloc.Data, output.Data));
+        let startBuffer = (native fn(long, long) -> int)gpu.Proc("vkBeginCommandBuffer");
+        Check(startBuffer(output.Handle(0), info.Data));
+    }
+    return output.Handle(0);
+}
+
+Block CopyRegion(int offset, int width, int height) {
+    let region = Block(56);
+    region.H(0, offset);
+    region.I(16, 1); region.I(28, 1); // color, one layer
+    region.I(44, width); region.I(48, height); region.I(52, 1);
+    return region;
+}
+
+void Transfer(in Session gpu, long stream, long source, Section part) {
+    let transition = Info(45, 72);
+    transition.I(20, 0x1000);     // transfer write
+    transition.I(28, 7);          // undefined to transfer destination
+    transition.I(32, -1); transition.I(36, -1);
+    transition.H(40, part.Texture);
+    transition.I(48, 1); transition.I(56, 1); transition.I(64, 1);
+    let region = CopyRegion(part.Pixels, part.Width, part.Height);
+    unsafe {
+        let barrier = (native fn(long, int, int, int, int, long, int, long, int, long) -> void)
+            gpu.Proc("vkCmdPipelineBarrier");
+        barrier(stream, 1, 0x1000, 0, 0, 0, 0, 0, 1, transition.Data);
+        let copy = (native fn(long, long, long, int, int, long) -> void)gpu.Proc("vkCmdCopyBufferToImage");
+        copy(stream, source, part.Texture, 7, 1, region.Data);
+        transition.I(16, 0x1000); transition.I(20, 0x20);
+        transition.I(24, 7); transition.I(28, 5); // transfer to shader read
+        barrier(stream, 0x1000, 0x80, 0, 0, 0, 0, 0, 1, transition.Data);
+    }
+}
+
+double Unit(uint color, int shift) => (double)((color >> shift) & (uint)255) / 255.0;
+void StartPass(in Session gpu, long stream, long pass, long output, ImageSpec target, uint clear) {
+    let values = Block(32);
+    values.F(0, Unit(clear, 16)); values.F(4, Unit(clear, 8));
+    values.F(8, Unit(clear, 0)); values.F(12, Unit(clear, 24));
+    values.F(16, 1.0); // clear depth
+    let info = Info(43, 64);
+    info.H(16, pass); info.H(24, output);
+    info.I(40, target.Width()); info.I(44, target.Height());
+    info.I(48, 2); info.H(56, values.Data);
+    unsafe {
+        let begin = (native fn(long, long, int) -> void)gpu.Proc("vkCmdBeginRenderPass");
+        begin(stream, info.Data, 0);
+    }
+}
+
+void EncodeDraw(in Session gpu, long stream, long layout, long source, long state, Section part, in DrawCall item) {
+    let viewport = item.Options.Viewport;
+    let bounds = item.Options.Scissor.Intersect(viewport);
+    if (bounds.Empty() || item.Geometry.IndexCount() == 0) { return; }
+    let view = Block(24);
+    view.F(0, (double)viewport.Left); view.F(4, (double)viewport.Top);
+    view.F(8, (double)(viewport.Right - viewport.Left)); view.F(12, (double)(viewport.Bottom - viewport.Top));
+    view.F(20, 1.0);
+    let clip = Block(16);
+    clip.I(0, bounds.Left); clip.I(4, bounds.Top);
+    clip.I(8, bounds.Right - bounds.Left); clip.I(12, bounds.Bottom - bounds.Top);
+    let input = Block(24);
+    input.H(0, source); input.H(8, part.Vertices); input.H(16, part.Set);
+    unsafe {
+        let pipeline = (native fn(long, int, long) -> void)gpu.Proc("vkCmdBindPipeline");
+        let configure = (native fn(long, int, int, long) -> void)gpu.Proc("vkCmdSetViewport");
+        let scissor = (native fn(long, int, int, long) -> void)gpu.Proc("vkCmdSetScissor");
+        let vertices = (native fn(long, int, int, long, long) -> void)gpu.Proc("vkCmdBindVertexBuffers");
+        let indices = (native fn(long, long, long, int) -> void)gpu.Proc("vkCmdBindIndexBuffer");
+        let texture = (native fn(long, int, long, int, int, long, int, long) -> void)gpu.Proc("vkCmdBindDescriptorSets");
+        let draw = (native fn(long, int, int, int, int, int) -> void)gpu.Proc("vkCmdDrawIndexed");
+        pipeline(stream, 0, state);
+        configure(stream, 0, 1, view.Data); scissor(stream, 0, 1, clip.Data);
+        vertices(stream, 0, 1, input.Data, input.Data + 8);
+        indices(stream, source, part.Indices, 1);
+        texture(stream, 0, layout, 0, 1, input.Data + 16, 0, 0);
+        draw(stream, item.Geometry.IndexCount(), 1, 0, 0, 0);
+    }
+}
+
+void ReadPixels(in Session gpu, long stream, long color, long destination, ImageSpec target) {
+    let region = CopyRegion(0, target.Width(), target.Height());
+    let visible = Info(46, 24);
+    visible.I(16, 0x1000); visible.I(20, 0x2000); // transfer write to host read
+    unsafe {
+        let end = (native fn(long) -> void)gpu.Proc("vkCmdEndRenderPass");
+        end(stream);
+        let read = (native fn(long, long, int, long, int, long) -> void)gpu.Proc("vkCmdCopyImageToBuffer");
+        read(stream, color, 6, destination, 1, region.Data);
+        let barrier = (native fn(long, int, int, int, int, long, int, long, int, long) -> void)
+            gpu.Proc("vkCmdPipelineBarrier");
+        barrier(stream, 0x1000, 0x4000, 0, 1, visible.Data, 0, 0, 0, 0);
+        let finish = (native fn(long) -> int)gpu.Proc("vkEndCommandBuffer");
+        Check(finish(stream));
+    }
+}

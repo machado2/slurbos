@@ -1,0 +1,535 @@
+module Studio;
+import Gui.Panel;
+import Gui.Menu;
+import Gui.MenuItem;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Dialog;
+import Gui.DrawingArea;
+import Gui.Sample;
+import Gui.Phase;
+import Gui.TextField;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.Position;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.InputText;
+import Gui.Pointer;
+import Gui.CancelInput;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Scale;
+import Symbols.Icon;
+import Symbols.PrepareIcons;
+import Graphics.Rgba;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Graphics.ReadPpm;
+import Graphics.WritePpm;
+
+// Dispatch to the owning drawing after the GUI callback returns. A close
+// request and a stroke can never reenter a partially edited document.
+enum Action { Idle, Stroke, Pen, Line, Erase, Hand, Smaller, Larger, Ink,
+              New, Open, Save, SaveAs, Export, Undo, Redo, ZoomIn, ZoomOut, Fit, Actual, Match, ZoomMenu,
+              Close, Accept, Cancel, Discard, More, Brush, Layers, AddLayer, DeleteLayer,
+              RaiseLayer, LowerLayer, RenameLayer, LessOpacity, MoreOpacity, SetOpacity,
+              PreviousLayer, NextLayer, ChooseLayer, ToggleEye, SlideOpacity, Browse }
+[ThreadBound]
+class Intent {
+    public Control Owner;
+    public Control Sender;
+    public Action Kind;
+    public uint Color;
+    public Sample Point;
+    public Phase Stage;
+    public int Number;
+    public Intent(Control owner, Action kind, uint color, Sample point) {
+        Owner = owner; Sender = owner; Kind = kind; Color = color; Point = point;
+        Stage = Phase.Idle; Number = 0;
+    }
+}
+static let incoming: Mutex<Vector<Intent>> = Mutex<Vector<Intent>>(Vector<Intent>());
+void Queue(Control owner, Action action, uint color, Sample point) {
+    let mut actions = incoming.Lock();
+    actions.Add(Intent(owner, action, color, point));
+}
+void SlideOpacity(Control owner, Phase stage, int value) {
+    let mut request = Intent(owner, Action.SlideOpacity, (uint)0, Sample(Phase.Idle, 0, 0));
+    request.Stage = stage; request.Number = value;
+    let mut actions = incoming.Lock();
+    actions.Add(request);
+}
+void FromLayer(Control owner, Control sender, Action action) {
+    let mut request = Intent(owner, action, (uint)0, Sample(Phase.Idle, 0, 0));
+    request.Sender = sender;
+    let mut actions = incoming.Lock();
+    actions.Add(request);
+}
+void Post(Control owner, Action action) {
+    Queue(owner, action, (uint)0, Sample(Phase.Idle, 0, 0));
+}
+Intent Take(Control owner) {
+    let mut actions = incoming.Lock();
+    let mut i = 0;
+    while (i < actions.Count) {
+        if (actions[i].Owner == owner) { return actions.RemoveAt(i); }
+        i += 1;
+    }
+    return Intent(owner, Action.Idle, (uint)0, Sample(Phase.Idle, 0, 0));
+}
+Command Handler(Panel w, string name, Action action, int key) {
+    let owner = w.Root();
+    let command = Command(w, name.Copy());
+    if (key != 0) { command.Shortcut(key); }
+    command.OnExecute(() => { Post(owner, action); });
+    return command;
+}
+Button CommandButton(Panel w, string name, Command command, bool custom) {
+    let button = Button(w, name);
+    button.Use(command);
+    button.CustomPaint(custom);
+    return button;
+}
+Button Bind(Panel w, string name, Action action, int key, bool custom) {
+    let command = Handler(w, name.Copy(), action, key);
+    return CommandButton(w, name, command, custom);
+}
+uint RGB(int r, int g, int b) => Rgba(r, g, b, 255);
+[ThreadBound]
+class Swatch {
+    public Button Item;
+    public uint Color;
+    public Swatch(Panel w, string name, uint color) {
+        let owner = w.Root();
+        let item = Button(w, name);
+        item.CustomPaint(true);
+        item.OnClick(() => { Queue(owner, Action.Ink, color, Sample(Phase.Idle, 0, 0)); });
+        Item = item;
+        Color = color;
+    }
+}
+
+int Sidebar(Theme theme) => theme.TextSize >= 22 ? 208 : 188;
+int Header(Theme theme) => theme.MinimumHeight() + 28;
+int Footer(Theme theme) => theme.MinimumHeight() + 20;
+int ToolHeight(Theme theme) => theme.MinimumHeight() + 6;
+int CaptionWidth(Theme theme, string caption) => TextLine(caption, theme.TextSize).Width() + 12;
+int MinimumWidth(Theme theme) {
+    // Undo starts 38 units beyond the sidebar. Leave four 8-unit gaps,
+    // a 24-unit group divider and the 18-unit right margin.
+    let mut width = Sidebar(theme) + 38 + 4 * 8 + 24 + 18;
+    foreach (label in ["Undo", "Redo", "New", "Open", "Export PNG", "Save"]) {
+        width += CaptionWidth(theme, label.Copy());
+    }
+    let base = theme.TextSize >= 22 ? 792 : 700;
+    return width < base ? base : width;
+}
+int NarrowWidth(Theme theme) {
+    if (theme.TextSize > 22) { return MinimumWidth(theme); }
+    return theme.TextSize >= 22 ? 520 : 480;
+}
+bool StripFits(Theme theme, Rect bounds) {
+    return theme.TextSize <= 20 && bounds.Right >= 236 && bounds.Bottom >= 5 * theme.MinimumHeight() + 138;
+}
+bool StripLayout(Theme theme, Rect bounds) =>
+    StripFits(theme, bounds) && (bounds.Right < 436 || bounds.Bottom < CompactHeight(theme));
+bool FitsEditor(Theme theme, Rect bounds) {
+    return FullLayout(theme, bounds) || StripFits(theme, bounds) ||
+        (theme.TextSize <= 24 && bounds.Right >= 436 && bounds.Bottom >= CompactHeight(theme));
+}
+int MinimumHeight(Theme theme) {
+    // The palette ends 128 units below the brush-size row. Its selection
+    // ring and focus outline must clear the footer.
+    return Header(theme) + 42 + 4 * ToolHeight(theme) + 12 + 56 +
+           theme.MinimumHeight() + 128 + 16 + Footer(theme);
+}
+void Along(ref Constraints rules, Button item, Button right, int width, int gap) {
+    rules.Equal(item.View(), Edge.Right, right.View(), Edge.Left, 0 - gap);
+    rules.SameRow(item.View(), right.View());
+    rules.Width(item.View(), width);
+}
+// Preserve readable labels and the space beside the document name.
+// Extra padding gives way when the window gets narrow.
+void HeaderItem(ref Constraints rules, Button item, Button right, int minWidth, int width, int gap) {
+    rules.Equal(item.View(), Edge.Right, right.View(), Edge.Left, 0 - gap);
+    rules.SameRow(item.View(), right.View());
+    rules.AtLeast(item.View(), Edge.Right, item.View(), Edge.Left, minWidth);
+    rules.SetPriority(Priority.Medium);
+    rules.Width(item.View(), width);
+    rules.SetPriority(Priority.Required);
+}
+void Under(ref Constraints rules, Button item, Button above, int height) {
+    rules.Equal(item.View(), Edge.Left, above.View(), Edge.Left, 0);
+    rules.Equal(item.View(), Edge.Right, above.View(), Edge.Right, 0);
+    rules.Below(item.View(), above.View(), 4);
+    rules.Height(item.View(), height);
+}
+
+// The menu and the wide header share the exact same commands. The
+// application can disable a file operation once for both presentations.
+[ThreadBound]
+class FileMenu {
+    public Command NewCommand;
+    public Command OpenCommand;
+    public Command SaveCommand;
+    public Command SaveAsCommand;
+    public Command ExportCommand;
+    public Button More;
+    public Menu Popup;
+    public FileMenu(Panel form, Command create, Command open, Command save, Command copy, Command export) {
+        NewCommand = create; OpenCommand = open; SaveCommand = save;
+        SaveAsCommand = copy; ExportCommand = export;
+        let more = Button(form, "More");
+        let owner = form.Root();
+        more.OnClick(() => { Post(owner, Action.More); });
+        more.Show(false);
+        More = more;
+        let mut files = Menu(form);
+        files.Add("New", create);
+        files.Add("Open", open);
+        files.Add("Save As", copy);
+        files.Add("Export PNG", export);
+        Popup = files;
+    }
+    public Rect Bounds(Theme theme) {
+        let button = Position(More.View());
+        let y = button.Bottom + 4;
+        let right = button.Right < 174 ? 174 : button.Right;
+        return Rect(right - 168, y, right, y + Popup.Height(theme));
+    }
+    public void Toggle(Theme theme) {
+        if (Popup.IsOpen()) { Popup.Close(); More.Focus(); }
+        else { Popup.Open(Bounds(theme), theme); }
+    }
+}
+
+bool MenuKey(in Menu popup, Button anchor, int key) {
+    if (!popup.IsOpen()) { return false; }
+    if (key == 27) { popup.Close(); anchor.Focus(); return true; }
+    if (key == 16 || key == 14 || key == 9 || key == 137) {
+        popup.Navigate(key == 16 || key == 137);
+        return true;
+    }
+    return false;
+}
+
+int CompactSide() => 164;
+int CompactHeight(Theme theme) => Header(theme) + Footer(theme) + 3 * theme.MinimumHeight() + 112;
+bool FullLayout(Theme theme, Rect bounds) {
+    if (bounds.Right >= MinimumWidth(theme)) { return bounds.Bottom >= MinimumHeight(theme); }
+    return bounds.Right >= NarrowWidth(theme) && bounds.Bottom >= MinimumHeight(theme) + theme.MinimumHeight() + 8;
+}
+
+void CompactPair(ref Constraints layout, Button left, Button right, int y, int height) {
+    layout.Pin(left.View(), Edge.Left, 10);
+    layout.Pin(left.View(), Edge.Top, y);
+    layout.Width(left.View(), 69);
+    layout.Height(left.View(), height);
+    layout.SameRow(right.View(), left.View());
+    layout.Equal(right.View(), Edge.Left, left.View(), Edge.Right, 6);
+    layout.Width(right.View(), 69);
+}
+
+[ThreadBound]
+class Tools {
+    public fn(ref Canvas, Icon, int, int, uint, uint) -> void DrawIcon;
+    public DrawingArea Area;
+    public Button Pencil;
+    public Button Brush;
+    public Button Line;
+    public Button Eraser;
+    public Button Pan;
+    public Button Smaller;
+    public Button Larger;
+    public Button NewPage;
+    public Button OpenPage;
+    public Button ExportPage;
+    public Button SavePage;
+    public FileMenu Files;
+    public LayerDock Layers;
+    public Button Undo;
+    public Button Redo;
+    public Button ZoomIn;
+    public Button ZoomOut;
+    public Button Fit;
+    public Button Actual;
+    public Menu ZoomOptions;
+    public Vector<Swatch> Palette;
+    public Tools(Panel window) {
+        DrawIcon = PrepareIcons(Scale(100));
+        let owner = window.Root();
+        let area = DrawingArea(window, "Drawing canvas");
+        area.OnPointer(() => { Queue(owner, Action.Stroke, (uint)0, area.Current()); });
+        Area = area;
+        Pencil = Bind(window, "Pencil", Action.Pen, 80, true);
+        Line = Bind(window, "Line", Action.Line, 76, true);
+        Eraser = Bind(window, "Eraser", Action.Erase, 69, true);
+        Pan = Bind(window, "Pan", Action.Hand, 72, true);
+        Smaller = Bind(window, "Smaller brush", Action.Smaller, 91, true);
+        Larger = Bind(window, "Larger brush", Action.Larger, 93, true);
+        Palette = Vector<Swatch>();
+        Palette.Add(Swatch(window, "Ink", RGB(24, 50, 66)));
+        Palette.Add(Swatch(window, "Teal", RGB(12, 134, 119)));
+        Palette.Add(Swatch(window, "Blue", RGB(54, 113, 217)));
+        Palette.Add(Swatch(window, "Violet", RGB(129, 89, 192)));
+        Palette.Add(Swatch(window, "Coral", RGB(221, 76, 81)));
+        Palette.Add(Swatch(window, "Orange", RGB(239, 131, 57)));
+        Palette.Add(Swatch(window, "Sun", RGB(245, 194, 68)));
+        Palette.Add(Swatch(window, "White", RGB(255, 255, 255)));
+        Undo = Bind(window, "Undo", Action.Undo, 346, false);
+        Redo = Bind(window, "Redo", Action.Redo, 345, false);
+        let NewCommand = Handler(window, "New", Action.New, 334);
+        NewPage = CommandButton(window, "New", NewCommand, false);
+        let OpenCommand = Handler(window, "Open", Action.Open, 335);
+        let SaveCommand = Handler(window, "Save", Action.Save, 339);
+        let SaveAsCommand = Handler(window, "Save As", Action.SaveAs, 467);
+        let ExportCommand = Handler(window, "Export PNG", Action.Export, 325);
+        OpenPage = CommandButton(window, "Open", OpenCommand, false);
+        ExportPage = CommandButton(window, "Export PNG", ExportCommand, false);
+        SavePage = CommandButton(window, "Save", SaveCommand, false);
+        ZoomOut = Bind(window, "Zoom out", Action.ZoomOut, 45, true);
+        Actual = Bind(window, "Zoom options", Action.ZoomMenu, 90, true);
+        ZoomIn = Bind(window, "Zoom in", Action.ZoomIn, 43, true);
+        let fit = Handler(window, "Fit", Action.Fit, 70);
+        Fit = CommandButton(window, "Fit", fit, false);
+        let mut zoom = Menu(window);
+        zoom.Add("Actual pixels", Handler(window, "Actual pixels", Action.Actual, 48));
+        zoom.Add("Match tools", Handler(window, "Match tools", Action.Match, 77));
+        zoom.Add("Fit page", fit);
+        ZoomOptions = zoom;
+        Files = FileMenu(window, NewCommand, OpenCommand, SaveCommand, SaveAsCommand, ExportCommand);
+        Brush = Bind(window, "Brush size and color", Action.Brush, 66, true);
+        Brush.Show(false);
+        Layers = LayerDock(window);
+        window.SetDefaultButton(SavePage);
+    }
+    public Rect ZoomBounds(Theme theme) {
+        let button = Position(Actual.View());
+        let end = button.Top - 4;
+        let width = theme.TextSize > 20 ? 188 : 160;
+        let right = button.Right < width + 4 ? width + 4 : button.Right;
+        return Rect(right - width, end - ZoomOptions.Height(theme), right, end);
+    }
+    public bool MenuOpen() => Files.Popup.IsOpen() || ZoomOptions.IsOpen();
+    public void CloseMenus() {
+        if (Files.Popup.IsOpen()) { Files.Popup.Close(); }
+        if (ZoomOptions.IsOpen()) { ZoomOptions.Close(); }
+    }
+    public bool MenuInput(int key) => MenuKey(Files.Popup, Files.More, key) || MenuKey(ZoomOptions, Actual, key);
+    void CompactLayout(ref Constraints rules, Theme theme) {
+        let row = theme.MinimumHeight();
+        let side = CompactSide();
+        let top = Header(theme);
+        let wide = theme.TextSize >= 22 ? 76 : 68;
+        rules.Pin(SavePage.View(), Edge.Top, 14);
+        rules.Pin(SavePage.View(), Edge.Right, 14);
+        rules.Width(SavePage.View(), wide);
+        rules.Height(SavePage.View(), row);
+        Along(ref rules, Files.More, SavePage, wide, 8);
+        Along(ref rules, Redo, Files.More, wide, 14);
+        Along(ref rules, Undo, Redo, wide, 8);
+        CompactPair(ref rules, Pencil, Line, top + 8, row);
+        CompactPair(ref rules, Eraser, Pan, top + 12 + row, row);
+        rules.Below(Smaller.View(), Eraser.View(), 10);
+        rules.Pin(Smaller.View(), Edge.Left, 10);
+        rules.Width(Smaller.View(), row);
+        rules.Height(Smaller.View(), row);
+        rules.SameRow(Larger.View(), Smaller.View());
+        rules.Pin(Larger.View(), Edge.Left, side - 10 - row);
+        rules.Width(Larger.View(), row);
+        let mut chip = 0;
+        foreach (swatch in Palette) {
+            let target = swatch.Item.View();
+            rules.Pin(target, Edge.Left, 11 + chip % 4 * 38);
+            rules.Below(target, Smaller.View(), 14 + chip / 4 * 40);
+            rules.Width(target, 28);
+            rules.Height(target, 28);
+            chip += 1;
+        }
+        rules.Pin(Area.View(), Edge.Left, side);
+        rules.Pin(Area.View(), Edge.Top, top);
+    }
+    void StandardLayout(ref Constraints rules, Rect bounds, Theme theme) {
+        let side = Sidebar(theme);
+        let stacked = bounds.Right < MinimumWidth(theme);
+        let head = Header(theme) + (stacked ? theme.MinimumHeight() + 8 : 0);
+        let step = ToolHeight(theme);
+        let row = theme.MinimumHeight();
+        let gap = theme.TextSize >= 22 ? 82 : 72;
+        if (stacked) {
+            // Keep Undo and Redo beside the document name. File commands
+            // use a second row with extra space for the export label.
+            rules.Pin(Redo.View(), Edge.Right, 18);
+            rules.Pin(Redo.View(), Edge.Top, 14);
+            rules.Width(Redo.View(), gap);
+            rules.Height(Redo.View(), row);
+            Along(ref rules, Undo, Redo, gap, 8);
+            rules.Pin(NewPage.View(), Edge.Left, 18);
+            rules.Pin(NewPage.View(), Edge.Top, 14 + row + 8);
+            rules.Height(NewPage.View(), row);
+            rules.Guide(NewPage.View(), Edge.Right, 23, -4);
+            rules.SameRow(OpenPage.View(), NewPage.View());
+            rules.Guide(OpenPage.View(), Edge.Left, 23, 4);
+            rules.Guide(OpenPage.View(), Edge.Right, 45, -4);
+            rules.SameRow(ExportPage.View(), NewPage.View());
+            rules.Guide(ExportPage.View(), Edge.Left, 45, 4);
+            rules.Guide(ExportPage.View(), Edge.Right, 76, -4);
+            rules.SameRow(SavePage.View(), NewPage.View());
+            rules.Guide(SavePage.View(), Edge.Left, 76, 4);
+            rules.Pin(SavePage.View(), Edge.Right, 18);
+        } else {
+            rules.Pin(SavePage.View(), Edge.Top, 14);
+            rules.Pin(SavePage.View(), Edge.Right, 18);
+            let extra = gap - 72;
+            rules.AtLeast(SavePage.View(), Edge.Right, SavePage.View(), Edge.Left, CaptionWidth(theme, "Save"));
+            rules.SetPriority(Priority.Strong);
+            rules.Width(SavePage.View(), gap + 10);
+            rules.SetPriority(Priority.Required);
+            rules.Height(SavePage.View(), row);
+            HeaderItem(ref rules, ExportPage, SavePage, CaptionWidth(theme, "Export PNG"), 116 + 2 * extra, 8);
+            HeaderItem(ref rules, OpenPage, ExportPage, CaptionWidth(theme, "Open"), gap, 8);
+            HeaderItem(ref rules, NewPage, OpenPage, CaptionWidth(theme, "New"), gap, 8);
+            HeaderItem(ref rules, Redo, NewPage, CaptionWidth(theme, "Redo"), gap, 24);
+            HeaderItem(ref rules, Undo, Redo, CaptionWidth(theme, "Undo"), gap, 8);
+            rules.AtLeast(Undo.View(), Edge.Left, Pencil.View(), Edge.Right, 52);
+        }
+
+        rules.Pin(Pencil.View(), Edge.Top, head + 42);
+        rules.Pin(Pencil.View(), Edge.Left, 14);
+        rules.Width(Pencil.View(), side - 28);
+        rules.Height(Pencil.View(), step);
+        Under(ref rules, Line, Pencil, step);
+        Under(ref rules, Eraser, Line, step);
+        Under(ref rules, Pan, Eraser, step);
+        rules.Below(Smaller.View(), Pan.View(), 56);
+        rules.Equal(Smaller.View(), Edge.Left, Pan.View(), Edge.Left, 4);
+        rules.Width(Smaller.View(), row);
+        rules.Height(Smaller.View(), row);
+        rules.SameRow(Larger.View(), Smaller.View());
+        rules.Equal(Larger.View(), Edge.Right, Pan.View(), Edge.Right, -4);
+        rules.Width(Larger.View(), row);
+        let mut col = 0;
+        let mut band = 0;
+        foreach (chip in Palette) {
+            let item = chip.Item.View();
+            rules.Pin(item, Edge.Left, 20 + (side - 68) * col / 3);
+            rules.Below(item, Smaller.View(), 60 + band * 40);
+            rules.Width(item, 28);
+            rules.Height(item, 28);
+            col += 1;
+            if (col == 4) { col = 0; band += 1; }
+        }
+        rules.Pin(Area.View(), Edge.Left, side);
+        rules.Pin(Area.View(), Edge.Top, head);
+    }
+    // Two short rows above the canvas. The file menu and the keyboard
+    // keep using the normal commands. The brush opens over the board.
+    void ToolStrip(ref Constraints rules, Rect bounds, Theme theme, bool brush) {
+        let h = theme.MinimumHeight();
+        let width = bounds.Right;
+        let height = bounds.Bottom;
+        let button = (width - 24) / 4;
+        rules.Pin(Undo.View(), Edge.Left, 6);
+        rules.Pin(Undo.View(), Edge.Top, 6);
+        rules.Width(Undo.View(), button);
+        rules.Height(Undo.View(), h);
+        rules.SameRow(Redo.View(), Undo.View());
+        rules.Equal(Redo.View(), Edge.Left, Undo.View(), Edge.Right, 4);
+        rules.Width(Redo.View(), button);
+        rules.SameRow(Files.More.View(), Undo.View());
+        rules.Equal(Files.More.View(), Edge.Left, Redo.View(), Edge.Right, 4);
+        rules.Width(Files.More.View(), button);
+        rules.SameRow(SavePage.View(), Undo.View());
+        rules.Equal(SavePage.View(), Edge.Left, Files.More.View(), Edge.Right, 4);
+        rules.Pin(SavePage.View(), Edge.Right, 6);
+        let unit = (width - 22 - 68) / 4;
+        rules.Pin(Brush.View(), Edge.Right, 6);
+        rules.Pin(Brush.View(), Edge.Top, h + 12);
+        rules.Width(Brush.View(), width - 28 - 4 * unit);
+        rules.Height(Brush.View(), h);
+        Along(ref rules, Pan, Brush, unit, 4);
+        Along(ref rules, Eraser, Pan, unit, 4);
+        Along(ref rules, Line, Eraser, unit, 4);
+        Along(ref rules, Pencil, Line, unit, 4);
+        rules.Pin(Area.View(), Edge.Left, 0);
+        rules.Pin(Area.View(), Edge.Top, 2 * h + 18);
+        rules.Pin(Area.View(), Edge.Bottom, h + 36);
+        rules.Pin(Area.View(), Edge.Right, 0);
+        rules.Pin(Fit.View(), Edge.Bottom, 6);
+        rules.Pin(Fit.View(), Edge.Right, 4);
+        rules.Width(Fit.View(), 36);
+        rules.Height(Fit.View(), h);
+        Along(ref rules, ZoomIn, Fit, h, 3);
+        Along(ref rules, Actual, ZoomIn, width < 260 ? 54 : 74, 3);
+        Along(ref rules, ZoomOut, Actual, h, 3);
+        rules.SameRow(Layers.Toggle.View(), Fit.View());
+        rules.Pin(Layers.Toggle.View(), Edge.Left, 4);
+        rules.Equal(Layers.Toggle.View(), Edge.Right, ZoomOut.View(), Edge.Left, -3);
+        let show = brush && !Layers.Open;
+        if (show) {
+            let mid = width / 2;
+            let top = 2 * h + 32;
+            rules.Pin(Smaller.View(), Edge.Left, mid - 88);
+            rules.Pin(Smaller.View(), Edge.Top, top);
+            rules.Height(Smaller.View(), h);
+            rules.Width(Smaller.View(), h);
+            rules.SameRow(Larger.View(), Smaller.View());
+            rules.Pin(Larger.View(), Edge.Left, mid + 88 - h);
+            rules.Width(Larger.View(), h);
+            let mut n = 0;
+            foreach (chip in Palette) {
+                let item = chip.Item.View();
+                rules.Pin(item, Edge.Left, mid - 86 + n % 4 * 48);
+                rules.Below(item, Smaller.View(), 16 + n / 4 * 44);
+                rules.Width(item, 28);
+                rules.Height(item, 28);
+                n += 1;
+            }
+        }
+    }
+    public void ShowTools(bool tools, bool brush, bool swatches) {
+        Pencil.Show(tools); Line.Show(tools); Eraser.Show(tools); Pan.Show(tools);
+        Brush.Show(brush);
+        Smaller.Show(swatches); Larger.Show(swatches);
+        foreach (chip in Palette) { chip.Item.Show(swatches); }
+    }
+    public void Arrange(Panel form, Rect bounds, Theme theme, bool brush) {
+        let mut rules = Constraints(form);
+        let row = theme.MinimumHeight();
+        let full = FullLayout(theme, bounds);
+        if (StripLayout(theme, bounds)) {
+            ToolStrip(ref rules, bounds, theme, brush);
+            rules.Place(bounds);
+            ShowTools(!Layers.Open, !Layers.Open, brush && !Layers.Open);
+            Files.More.Show(true);
+            NewPage.Show(false); OpenPage.Show(false); ExportPage.Show(false);
+            Brush.Mark(brush && !Layers.Open);
+            return;
+        }
+        ShowTools(true, false, true);
+        if (full) { StandardLayout(ref rules, bounds, theme); }
+        else { CompactLayout(ref rules, theme); }
+        rules.Pin(Area.View(), Edge.Right, Layers.Inset(bounds, theme));
+        rules.Pin(Area.View(), Edge.Bottom, Footer(theme));
+        rules.Pin(Fit.View(), Edge.Bottom, 10);
+        rules.Pin(Fit.View(), Edge.Right, 18);
+        rules.Width(Fit.View(), 58);
+        rules.Height(Fit.View(), row);
+        Along(ref rules, ZoomIn, Fit, row, 14);
+        Along(ref rules, Actual, ZoomIn, 74, 4);
+        Along(ref rules, ZoomOut, Actual, row, 4);
+        Along(ref rules, Layers.Toggle, ZoomOut, theme.TextSize > 20 ? 90 : 82, 12);
+        rules.Place(bounds);
+        Files.More.Show(!full);
+        NewPage.Show(full);
+        OpenPage.Show(full);
+        ExportPage.Show(full);
+    }
+}

@@ -1,6 +1,6 @@
 # SlurbOS desktop applications and resource management
 
-The [kernel MVP](../kernel/MVP.md) boots to a text shell. This document describes the planned desktop. Sections marked **Proposed** cover choices that still need review or measurements. The [desktop roadmap](roadmap.md) lists dependencies and acceptance tests.
+The [kernel](../kernel/MVP.md) starts a text shell. The [desktop](README.md), [approved launches](permissions.md) and [offline application loader](installation.md) can be exercised from that shell. Sections marked **Proposed** cover choices that still need review or measurements. The [desktop roadmap](roadmap.md) lists dependencies and acceptance tests.
 
 ## Installing an application
 
@@ -23,7 +23,7 @@ These are example locations. A user can launch an application anywhere execution
 
 Ship ordinary dependencies with the application by default. Use explicit, versioned shared dependencies for exceptionally large packages. The OS provides its platform interfaces and drivers. A shared package upgrade must allow older versions to coexist.
 
-**Proposed library search order.** An installed application can run without a separate `App.toml`. The [source manifest](../language/docs/specification.md#package-and-compiler-tools) tells the compiler what to build. The executable carries the [import contracts](../language/docs/compiler.md#dynamic-libraries) the loader needs and can also specify where to find each library.
+**Library search order for the [first guest profile](installation.md#resolution-rules).** An installed application can run without a separate `App.toml`. The [source manifest](../language/docs/specification.md#package-and-compiler-tools) tells the compiler what to build. The executable carries the [import contracts](../language/docs/compiler.md#dynamic-libraries) the loader needs and can also specify where to find each library.
 
 | Import | Resolution |
 | --- | --- |
@@ -44,7 +44,7 @@ The [application permission model](permissions.md) ties grants to the local inst
 
 Each release has separate settings, saved data and caches for each user. This applies to both side-by-side installations and in-place updates. Two releases can have identical binary interfaces and incompatible file formats. For example, a database migration could leave the previous release unable to read its own data.
 
-Per-user state belongs under that user's home. Programs can ship read-only defaults in `Resources/`. Applications must work without writing to their installed code directories. The following layout, migration and removal behavior are **proposed**.
+Per-user state belongs under that user's home. Programs can ship read-only defaults in `Resources/`. Applications must work without writing to their installed code directories. The [current guest](lifecycle.md) packs the sections into one versioned record per user and release. The following expanded folder layout is a design target for larger files.
 
 ```text
 /Applications/DrawingApp/Resources/Defaults.toml

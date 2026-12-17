@@ -1,0 +1,125 @@
+module Documents;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.TextLine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.ActionButton;
+import Gui.TakeAction;
+import Gui.Button;
+import Gui.Control;
+import Gui.Label;
+import Gui.Panel;
+import Gui.TextArea;
+import Gui.Theme;
+import Gui.Paint;
+import Gui.Key;
+import Gui.Pointer;
+import Gui.CancelInput;
+
+public enum DraftChoice { Pending, Restore, Later, Discard }
+
+// This panel can be drawn on a console, in a desktop surface or in
+// memory. Choosing Later keeps the existing private draft on disk.
+[ThreadBound]
+public class Preview {
+    public Panel Form;
+    Label Title;
+    Label Hint;
+    TextArea Content;
+    Button Restore;
+    Button Later;
+    Button Discard;
+    Vector<TextFile> files;
+    public int Version;
+    public bool Changed;
+    public DraftChoice Choice;
+    public Preview() {
+        let panel = Panel("Recover unsaved changes");
+        Form = panel;
+        Title = Label(panel, "");
+        Hint = Label(panel, "");
+        Content = TextArea(panel, "Unsaved draft");
+        Content.SetReadOnly(true);
+        Content.SetWrap(true);
+        Restore = ActionButton(panel, "Restore");
+        Later = ActionButton(panel, "Later");
+        Discard = ActionButton(panel, "Discard");
+        files = Vector<TextFile>();
+        Version = 0;
+        Changed = false;
+        Choice = DraftChoice.Pending;
+    }
+    public string Summary() => $"{Title.Text()}. {Hint.Text()}";
+    public bool Visible() => files.Count > 0;
+    public mut void Show(string name, TextFile file, int version, int disk) {
+        Version = version; Changed = disk != version;
+        Title.SetText($"Unsaved draft   ·   {name}");
+        Hint.SetText(Changed ? "File changed. Restore and Save as." :
+            (file.Content == "" ? "This draft is empty." : "Restore to edit. Save to keep it."));
+        Content.SetText(file.Content.Copy());
+        Content.Select(0, 0);
+        files.Add(file);
+        Later.Focus();
+        Choice = DraftChoice.Pending;
+    }
+    public void Draw(ref Canvas canvas, ref Font font, Scale scale, Theme theme) {
+        let w = scale.Logical(canvas.View().Width());
+        let h = scale.Logical(canvas.View().Height());
+        let left = w > 680 ? (w - 660) / 2 : 10;
+        let top = h > 416 ? (h - 396) / 2 : 10;
+        let right = w - left;
+        let bottom = h - top;
+        let width = right - left;
+        let unit = width / 3;
+        let y = bottom - 36;
+        let wide = width >= 452;
+        Restore.SetText(wide ? "Restore  Y" : "Restore");
+        Later.SetText(wide ? "Later  Esc" : "Later");
+        Discard.SetText(wide ? "Discard  Ctrl+D" : "Discard");
+        Title.Place(Rect(left + 2, top, right, top + 28));
+        Hint.Place(Rect(left + 2, top + 27, right, top + 55));
+        Content.Place(Rect(left, top + 60, right, y - 10));
+        Restore.Place(Rect(left, y, left + unit - 4, bottom));
+        Later.Place(Rect(left + unit + 2, y, left + 2 * unit - 2, bottom));
+        Discard.Place(Rect(left + 2 * unit + 4, y, right, bottom));
+        canvas.Clear(theme.Surface);
+        canvas.Fill(Rect(0, 0, canvas.View().Width(), scale.Edge(5)), theme.Accent);
+        Paint(Form, ref canvas, ref font, scale, theme);
+    }
+    mut void Dispatch() {
+        let button = TakeAction(Form.Root());
+        if (button == Restore.View()) { Choice = DraftChoice.Restore; }
+        else if (button == Later.View()) { Choice = DraftChoice.Later; }
+        else if (button == Discard.View()) { Choice = DraftChoice.Discard; }
+    }
+    public mut void KeyPress(int code) {
+        if (code == 27) { Choice = DraftChoice.Later; }
+        else if (code == 121 || code == 89) { Choice = DraftChoice.Restore; }
+        else if (code == 324) { Choice = DraftChoice.Discard; }
+        else { Key(Form, code); Dispatch(); }
+    }
+    public mut void Point(Scale scale, int x, int y, bool down) {
+        Pointer(Form, scale, x, y, down);
+        Dispatch();
+    }
+    public mut void Error(string text) {
+        Hint.SetText(text);
+        Choice = DraftChoice.Pending;
+        Later.Focus();
+    }
+    public void Blur() { CancelInput(Form); }
+    public mut TextFile Take() {
+        Content.SetText("");
+        Choice = DraftChoice.Pending;
+        return files.RemoveAt(0);
+    }
+    public void Close() { Form.Close(); }
+}

@@ -1,0 +1,118 @@
+module Workload;
+import User.Get;
+import User.Set;
+import User.Ticks;
+import User.Sleep;
+import User.Reserve;
+import User.Commit;
+import User.Unmap;
+import User.Poke;
+import User.Peek;
+import User.Cold;
+import User.CopyFile;
+import User.FileSize;
+import User.FileVersion;
+
+// This program exists only in the measurement image. The supervisor
+// supplies a start tick and reads these results after the process exits.
+int ReadNumber(int offset) {
+    return Get(offset) | (Get(offset + 1) << 8) | (Get(offset + 2) << 16) | (Get(offset + 3) << 24);
+}
+int Report(int offset, int value) {
+    Set(offset, value & 255);
+    Set(offset + 1, (value >> 8) & 255);
+    Set(offset + 2, (value >> 16) & 255);
+    return Set(offset + 3, (value >> 24) & 255);
+}
+
+// Mix two triangle waves into alternating 20 ms buffers at 48 kHz.
+// There is no device in this test. Include dispatch and mixing time
+// against the original deadlines even after a late wakeup.
+int Wave(int index, int period) {
+    let phase = index % period;
+    return (phase < period / 2 ? phase : period - phase) * 48000 / period - 12000;
+}
+int Mix() {
+    let began = ReadNumber(4);
+    let base = Reserve(1);
+    if (base < 0 || Commit(base, 1) != 0) { return 1; }
+    let mut block = 0;
+    let mut late = 0;
+    let mut worst = 0;
+    let mut sum = 0;
+    while (block < 128) {
+        let target = block * 2;
+        let now = (Ticks() - began) & 0x3fffffff;
+        if (now < target && Sleep(target - now) != 0) { return 2; }
+        let output = base + (block % 2) * 2048;
+        let mut sample = 0;
+        while (sample < 960) {
+            let at = block * 960 + sample;
+            let value = Wave(at, 120) + Wave(at, 80);
+            Poke(output + sample * 2, value & 255);
+            Poke(output + sample * 2 + 1, (value >> 8) & 255);
+            sum += (value & 255) + ((value >> 8) & 255);
+            sample += 1;
+        }
+        let time = ((Ticks() - began) & 0x3fffffff) - target;
+        if (time >= 2) { late += 1; }
+        if (time > worst) { worst = time; }
+        block += 1;
+    }
+    Report(8, late); Report(12, worst); Report(16, sum);
+    return Unmap(base, 1);
+}
+
+int Copy() {
+    let size = FileSize(2);
+    let before = FileVersion(3);
+    if (size <= 0 || before < 1) { return 3; }
+    let mut n = 0;
+    while (n < 4) {
+        if (CopyFile(2, 3) != size) { return 4; }
+        n += 1;
+    }
+    if (FileSize(3) != size || FileVersion(3) != before + 4) { return 5; }
+    return 0;
+}
+
+// Touch and verify all 64 pages on every pass, including the pages
+// that could not be evicted. The checksum does not depend on policy.
+int Refault() {
+    let base = Reserve(64);
+    if (base < 0 || Commit(base, 64) != 0) { return 6; }
+    let mut step = 0;
+    let mut out = 0;
+    let mut sum = 0;
+    while (step < 16) {
+        let mut i = 0;
+        while (i < 64) {
+            let page = base + i * 4096;
+            Poke(page, (step + i) & 255);
+            Poke(page + 4095, 254 - i);
+            i += 1;
+        }
+        let cold = Cold(base, 64);
+        if (cold < 0 || cold > 64) { return 7; }
+        out += cold;
+        i = 0;
+        while (i < 64) {
+            let page = base + i * 4096;
+            let first = Peek(page);
+            let last = Peek(page + 4095);
+            if (first != step + i || last != 254 - i || Peek(page + 37) != 0) { return 8; }
+            sum += first + last;
+            i += 1;
+        }
+        step += 1;
+    }
+    Report(8, out); Report(12, sum);
+    return Unmap(base, 64);
+}
+int Main() {
+    let task = Get(0);
+    if (task == 1) { return Mix(); }
+    if (task == 2) { return Copy(); }
+    if (task == 3) { return Refault(); }
+    return 9;
+}

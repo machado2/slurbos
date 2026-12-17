@@ -1,0 +1,212 @@
+module Vulkan;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Rgba;
+import Graphics.Mesh;
+import Graphics.Vertex;
+import Graphics.Pipeline;
+import Graphics.Sampling;
+import Graphics.ImageSpec;
+import Graphics.ImageUse;
+import Graphics.PixelFormat;
+import Graphics.Provider;
+import Graphics.DeviceInfo;
+import Graphics.DrawOptions;
+import Graphics.DrawCall;
+import Graphics.RenderBatch;
+import Graphics.RenderDevice;
+import Graphics.GraphicsError;
+import Graphics.RenderFrame;
+
+// All times are host monotonic microseconds. Queue time includes the
+// driver's submission, execution, transfer and wakeup delay. CPU import
+// time ends only when the checked Slurb image has been built.
+public class FrameCosts : Copy {
+    public long Setup;
+    public long Commands;
+    public long Queue;
+    public long Import;
+    public long UploadBytes;
+    public long ReadBytes;
+    public long SkippedTextureBytes;
+    public long RetainedBytes;
+    public bool Reused;
+    public FrameCosts() {
+        Setup = 0; Commands = 0; Queue = 0; Import = 0;
+        UploadBytes = 0; ReadBytes = 0;
+        SkippedTextureBytes = 0; RetainedBytes = 0; Reused = false;
+    }
+}
+
+// Every caller owns this context exclusively until its fence completes.
+// Reuse is safe only after Complete and Download have both succeeded.
+Canvas Execute(in Session gpu, ref Resources persistent, ref Programs programs, in Surfaces target,
+               in RenderBatch batch, ref FrameCosts stats) {
+    let recording = Timestamp();
+    let mut keep = Resources(gpu.Device);
+    let spec = batch.Target();
+    let upload = target.Maps[0];
+    let read = target.Maps[1];
+    let stream = Begin(in gpu, ref keep);
+    let mut i = 0;
+    while (i < batch.Count()) {
+        let part = target.Parts[i].Copy();
+        let item = batch.At(i);
+        Geometry(upload, part, item);
+        stats.UploadBytes += part.Pixels - part.Vertices;
+        if (stats.Reused && target.Compare && SameTexels(target.Mirror, part, item)) {
+            stats.SkippedTextureBytes += part.End - part.Pixels;
+        } else {
+            Upload(upload, target.Mirror, target.Compare, part, item);
+            Transfer(in gpu, stream, upload.Handle, part);
+            stats.UploadBytes += part.End - part.Pixels;
+        }
+        i += 1;
+    }
+    StartPass(in gpu, stream, programs.Pass, target.Frame, spec, batch.Background());
+    i = 0;
+    while (i < batch.Count()) {
+        let item = batch.At(i);
+        let state = item.Options.State;
+        let pipeline = programs.Get(in gpu, ref persistent, state.CullBack, state.TestDepth, state.WriteDepth);
+        EncodeDraw(in gpu, stream, programs.Layout, upload.Handle, pipeline, target.Parts[i].Copy(), item);
+        i += 1;
+    }
+    ReadPixels(in gpu, stream, target.Color, read.Handle, spec);
+    let mut work = Submission(in gpu, ref keep);
+    let encoded = Timestamp();
+    work.Complete(in gpu, stream);
+    let done = Timestamp();
+    let result = Download(read, spec);
+    let after = Timestamp();
+    stats.Commands = encoded - recording;
+    stats.Queue = done - encoded;
+    stats.Import = after - done;
+    stats.ReadBytes = spec.Width() * spec.Height() * 4;
+    return result;
+}
+
+// Keep native pointers and destruction routines private to this module.
+// Card owns a unique unrecycled reference. The registry is locked only
+// for moving the state, never during driver calls or a fence wait.
+class Context : Drop {
+    public long Token;
+    public Session Gpu;
+    Vector<Resources> owned;
+    Vector<Programs> code;
+    Vector<Surfaces> surfaces;
+    public Context(long id, Session gpu, Resources keep, Programs stages) {
+        Token = id; Gpu = gpu;
+        owned = Vector<Resources>();
+        code = Vector<Programs>();
+        surfaces = Vector<Surfaces>();
+        owned.Add(keep);
+        code.Add(stages);
+    }
+    public mut Canvas Paint(in RenderBatch batch, ref FrameCosts stats) {
+        let keep = owned.GetMut(0);
+        let stages = code.GetMut(0);
+        let before = Timestamp();
+        if (surfaces.Count > 0 && !surfaces[0].Fits(in batch)) { let old = surfaces.RemoveAt(0); }
+        stats.Reused = surfaces.Count > 0;
+        if (!stats.Reused) { surfaces.Add(Reserve(Gpu, stages, in batch)); }
+        stats.Setup = Timestamp() - before;
+        let result = Execute(Gpu, ref keep, ref stages, surfaces[0], in batch, ref stats);
+        if (surfaces[0].Cost > BufferBudget()) { let large = surfaces.RemoveAt(0); }
+        else { stats.RetainedBytes = surfaces[0].Cost; }
+        return result;
+    }
+    public mut void Trim() {
+        if (surfaces.Count > 0) { let old = surfaces.RemoveAt(0); }
+    }
+    mut void Drop() {
+        Trim();
+        if (owned.Count != 0) { let dispose = owned.RemoveAt(0); }
+    }
+}
+static let contexts: Mutex<Vector<Context>> = Mutex<Vector<Context>>(Vector<Context>());
+static let serial: Mutex<long> = Mutex<long>(0);
+long NewToken() {
+    let mut next = serial.Lock();
+    *next += 1;
+    return *next;
+}
+void Retain(Context state) {
+    let mut cards = contexts.Lock();
+    cards.Add(state);
+}
+Context Take(long id) {
+    let mut cards = contexts.Lock();
+    let mut i = 0;
+    while (i < cards.Count) {
+        if (cards[i].Token == id) { return cards.RemoveAt(i); }
+        i += 1;
+    }
+    fail Fault.Invalid;
+}
+
+// Opening the optional adapter never opens a display. A software Vulkan
+// implementation may exercise tests explicitly. It cannot pass for a card.
+[ThreadBound]
+public class Card : RenderDevice, Drop {
+    long token;
+    int kind;
+    int vendor;
+    int model;
+    uint driver;
+    string name;
+    FrameCosts last;
+    public Card() {
+        last = FrameCosts();
+        token = 0; kind = 0; vendor = 0; model = 0; driver = 0; name = "";
+    }
+    public Card(bool allowSoftware, int ordinal) {
+        last = FrameCosts();
+        let mut gpu = Session();
+        gpu.Open(allowSoftware, ordinal);
+        let mut keep = Resources(gpu.Device);
+        let code = Programs(in gpu, ref keep);
+        kind = gpu.Kind; vendor = gpu.Vendor; model = gpu.Model;
+        driver = gpu.Driver; name = gpu.Name.Copy();
+        let id = NewToken();
+        Retain(Context(id, gpu, keep, code));
+        token = id;
+    }
+    public bool Available() => token != 0;
+    public int Kind() => kind;
+    public FrameCosts Costs() => last;
+    public void Trim() {
+        if (token == 0) { return; }
+        let mut state = Take(token);
+        state.Trim();
+        Retain(state);
+    }
+    public string Name() => name.Copy();
+    public int Vendor() => vendor;
+    public int Model() => model;
+    public uint Driver() => driver;
+    public DeviceInfo Capabilities() {
+        let hardware = kind == 1 || kind == 2;
+        return DeviceInfo(hardware ? Provider.Accelerated : Provider.Software,
+                          Available(), Available(), PixelFormat.Depth32Float, 4096, 16777216);
+    }
+    public mut Canvas Render(in RenderBatch batch) {
+        batch.Validate(Capabilities());
+        let mut state = Take(token);
+        // On failure the local state releases the device and this handle
+        // becomes unavailable. Retrying must open and qualify a new one.
+        token = 0;
+        let mut stats = FrameCosts();
+        let result = state.Paint(in batch, ref stats);
+        last = stats;
+        let id = state.Token;
+        Retain(state);
+        token = id;
+        return result;
+    }
+    mut void Drop() {
+        if (token != 0) { let state = Take(token); }
+    }
+}

@@ -1,0 +1,31 @@
+module Greeting;
+import Gui.Key;
+import Graphics.Crc32;
+import Grant.CommitBytes;
+import User.FileSize;
+import User.FileVersion;
+
+// Ordinary "run" supplies only console output. With "runrw" the caller
+// can additionally grant one empty file for the generated PNG.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let revision = FileVersion(2);
+    if (revision > 0 && FileSize(2) != 0) {
+        Print("snapshot requires an empty file\n");
+        return 1;
+    }
+    let form = GreetingForm("Greeting");
+    form.Name.SetText("ana");
+    if (!Key(form.Body, 13)) { return 2; }
+    let bytes = form.Render();
+    let message = form.Message.Text();
+    form.Body.Close();
+    let mut crc = Crc32();
+    foreach (b in bytes) { crc.Put(b); }
+    if (revision > 0 && CommitBytes(2, in bytes, revision) != bytes.Count) {
+        Print("snapshot could not save\n");
+        return 3;
+    }
+    Print($"{message} PNG {bytes.Count} bytes CRC32 {crc.Value()}\n");
+    return 0;
+}

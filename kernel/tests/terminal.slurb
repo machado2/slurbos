@@ -1,0 +1,198 @@
+module Kernel;
+import Platform.Byte;
+import Platform.Length;
+import Platform.Write;
+import Memory.Count;
+import Storage.Mount;
+import Storage.OpenId;
+import Recovery.Find;
+import Recovery.Matches;
+import Recovery.WriteDraft;
+import Access.Resource;
+import Access.Locate;
+import Processes.Entry;
+import Processes.Ticket;
+import Broker.Output;
+import Storage.Get32;
+import Storage.Set32;
+import Processes.NextJob;
+import Processes.Record;
+import Processes.Spawn;
+import Processes.Grant;
+import Processes.Lookup;
+import Processes.Drop;
+import Processes.Create;
+import Processes.Unpin;
+import Processes.Collect;
+import Processes.Poke;
+import Processes.Peek;
+import Processes.Run;
+import Broker.Enroll;
+import Broker.StateAt;
+import Broker.Clear;
+import Broker.DesktopRequest;
+import Broker.Notice;
+import Tty.Connect;
+import Tty.Shell;
+import Tty.TerminalOwner;
+import Tty.Compiler;
+import Session.ResetHome;
+
+int Start(int p, string value) {
+    Poke(p, 0, Length(value));
+    let mut i = 0;
+    while (i < Length(value)) {
+        Poke(p, i + 1, Byte(value, i));
+        i += 1;
+    }
+    return DesktopRequest(p, 60);
+}
+int Expect(int p, string value, int final) {
+    let job = Get32(Record(p) + 36);
+    if (Run(job, 1) != 0 || Notice(p) != 1) { return 1; }
+    let mut n = DesktopRequest(p, 61);
+    let mut done = 0;
+    while (n > 0) {
+        let mut i = 0;
+        while (i < n) {
+            if (done >= Length(value) || Byte(value, done) != Peek(p, i)) {
+                let mut j = 0;
+                while (j < n) { Write(Peek(p, j)); j += 1; }
+                return 2;
+            }
+            done += 1;
+            i += 1;
+        }
+        n = DesktopRequest(p, 61);
+    }
+    if (done != Length(value) || n != final || Notice(p) != 0 || Peek(p, 0) != 0) { return 3; }
+    return 0;
+}
+int RunLine(int p, string line, string expected) {
+    if (Start(p, line) != 0 || DesktopRequest(p, 60) != -6) { return 1; }
+    return Expect(p, expected, 0);
+}
+int Backup(int p, int h, int op, int bytes) {
+    Output(p, 0, h); Output(p, 4, bytes); Output(p, 8, 131072); Output(p, 12, 7);
+    return DesktopRequest(p, op);
+}
+int Drafts(int p, int read, int write) {
+    if (Backup(p, read, 73, 0) >= 0 || Backup(p, read, 74, 0) >= 0 || Backup(p, write, 73, 32) != 0) { return 1; }
+    let id = Lookup(p, write, 3, 3);
+    if (id <= 0 || Backup(p, write, 74, 65537) != -3) { return 2; }
+    Output(p, 4, 1); Output(p, 8, 131073);
+    if (DesktopRequest(p, 74) != -3) { return 3; }
+    Set32(35132, 1);
+    let busy = Backup(p, write, 74, 0);
+    Set32(35132, 0);
+    if (busy != -6) { return 4; }
+    Poke(p, 3000, 67);
+    if (Backup(p, write, 74, 3072) != 0 || Find(0, id) != 0 ||
+        Backup(p, write, 73, 3071) != -3) { return 5; }
+    let row = Locate(Ticket(Entry(p, write)));
+    let kept = Get32(row + 28);
+    if (kept <= 0 || Resource(kept) > 0 || Matches(OpenId(kept), 1, id) != 0 ||
+        Matches(OpenId(kept), 0, id + 1) != 0) { return 6; }
+    let second = DesktopRequest(p, 70);
+    if (second < 1 || Backup(p, second, 73, 4096) != 0 || Backup(p, second, 74, 0) != 0 ||
+        Backup(p, second, 73, 4096) != 1 || Backup(p, second, 75, 0) != 0 ||
+        Backup(p, second, 73, 4096) != 0 || Drop(p, second) != 0) { return 7; }
+    if (Backup(p, write, 76, 0) != 0 || Find(0, id) != kept || Find(1, id) != 0 ||
+        Backup(p, read, 73, 4096) >= 0 || Drop(p, read) != 0 || Drop(p, write) != 0) { return 8; }
+    // No handle or claim survives a remount. A fresh authorization
+    // obtains either the whole older draft or the whole newer one.
+    let mut step = 1;
+    let mut expected = 67;
+    let mut version = 7;
+    while (step <= 5) {
+        if (Mount() != 0 || Find(0, id) != kept) { return 9; }
+        let h = DesktopRequest(p, 70);
+        Poke(p, 3000, 0);
+        if (h < 1 || Backup(p, h, 73, 4096) != 3073 ||
+            Peek(p, 3000) != expected || Peek(p, 12) != version) { return 10 + step; }
+        if (step == 5) {
+            if (Backup(p, h, 75, 0) != 0 || Backup(p, h, 73, 4096) != 0 ||
+                Drop(p, h) != 0 || Mount() != 0 || Find(0, id) != 0) { return 16; }
+            return 0;
+        }
+        Poke(p, 3000, 70 + step);
+        let r = Locate(Ticket(Entry(p, h)));
+        if (WriteDraft(p, r, 0, id, 131072, 3072, 8 + step, step) != -4 || Drop(p, h) != 0) { return 17; }
+        if (step >= 2) { expected = 70 + step; version = 8 + step; }
+        step += 1;
+    }
+    return 18;
+}
+int KernelMain() {
+    if (Mount() != 0) { return 1; }
+    let pages = Count(0);
+    let job = NextJob();
+    let owner = Spawn(9, job);
+    let p = Spawn(9, job);
+    let port = Create();
+    if (owner < 0 || p < 0 || port < 0 || Grant(owner, 0, 5, 2, port) != 0 || Unpin(port) != 0) { return 2; }
+    // Stand in for a parked compositor and its utility on hosts where
+    // the boot volume has no GUI clients. The shell and compiler below
+    // are the original programs, driven by the actual scheduler.
+    Set32(Record(p) + 4, 37);
+    Set32(35628, owner + 1);
+    Clear(p); Enroll(p); Set32(StateAt(p), 1);
+    if (Grant(p, 0, 7, 1, 9) != 0 || Connect(p) != 0 || Connect(owner) >= 0 ||
+        DesktopRequest(owner, 60) >= 0 || DesktopRequest(p, 10) >= 0) { return 3; }
+    Set32(Record(owner), 8); Set32(Record(p), 8);
+    if (RunLine(p, "echo hello", "> echo hello\nhello\n") != 0) { return 4; }
+    if (RunLine(p, "mkdir work", "> mkdir work\n") != 0) { return 5; }
+    if (RunLine(p, "cd work", "> cd work\n") != 0) { return 6; }
+    if (RunLine(p, "pwd", "> pwd\n/work\n") != 0) { return 7; }
+    if (RunLine(p, "write page hello", "> write page hello\n") != 0) { return 8; }
+    if (RunLine(p, "cat page", "> cat page\nhello\n") != 0) { return 9; }
+    if (RunLine(p, "let mut n = 6;", "> let mut n = 6;\n") != 0) { return 10; }
+    if (RunLine(p, "n * 7", "> n * 7\n42\n") != 0) { return 11; }
+    if (Start(p, "{") != 0 || Expect(p, "> {\n.. ", -11) != 0) { return 12; }
+    if (Start(p, "n += 1;") != 0 || Expect(p, "n += 1;\n.. ", -11) != 0) { return 13; }
+    if (RunLine(p, "}", "}\n") != 0) { return 14; }
+    if (RunLine(p, "n", "> n\n7\n") != 0) { return 15; }
+    if (Start(p, "{") != 0 || Expect(p, "> {\n.. ", -11) != 0 ||
+        DesktopRequest(p, 62) != 0 || Expect(p, "^C\n", 0) != 0) { return 16; }
+    if (RunLine(p, "whoami", "> whoami\ndevelopment console\n") != 0) { return 17; }
+    if (RunLine(p, "halt", "> halt\nUse the boot console for that command.\n") != 0) { return 18; }
+    if (DesktopRequest(p, 63) < 11 || Peek(p, 0) != 10 || Peek(p, 1) != 101) { return 19; }
+    if (Start(p, "view page") != 0 || Expect(p, "> view page\n", -12) != 0 ||
+        Peek(p, 1) != 1 || Peek(p, 24) != 4 || Peek(p, 25) != 112) { return 23; }
+    Set32(Record(p), 1);
+    let read = DesktopRequest(p, 71);
+    if (read < 1 || Lookup(p, read, 3, 1) < 0 || Lookup(p, read, 3, 2) >= 0 ||
+        DesktopRequest(p, 72) != -8) { return 24; }
+    let write = DesktopRequest(p, 70);
+    if (write < 1 || Lookup(p, write, 3, 3) < 0) { return 25; }
+    let checked = Drafts(p, read, write);
+    if (checked != 0) { return 30 + checked; }
+    let h = DesktopRequest(p, 70);
+    if (h <= 0) { return 49; }
+    let id = Lookup(p, h, 3, 3);
+    let row = Locate(Ticket(Entry(p, h)));
+    Poke(p, 0, 109); Poke(p, 1, 101); Poke(p, 2, 109);
+    if (WriteDraft(p, row, 0, id, 131072, 3, Get32(OpenId(id) + 4), -1) != 0 ||
+        Drop(p, h) != 0) { return 50; }
+    Poke(p, 24, 1); Poke(p, 25, 97);
+    if (DesktopRequest(p, 71) != -11 || DesktopRequest(p, 70) != -12) { return 26; }
+    let fresh = DesktopRequest(p, 72);
+    if (fresh < 1 || Drop(p, fresh) != 0 || DesktopRequest(p, 72) != -8) { return 27; }
+    Set32(Record(p), 8);
+    if (RunLine(p, "drafts", "> drafts\n/.r1  /work/page\n") != 0) { return 51; }
+    if (RunLine(p, "cat /.r1", "> cat /.r1\nreserved file\n") != 0) { return 52; }
+    if (RunLine(p, "copydraft /.r1 page", "> copydraft /.r1 page\nalready exists\n") != 0) { return 53; }
+    if (RunLine(p, "rm page", "> rm page\n") != 0) { return 54; }
+    if (RunLine(p, "drafts", "> drafts\n/.r1  (removed)\n") != 0) { return 55; }
+    if (RunLine(p, "copydraft /.r1 kept", "> copydraft /.r1 kept\n") != 0) { return 56; }
+    if (RunLine(p, "cat kept", "> cat kept\nmem\n") != 0) { return 57; }
+    if (RunLine(p, "discarddraft /.r1", "> discarddraft /.r1\n") != 0) { return 58; }
+    if (RunLine(p, "drafts", "> drafts\nNo drafts\n") != 0) { return 59; }
+    if (Start(p, "{") != 0 || Expect(p, "> {\n.. ", -11) != 0) { return 20; }
+    Collect(p);
+    if (Run(job, 1) != 0 || Shell() >= 0 || Compiler() >= 0 || TerminalOwner() >= 0) { return 21; }
+    Set32(35628, 0);
+    Collect(owner);
+    ResetHome();
+    return Count(0) == pages ? 0 : 22;
+}

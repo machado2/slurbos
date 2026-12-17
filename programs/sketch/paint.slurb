@@ -1,0 +1,67 @@
+// Clip the scaled page to the viewport. Repeat entire destination rows
+// for vertically enlarged samples. The source and output strides differ.
+int RenderPage(int s, int d) {
+    let view = UiLoad(d);
+    let layer = Dragging(d) != 0 && Mode(d) != 4 ? view : Committed(d);
+    let x = OriginX(d);
+    let y = OriginY(d);
+    let w = Wide(d);
+    let h = High(d);
+    let left = Bound(x, 8, UiLoad(s + 512) - 8);
+    let top = Bound(y, 68, UiLoad(s + 516) - 8);
+    let right = Bound(x + w, 8, UiLoad(s + 512) - 8);
+    let bottom = Bound(y + h, 68, UiLoad(s + 516) - 8);
+    if (right <= left || bottom <= top) { return 0; }
+    let stride = UiLoad(s + 520);
+    let source = UiLoad(layer);
+    let target = UiLoad(s);
+    let mut previous = -1;
+    let mut row = top;
+    while (row < bottom) {
+        let index = PageOffset(row, y, PaperHeight(), h);
+        let mut to = target + row * stride + left * 4;
+        if (index == previous) {
+            CopyMemory(to, to - stride, (right - left) * 4);
+        } else {
+            let first = source + index * PaperWidth() * 4;
+            let mut col = left;
+            while (col < right) {
+                let from = first + PageOffset(col, x, PaperWidth(), w) * 4;
+                Poke(to, Peek(from)); Poke(to + 1, Peek(from + 1)); Poke(to + 2, Peek(from + 2));
+                to += 4;
+                col += 1;
+            }
+            previous = index;
+        }
+        row += 1;
+    }
+    return UiMark(s, top, bottom);
+}
+int Redraw(int s, int d, int scale) {
+    let w = UiLoad(s + 512);
+    let h = UiLoad(s + 516);
+    UiFill(s, 0, 0, w, h, UiPanel());
+    UiDrawAll(s);
+    UiLabelNumber(s, scale, "Zoom % ", Zoom(d));
+    if (UiLoad(d + 68) != 0) {
+        UiText(s, 8, 44, "Save before closing?  S save   D discard   Esc cancel", 0x075953);
+    } else {
+        let colour = 0x096660;
+        if (Mode(d) == 1) { UiText(s, 8, 44, "Pencil", colour); }
+        if (Mode(d) == 2) { UiText(s, 8, 44, "Line", colour); }
+        if (Mode(d) == 3) { UiText(s, 8, 44, "Eraser", colour); }
+        if (Mode(d) == 4) { UiText(s, 8, 44, "Pan", colour); }
+        let status = UiLoad(d + 80);
+        if (status == 1) { UiText(s, 90, 44, "Saved", colour); }
+        else if (status == 2) { UiText(s, 90, 44, "Save failed", 0xc02020); }
+        else if (status == 3) { UiText(s, 90, 44, "Out of memory", 0xc02020); }
+        else if (Dirty(d) == 1) { UiText(s, 90, 44, "Unsaved", 0x98420c); }
+        UiText(s, 214, 44, "P L E H   Z Y   - +   [ ] size   F center", 0x445566);
+    }
+    if (w > 16 && h > 76) {
+        UiFill(s, 8, 68, w - 16, h - 76, 0xdce4e9);
+        RenderPage(s, d);
+    }
+    let state = UiFlush(s);
+    return state == -2 ? 0 : state;
+}

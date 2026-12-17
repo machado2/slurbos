@@ -1,0 +1,26 @@
+provider CPU worker
+frame 0 prepare_us 69 cpu_us 23833 provider_us 24462 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 1 prepare_us 48 cpu_us 23608 provider_us 24878 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 2 prepare_us 50 cpu_us 25493 provider_us 27055 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 3 prepare_us 57 cpu_us 25834 provider_us 27937 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 4 prepare_us 61 cpu_us 24977 provider_us 25565 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 5 prepare_us 52 cpu_us 27360 provider_us 26861 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 6 prepare_us 56 cpu_us 28826 provider_us 29305 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 7 prepare_us 51 cpu_us 26909 provider_us 25337 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 8 prepare_us 52 cpu_us 25149 provider_us 27115 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 9 prepare_us 51 cpu_us 23200 provider_us 25479 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 10 prepare_us 57 cpu_us 27360 provider_us 24464 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 11 prepare_us 52 cpu_us 27329 provider_us 28735 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 12 prepare_us 56 cpu_us 29565 provider_us 29803 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 13 prepare_us 53 cpu_us 25195 provider_us 25268 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 14 prepare_us 64 cpu_us 24372 provider_us 26515 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 15 prepare_us 49 cpu_us 24675 provider_us 24174 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 16 prepare_us 49 cpu_us 24404 provider_us 26230 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 17 prepare_us 56 cpu_us 27804 provider_us 28834 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 18 prepare_us 60 cpu_us 28710 provider_us 29489 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 19 prepare_us 55 cpu_us 26903 provider_us 26207 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 20 prepare_us 49 cpu_us 26933 provider_us 24885 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 21 prepare_us 52 cpu_us 25418 provider_us 24951 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 22 prepare_us 50 cpu_us 22829 provider_us 24370 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 23 prepare_us 51 cpu_us 23538 provider_us 25159 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0
+frame 24 prepare_us 51 cpu_us 27943 provider_us 28788 differing_pixels 0 setup_us 0 commands_us 0 queue_us 0 import_us 0 upload_bytes 0 read_bytes 0 skipped_texture_bytes 0 retained_bytes 0 reused 0

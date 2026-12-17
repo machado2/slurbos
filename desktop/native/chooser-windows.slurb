@@ -1,0 +1,147 @@
+module Port;
+
+// Use the Windows Common Item Dialog on an STA owned by this task.
+// No application controls or callbacks cross the apartment boundary.
+extern "native" int CLSIDFromString(long text, long result);
+extern "native" int CoCreateInstance(long clsid, long outer, int context, long iid, long result);
+extern "native" void CoTaskMemFree(long data);
+
+extern "native" int SHCreateItemFromParsingName(long path, long binding, long iid, long result);
+bool PathSeparator(int code) => code == 47 || code == 92;
+
+class DialogApartment : Drop {
+    bool active;
+    public DialogApartment() {
+        unsafe { active = CoInitializeEx(0, 2) >= 0; }
+        if (!active) { fail HostError.Create; }
+    }
+    mut void Drop() { unsafe { if (active) { CoUninitialize(); } } }
+}
+class DialogInterface : Drop {
+    public long Object;
+    public DialogInterface(long pointer) {
+        if (pointer == 0) { fail HostError.Create; }
+        Object = pointer;
+    }
+    public long Method(int slot) {
+        unsafe {
+            let methods = (long*)(*((long*)Object));
+            return *(methods + slot);
+        }
+    }
+    public void Text(int slot, string value) {
+        let wide = Wide(value);
+        unsafe {
+            let set = (native fn(long, long) -> int)Method(slot);
+            if (set(Object, wide.Data) < 0) { fail HostError.Invalid; }
+        }
+    }
+    mut void Drop() {
+        unsafe {
+            let release = (native fn(long) -> int)Method(2);
+            release(Object);
+        }
+    }
+}
+
+Buffer DialogId(string text) {
+    let wide = Wide(text);
+    let id = Buffer(16);
+    unsafe { if (CLSIDFromString(wide.Data, id.Data) < 0) { fail HostError.Create; } }
+    return id;
+}
+DialogInterface CreatePicker(bool save) {
+    let cls = DialogId(save ? "{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}" : "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}");
+    let iid = DialogId("{42F85136-DB7E-439C-85F1-E4075D135FC8}");
+    let value = Buffer(8);
+    unsafe {
+        if (CoCreateInstance(cls.Data, 0, 1, iid.Data, value.Data) < 0) { fail HostError.Create; }
+        return DialogInterface(*((long*)value.Data));
+    }
+}
+
+void InitialFolder(in DialogInterface dialog, string folder) {
+    let wide = Wide(folder);
+    let iid = DialogId("{43826D1E-E718-42EE-BC55-A1E261C37BFE}");
+    let value = Buffer(8);
+    unsafe {
+        if (SHCreateItemFromParsingName(wide.Data, 0, iid.Data, value.Data) < 0) { return; }
+        let item = DialogInterface(*((long*)value.Data));
+        let set = (native fn(long, long) -> int)dialog.Method(12);
+        set(dialog.Object, item.Object);
+    }
+}
+void DialogTypes(in DialogInterface dialog, in FileDialog request) {
+    if (request.Extensions.Count == 0) { return; }
+    let mut pattern = "";
+    foreach (ext in request.Extensions) {
+        let suffix = ext.Copy();
+        if (pattern == "") { pattern = $"*.{suffix}"; }
+        else { pattern = $"{pattern};*.{suffix}"; }
+    }
+    let label = Wide(request.Description.Copy());
+    let choices = Wide(pattern);
+    let any = Wide("All files");
+    let star = Wide("*.*");
+    let filters = Buffer(32);
+    unsafe {
+        let spec = (long*)filters.Data;
+        *spec = label.Data; *(spec + 1) = choices.Data;
+        *(spec + 2) = any.Data; *(spec + 3) = star.Data;
+        let types = (native fn(long, int, long) -> int)dialog.Method(4);
+        if (types(dialog.Object, 2, filters.Data) < 0) { fail HostError.Invalid; }
+    }
+    if (request.Mode == FileMode.Save) { dialog.Text(22, request.Extensions[0].Copy()); }
+}
+
+class ShellPath : Drop {
+    long address;
+    public ShellPath(long value) { address = value; }
+    public string Text() {
+        if (address == 0) { fail HostError.Invalid; }
+        unsafe {
+            let path = (ushort*)address;
+            let mut n = 0;
+            while (n < 32768 && *(path + n) != (ushort)0) { n += 1; }
+            if (n == 0 || n == 32768) { fail HostError.Invalid; }
+            return ReadUnits(address, 0, n);
+        }
+    }
+    mut void Drop() { unsafe { CoTaskMemFree(address); } }
+}
+string DialogResult(in DialogInterface dialog) {
+    let value = Buffer(8);
+    unsafe {
+        let get = (native fn(long, long) -> int)dialog.Method(20);
+        if (get(dialog.Object, value.Data) < 0) { fail HostError.Read; }
+        let item = DialogInterface(*((long*)value.Data));
+        let name = (native fn(long, uint, long) -> int)item.Method(5);
+        if (name(item.Object, (uint)0x80058000, value.Data) < 0) { fail HostError.Read; }
+        let path = ShellPath(*((long*)value.Data));
+        return path.Text();
+    }
+}
+string SelectPath(long owner, FileDialog request) {
+    let apartment = DialogApartment();
+    let saving = request.Mode == FileMode.Save;
+    let dialog = CreatePicker(saving);
+    // File system paths, existing directory, no process directory change,
+    // recent-history update, test writes or permission to replace a file.
+    let flags = 0x02000848 | (saving ? 0x10000 : 0x1000);
+    unsafe {
+        let options = (native fn(long, int) -> int)dialog.Method(9);
+        if (options(dialog.Object, flags) < 0) { fail HostError.Invalid; }
+    }
+    DialogTypes(in dialog, in request);
+    if (request.Folder != "") { InitialFolder(in dialog, request.Folder.Copy()); }
+    dialog.Text(17, request.Title.Copy());
+    dialog.Text(18, "Choose");
+    if (saving && request.Suggested != "") { dialog.Text(15, request.Suggested.Copy()); }
+    unsafe {
+        let show = (native fn(long, long) -> int)dialog.Method(3);
+        let result = show(dialog.Object, owner);
+        if (result == -2147023673) { return ""; } // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+        if (result < 0) { fail HostError.Read; }
+    }
+    return DialogResult(in dialog);
+}

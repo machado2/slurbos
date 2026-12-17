@@ -1,0 +1,168 @@
+module Gui;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextEdit;
+import Graphics.TextLine;
+
+// A single input callback can present transient changes on Begin/Drag
+// and record exactly one operation on End. Cancel restores the original
+// value before notifying the client. Programmatic updates are silent.
+[ThreadBound]
+public class Slider : Copy {
+    long key;
+    public Slider(Panel panel, string name, int minimum, int maximum, int increment) {
+        if (minimum >= maximum || increment < 1) { fail GuiError.BadSelection; }
+        key = Create(panel.Root(), Role.Slider, name);
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let index = Lookup(in all, handle);
+        let item = all.GetMut(index);
+        item.Details.Range(minimum, maximum, increment);
+        item.Selected = minimum;
+    }
+    public Control View() => Resolve(key);
+    public void Place(Rect logical) { SetBounds(Resolve(key), logical); }
+    public void Focus() { FocusControl(Resolve(key)); }
+    public void OnChange(fn() -> void handler) { SetAction(Resolve(key), handler); }
+    public int Value() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Selected;
+    }
+    public int Original() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Details.Numeric.Original;
+    }
+    public Phase Stage() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Details.Last.Kind;
+    }
+    public bool Captured() {
+        let handle = Resolve(key);
+        let all = nodes.Lock();
+        return all[Lookup(in all, handle)].Pressed;
+    }
+    public void SetValue(int value) {
+        let handle = Resolve(key);
+        let mut all = nodes.Lock();
+        let index = Lookup(in all, handle);
+        let item = all.GetMut(index);
+        if (value < item.Details.Numeric.Minimum || value > item.Details.Numeric.Maximum) { fail GuiError.BadSelection; }
+        if (item.Pressed || item.Selected == value) { return; }
+        item.Selected = value;
+        item.Details.Remember(value);
+        item.Details.Record(Phase.Idle, 0, 0);
+    }
+    public void Cancel() {
+        let handle = Resolve(key);
+        {
+            let mut all = nodes.Lock();
+            let index = Lookup(in all, handle);
+            let item = all.GetMut(index);
+            if (!item.Pressed) { return; }
+            RestoreSlide(ref item);
+        }
+        Notify(handle);
+    }
+    public void Enable(bool enabled) {
+        if (!enabled) { Cancel(); }
+        if (Valid(key)) { SetEnabled(Resolve(key), enabled); }
+    }
+    public void Show(bool visible) {
+        if (!visible) { Cancel(); }
+        if (Valid(key)) { Visible(Resolve(key), visible); }
+    }
+    public void Remove() {
+        Cancel();
+        if (Valid(key)) { DestroyControl(Resolve(key)); }
+    }
+}
+
+void RestoreSlide(ref Node item) {
+    item.Selected = item.Details.Numeric.Original;
+    item.Pressed = false;
+    item.Details.Record(Phase.Cancel, 0, 0);
+}
+bool SlideKey(int code) => code == 1 || code == 5 || code == 2 || code == 6 || code == 14 || code == 16;
+bool AdjustSlide(ref Node item, int code) {
+    if (item.Pressed) { return false; }
+    let step = item.Details.Numeric.Increment;
+    let low = item.Details.Numeric.Minimum;
+    let high = item.Details.Numeric.Maximum;
+    let mut value = (long)item.Selected;
+    if (code == 1) { value = low; }
+    if (code == 5) { value = high; }
+    if (code == 2 || code == 14) { value -= step; }
+    if (code == 6 || code == 16) { value += step; }
+    let next = value < low ? low : (value > high ? high : (int)value);
+    if (item.Selected == next) { return false; }
+    item.Details.Remember(item.Selected);
+    item.Selected = next;
+    item.Details.Record(Phase.End, 0, 0);
+    return true;
+}
+
+// Paint and hit testing share the same thumb centres, including at
+// fractional scales. Reserve room for the thumb at both endpoints.
+int ThumbInset(Scale scale, Rect box) {
+    let w = (long)box.Right - box.Left;
+    let pad = scale.Edge(10);
+    return w < 2 * pad + 2 ? 0 : pad;
+}
+int SliderValue(in Node item, Scale scale, int x) {
+    let box = scale.Pixels(item.Bounds.Copy());
+    let pad = ThumbInset(scale, box);
+    let left = box.Left + pad;
+    let right = box.Right - pad - 1;
+    let low = item.Details.Numeric.Minimum;
+    let high = item.Details.Numeric.Maximum;
+    if (right <= left) { return item.Selected; }
+    if (x <= left) { return low; }
+    if (x >= right) { return high; }
+    // The product of two full signed-int spans may exceed a signed long.
+    let width = (ulong)((long)right - left);
+    let span = (ulong)((long)high - low);
+    let step = (ulong)item.Details.Numeric.Increment;
+    let target = (ulong)((long)x - left) * span;
+    let first = target / width / step * step;
+    let last = first + step < span ? first + step : span;
+    return (int)((long)low + (long)(target - first * width < last * width - target ? first : last));
+}
+bool SlidePointer(ref Node item, Phase phase, Scale scale, int x, int y) {
+    let value = SliderValue(in item, scale, x);
+    if (phase == Phase.Begin) { item.Details.Remember(item.Selected); }
+    if (phase == Phase.Drag && item.Selected == value) { return false; }
+    item.Selected = value;
+    item.Details.Record(phase, x, y);
+    return true;
+}
+
+void PaintSlider(in Node item, ref Canvas canvas, Scale scale, Theme theme, Rect box, bool enabled) {
+    let pad = ThumbInset(scale, box);
+    let left = box.Left + pad;
+    let right = box.Right - pad - 1;
+    if (right < left) { return; }
+    let span = (ulong)((long)item.Details.Numeric.Maximum - item.Details.Numeric.Minimum);
+    let level = (ulong)((long)item.Selected - item.Details.Numeric.Minimum);
+    let position = (level * (ulong)((long)right - left) + span / 2) / span;
+    let x = (int)((long)left + (long)position);
+    let y = (int)((long)box.Top + ((long)box.Bottom - box.Top) / 2);
+    let color = enabled ? theme.Accent : theme.Dim;
+    let thickness = scale.Edge(2);
+    let radius = scale.Edge(item.Pressed ? 9 : 8);
+    canvas.Rounded(Rect(left, y - thickness, right + 1, y + thickness), thickness, theme.Line);
+    if (x > left) { canvas.Rounded(Rect(left, y - thickness, x + 1, y + thickness), thickness, color); }
+    let thumb = Rect(x - radius, y - radius, x + radius, y + radius);
+    canvas.Rounded(thumb, radius, color);
+    if (!item.Pressed) {
+        let core = scale.Edge(3);
+        canvas.Rounded(Rect(x - core, y - core, x + core, y + core), core, theme.OnAccent);
+    }
+}

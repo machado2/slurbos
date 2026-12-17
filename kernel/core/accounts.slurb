@@ -1,0 +1,199 @@
+module Accounts;
+import Platform.Fetch;
+import Platform.Put;
+import Platform.Byte;
+import Console.Emit;
+import Processes.Peek;
+import Processes.Poke;
+import Storage.Get32;
+import Storage.Set32;
+import Storage.Resolve;
+import Storage.OpenId;
+import Storage.Record;
+import Access.Revoke;
+import Settings.Reset;
+
+// Opt-in, single-boot local sessions. The development console is the
+// operator until it enables switching. Store no login data on the
+// volume. A temporary console code has meaning only on this boot.
+int Base() => 0x514f2000;
+int Entry(int user) => Base() + user * 128;
+int Total() => Get32(Base());
+int Subject() => Total() == 0 ? 1 : Get32(Base() + 4);
+int Mode() {
+    if (Total() == 0) { return 0; }
+    let current = Subject();
+    return current == 0 ? 3 : (current == 1 ? 1 : 2);
+}
+int CanDispatch(int op) {
+    if (Subject() == 1 || op <= 3 || op == 70) { return 1; }
+    if (Subject() == 0) { return 0; }
+    if (op == 11 || op == 12 || op == 16 || op == 17 || op == 19) { return 1; }
+    if (op == 31 || (op >= 33 && op <= 38) || op == 54) { return 1; }
+    return (op >= 63 && op <= 77) || (op >= 87 && op <= 109) ? 1 : 0;
+}
+int Name(int user) {
+    let a = Entry(user);
+    let mut i = 0;
+    while (i < Fetch(a)) { Emit(Fetch(a + 8 + i)); i += 1; }
+    return 0;
+}
+int Find(int p, int n) {
+    let mut user = 1;
+    while (user <= Total()) {
+        let a = Entry(user);
+        let mut i = 0;
+        while (i < n && Fetch(a + 8 + i) == Peek(p, 256 + i)) { i += 1; }
+        if (i == n && n == Fetch(a)) { return user; }
+        user += 1;
+    }
+    return -1;
+}
+int Home(int user) {
+    if (user == 1) { return 0; }
+    if (user < 2 || user > Total()) { return -1; }
+    let a = Entry(user);
+    let dir = OpenId(Get32(a + 4));
+    if (dir < 0 || Fetch(dir + 15) != 3 || Fetch(dir + 12) != 6 + Fetch(a)) { return -1; }
+    let mut i = 0;
+    while (i < 6 + Fetch(a)) {
+        let expected = i < 6 ? Byte("Users/", i) : Fetch(a + 8 + i - 6);
+        if (Fetch(dir + 16 + i) != expected) { return -1; }
+        i += 1;
+    }
+    return dir;
+}
+// Home objects are never adopted on the strength of their name.
+// The operator can inspect old files and deliberately copy documents.
+int CreateHome(int p, int n) {
+    let mut i = 0;
+    while (i < 6) { Put(i, Byte("Users/", i)); i += 1; }
+    let parent = OpenId(Resolve(0, 5));
+    if (parent < 0) {
+        if (Record(0, 5, 0, 0, 0, 0, 3) != 0) { return -1; }
+    } else if (Fetch(parent + 15) != 3) { return -1; }
+    i = 0;
+    while (i < n) { Put(6 + i, Peek(p, 256 + i)); i += 1; }
+    if (Resolve(0, n + 6) >= 0 || Record(0, n + 6, 0, 0, 0, 0, 3) != 0) { return -1; }
+    return Resolve(0, n + 6);
+}
+// Forget all associations with home objects before attempting a mount.
+// Retain the console operator so a failed mount cannot unlock a session.
+int Detach() {
+    if (Total() == 0) { return 0; }
+    if (Subject() != 1) { Set32(Base() + 4, 0); }
+    let mut i = Entry(2);
+    while (i < Entry(17)) { Put(i, 0); i += 1; }
+    return Set32(Base(), 1);
+}
+int CheckCode(int p, int user, int size) {
+    // Check the complete fixed-size field, including padding. No login
+    // code or failure detail enters the shell history or serial stream.
+    let a = Entry(user > 0 ? user : 1);
+    let mut different = size ^ Fetch(a + 1);
+    let mut i = 0;
+    while (i < 64) {
+        different = different | (Peek(p, 768 + i) ^ Fetch(a + 32 + i));
+        i += 1;
+    }
+    return user > 0 && different == 0 && Home(user) >= 0 ? 1 : 0;
+}
+// Operations arrive solely through the trusted foreground shell.
+int Control(int p, int op) {
+    if (op == 83) {
+        if (Total() == 0) { return Print("development console\n"); }
+        let mut user = 1;
+        while (user <= Total()) {
+            Name(user);
+            if (user == 1) { Print(" (operator)"); }
+            Emit(10);
+            user += 1;
+        }
+        return 0;
+    }
+    if (op == 84) {
+        if (Total() == 0) { return Print("development console\n"); }
+        if (Subject() == 0) { return Print("locked\n"); }
+        Name(Subject());
+        return Emit(10);
+    }
+    if (op == 85 || op == 86) {
+        if (Mode() == 0 || Mode() == 3) { return Print("no active account\n"); }
+        if (op == 86) { Revoke(Subject(), -1, -1); }
+        Set32(Base() + 4, 0);
+        return Print(op == 86 ? "signed out\n" : "locked\n");
+    }
+    let n = Peek(p, 137);
+    let size = Peek(p, 138);
+    if (n < 1 || n > 24 || size < 4 || size > 64) { return Print("invalid account or code\n"); }
+    let mut i = 0;
+    while (i < n) {
+        let c = Peek(p, 256 + i);
+        if (!(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) &&
+            c != 45 && c != 95) { return Print("invalid account name\n"); }
+        i += 1;
+    }
+    let found = Find(p, n);
+    if (op == 82) {
+        if (Mode() != 3 || CheckCode(p, found, size) != 1) { return Print("sign-in failed\n"); }
+        Set32(Base() + 4, found);
+        Print("signed in as ");
+        Name(found);
+        return Emit(10);
+    }
+    if ((op != 80 && op != 81) || (op == 80 && Mode() != 0) ||
+        (op == 81 && Mode() != 1) || Total() >= 16 || found >= 0) { return Print("cannot add account\n"); }
+    let home = op == 80 ? 0 : CreateHome(p, n);
+    if (home < 0) { return Print("cannot create a new private home\n"); }
+    let user = Total() + 1;
+    let a = Entry(user);
+    Set32(a + 4, home);
+    Put(a, n);
+    Put(a + 1, size);
+    i = 0;
+    while (i < n) { Put(a + 8 + i, Peek(p, 256 + i)); i += 1; }
+    i = 0;
+    while (i < 64) {
+        Put(a + 32 + i, i < size ? Peek(p, 768 + i) : 0);
+        i += 1;
+    }
+    if (op == 80) {
+        Revoke(1, -1, -1);
+        Reset();
+        Set32(Base() + 4, 1);
+    }
+    Set32(Base(), user);
+    return Print(op == 80 ? "session operator enabled\n" : "local session account added\n");
+}
+
+// The caller is the supervisor-selected compositor, never a program
+// that merely draws a window. The on-screen selector sends an account
+// number and the exact same padded code format as the shell.
+int DesktopAccount(int p, int action, int locked) {
+    let user = Subject();
+    if (action == -1) { return Total() * 256 + user; }
+    if (Total() == 0) { return -1; }
+    let choice = Peek(p, 0);
+    if (action == -5) {
+        if (choice < 1 || choice > Total()) { return -1; }
+        let a = Entry(choice);
+        let mut i = 0;
+        while (i < Fetch(a)) { Poke(p, i + 1, Fetch(a + 8 + i)); i += 1; }
+        return Fetch(a);
+    }
+    if (action == -4) {
+        let n = Peek(p, 1);
+        let ok = user == 0 && choice > 0 && choice <= Total() && (locked == 0 || choice == locked) &&
+            n >= 4 && n <= 64 && CheckCode(p, choice, n) == 1;
+        let mut i = 0;
+        while (i < 64) { Poke(p, 768 + i, 0); i += 1; }
+        Poke(p, 1, 0);
+        if (!ok) { return -1; }
+        Set32(Base() + 4, choice);
+        return choice;
+    }
+    if ((action != -2 && action != -3) || user == 0) { return -1; }
+    if (action == -3) { Revoke(user, -1, -1); }
+    Set32(Base() + 4, 0);
+    return user;
+}

@@ -1,0 +1,377 @@
+module Graphics;
+
+// Logical positions are edges. Round each edge once, with ties going
+// toward the positive side of the axis. Hit testing uses its inverse.
+int FloorRatio(long numerator, int denominator) {
+    let whole = numerator / denominator;
+    let n = whole - (numerator % denominator < 0 ? 1 : 0);
+    if (n < -2147483648 || n > 2147483647) { fail GraphicsError.Limit; }
+    return (int)n;
+}
+public class Scale : Copy {
+    int percent;
+    public Scale(int value) {
+        if (value < 25 || value > 800) { fail GraphicsError.BadExtent; }
+        percent = value;
+    }
+    public int Percent() => percent;
+    public int Edge(int unit) => FloorRatio((long)unit * percent + 50, 100);
+    public int Logical(int pixel) => FloorRatio((long)pixel * 100 + 49, percent);
+    public Rect Pixels(Rect r) => Rect(Edge(r.Left), Edge(r.Top), Edge(r.Right), Edge(r.Bottom));
+    public Rect Damage(Rect r) {
+        if (r.Empty()) { return Rect(0, 0, 0, 0); }
+        return Rect(FloorRatio((long)r.Left * percent, 100), FloorRatio((long)r.Top * percent, 100),
+                    FloorRatio((long)r.Right * percent + 99, 100), FloorRatio((long)r.Bottom * percent + 99, 100));
+    }
+}
+
+int Em(int units, int height) => (int)(((long)units * height + 10) / 20);
+// Carons on tall lower-case stems sit beside the stem.
+int GlyphAdvance(int key) {
+    if (key == 11 * 256 + 100) { return 15; } // ď
+    if (key == 11 * 256 + 108) { return 8; }  // ľ
+    let body = GlyphBase(key);
+    if (body == 105 || body == 73) {
+        let mark = GlyphAccent(key);
+        // The diaeresis needs room on both sides of a thin stem.
+        if (mark == 4 || mark == 9) { return 9; }
+        if (mark == 3 || mark == 5) { return 7; }
+    }
+    return Advance(body);
+}
+int Size(int height) {
+    if (height < 6 || height > 256) { fail GraphicsError.BadExtent; }
+    return height;
+}
+// Keyboard input may prefer the single-scalar spelling. TextLine always
+// preserves the original input, including a separately entered mark.
+public int ComposeLetter(int letter, int combining) => FindComposite(letter, Mark(combining));
+public int ComposeLatin(int letter, int combining) => letter <= 122 ? ComposeLetter(letter, combining) : 0;
+int WithMark(int key, int mark) {
+    let scalar = key >= 65536 ? key - 65536 : key;
+    if (key < 65536 && key > 127) { return 0; }
+    let letter = FindComposite(scalar, mark);
+    return letter == 0 ? 0 : GlyphKey(letter);
+}
+
+// Combine short runs in a balanced tree. Appending one scalar to a
+// growing prefix repeatedly would copy a quadratic number of bytes.
+string ReadRun(ref Iterator<char> stream, int count) {
+    if (count > 32) {
+        let first = count / 2;
+        let left = ReadRun(ref stream, first);
+        let right = ReadRun(ref stream, count - first);
+        return $"{left}{right}";
+    }
+    let mut text = "";
+    let mut i = 0;
+    foreach (ch in stream) {
+        text = $"{text}{ch}";
+        i += 1;
+        if (i == count) { break; }
+    }
+    return text;
+}
+
+// Index a single line by editable clusters. Track the end in scalars as
+// well as the displayed position. Never normalize the original string.
+public class TextLine {
+    string original;
+    int emHeight;
+    Vector<int> keys;
+    Vector<int> positions;
+    Vector<int> ends;
+    public TextLine(string text, int height) {
+        emHeight = Size(height);
+        keys = Vector<int>();
+        positions = [0];
+        ends = [0];
+        let mut scalars = 0;
+        let mut units = 0;
+        foreach (ch in text.Scalars()) {
+            if (scalars >= 1048576) { fail GraphicsError.Limit; }
+            scalars += 1;
+            let c = (int)ch;
+            let mark = Mark(c);
+            let last = keys.Count - 1;
+            let combined = mark > 0 && last >= 0 ? WithMark(keys[last].Copy(), mark) : 0;
+            if (combined != 0) {
+                let previous = keys[last].Copy();
+                units += GlyphAdvance(combined) - GlyphAdvance(previous);
+                positions.Set(last + 1, Em(units, emHeight));
+                keys.Set(last, combined);
+                ends.Set(last + 1, scalars);
+            } else {
+                let key = GlyphKey(c);
+                units += GlyphAdvance(key);
+                keys.Add(key);
+                positions.Add(Em(units, emHeight));
+                ends.Add(scalars);
+            }
+        }
+        original = text;
+    }
+    public int Count() => keys.Count;
+    public int Height() => emHeight;
+    public int Width() => positions[keys.Count].Copy();
+    public int Caret(int stop) => positions[stop].Copy();
+    public int Key(int index) => keys[index].Copy();
+    public bool Missing(int index) => Key(index) == 127;
+    public int Hit(int x) {
+        let mut lo = 0;
+        let mut hi = keys.Count;
+        while (lo < hi) {
+            let mid = (lo + hi) / 2;
+            if ((long)x * 2 < (long)Caret(mid) + Caret(mid + 1)) { hi = mid; }
+            else { lo = mid + 1; }
+        }
+        return lo;
+    }
+    // Prefer an ordinary space or a breaking hyphen. Keep a run of
+    // leading spaces with its first word where possible. A single
+    // over-wide cluster occupies a row on its own, so we always advance.
+    public int BreakAt(int first, int width) {
+        if (first < 0 || first > keys.Count || width < 1) { fail GraphicsError.BadExtent; }
+        let origin = Caret(first);
+        let mut i = first;
+        let mut last = first;
+        let mut word = false;
+        while (i < keys.Count) {
+            if (Caret(i + 1) - origin > width) {
+                if (last > first) { return last; }
+                return i > first ? i : first + 1;
+            }
+            let key = Key(i);
+            if (key != 32) { word = true; }
+            if (word && (key == 32 || key == 45 || key == 65536 + 8208)) { last = i + 1; }
+            i += 1;
+        }
+        return i;
+    }
+    // Screen readers count scalar values. A caret may only be placed
+    // at the start or end of a complete editable cluster.
+    public int ScalarOffset(int stop) => ends[stop].Copy();
+    public int StopAtScalar(int offset) {
+        let mut left = 0;
+        let mut right = ends.Count;
+        while (left < right) {
+            let mid = left + (right - left) / 2;
+            if (ends[mid] == offset) { return mid; }
+            if (ends[mid] < offset) { left = mid + 1; } else { right = mid; }
+        }
+        return -1;
+    }
+    public string Slice(int first, int end) {
+        if (first < 0 || end < first || end > keys.Count) { fail GraphicsError.BadExtent; }
+        return ScalarSlice(ScalarOffset(first), ScalarOffset(end));
+    }
+    public string ScalarSlice(int a, int b) {
+        if (a < 0 || b < a || b > ends[keys.Count]) { fail GraphicsError.BadExtent; }
+        if (a == 0 && b == ends[keys.Count]) { return original.Copy(); }
+        if (a == b) { return ""; }
+        let mut stream = original.Scalars();
+        if (a > 0) {
+            let mut i = 0;
+            foreach (ch in stream) {
+                i += 1;
+                if (i == a) { break; }
+            }
+        }
+        return ReadRun(ref stream, b - a);
+    }
+}
+
+// Rasterize a center-line segment as a round-ended stroke. The ramp
+// spans one physical pixel. Max coverage joins adjacent strokes without
+// darkening the intersections of a translucent glyph.
+int Digit(int c) => c <= 57 ? c - 48 : c - 87;
+public class GlyphMask {
+    public int Key;
+    int width;
+    int height;
+    // Eight 8-bit coverage values per word, low lane first.
+    Vector<long> coverage;
+    public GlyphMask(int id, int pixels) {
+        Key = id;
+        height = Size(pixels);
+        width = Em(GlyphAdvance(id), height);
+        coverage = Vector<long>();
+        let words = (width * height + 7) / 8;
+        while (coverage.Count < words) { coverage.Add(0); }
+    }
+    public mut void Build() {
+        let c = GlyphBase(Key);
+        let mark = GlyphAccent(Key);
+        let below = mark == 6 || mark == 13 || mark == 14;
+        let omitDot = mark != 0 && !below;
+        let body = (c == 105 && omitDot) ? "272g" :
+            ((c == 106 && omitDot) ? "373g2i1j" : Strokes(c));
+        let capital = c < 97 || (c >= 913 && c <= 937) || (c >= 1040 && c <= 1071);
+        let advance = GlyphAdvance(Key);
+        let dx = c == 105 || c == 73 ? advance / 2 - Advance(c) / 2 : 0;
+        Trace(body, dx, 0, omitDot && capital && Key != 11 * 256 + 76);
+        if (mark != 0) {
+            let center = advance / 2 - 5;
+            if (c == 103 && mark == 6) { Trace("5244", center, 0, false); }
+            else if (mark == 6 && (c == 71 || c == 75 || c == 76 || c == 78 || c == 82 ||
+                     c == 107 || c == 108 || c == 110 || c == 114)) {
+                Trace("5h4j", center, 0, false);
+            } else if (mark == 11 && (c == 76 || c == 100 || c == 108 || c == 116)) {
+                Trace("6355", c == 100 ? 7 : 0, 0, false);
+            } else if (mark == 13) {
+                let stem = c == 65 ? 12 : (c == 105 ? 2 : (c == 73 ? 5 :
+                    (c == 101 ? 7 : (c == 117 || c == 69 ? 10 : 9))));
+                Trace("4g2i3j5j", stem - 4, 0, false);
+            } else {
+                let tall = c == 104 || c == 107 || c == 108;
+                let offset = !capital && !below && !tall ? (mark == 15 ? 0 : 2) : 0;
+                Trace(Accent(mark), center, offset, false);
+            }
+        }
+    }
+    mut void Trace(string path, int dx, int dy, bool lowerCap) {
+        let mut x = -1;
+        let mut y = 0;
+        let mut column = -1;
+        foreach (ch in path.Scalars()) {
+            let c = (int)ch;
+            if (c == 32) { x = -1; }
+            else if (column < 0) { column = Digit(c) + dx; }
+            else {
+                let original = Digit(c) + dy;
+                let row = lowerCap && original < 10 ? original + 1 : original;
+                if (x < 0) { x = column; y = row; }
+                Stroke(x, y, column, row);
+                x = column; y = row;
+                column = -1;
+            }
+        }
+    }
+    mut void Stroke(int x0, int y0, int x1, int y1) {
+        let scale = (double)height / 20.0;
+        let radius = 0.74 * scale + 0.09;
+        let ax = (double)x0 * scale;
+        let ay = (double)y0 * scale;
+        let dx = (double)(x1 - x0) * scale;
+        let dy = (double)(y1 - y0) * scale;
+        let length = dx * dx + dy * dy;
+        let pad = (int)radius + 2;
+        let left = Max(0, Em(Min(x0, x1), height) - pad);
+        let right = Min(width, Em(Max(x0, x1), height) + pad);
+        let bottom = Min(height, Em(Max(y0, y1), height) + pad);
+        let mut y = Max(0, Em(Min(y0, y1), height) - pad);
+        while (y < bottom) {
+            let mut x = left;
+            while (x < right) {
+                let u = (double)x + 0.5 - ax;
+                let v = (double)y + 0.5 - ay;
+                let t = length == 0.0 ? 0.0 : (u * dx + v * dy) / length;
+                let k = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+                let rx = u - k * dx;
+                let ry = v - k * dy;
+                let d2 = rx * rx + ry * ry;
+                let alpha = 0.5 + (radius * radius - d2) / (2.0 * radius);
+                let index = y * width + x;
+                let value = alpha >= 1.0 ? 255 : (alpha <= 0.0 ? 0 : (int)(alpha * 255.0 + 0.5));
+                let at = index >> 3;
+                let shift = (index & 7) * 8;
+                let word = coverage[at].Copy();
+                let old = (int)((word >> shift) & (long)255);
+                if (value > old) { coverage.Set(at, word ^ ((long)(old ^ value) << shift)); }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    public void Paint(ref Canvas canvas, int x, int y, uint color) {
+        let clip = canvas.ClipBounds();
+        let mut row = 0;
+        while (row < height) {
+            if (row + y >= clip.Top && row + y < clip.Bottom) {
+                let mut col = 0;
+                while (col < width) {
+                    let index = row * width + col;
+                    let a = (int)((coverage[index >> 3].Copy() >> ((index & 7) * 8)) & (long)255);
+                    if (a > 0 && col + x >= clip.Left && col + x < clip.Right) {
+                        let ink = Pack(Mul255(Component(color, 16), a), Mul255(Component(color, 8), a),
+                                       Mul255(Component(color, 0), a), Mul255(Component(color, 24), a));
+                        canvas.Plot(x + col, y + row, ink);
+                    }
+                    col += 1;
+                }
+            }
+            row += 1;
+        }
+    }
+}
+
+public class Font {
+    int height;
+    Vector<GlyphMask> cache;
+    int limit;
+    int victim;
+    public Font(int pixels) {
+        height = Size(pixels);
+        // Every glyph is at most one em wide. Bound live mask data to
+        // 1 MiB per size, including the final partial word in each mask.
+        limit = Min(256, 131072 / ((height * height + 7) / 8));
+        cache = Vector<GlyphMask>();
+        victim = 0;
+    }
+    public int Height() => height;
+    public int Width(string text) => TextLine(text, height).Width();
+    // Keep editable clusters intact. Compare the combined advance before
+    // rounding so a fractional scale never puts the last dot over the edge.
+    public string Elide(string text, int width) {
+        if (width <= 0) { return ""; }
+        let line = TextLine(text.Copy(), height);
+        if (line.Width() <= width) { return text; }
+        let mut units = 3 * Advance(46);
+        if (Em(units, height) > width) { return ""; }
+        let mut count = 0;
+        while (count < line.Count()) {
+            units += GlyphAdvance(line.Key(count));
+            if (Em(units, height) > width) { break; }
+            count += 1;
+        }
+        let prefix = line.Slice(0, count);
+        return $"{prefix}...";
+    }
+    public mut void DrawLine(ref Canvas canvas, int x, int y, in TextLine line, uint color) {
+        DrawRange(ref canvas, x, y, in line, 0, line.Count(), color);
+    }
+    public mut void DrawRange(ref Canvas canvas, int x, int y, in TextLine line, int first, int end, uint color) {
+        if (line.Height() != height) { fail GraphicsError.BadTarget; }
+        if (first < 0 || end < first || end > line.Count()) { fail GraphicsError.BadExtent; }
+        CheckColor(color);
+        let clip = canvas.ClipBounds();
+        if (clip.Empty() || y >= clip.Bottom || y <= clip.Top - height) { return; }
+        let origin = line.Caret(first);
+        let mut i = first;
+        while (i < end) {
+            let position = (long)x + line.Caret(i) - origin;
+            if (position >= clip.Right) { break; }
+            if (position + height >= clip.Left) {
+                let key = line.Key(i);
+                let mut k = 0;
+                while (k < cache.Count && cache[k].Key != key) { k += 1; }
+                if (k == cache.Count) {
+                    let mut glyph = GlyphMask(key, height);
+                    glyph.Build();
+                    if (k < limit) { cache.Add(glyph); }
+                    else {
+                        k = victim;
+                        victim = (victim + 1) % limit;
+                        cache.Set(k, glyph);
+                    }
+                }
+                cache[k].Paint(ref canvas, (int)position, y, color);
+            }
+            i += 1;
+        }
+    }
+    public mut void Draw(ref Canvas canvas, int x, int y, string text, uint color) {
+        let line = TextLine(text, height);
+        DrawLine(ref canvas, x, y, line, color);
+    }
+}

@@ -8,7 +8,10 @@ import Platform.Glyph;
 
 // The guest reserves arena offsets 4096..4097 for the cursor, and
 // 8192..10191 for the text cells. The shell owns 0..126. Modifier and
-// prefix state is at 4100..4105 and typeahead at 4106..6159.
+// prefix state is at 4100..4105, typeahead at 4106..6159. The unused
+// byte at 4110 tracks right Alt. The session launcher owns Ctrl+C
+// while 4111 is set by Processes.ScreenCall.
+// 6160..7183 holds the modifier snapshot for each queued key.
 int Cell(int x, int y, int c) {
     Put(8192 + y * 80 + x, c);
     return Glyph(x, y, c);
@@ -66,7 +69,8 @@ int Display(int c) {
     return Glyph(x, y, 95);
 }
 
-// Translated scan set 1, US layout. Independent Shift and Ctrl keys.
+// Translated scan set 1. Preserve the US console and distinguish the
+// extra physical keys for a screen owner. The desktop maps their labels.
 // Keep state across calls, including releases delivered after a character
 // and a prefix whose code has not arrived. Returns the character a scan
 // code completes, or -1.
@@ -76,6 +80,7 @@ int Decode(int sc) {
     if (sc == 0) {
         let mut i = 4100;
         while (i < 4105) { Put(i, 0); i += 1; }
+        Put(4110, 0);
         return -1;
     }
     if (sc == 29 || sc == 157) {
@@ -83,11 +88,14 @@ int Decode(int sc) {
         return -1;
     }
     if (extended) {
+        if (sc == 56 || sc == 184) { Put(4110, sc == 56 ? 1 : 0); return -1; }
         if (sc == 83) { return 127; }
+        if (sc == 71) { return Fetch(4100) + Fetch(4101) > 0 ? 129 : 147; }
+        if (sc == 79) { return Fetch(4100) + Fetch(4101) > 0 ? 133 : 148; }
         if (sc == 72) { return 16; }
         if (sc == 80) { return 14; }
-        if (sc == 75) { return 2; }
-        if (sc == 77) { return 6; }
+        if (sc == 75) { return Fetch(4100) + Fetch(4101) > 0 ? 130 : 2; }
+        if (sc == 77) { return Fetch(4100) + Fetch(4101) > 0 ? 134 : 6; }
         if (sc == 28) { return 13; }
         return -1;
     }
@@ -101,12 +109,17 @@ int Decode(int sc) {
     if (sc == 14) { return 8; }
     if (sc == 15) { return Fetch(4100) + Fetch(4101) > 0 ? 137 : 9; }
     if (sc == 28) { return 13; }
-    if (sc == 57) { return 32; }
+    let shifted = Fetch(4100) + Fetch(4101) > 0;
+    if (sc == 57) { return Fetch(4103) + Fetch(4104) > 0 ? 140 : 32; }
+    if (sc == 86) { return shifted ? 142 : 141; }
+    if (sc == 115) { return Fetch(4110) == 1 ? 178 : (shifted ? 144 : 143); }
+    if (sc == 126) { return 46; }
     if (sc < 2) { return -1; }
     if (sc > 53) { return -1; }
     let plain = Byte("1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./", sc - 2);
     if (plain == 32) { return -1; }
-    let shifted = Fetch(4100) + Fetch(4101) > 0;
+    if (Fetch(4110) == 1) { return 160 + sc; }
+    if (sc == 39 && Fetch(4102) == 1) { return shifted ? 146 : 145; }
     if (plain >= 97) {
         if (plain <= 122) {
             if (Fetch(4103) + Fetch(4104) > 0) { return plain - 96; }
@@ -128,15 +141,36 @@ int SetPlace(int a, int n) {
     Put(a, n & 255);
     return Put(a + 1, n >> 8);
 }
+int ConsoleKey(int key) {
+    if (key == 140) { return 32; }
+    if (key == 141 || key == 142) { return key == 141 ? 92 : 124; }
+    if (key == 143 || key == 144) { return key == 143 ? 47 : 63; }
+    if (key == 145 || key == 146) { return key == 145 ? 59 : 58; }
+    if (key == 147 || key == 148) { return key == 147 ? 1 : 5; }
+    if (key > 137) { return -1; }
+    return key;
+}
 int Key() {
-    let first = Place(4106);
-    if (first != Place(4108)) {
-        SetPlace(4106, (first + 1) % 2048);
-        return Fetch(4112 + first);
-    }
     let mut c = -1;
-    while (c < 0) { c = Decode(Scan()); }
+    while (c < 0) {
+        let first = Place(4106);
+        if (first != Place(4108)) {
+            SetPlace(4106, (first + 1) % 2048);
+            c = ConsoleKey(Fetch(4112 + first));
+        } else { c = ConsoleKey(Decode(Scan())); }
+    }
     return c;
+}
+int Modifiers() {
+    let shift = Fetch(4100) + Fetch(4101) > 0 ? 1 : 0;
+    let ctrl = Fetch(4103) + Fetch(4104) > 0 ? 4 : 0;
+    return shift + Fetch(4102) * 2 + ctrl + Fetch(4110) * 8;
+}
+int Snapshot(int index) {
+    let address = 6160 + index / 2;
+    let before = Fetch(address);
+    let flags = Modifiers();
+    return Put(address, index % 2 == 0 ? (before & 240) + flags : (before & 15) + 16 * flags);
 }
 // The next key typed while a command runs, as an input event for the
 // screen's owner, or -1.
@@ -144,7 +178,9 @@ int TakeKey() {
     let first = Place(4106);
     if (first == Place(4108)) { return -1; }
     SetPlace(4106, (first + 1) % 2048);
-    return 0x10000000 + Fetch(4112 + first);
+    let pair = Fetch(6160 + first / 2);
+    let flags = first % 2 == 0 ? pair & 15 : pair >> 4;
+    return 0x10000000 + flags * 256 + Fetch(4112 + first);
 }
 // Called between scheduling steps, never waiting. Returns 1 when Ctrl+C
 // was pressed. What was typed before it is discarded, what follows stays.
@@ -154,7 +190,7 @@ int Interrupted() {
         let sc = Poll();
         if (sc < 0) { break; }
         let c = Decode(sc);
-        if (c == 3) {
+        if (c == 3 && Fetch(4111) == 0) {
             SetPlace(4106, Place(4108));
             pressed = 1;
         } else if (c >= 0) {
@@ -162,6 +198,7 @@ int Interrupted() {
             let next = (last + 1) % 2048;
             if (next != Place(4106)) {
                 Put(4112 + last, c);
+                Snapshot(last);
                 SetPlace(4108, next);
             }
         }

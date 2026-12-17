@@ -7,6 +7,7 @@ ticker keeps running beside it. On Windows the client area is captured
 with PrintWindow and input is posted as window messages; on Linux the
 window is found by name over the X11 socket, read with GetImage and sent
 synthetic events."""
+from contextlib import contextmanager
 from pathlib import Path
 import os
 import subprocess
@@ -30,7 +31,7 @@ KEYSYMS = {8: 0xff08, 9: 0xff09, 13: 0xff0d, 27: 0xff1b, 127: 0xffff,
 
 
 class Windows:
-    def __init__(self, deadline):
+    def __init__(self, pid, deadline):
         import ctypes as c
         import ctypes.wintypes
         from ctypes import wintypes as w
@@ -38,7 +39,9 @@ class Windows:
         user = self.user = c.WinDLL("user32", use_last_error=True)
         gdi = self.gdi = c.WinDLL("gdi32", use_last_error=True)
         user.SetProcessDPIAware()
-        user.FindWindowW.restype = w.HWND
+        user.FindWindowExW.restype = w.HWND
+        user.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
+        user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
         user.GetDC.restype = w.HDC
         gdi.CreateCompatibleDC.restype = w.HDC
         gdi.CreateDIBSection.restype = w.HBITMAP
@@ -53,10 +56,18 @@ class Windows:
         gdi.SelectObject.argtypes = [w.HDC, w.HGDIOBJ]
         gdi.DeleteObject.argtypes = [w.HGDIOBJ]
         gdi.DeleteDC.argtypes = [w.HDC]
-        while not (window := user.FindWindowW("SlurbOSScreen", TITLE)):
-            if time.monotonic() > deadline:
-                raise TimeoutError("no window")
-            time.sleep(0.05)
+        # Another hosted session may have exactly the same class and
+        # title. Never capture, move or post input to that session.
+        owner = w.DWORD()
+        window = None
+        while time.monotonic() < deadline:
+            window = user.FindWindowExW(None, window, "SlurbOSScreen", TITLE)
+            if not window:
+                time.sleep(0.05)
+            elif user.GetWindowThreadProcessId(window, c.byref(owner)) and owner.value == pid:
+                break
+        else:
+            raise TimeoutError(f"no screen window for child {pid}")
         self.window = window
         # A window just created may not have its size yet.
         rect = w.RECT()
@@ -91,7 +102,10 @@ class Windows:
             if left <= x and x + width <= right and top <= y and y + height <= bottom:
                 user.SetWindowPos(self.window, None, x, y, 0, 0, 0x15)  # NOSIZE NOZORDER NOACTIVATE
                 return
-        print("note: the pointer is over the window, which may disturb the pointer checks")
+        # If no full placement fits, keep the largest possible part of
+        # this test window visible. PrintWindow captures its entire client.
+        x = point.x + 8 if point.x - left < right - point.x else point.x - width - 8
+        user.SetWindowPos(self.window, None, x, rect.top, 0, 0, 0x15)
 
     def capture(self):
         c, user, gdi = self.c, self.user, self.gdi
@@ -100,11 +114,12 @@ class Windows:
         desktop = user.GetDC(None)
         memory = gdi.CreateCompatibleDC(desktop)
         bitmap = gdi.CreateDIBSection(desktop, header, 0, c.byref(bits), None, 0)
-        gdi.SelectObject(memory, bitmap)
+        previous = gdi.SelectObject(memory, bitmap)
         try:
             assert user.PrintWindow(self.window, memory, 3)  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
             return [p & 0xffffff for p in (c.c_uint32 * (screen.WIDTH * screen.HEIGHT)).from_address(bits.value)]
         finally:
+            gdi.SelectObject(memory, previous)
             gdi.DeleteObject(bitmap)
             gdi.DeleteDC(memory)
             user.ReleaseDC(None, desktop)
@@ -255,23 +270,30 @@ def describe(pixels, want, wrong):
     return f"{len(wrong)} pixels differ, first at {x},{y}: {pixels[y * screen.WIDTH + x]:06x} for {want[y * screen.WIDTH + x]:06x}"
 
 
+@contextmanager
 def start(kernel, command):
     environment = {k: v for k, v in os.environ.items() if k != "SLURB_SCREEN"}
-    process = subprocess.Popen([kernel], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
-    process.stdin.write(command + b"\n")
-    process.stdin.flush()
-    return process
+    with subprocess.Popen([kernel], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment) as process:
+        try:
+            process.stdin.write(command + b"\n")
+            process.stdin.flush()
+            yield process
+        finally:
+            # Popen.__exit__ otherwise waits forever after a failed
+            # assertion or a timeout in communicate().
+            if process.poll() is None:
+                process.kill()
 
 
-def driver(deadline):
-    return Windows(deadline) if os.name == "nt" else X11(deadline)
+def driver(process, deadline):
+    return Windows(process.pid, deadline) if os.name == "nt" else X11(deadline)
 
 
 def picture(kernel):
     started = time.monotonic()
     with start(kernel, b"run picture") as process:
         want = screen.picture()
-        pixels, wrong = until(driver(time.monotonic() + 8), want, time.monotonic() + 8)
+        pixels, wrong = until(driver(process, time.monotonic() + 8), want, time.monotonic() + 8)
         assert not wrong, describe(pixels, want, wrong)
         shown = time.monotonic() - started
         # The program keeps the screen for 1000 ticks of the real-time clock.
@@ -286,11 +308,7 @@ def picture(kernel):
 
 def painting(kernel):
     with start(kernel, b"paint") as process:
-        try:
-            followed = drive(process)
-        except BaseException:
-            process.kill()
-            raise
+        followed = drive(process)
         output, _ = process.communicate(b"screen\nhalt\n", timeout=30)
     text = output.decode()
     assert "paint 0, ticker kept running\n" in text, text
@@ -299,7 +317,7 @@ def painting(kernel):
 
 
 def drive(process):
-    window = driver(time.monotonic() + 8)
+    window = driver(process, time.monotonic() + 8)
     model = paint.Paint()
     # A pointer that happens to be over the new window moves the cursor:
     # put it where the model has it. Moving the real pointer over the
@@ -334,26 +352,22 @@ def filling(kernel, session):
     events = form.SESSIONS[session]
     result, digest = form.expected(events)
     with start(kernel, b"run form") as process:
-        try:
-            window = driver(time.monotonic() + 8)
-            model = form.Form()
-            window.pointer(512, 384, 0)
-            pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
-            assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
-            started = time.monotonic()
-            # Every event but the last, which ends the form.
-            for kind, *values in events[:-1]:
-                (window.pointer if kind == "p" else window.key)(*values)
-                model.event(kind, *values)
-            want = model.frame()
-            pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
-            assert not wrong, f"{session}: " + describe(pixels, want, wrong)
-            followed = time.monotonic() - started
-            kind, *values = events[-1]
+        window = driver(process, time.monotonic() + 8)
+        model = form.Form()
+        window.pointer(512, 384, 0)
+        pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
+        assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
+        started = time.monotonic()
+        # Every event but the last, which ends the form.
+        for kind, *values in events[:-1]:
             (window.pointer if kind == "p" else window.key)(*values)
-        except BaseException:
-            process.kill()
-            raise
+            model.event(kind, *values)
+        want = model.frame()
+        pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
+        assert not wrong, f"{session}: " + describe(pixels, want, wrong)
+        followed = time.monotonic() - started
+        kind, *values = events[-1]
+        (window.pointer if kind == "p" else window.key)(*values)
         output, _ = process.communicate(b"screen\nhalt\n", timeout=30)
     text = output.decode()
     assert result in text, text
@@ -370,28 +384,24 @@ def windowing(kernel):
     focus = [e for e in windows.FOCUS if e[0] != "e"]
     steps = [focus, windows.click(600, 478), [*windows.keys("Al"), *windows.click(150, 260)]]
     with start(kernel, b"windows") as process:
-        try:
-            window = driver(time.monotonic() + 8)
-            model = windows.Compositor()
-            window.pointer(512, 384, 0)
-            pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
-            assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
-            started = time.monotonic()
-            for n, events in enumerate(steps):
-                for kind, *values in events:
-                    (window.pointer if kind == "p" else window.key)(*values)
-                    model.event(kind, *values)
-                want = model.frame()
-                pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
-                assert not wrong, f"step {n + 1}: " + describe(pixels, want, wrong)
-            followed = time.monotonic() - started
-            for kind, *values in windows.click(469, 93):
-                window.pointer(*values)
-                if model.result is None:
-                    model.event(kind, *values)
-        except BaseException:
-            process.kill()
-            raise
+        window = driver(process, time.monotonic() + 8)
+        model = windows.Compositor()
+        window.pointer(512, 384, 0)
+        pixels, wrong = until(window, model.frame(), time.monotonic() + 8, model=model)
+        assert not wrong, "first frame: " + describe(pixels, model.frame(), wrong)
+        started = time.monotonic()
+        for n, events in enumerate(steps):
+            for kind, *values in events:
+                (window.pointer if kind == "p" else window.key)(*values)
+                model.event(kind, *values)
+            want = model.frame()
+            pixels, wrong = until(window, want, time.monotonic() + 10, model=model)
+            assert not wrong, f"step {n + 1}: " + describe(pixels, want, wrong)
+        followed = time.monotonic() - started
+        for kind, *values in windows.click(469, 93):
+            window.pointer(*values)
+            if model.result is None:
+                model.event(kind, *values)
         output, _ = process.communicate(b"screen\nhalt\n", timeout=30)
     text = output.decode()
     result = model.printed + f"windows {model.result}, form {model.status[0]}, tally {model.status[1]}\n"

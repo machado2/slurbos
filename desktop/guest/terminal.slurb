@@ -1,0 +1,265 @@
+module Desk;
+import Terminal.Prompt;
+import Terminal.Recall;
+import Terminal.Intent;
+import Modal.Workspace;
+import Modal.Buffer;
+import Modal.EditStep;
+import Modal.Index;
+import Modal.Commands;
+import Modal.Mode;
+import Modal.EditAction;
+import Modal.Key;
+import Modal.Layout;
+import Modal.Draw;
+import Port.Desktop;
+import Port.Describe;
+import Port.ReaderMode;
+import Port.ReadEditor;
+import Reading.FocusText;
+import Port.Event;
+import Port.Signal;
+import Port.Peer;
+import Port.HostError;
+import User.DesktopRequest;
+import User.Wait;
+import User.Get;
+import User.Set;
+import Documents.TextFile;
+import Documents.Preview;
+import Documents.DraftChoice;
+import Documents.Journal;
+import Documents.CheckpointTimer;
+import User.Ticks;
+import Documents.TextError;
+import Graphics.Scale;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Image;
+import Graphics.Font;
+import Graphics.GlyphMask;
+import Graphics.TextLine;
+import Gui.Command;
+import Gui.Priority;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Theme;
+import Gui.TextArea;
+import Gui.TextField;
+import Gui.Control;
+import Gui.Panel;
+import Gui.Label;
+import Gui.Button;
+
+void History(ref Prompt t) {
+    let n = DesktopRequest(63);
+    let mut rows = Vector<string>();
+    let mut i = 0;
+    while (i < n) {
+        let length = Get(i);
+        i += 1;
+        if (length > 127 || length > n - i) { return; }
+        let end = i + length;
+        let mut line = "";
+        while (i < end) {
+            let scalar = Get(i);
+            line = $"{line}{(char)scalar}";
+            i += 1;
+        }
+        rows.Add(line);
+    }
+    if (n >= 0) { t.Commands.Replace(rows); }
+}
+void Submit(ref Prompt t) {
+    let data = t.Input.Text().Utf8Bytes();
+    if (data.Count > 127) { t.Status.SetText("Use up to 127 characters"); return; }
+    Set(0, data.Count);
+    let mut i = 0;
+    foreach (b in data) { Set(i + 1, (int)b); i += 1; }
+    let result = DesktopRequest(60);
+    if (result == 0) { t.Submitted(); }
+    else { t.Status.SetText(Problem(result)); }
+}
+string Display(in Vector<byte> data) {
+    let file = TextFile(in data);
+    return file.Content.Copy();
+}
+bool Transcript(ref Prompt t, ref Workspace w, int began) {
+    let mut bytes = Vector<byte>();
+    let mut n = DesktopRequest(61);
+    if (n == -6) { return false; }
+    while (n > 0) {
+        let mut i = 0;
+        while (i < n) {
+            let b = Get(i);
+            bytes.Add((byte)(b < 32 && b != 9 && b != 10 && b != 13 ? 63 : b));
+            i += 1;
+        }
+        n = DesktopRequest(61);
+    }
+    if (n < 0 && n != -11 && n != -12) {
+        t.Running(false);
+        DesktopRequest(96);
+        t.Status.SetText(Problem(n));
+        return true;
+    }
+    let clipped = Get(0) != 0;
+    // A short command already shows its reply under the prompt.
+    if (n == 0 && began >= 0 && (((Ticks() & 0x3fffffff) - began) & 0x3fffffff) >= 300) {
+        DesktopRequest(95);
+    }
+    if (n == -11 && bytes.Count >= 3 && !clipped) {
+        // The continuation marker lives beside the next input field.
+        let mut i = 0;
+        while (i < 3) { bytes.RemoveAt(bytes.Count - 1); i += 1; }
+    }
+    let decoded = try Display(in bytes);
+    let output = match decoded { Ok(value) => value.Copy(), Err(_) => "[Invalid UTF-8 output]\n" };
+    t.Reply(clipped ? $"{output}\n[Output limit reached]\n" : output.Copy(), n == -11);
+    if (n == -12) {
+        let readOnly = Get(1) == 1;
+        let name = NameAt(24);
+        if (!OpenBuffer(ref w, name, readOnly, false)) { t.Status.SetText(w.Input.Status.Copy()); }
+    }
+    if (n != -11) { History(ref t); }
+    return true;
+}
+bool ShellClipboard(ref Prompt t, Intent action) {
+    if (action == Intent.Paste) {
+        let value = ClipboardText();
+        t.Input.Focus();
+        t.Text(value, false);
+        return true;
+    }
+    let selection = t.Output.Selected();
+    if (selection == "") { t.Status.SetText("Select output to copy"); return true; }
+    if (!CopyText(selection)) { return false; }
+    t.Status.SetText("Copied to clipboard");
+    return true;
+}
+
+void ReadModal(Peer peer, Panel form, in Workspace w) {
+    let file = w.Files[w.Current];
+    let mode = w.Input.State;
+    if (mode == Mode.Prompt) {
+        let n = TextLine(w.Input.Line.Copy(), 18).Count();
+        ReadEditor(peer, form, file.Name.Copy(), "Command", FocusText(w.Input.Line.Copy(), n, n), w.Input.Status.Copy());
+        return;
+    }
+    let label = mode == Mode.Insert ? "Insert" : (w.Input.Visual() ? "Visual" : "Normal");
+    let a = w.Input.Visual() ? w.Input.Anchor : file.Cursor;
+    ReadEditor(peer, form, file.Name.Copy(), label, FocusText(file.Source.Content.Copy(), a, file.Cursor),
+               w.Input.Status.Copy());
+}
+int ShellView() {
+    let mut desktop = Desktop();
+    let mut t = Prompt();
+    let mut w = Workspace();
+    let mut preview = Preview();
+    let mut timer = CheckpointTimer();
+    let peer = desktop.OpenForSplit("Terminal", 744, 486, true, 336);
+    let mut canvas = Canvas(Image(744, 486, 744));
+    let mut scale = Scale(100);
+    let mut font = Font(18);
+    let mut contrast = false;
+    t.Arrange(744, 486);
+    t.Append("SlurbOS   /   Terminal\nType help for commands. Try 6 * 7 to evaluate a Slurb expression.\n");
+    History(ref t);
+    let mut dirty = true;
+    let mut began = -1;
+    while (true) {
+        if (t.Busy && Transcript(ref t, ref w, began)) {
+            began = -1;
+            dirty = true;
+        }
+        if (InspectModal(ref w, ref preview) != 0) { dirty = true; }
+        if (dirty) {
+            if (preview.Visible()) { preview.Draw(ref canvas, ref font, scale, Theme(contrast, 18)); }
+            else if (w.Active()) { Draw(ref w, ref canvas, ref font, scale, Theme(contrast, 18)); }
+            else { t.Draw(ref canvas, ref font, scale, Theme(contrast, 18)); }
+            if (ReaderMode(peer) != 0) {
+                if (preview.Visible()) { Describe(peer, preview.Form, scale, preview.Form.Title(), preview.Summary()); }
+                else if (w.Active()) { ReadModal(peer, t.Form, in w); }
+                else { Describe(peer, t.Form, scale, t.Form.Title(), t.Status.Text()); }
+            }
+            desktop.Present(peer, canvas.View());
+            dirty = false;
+        }
+        let index = PendingModal(in w);
+        let delay = timer.Next(index, index < 0 ? 0 : Ticks());
+        if (delay == 0) {
+            timer.Reset();
+            dirty = CheckpointModal(ref w, index);
+            continue;
+        }
+        let event = desktop.Poll();
+        if (event.Kind == Signal.Idle) {
+            if (Wait(delay) == 0 && index >= 0) {
+                timer.Reset();
+                dirty = CheckpointModal(ref w, index);
+            }
+            continue;
+        }
+        if (event.Kind == Signal.Ignore || (event.Kind == Signal.Move && event.Code == 0)) { continue; }
+        if (event.Kind == Signal.Appearance) {
+            if (event.Code != 0) { contrast = event.Code == 2; }
+            dirty = true; continue;
+        }
+        if (preview.Visible() && event.Kind != Signal.Scale && event.Kind != Signal.Resize) {
+            if (event.Kind == Signal.Key && event.Code == 456) { contrast = !contrast; }
+            else { PreviewEvent(ref preview, scale, event.Copy()); ChooseModal(ref w, ref preview); }
+            dirty = true;
+            continue;
+        }
+        if (event.Kind == Signal.Close) {
+            if (!w.Dirty()) { break; }
+            w.Message("Unsaved changes. Use :wq to save or :qa! to discard");
+            dirty = true;
+            continue;
+        }
+        if (w.Active() && event.Kind != Signal.Scale && event.Kind != Signal.Resize) {
+            if (event.Kind == Signal.Key && event.Code == 456) { contrast = !contrast; }
+            else { EditorEvent(ref w, event.Copy()); }
+            if (!w.Active()) {
+                w = Workspace();
+                t.Input.Focus();
+                t.Status.SetText("Editor closed");
+            }
+            dirty = true;
+            continue;
+        }
+        if (event.Kind == Signal.Blur) { t.Blur(); }
+        if (event.Kind == Signal.Text || event.Kind == Signal.Compose) {
+            t.Text(event.Text.Copy(), event.Kind == Signal.Compose);
+        }
+        if (event.Kind == Signal.Key) {
+            if (event.Code == 456) { contrast = !contrast; }
+            else { t.KeyPress(event.Code); }
+        }
+        if (event.Kind == Signal.Press || event.Kind == Signal.Release || event.Kind == Signal.Move) {
+            t.Point(scale, event.X, event.Y, event.Kind != Signal.Release);
+        }
+        if (event.Kind == Signal.Scale) { scale = Scale(event.Code); font = Font(scale.Edge(18)); }
+        if (event.Kind == Signal.Resize) { canvas = Canvas(Image(event.X, event.Y, event.X)); }
+        if (event.Kind == Signal.Resize || event.Kind == Signal.Scale) {
+            t.Arrange(scale.Logical(canvas.View().Width()), scale.Logical(canvas.View().Height()));
+        }
+        let action = t.Take();
+        if (action == Intent.Send && !t.Busy) {
+            Submit(ref t);
+            if (t.Busy) { began = Ticks() & 0x3fffffff; }
+        }
+        if (action == Intent.Interrupt && DesktopRequest(62) == 0) { t.Running(true); }
+        if (action == Intent.Copy || action == Intent.Paste) {
+            let result = try ShellClipboard(ref t, action);
+            if (match result { Ok(ok) => !ok, Err(_) => true }) { t.Status.SetText("Clipboard unavailable"); }
+        }
+        dirty = true;
+    }
+    foreach (page in w.Files) { if (page.Handle >= 0) { ReleaseFile(page.Handle); } }
+    preview.Close();
+    t.Close();
+    desktop.Close(peer);
+    return 0;
+}

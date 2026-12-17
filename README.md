@@ -13,7 +13,7 @@ On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building
 | Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
 | Linux | `python3 build.py --test` | `./build/linux/slurbos` |
 
-`--test` runs the quick checks in about a minute. `--full-test` takes about half an hour per host. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
+`--test` takes a few minutes with a built compiler. It runs up to three checks at a time and gives each 30 seconds. `--full-test` takes about half an hour per host. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
 
 The experimental [Slurb shell](programs/shell/README.md) accepts short file commands and Slurb code at the same prompt. Type `help` for files, `help slurb` for the language or `help all` for system tools. Commands are case-sensitive.
 
@@ -56,6 +56,20 @@ iostat
 ioaccount
 ```
 
+## Try the graphics and GUI toolkit
+
+The [desktop guide](desktop/README.md) covers the drawing app, coffee form, counter and tests. For a [portable archive](desktop/README.md#portable-examples) with all three apps, four program examples and two editable drawings, run `python desktop/bundle.py` after building the compiler. Build the native drawing app from the repository root with `python compiler/driver.py build desktop/apps --target draw`. Run `.\desktop\apps\build\slurb\draw.exe` on Windows. On Linux use `python3` for the build, then run `./desktop/apps/build/slurb/draw` with an X11 display. Pick Pencil, Line, Eraser or Pan, zoom with the wheel and undo with Ctrl+Z. Ctrl+S saves a [Slurb drawing](desktop/drawing.md). Ctrl+Shift+S saves to a new path. Ctrl+E exports PNG. Existing P6 drawings remain readable. Press Ctrl+Shift+L to edit [pixel layers](desktop/README.md#paint-with-layers). Add `--contrast` for high contrast and press Ctrl+Shift+I to enlarge the entire interface.
+
+Enter `desktop` to [open and arrange apps](desktop/README.md#open-apps-in-one-session) without restarting the desktop. Ctrl+G opens the menu. Choose **Open beside** for a second app or use Ctrl+T to split two windows and restore them. In this session Draw starts with a scratch page.
+
+In a SlurbOS guest, enter `studio`, `coffee` or `viewer` for the same drawing app, order form and 3D viewport. To keep a drawing for the session and export a PNG, use `touch page`, `touch output`, then `studio page output`. Save with Ctrl+S and export with Ctrl+E. Close with Ctrl+W and reopen with `studio page`. To also enable Save As, use `touch export2`, `touch backup` and `studio page export2 backup`. Both destinations must be distinct and empty when you launch the app. See [guest controls](desktop/README.md#slurbos).
+
+To install two apps that need incompatible editions of one library, use the [offline walkthrough](desktop/installation.md). To try one Draw installation with two independent users, follow the [temporary session walkthrough](desktop/permissions.md#try-the-current-implementation). Use a disposable volume and throwaway codes. The test image boots into a development console with full access.
+
+A program can use the [toolkit without a window](desktop/presentation.md). Enter `run snapshot` in a SlurbOS guest to render a form in memory. Use `workspace studio` for Draw and the separate 3D viewer side by side. Drag the divider to resize, press Ctrl+K to switch and Ctrl+L to expand or restore. To make a mark in Draw appear on the cube, start `workspace preview` instead. [Watch the 41-second demo](desktop/examples/workspace.mp4) or [try the three arrangements](desktop/presentation.md#try-it-with-a-drawing).
+
+The hosted OS and guest both include the [small P6 client](desktop/README.md#small-freestanding-clients). Use `draw` for a scratch page or `draw page stage` with two distinct files. **This client's second file is disposable staging space.**
+
 ## Build Linux applications
 
 After `python3 build.py --test`, the following commands use the native compiler and the Linux application runtime. Package manifests require Python 3.11 or later.
@@ -95,6 +109,11 @@ The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with statu
 | [Kernel architecture](kernel/architecture.md) | Isolation, service boundaries, replay, I/O, recovery and performance experiments |
 | [Shell guide](programs/shell/README.md) | Interactive Slurb, paths, typed results, pipelines, commands and saving scripts |
 | [Desktop design](desktop/design.md) | Copyable applications, private libraries, versioned data, memory policy and responsiveness |
+| [Desktop demos](desktop/README.md) | Build, run and test Slurb Draw, Coffee and the 3D viewer and session launcher |
+| [Graphics and GUI decisions](desktop/questions.md) | Window ownership, public graphics APIs, original fonts, constraints and the first drawing app |
+| [Graphics system](desktop/graphics.md) | Native windows on three targets, application rendering, window protocol, buffer ownership, scaling and input |
+| [Public 2D and 3D APIs](desktop/rendering.md) | Common images, drawing and render passes, a mixed viewport and a software desktop |
+| [GUI toolkit](desktop/toolkit.md) | Window and control classes, direct handlers, layout, text editing and accessibility |
 | [Application permissions](desktop/permissions.md) | Local installation identity, user grants, manual updates, removable media and revocation |
 | [Desktop roadmap](desktop/roadmap.md) | Testable milestones for running, installing and managing applications |
 

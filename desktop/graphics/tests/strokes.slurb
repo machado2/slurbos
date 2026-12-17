@@ -1,0 +1,161 @@
+module Paths;
+import Graphics.Image;
+import Graphics.Rect;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Rgba;
+import Graphics.Brush;
+import Graphics.Spread;
+import Graphics.Knot;
+import Graphics.Path;
+import Graphics.Pen;
+import Graphics.LineCap;
+import Graphics.LineJoin;
+import Graphics.FillRule;
+import Graphics.GraphicsError;
+
+int Strokes() {
+    let ink = Rgba(47, 158, 199, 144);
+    let brush = Brush(ink);
+    let id = Affine();
+    let mut path = Path();
+    path.MoveTo(6.0, 8.0); path.LineTo(12.0, 8.0);
+    let mut c = Canvas(Image(20, 20, 23));
+    path.StrokeWith(ref c, in brush, id, Pen(4.0, LineCap.Butt, LineJoin.Round, 4.0));
+    if (c.Damage() != Rect(6, 6, 12, 10) || c.View().Pixel(5, 8) != (uint)0) { return 35; }
+    c.Clear((uint)0); c.Acknowledge();
+    path.StrokeWith(ref c, in brush, id, Pen(4.0, LineCap.Square, LineJoin.Miter, 4.0));
+    if (c.Damage() != Rect(4, 6, 14, 10) || c.View().Pixel(4, 6) != ink ||
+        c.View().Pixel(12, 9) != ink || c.View().Pixel(13, 7) != ink) { return 36; }
+    c.Clear((uint)0);
+    path.Stroke(ref c, in brush, id, 4.0);
+    let edge = c.View().Pixel(4, 6);
+    if (edge == ink || edge == (uint)0 || c.View().Pixel(5, 8) != ink) { return 37; }
+
+    // A right turn first. The outside corner is the square [12,16) × [4,8).
+    path.LineTo(12.0, 8.0); path.LineTo(12.0, 16.0);
+    let bevel = Pen(8.0, LineCap.Butt, LineJoin.Bevel, 4.0);
+    let sharp = Pen(8.0, LineCap.Butt, LineJoin.Miter, 4.0);
+    let mut other = Canvas(Image(20, 20, 23));
+    c.Clear((uint)0);
+    path.StrokeWith(ref c, in brush, id, bevel);
+    if (c.View().Pixel(14, 5) != (uint)0 || c.View().Pixel(12, 7) != ink ||
+        c.View().Pixel(11, 9) != ink) { return 38; }
+    path.StrokeWith(ref other, in brush, id, Pen(8.0, LineCap.Butt, LineJoin.Miter, 1.2));
+    if (other.View().Words() != c.View().Words()) { return 39; }
+    c.Clear((uint)0);
+    path.StrokeWith(ref c, in brush, id, Pen(8.0, LineCap.Butt, LineJoin.Round, 4.0));
+    if (c.View().Pixel(14, 5) == (uint)0 || c.View().Pixel(15, 4) != (uint)0) { return 40; }
+    c.Clear((uint)0);
+    path.StrokeWith(ref c, in brush, id, sharp);
+    if (c.View().Pixel(15, 4) != ink || c.View().Pixel(11, 8) != ink) { return 41; }
+
+    let mut reverse = Path();
+    reverse.MoveTo(12.0, 16.0); reverse.LineTo(12.0, 8.0); reverse.LineTo(6.0, 8.0);
+    other.Clear((uint)0);
+    reverse.StrokeWith(ref other, in brush, id, sharp);
+    if (other.View().Words() != c.View().Words()) { return 42; }
+    other.Clear((uint)0);
+    path.StrokeWith(ref other, in brush, id.Stretch(-1.0, 1.0).Shift(20.0, 0.0), sharp);
+    let mut y = 0;
+    while (y < 20) {
+        let mut x = 0;
+        while (x < 20) {
+            if (other.View().Pixel(19 - x, y) != c.View().Pixel(x, y)) { return 43; }
+            x += 1;
+        }
+        y += 1;
+    }
+
+    // The closing edge joins the first segment. Cap choice has no effect.
+    let mut closed = Path();
+    closed.Box(5.0, 5.0, 15.0, 15.0);
+    c.Clear((uint)0); other.Clear((uint)0);
+    closed.StrokeWith(ref c, in brush, id, sharp);
+    closed.StrokeWith(ref other, in brush, id, Pen(8.0, LineCap.Round, LineJoin.Miter, 4.0));
+    if (c.View().Words() != other.View().Words() || c.View().Pixel(1, 1) != ink ||
+        c.View().Pixel(10, 10) != (uint)0) { return 44; }
+
+    let mut points = Path();
+    points.MoveTo(3.0, 3.0); points.LineTo(3.0, 3.0);
+    points.MoveTo(16.0, 16.0); points.LineTo(16.0, 16.0);
+    c.Clear((uint)0); c.Acknowledge();
+    points.StrokeWith(ref c, in brush, id, bevel);
+    if (!c.Damage().Empty()) { return 45; }
+    points.Stroke(ref c, in brush, id, 4.0);
+    if (c.View().Pixel(3, 3) != ink || c.View().Pixel(16, 16) != ink ||
+        c.View().Pixel(8, 8) != (uint)0) { return 46; }
+    let bad = try Pen(2.0, LineCap.Square, LineJoin.Miter, 0.99);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 47; }
+    let invalid = try Pen(0.0, LineCap.Butt, LineJoin.Round, 1.0);
+    if (match invalid { Ok(_) => true, Err(e) => !e.Is<GraphicsError>() }) { return 48; }
+    return 0;
+}
+
+// Dashes use local lengths, even on a clipped or scaled path. Stroke
+// runs have caps only where the pattern actually switches off.
+int Dashes() {
+    let ink = Rgba(92, 141, 205, 133);
+    let brush = Brush(ink);
+    let id = Affine();
+    let pen = Pen(2.0, LineCap.Butt, LineJoin.Miter, 4.0);
+    let mut path = Path();
+    path.MoveTo(4.0, 6.0); path.LineTo(40.0, 6.0);
+    path.MoveTo(4.0, 12.0); path.LineTo(6.0, 12.0);
+    path.LineTo(6.0, 12.0); path.LineTo(40.0, 12.0);
+    let mut c = Canvas(Image(50, 27, 52));
+    let mut other = c.Clone();
+    path.StrokeDashed(ref c, in brush, id, pen, [4.0, 2.0], 1.0);
+    let mut x = 0;
+    while (x < 50) {
+        let painted = x >= 4 && x < 40 && (x - 4 + 1) % 6 < 4;
+        let expected = painted ? ink : (uint)0;
+        if (c.View().Pixel(x, 5) != expected || c.View().Pixel(x, 12) != expected) { return 49; }
+        x += 1;
+    }
+    c.Clear((uint)0);
+    path.StrokeDashed(ref c, in brush, id, pen, [3.0], -1.0);
+    path.StrokeDashed(ref other, in brush, id, pen, [3.0, 3.0], 11.0);
+    if (c.View().Words() != other.View().Words() || c.View().Pixel(4, 6) != (uint)0 ||
+        c.View().Pixel(5, 6) != ink) { return 50; }
+    other.Clear((uint)0);
+    other.Save();
+    other.Clip(Rect(12, 0, 44, 24));
+    path.StrokeDashed(ref other, in brush, id.Stretch(2.0, 1.0), pen, [3.0], -1.0);
+    other.Restore();
+    x = 0;
+    while (x < 50) {
+        let expected = x >= 12 && x < 44 ? c.View().Pixel(x / 2, 6) : (uint)0;
+        if (other.View().Pixel(x, 6) != expected) { return 51; }
+        x += 1;
+    }
+    // A 48-unit perimeter. At phase 3 ink wraps around the first corner.
+    // At phase 1 the incoming edge ends inside a gap.
+    let mut box = Path();
+    box.Box(4.0, 4.0, 18.0, 14.0);
+    let thick = Pen(4.0, LineCap.Butt, LineJoin.Miter, 4.0);
+    c.Clear((uint)0); other.Clear((uint)0);
+    box.StrokeDashed(ref c, in brush, id, thick, [8.0, 2.0], 3.0);
+    box.StrokeDashed(ref other, in brush, id, thick, [8.0, 2.0], 1.0);
+    if (c.View().Pixel(2, 2) != ink || other.View().Pixel(2, 2) != (uint)0) { return 52; }
+    let mut ring = Path();
+    ring.Ellipse(25.0, 13.0, 17.0, 9.0);
+    let round = Pen(4.0, LineCap.Round, LineJoin.Round, 1.0);
+    c.Clear((uint)0); other.Clear((uint)0);
+    ring.StrokeWith(ref c, in brush, id, round);
+    ring.StrokeDashed(ref other, in brush, id, round, [128.0, 1.0], 0.0);
+    if (c.View().Words() != other.View().Words()) { return 53; }
+    other.Clear((uint)0);
+    ring.StrokeDashed(ref other, in brush, id, round, [5.0, 7.0], 2.0);
+    if (c.View().Words() == other.View().Words() || other.View().Pixel(41, 13) != ink) { return 54; }
+    let before = c.Clone();
+    c.Acknowledge();
+    let empty = try path.StrokeDashed(ref c, in brush, id, pen, Vector<double>(), 0.0);
+    if (match empty { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 55; }
+    let zero = try path.StrokeDashed(ref c, in brush, id, pen, [3.0, 0.0], 0.0);
+    if (match zero { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 56; }
+    let many = try path.StrokeDashed(ref c, in brush, id, round, [0.0001], 0.0);
+    if (match many { Ok() => true, Err(e) => !e.Is<GraphicsError>() }) { return 57; }
+    if (c.View().Words() != before.View().Words() || !c.Damage().Empty()) { return 58; }
+    return 0;
+}

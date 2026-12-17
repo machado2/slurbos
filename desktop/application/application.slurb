@@ -1,0 +1,236 @@
+module Windowing;
+import Gui.Placement;
+import Gui.Panel;
+import Gui.Control;
+import Gui.Button;
+import Gui.Command;
+import Gui.Theme;
+import Gui.Constraints;
+import Gui.Edge;
+import Gui.Priority;
+import Gui.GuiError;
+import Gui.CancelInput;
+import Gui.Pointer;
+import Gui.Key;
+import Gui.InputText;
+import Gui.InputCaret;
+import Gui.Paint;
+import Graphics.Rect;
+import Graphics.Scale;
+import Graphics.Image;
+import Graphics.Canvas;
+import Graphics.Affine;
+import Graphics.Font;
+import Graphics.TextLine;
+import Graphics.GlyphMask;
+import Port.Desktop;
+import Port.Peer;
+import Port.Event;
+import Port.Signal;
+import Port.Expose;
+import Port.HostError;
+
+// A window is one use of a panel placement. Creating or queuing one
+// leaves the platform alone until the caller asks to present it.
+[ThreadBound]
+public class Window {
+    Placement mount;
+    Constraints layout;
+    Rect initial;
+    public fn(string) -> void TextEntered;
+    public fn(ref Canvas, Scale, Theme) -> void DrawBackground;
+    public Window(Panel body, Constraints rules, int width, int height) {
+        if (!rules.BelongsTo(body)) { fail GuiError.ForeignControl; }
+        if (width < 1 || height < 1 || width > 16384 || height > 16384 ||
+            (long)width * height > 16777216) { fail GuiError.InvalidLayout; }
+        mount = Placement(body);
+        initial = Rect(0, 0, width, height);
+        layout = rules;
+        let silent: fn(string) -> void = (value) => {};
+        let plain: fn(ref Canvas, Scale, Theme) -> void = (frame, scale, theme) => {};
+        TextEntered = silent;
+        DrawBackground = plain;
+    }
+    public bool IsOpen() => mount.IsOpen();
+    public Panel Content() => mount.Content();
+    public void RequestClose() { mount.RequestClose(); }
+    public void Close() { mount.Close(); }
+    public Rect InitialSize() => initial;
+    public mut void OnText(fn(string) -> void handler) { TextEntered = handler; }
+    public mut void OnBackground(fn(ref Canvas, Scale, Theme) -> void handler) { DrawBackground = handler; }
+    public int Arrange(Rect area) {
+        if (!IsOpen()) { fail GuiError.Closed; }
+        return layout.PlaceWithReport(area);
+    }
+}
+
+// Optional event loop for ordinary forms. Custom clients can still
+// present frames directly through Port.Desktop.
+[ThreadBound]
+class FormFrame {
+    Window window;
+    public View Native;
+    string caption;
+    Canvas back;
+    Font face;
+    bool arrange;
+    bool ready;
+    int contrast;
+
+    public FormFrame(Window presentation, View view, Theme theme) {
+        let width = view.Width;
+        let height = view.Height;
+        caption = view.Form.Title();
+        back = Canvas(Image(width, height, width));
+        face = Font(view.Ratio.Edge(theme.TextSize));
+        window = presentation;
+        Native = view;
+        arrange = true;
+        ready = false;
+        contrast = 0;
+    }
+    public bool Live() => window.IsOpen();
+    public mut bool Handle(Event event) {
+        if (event.Kind == Signal.Key && event.Code == 456 && Live() && Native.Host.Matches(event)) {
+            contrast = contrast == 2 ? 1 : 2;
+            return true;
+        }
+        if (!Live() || !Native.Handle(event)) { return false; }
+        if (event.Kind == Signal.Appearance && event.Code != 0) { contrast = event.Code; }
+        if (event.Kind == Signal.Text && Live() && Native.Form.InteractiveNow()) {
+            window.TextEntered(event.Text);
+        }
+        if (event.Kind == Signal.Resize || event.Kind == Signal.Scale) { arrange = true; }
+        return true;
+    }
+    bool Fits(int width, int height) {
+        let placed = try window.Arrange(Rect(0, 0, width, height));
+        let relaxed = placed catch (error) => {
+            let small = match error.As<GuiError>() { Some(GuiError.InvalidLayout) => true, _ => false };
+            if (!small) { fail error; }
+            -1
+        };
+        return relaxed >= 0;
+    }
+    public mut void Present(in Desktop display, Theme appearance) {
+        let theme = contrast == 0 ? appearance : Theme(contrast == 2, appearance.TextSize);
+        let win = Native.Form;
+        let host = Native.Host;
+        let title = win.Title();
+        if (title != caption) {
+            if (!display.SetTitle(host, title.Copy())) { fail HostError.Present; }
+            caption = title;
+        }
+        let scale = Native.Ratio;
+        if (arrange) {
+            let width = Native.Width;
+            let height = Native.Height;
+            if (width != back.View().Width() || height != back.View().Height()) {
+                back = Canvas(Image(width, height, width));
+            }
+            let size = scale.Edge(theme.TextSize);
+            if (face.Height() != size) { face = Font(size); }
+            ready = Fits(scale.Logical(width), scale.Logical(height));
+            win.ShowContent(ready);
+            arrange = false;
+        }
+        back.Clear(theme.Surface);
+        if (!Live()) { return; }
+        if (ready) {
+            back.Save();
+            window.DrawBackground(ref (back), scale, theme);
+            back.Restore();
+            if (!Live()) { return; }
+            Paint(win, ref (back), ref (face), scale, theme);
+        } else { face.Draw(ref (back), 8, 8, "Enlarge the window", theme.Ink); }
+        display.Present(host, back.View());
+        if (ready) { display.PositionInput(host, InputCaret(win)); }
+        Expose(host, win, scale);
+    }
+}
+
+// A handler can change or close a different view. Finish dispatch
+// before presenting or releasing any affected native resources.
+void CloseEnded(ref Desktop display, ref Vector<FormFrame> frames) {
+    let mut i = frames.Count;
+    while (i > 0) {
+        i -= 1;
+        if (!frames[i].Live()) {
+            let removed = frames.RemoveAt(i);
+            display.Close(removed.Native.Host);
+        }
+    }
+}
+void Refresh(ref Desktop display, ref Vector<FormFrame> frames, Theme theme) {
+    let mut i = 0;
+    while (i < frames.Count) {
+        if (frames[i].Live()) {
+            let item = frames.GetMut(i);
+            item.Present(display, theme);
+        }
+        i += 1;
+    }
+    CloseEnded(ref display, ref frames);
+}
+void Dispatch(ref Desktop display, ref Vector<FormFrame> frames, Theme theme) {
+    Refresh(ref display, ref frames, theme);
+    while (frames.Count > 0) {
+        let e = display.Wait();
+        let mut i = 0;
+        let mut handled = false;
+        while (i < frames.Count && !handled) {
+            let item = frames.GetMut(i);
+            handled = item.Handle(e);
+            i += 1;
+        }
+        if (handled) {
+            if (e.Kind == Signal.Paint && frames[i - 1].Live()) {
+                {
+                    let item = frames.GetMut(i - 1);
+                    item.Present(display, theme);
+                }
+                CloseEnded(ref display, ref frames);
+            } else { Refresh(ref display, ref frames, theme); }
+        }
+    }
+}
+
+// A presentation is a scoped operation. Merely creating a panel,
+// configuring views or presenting an empty list opens no connection.
+[ThreadBound]
+public class Presenter {
+    Theme theme;
+    Vector<Window> pending;
+    public Presenter(Theme appearance) {
+        theme = appearance;
+        pending = Vector<Window>();
+    }
+    public mut void Add(Panel panel, Constraints layout, int width, int height) {
+        Add(Window(panel, layout, width, height));
+    }
+    public mut void Add(Window window) {
+        if (!window.IsOpen()) { fail GuiError.Closed; }
+        pending.Add(window);
+    }
+    public mut void Present() {
+        while (pending.Count > 0 && !pending[0].IsOpen()) { pending.RemoveAt(0); }
+        if (pending.Count == 0) { return; }
+        let mut display = Desktop();
+        let mut frames = Vector<FormFrame>();
+        while (pending.Count > 0) {
+            let window = pending.RemoveAt(0);
+            if (window.IsOpen()) {
+                let size = window.InitialSize();
+                let native = View(ref display, window.Content(), size.Right, size.Bottom, true);
+                frames.Add(FormFrame(window, native, theme));
+            }
+        }
+        Dispatch(ref display, ref frames, theme);
+    }
+}
+
+public void ShowWindow(Panel panel, Constraints layout, int width, int height) {
+    let mut views = Presenter(Theme(false, 18));
+    views.Add(panel, layout, width, height);
+    views.Present();
+}
