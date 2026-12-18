@@ -64,6 +64,7 @@ public Vector<byte> ReadAt(string path, long offset, int count) {
 // Bytes nobody can predict, from the system.
 public Vector<byte> RandomBytes(int count) {
     let mut data = Vector<byte>();
+    if (count < 1) { return data; }
     let block = Block(count);
     let mut filled = 0;
     unsafe {

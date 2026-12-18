@@ -55,8 +55,8 @@ int Tested(in Vector<string> words) {
     }
     let mut job = Job("test", Combine(Combine(Combine(path, "build"), "slurb"), ".cache"), Word(spec.Get("package"), "name"));
     // The quick assembly costs a little speed in the test and saves most
-    // of the assembler's time where that is the larger part.
-    job.Quick = Windows();
+    // of the assembler's time, which is the larger part of a first build.
+    job.Quick = true;
     let mut session = Session();
     let status = CompileTarget(in units[0], Absolute(words[2].Copy()), in libraries, in job, ref session);
     if (status != 0) {
