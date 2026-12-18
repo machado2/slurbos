@@ -1,0 +1,7 @@
+module Lib;
+enum Problem { Bad }
+class Refused { public int Code; public Refused(int code) { Code = code; } }
+public int Fails(int n) {
+    if (n == 0) { fail Problem.Bad; }
+    fail Refused(n);
+}

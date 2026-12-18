@@ -1,0 +1,4 @@
+module Lib; public long Add(long a, double f) => (long)((double)a * f);
+public bool Big(ulong v) => v > 1000; public string Name(int v) => $"n{v}";
+public void Show(float v) { Print($"show {v}\n"); }
+public short Narrow(byte b, sbyte s) => (short)b * (short)s;

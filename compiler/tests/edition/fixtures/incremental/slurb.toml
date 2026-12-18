@@ -1,0 +1,8 @@
+[package]
+name = "timed"
+version = "1"
+[[target]]
+name = "timed"
+kind = "exe"
+sources = ["main.slurb", "módulo.slurb"]
+entry = "App.Main"

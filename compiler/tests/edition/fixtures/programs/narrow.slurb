@@ -1,0 +1,4 @@
+module Narrow;
+int G() { let a: long = 3000000000; return (int)a; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() => G();

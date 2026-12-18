@@ -1,0 +1,27 @@
+module Lib;
+public enum Problem { Missing(string), Plain }
+public enum Tone { Warm, Cool }
+public class Detail { public string Why; public Detail(string w) { Why = w; } }
+[ThreadBound]
+public class Local { public int N; public Local(int n) { N = n; } }
+public interface Source<T> { mut T? Next(); }
+public class Repeat<T> : Iterator<T> where T : Clone {
+    T item;
+    int left;
+    public Repeat(T value) { item = value; left = 2; }
+    public int Next(int n) => n;
+    public mut T? Next() { if (left == 0) { return None; } left -= 1; return Some(item.Clone()); }
+}
+int Compute(int n) => n + 4;
+public static let limit: int = 7;
+public static let label: string = $"lib-{Compute(-1)}";
+public static let shade: Tone = Tone.Cool;
+public static let total: Mutex<int> = Mutex(0);
+public void Add(int n) { *total.Lock() += n; }
+public int Fail(int n) { if (n == 0) { fail Problem.Missing("k1"); } fail Detail("deep"); }
+public bool IsProblem(AnyError e) => e.Is<Problem>();
+public int Work(int n) { Timer.Sleep(1); return n * 2 + 1; }
+public string Shout(string s) => $"{s}!";
+public void Report(in UnhandledError u) { Print($"handled {u.Entry}\n"); }
+public int First(ref Source<int> s) => match s.Next() { Some(v) => v, None => 0 };
+public in string Head(in Vector<string> v) => v[0];

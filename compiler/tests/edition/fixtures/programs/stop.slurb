@@ -1,0 +1,7 @@
+module Stop;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let x = 3;
+    @BODY@
+    return 0;
+}

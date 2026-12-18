@@ -1,0 +1,5 @@
+module Top; import Middle.Scaled; import Middle.Guarded; import Middle.Read;
+import Base.Value; import Middle.Later;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = start Scaled(2); let r = wait t;
+Print($"{r.OrPropagate()} {Value(3)} {Read()} {Later(4)}\n"); return Guarded(-1); }

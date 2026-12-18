@@ -1,0 +1,8 @@
+[package]
+name = "lines"
+version = "1"
+[[target]]
+name = "lines"
+kind = "exe"
+sources = ["main.slurb", "next file.slurb", "lib.slurb"]
+entry = "App.Main"

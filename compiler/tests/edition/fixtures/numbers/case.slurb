@@ -1,0 +1,12 @@
+module Numbers;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let items = [
+@ITEMS@
+    ];
+    foreach (s in items) {
+        let r = try s.@METHOD@();
+        match (r) { Ok(x) => Print($"{x}\n"), Err(e) => Print("overflow\n") }
+    }
+    return 0;
+}

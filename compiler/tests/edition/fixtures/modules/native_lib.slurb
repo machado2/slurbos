@@ -1,0 +1,3 @@
+module Lib; extern "native" float fabsf(float x); extern "native" double sqrt(double x);
+public double Root(double v) { unsafe { return sqrt(v); } }
+public float Magnitude(float v) { unsafe { return fabsf(v); } }

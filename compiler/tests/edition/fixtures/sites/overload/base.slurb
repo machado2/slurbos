@@ -1,0 +1,2 @@
+int F(int n, long m) => n;
+int F(long m, int n) => n;

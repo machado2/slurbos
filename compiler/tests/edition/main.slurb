@@ -1,0 +1,120 @@
+// The compiler's edition suite: the positive and negative corpus of the
+// self-hosted stages, then application builds, ELF programs and shared
+// objects on Linux, PE programs and DLLs on Windows. Start it through
+// the driver after the stages are built:
+//
+//     build/<host>/slurb run compiler/tests/edition [--trace] [section ...]
+//
+// Without section names every section runs in order. The first failure
+// ends the run with its message and status 1. --list prints the section
+// names. --trace lists each file written and each program started on
+// the error stream.
+module Edition;
+import Host.Stop;
+import Host.HostError;
+import Host.Windows;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Complain;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.Join;
+import EditionKit.Suite;
+import EditionCorpus.Corpus;
+import EditionChecks.Mapping;
+import EditionChecks.Conformance;
+import EditionChecks.Steady;
+import EditionGenerated.LiteralBits;
+import EditionGenerated.Patterns;
+import EditionBuilds.Incremental;
+import EditionBuilds.DebugLines;
+import EditionBuilds.PlatformPackages;
+import EditionBuilds.Moved;
+import EditionBuilds.Across;
+import EditionPrograms.Programs;
+import EditionModules.Modules;
+import EditionLibraries.Libraries;
+import EditionLibraries.Nested;
+import EditionLibraries.Package;
+
+// The sections in the order they run.
+Vector<string> Sections() => ["corpus", "mapping", "conformance", "incremental", "literals", "patterns", "lines",
+    "platforms", "moved", "steady", "across", "programs", "modules", "libraries", "nested", "package"];
+
+void Section(in Suite suite, string name) {
+    if (name == "corpus") { Corpus(in suite); }
+    if (name == "mapping") { Mapping(in suite); }
+    if (name == "conformance") { Conformance(in suite); }
+    if (name == "incremental") { Incremental(in suite); }
+    if (name == "literals") { LiteralBits(in suite); }
+    if (name == "patterns") { Patterns(in suite); }
+    if (name == "lines") { DebugLines(in suite); }
+    if (name == "platforms") { PlatformPackages(in suite); }
+    if (name == "moved") { Moved(in suite); }
+    if (name == "steady") { Steady(in suite); }
+    if (name == "across") { Across(in suite); }
+    if (name == "programs") { Programs(in suite); }
+    if (name == "modules") { Modules(in suite); }
+    if (name == "libraries") { Libraries(in suite); }
+    if (name == "nested") { Nested(in suite); }
+    if (name == "package") { Package(in suite); }
+}
+
+void Selected(in Suite suite, in Vector<string> names) {
+    foreach (name in names) { Section(in suite, name.Copy()); }
+}
+
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a tool printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+        },
+    };
+}
+
+string Usage() => "usage: edition [--list] [--trace] [section ...]\n";
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let all = Sections();
+    let mut chosen = Vector<string>();
+    let mut tracing = false;
+    foreach (word in args) {
+        if (word == "--list") {
+            Print($"{Join(in all, "\n")}\n");
+            return 0;
+        }
+        if (word == "--trace") { tracing = true; continue; }
+        let mut known = false;
+        foreach (name in all) { if (name == word) { known = true; } }
+        if (!known) {
+            Complain($"{Usage()}edition: error: unknown section {word}\n");
+            return 2;
+        }
+        chosen.Add(word.Copy());
+    }
+    // Every program of the suite runs with released heap blocks
+    // overwritten, so a use of released storage cannot pass by reading
+    // stale contents.
+    if (Variable("SLURB_HEAP") == "") { SetVariable("SLURB_HEAP", "poison"); }
+    let suite = Suite(Scratch("edition-"), tracing);
+    let names = chosen.Count > 0 ? chosen.Clone() : all.Clone();
+    let done = try Selected(in suite, in names);
+    _ = try RemoveTree(suite.Root);
+    done catch (e) => {
+        Complain($"edition: {Reason(e)}\n");
+        return 1;
+    };
+    if (chosen.Count > 0) {
+        Print($"Passed {Join(in chosen, ", ")}.\n");
+    } else {
+        Print($"Passed stage 2/3 language corpus and {Windows() ? "Windows" : "Linux"} application checks.\n");
+    }
+    return 0;
+}

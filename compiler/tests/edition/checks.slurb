@@ -1,0 +1,392 @@
+// The specification mapped to observable outcomes: the list of cases,
+// the conformance fixtures under both compilers, exact diagnostic sites
+// and the reclamation fixtures.
+module EditionChecks;
+import Host.Stop;
+import Host.Under;
+import Host.HostName;
+import Host.Combine;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.Stem;
+import Host.Suffix;
+import Host.CreateFolder;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.TextOf;
+import Host.Lines;
+import Host.Words;
+import Host.Pieces;
+import Host.Part;
+import Host.Tail;
+import Host.Length;
+import Host.Number;
+import Host.Join;
+import Host.Names;
+import Host.Micros;
+import Host.Outcome;
+import Host.FindBytes;
+import Host.BytesAt;
+import Host.SameBytes;
+import Host.Cut;
+import EditionKit.Suite;
+import EditionKit.Inside;
+import EditionKit.TargetFile;
+import EditionKit.StageTwo;
+import EditionKit.Evidence;
+import EditionKit.Fixture;
+import EditionKit.Holds;
+import EditionKit.Starts;
+import EditionKit.Ends;
+import EditionKit.Replaced;
+import EditionKit.Glued;
+import EditionKit.Rows;
+import EditionKit.Opening;
+import EditionKit.Drive;
+import EditionKit.Limit;
+import EditionKit.Launch;
+import EditionKit.LaunchWith;
+import EditionKit.Put;
+import EditionKit.PutText;
+
+string Conformance() => Under("compiler/tests/conformance");
+
+// The names of the .slurb files of a folder without the suffix, sorted.
+Vector<string> Programs(string folder) {
+    let mut stems = Vector<string>();
+    foreach (name in Sorted(folder)) {
+        if (Suffix(name.Copy()) == ".slurb" && !IsFolder(Combine(folder, name.Copy()))) { stems.Add(Stem(name.Copy())); }
+    }
+    return stems;
+}
+
+void Gather(string folder, ref Vector<string> files) {
+    foreach (name in Sorted(folder)) {
+        let path = Combine(folder, name.Copy());
+        if (IsFolder(path)) {
+            if (name != "build") { Gather(path, ref files); }
+        } else if (Suffix(name.Copy()) == ".slurb") { files.Add(path); }
+    }
+}
+
+// The files whose comments name the tagged tests: the sources and
+// fixtures of this suite, the build and the clean-build check. A file
+// that does not exist names none.
+Vector<string> Tagged() {
+    let mut files = Vector<string>();
+    Gather(Under("compiler/tests/edition"), ref files);
+    foreach (name in ["build.slurb", "build.py", "compiler/tests/clean.py"]) {
+        if (Exists(Under(name.Copy()))) { files.Add(Under(name.Copy())); }
+    }
+    return files;
+}
+
+bool Lower(byte b) => (b >= 97 && b <= 122) || b == 45;
+
+// The tags a file names in comments of the form "conformance: tag".
+void Tags(string file, ref Names tags) {
+    let data = ReadFile(file);
+    let mark = Bytes(" conformance: ");
+    let mut at = FindBytes(in data, in mark, 0);
+    while (at >= 0) {
+        let commented = (at >= 1 && data[at - 1] == 35) || (at >= 2 && data[at - 1] == 47 && data[at - 2] == 47);
+        let first = at + mark.Count;
+        let mut end = first;
+        while (end < data.Count && Lower(data[end].Copy())) { end += 1; }
+        if (commented && end > first) { tags.Add(TextOf(in data, first, end)); }
+        at = FindBytes(in data, in mark, first);
+    }
+}
+
+int Index(in Vector<string> items, string wanted) {
+    let mut i = 0;
+    while (i < items.Count) {
+        if (items[i] == wanted) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+// Check cases.txt: every behavioral case of the language description
+// and every section of the specification names a fixture or a tagged
+// test, every name exists, and no fixture is left unmapped.
+public void Mapping(in Suite suite) {
+    // conformance: mapping
+    let lines = Lines(in ReadFile(Under("language/docs/language.md")));
+    let heading = Index(in lines, "## Behavioral cases for conformance");
+    if (heading < 0) { fail Stop("language.md has no table of behavioral cases"); }
+    let mut rows = Vector<string>();
+    let mut i = heading + 1;
+    while (i < lines.Count && !lines[i].StartsWith("## ")) {
+        let line = lines[i].Copy();
+        if (line.StartsWith("| ") && !line.StartsWith("| Case") && !line.StartsWith("| ---")) {
+            rows.Add(Pieces(line, 124)[1].Trim());
+        }
+        i += 1;
+    }
+    let mut sections = Vector<string>();
+    foreach (line in Lines(in ReadFile(Under("language/docs/specification.md")))) {
+        if (line.StartsWith("## ")) { sections.Add(Tail(line.Copy(), 3)); }
+    }
+    let fixtures = Programs(Conformance());
+    let mut known = Names();
+    known.AddAll(in fixtures);
+    let mut tags = Names();
+    foreach (file in Tagged()) { Tags(file.Copy(), ref tags); }
+    let mut cases = 0;
+    let mut covered = Names();
+    let mut used = Names();
+    let mut described = "";
+    foreach (line in Lines(in ReadFile(Combine(Conformance(), "cases.txt")))) {
+        if (line.StartsWith("# ")) { described = Tail(line.Copy(), 2); }
+        if (!line.StartsWith("case ") && !line.StartsWith("section ")) { continue; }
+        let text = Bytes(line.Copy());
+        let cut = FindBytes(in text, in Bytes(": "), 0);
+        if (cut < 0) { fail Stop($"cases.txt: no names in '{line}'"); }
+        let key = TextOf(in text, 0, cut);
+        let names = Words(TextOf(in text, cut + 2, text.Count));
+        if (names.Count == 0) { fail Stop($"cases.txt: no names in '{line}'"); }
+        foreach (name in names) {
+            if (name.StartsWith("edition:")) {
+                if (!tags.Has(Tail(name.Copy(), 8))) { fail Stop($"cases.txt names the missing test tag {name}"); }
+            } else {
+                if (!known.Has(name.Copy())) { fail Stop($"cases.txt names the missing fixture {name}"); }
+                used.Add(name.Copy());
+            }
+        }
+        if (key.StartsWith("case ")) {
+            let number = Number(Tail(key, 5));
+            if (number != (long)(cases + 1) || number > (long)rows.Count) { fail Stop($"cases.txt: unexpected '{line}'"); }
+            if (described != rows[cases]) { fail Stop($"case {number} no longer matches language.md"); }
+            cases += 1;
+        } else {
+            covered.Add(Tail(key, 8));
+        }
+    }
+    if (cases != rows.Count) { fail Stop($"{rows.Count - cases} behavioral cases have no fixture"); }
+    if (Join(in covered.Items, "\n") != Join(in sections, "\n")) {
+        fail Stop("cases.txt and the specification disagree on sections");
+    }
+    let mut unmapped = Vector<string>();
+    foreach (name in fixtures) { if (!used.Has(name.Copy())) { unmapped.Add(name.Copy()); } }
+    if (unmapped.Count > 0) { fail Stop($"unmapped fixtures: {Join(in unmapped, " ")}"); }
+}
+
+// The driver with one command line. A compiler path makes that run use
+// it in place of the third stage.
+Outcome Driven(in Suite suite, string compiler, in Vector<string> words, string folder, int limit) {
+    if (compiler == "") { return Launch(in suite, in Drive(in words), folder, in Vector<byte>(), limit); }
+    return LaunchWith(in suite, in Drive(in words), folder, limit, "SLURB_COMPILER", compiler);
+}
+
+// One fixture's outcome and the milliseconds its build and run took.
+class Row {
+    public string Name;
+    public bool Passed;
+    public long Build;
+    public long Run;
+    public Row(string name) { Name = name; Passed = false; Build = 0; Run = 0; }
+}
+
+long Elapsed(long began) => (Micros() - began + 500) / 1000;
+
+// The bytes a "//= " header stands for: the text with its escapes.
+Vector<byte> Unescaped(string name, string text) {
+    let data = Bytes(text);
+    let mut out = Vector<byte>();
+    let mut i = 0;
+    while (i < data.Count) {
+        let b = data[i].Copy();
+        i += 1;
+        if (b != 92) { out.Add(b); continue; }
+        if (i == data.Count) { fail Stop($"{name}: unfinished escape in the expected output"); }
+        let c = data[i].Copy();
+        i += 1;
+        if (c == 110) { out.Add((byte)10); }
+        else if (c == 116) { out.Add((byte)9); }
+        else if (c == 114) { out.Add((byte)13); }
+        else if (c == 48) { out.Add((byte)0); }
+        else if (c == 92 || c == 34 || c == 39) { out.Add(c); }
+        else { fail Stop($"{name}: unsupported escape in the expected output"); }
+    }
+    return out;
+}
+
+// What a fixture did, for comparison between the two compilers.
+Vector<byte> Record(string kind, in Outcome outcome, in Vector<byte> errors) {
+    let mut record = Bytes($"{kind} {outcome.Status}\n");
+    foreach (b in outcome.Output) { record.Add(b); }
+    record.Add((byte)0);
+    foreach (b in errors) { record.Add(b); }
+    return record;
+}
+
+// Build and run one fixture. A header line states the outcome: //= the
+// standard output, //# the exit status, or //! a diagnostic that must
+// reject the program.
+Vector<byte> Checked(in Suite suite, string name, string folder, string compiler, string mode, ref Row row) {
+    // A fixture is text: its copy has plain line ends.
+    let carriage = Bytes("\r");
+    let feed = Bytes("\n");
+    let program = Replaced(in Replaced(in ReadFile(Combine(Conformance(), $"{name}.slurb")), in Bytes("\r\n"), in feed, 0),
+        in carriage, in feed, 0);
+    let mut output = Vector<byte>();
+    let mut exact = false;
+    let mut reject = "";
+    let mut rejected = false;
+    let mut status = 0;
+    foreach (line in Lines(in program)) {
+        if (line.StartsWith("//= ")) { output = Unescaped(name, Tail(line.Copy(), 4)); exact = true; }
+        if (line.StartsWith("//!")) { reject = Tail(line.Copy(), 3).Trim(); rejected = true; }
+        if (line.StartsWith("//# ")) { status = (int)Number(Tail(line.Copy(), 4)); }
+    }
+    let source = Combine(folder, "p.slurb");
+    Put(in suite, source, in program);
+    let mut began = Micros();
+    let built = Driven(in suite, compiler, in ["build", mode, source], folder, 60000);
+    row.Build = Elapsed(began);
+    if (rejected) {
+        if (built.Status == 0 || !Holds(in built.Errors, reject)) { fail Stop($"{name}: {built.Complained()}"); }
+        return Record("rejected", in built, in Replaced(in built.Errors, in Bytes(folder), in Bytes("."), 0));
+    }
+    if (built.Status != 0) { fail Stop($"{name}: {built.Complained()}"); }
+    began = Micros();
+    let ran = Launch(in suite, in [TargetFile(folder, "p")], folder, in Vector<byte>(), 20000);
+    row.Run = Elapsed(began);
+    if (ran.Status != status) { fail Stop($"{name}: status {ran.Status}, expected {status}\n{ran.Complained()}"); }
+    if (exact && !SameBytes(in ran.Output, in output)) { fail Stop($"{name}: wrote {Opening(in ran.Output.Clone(), 4000)}"); }
+    return Record("ran", in ran, in ran.Errors);
+}
+
+// One fixture under one compiler. The second compiler must repeat the
+// outcome of the first.
+void One(in Suite suite, string name, string folder, string compiler, string mode, int at,
+    ref Vector<Vector<byte>> outcomes, ref Row row) {
+    let result = Checked(in suite, name, folder, compiler, mode, ref row);
+    if (at == outcomes.Count) { outcomes.Add(result); }
+    else if (!SameBytes(in outcomes[at], in result)) {
+        fail Stop($"{name}: the two compilers differ:\n{Opening(in outcomes[at], 2000)}\n{Opening(in result, 2000)}");
+    }
+    row.Passed = true;
+}
+
+void Fixtures(in Suite suite, string folder, string compiler, string mode, ref Vector<Vector<byte>> outcomes, ref Vector<Row> rows) {
+    let names = Programs(Conformance());
+    let mut i = 0;
+    while (i < names.Count) {
+        let mut row = Row(names[i].Copy());
+        let done = try One(in suite, names[i].Copy(), folder, compiler, mode, i, ref outcomes, ref row);
+        rows.Add(row);
+        done.OrPropagate();
+        i += 1;
+    }
+}
+
+// Each fixture's outcome and timing go to a file in the build folder,
+// failures included.
+void FixtureSuite(in Suite suite, string name, string compiler, string mode, ref Vector<Vector<byte>> outcomes) {
+    let folder = Combine(suite.Root, name);
+    CreateFolder(folder);
+    let mut rows = Vector<Row>();
+    let done = try Fixtures(in suite, folder, compiler, mode, ref outcomes, ref rows);
+    let mut failed = 0;
+    let mut total: long = 0;
+    let mut lines = Vector<string>();
+    foreach (row in rows) {
+        if (!row.Passed) { failed += 1; }
+        total += row.Build + row.Run;
+        lines.Add($"{row.Name} {row.Passed ? "passed" : "failed"} {row.Build} {row.Run}\n");
+    }
+    let head = $"# {rows.Count} fixtures on {HostName()}, {failed} failed, {total} ms\n# fixture outcome build-ms run-ms\n";
+    WriteFile(Evidence($"{name}.txt"), in Bytes($"{head}{Join(in lines, "")}"));
+    done.OrPropagate();
+}
+
+// Check exact primary and secondary sites on both sides of a file
+// boundary. Neither file ends in a line end. Both have a byte order
+// mark, with distinct line endings.
+void Sites(in Suite suite, string name, string compiler, string mode) {
+    let folder = Combine(suite.Root, name);
+    CreateFolder(folder);
+    PutText(in suite, Combine(folder, "slurb.toml"),
+        "[package]\nname=\"sites\"\nversion=\"1\"\n[[target]]\nname=\"sites\"\nkind=\"exe\"\nsources=[\"base.slurb\",\"actions.slurb\"]\nentry=\"App.Main\"\n");
+    let feed = Bytes("\n");
+    foreach (case_ in ["duplicate", "interface", "overload", "moved", "field", "loan", "field_loan"]) {
+        let base = Replaced(in Fixture($"sites/{case_}/base.slurb"), in feed, in Bytes("\r"), 0);
+        let actions = Replaced(in Fixture($"sites/{case_}/actions.slurb"), in feed, in Bytes("\r\n"), 0);
+        Put(in suite, Combine(folder, "base.slurb"), in Glued(in Bytes("\u{feff}module App;\r"), in base));
+        Put(in suite, Combine(folder, "actions.slurb"), in Glued(in Bytes("\u{feff}module App;\r\n"), in actions));
+        let checked = Driven(in suite, compiler, in ["check", mode, "."], folder, Limit());
+        if (checked.Status != 1) { fail Stop($"sites {case_}: status {checked.Status}\n{checked.Complained()}"); }
+        let actual = Lines(in checked.Errors);
+        let expected = Lines(in Fixture($"sites/{case_}/expected.txt"));
+        if (actual.Count != expected.Count) { fail Stop($"sites {case_}: {checked.Complained()}"); }
+        let mut i = 0;
+        while (i < actual.Count) {
+            if (!actual[i].EndsWith(expected[i].Copy())) { fail Stop($"sites {case_}: expected {expected[i]}, got {actual[i]}"); }
+            i += 1;
+        }
+    }
+}
+
+// Run the fixtures with the third stage in release mode and with the
+// second stage in debug mode. Separate build trees keep the second run
+// from reusing a translation the first one cached.
+public void Conformance(in Suite suite) {
+    let mut outcomes = Vector<Vector<byte>>();
+    FixtureSuite(in suite, "conformance", "", "--release", ref outcomes);
+    Sites(in suite, "conformance-sites", "", "--release");
+    FixtureSuite(in suite, "conformance-debug", StageTwo(), "--debug", ref outcomes);
+    Sites(in suite, "conformance-debug-sites", StageTwo(), "--debug");
+}
+
+// Run each reclamation fixture for three rounds and for nine: the
+// blocks live at exit must not depend on how long the program ran. A
+// steady header can also state the exact live count (* for any stable
+// count) and the output expected once per round.
+public void Steady(in Suite suite) {
+    // conformance: steady
+    let folder = Combine(suite.Root, "steady");
+    CreateFolder(folder);
+    let source = Combine(folder, "p.slurb");
+    let reclaim = Under("compiler/tests/reclaim");
+    foreach (name in Programs(reclaim)) {
+        let program = ReadFile(Combine(reclaim, $"{name}.slurb"));
+        let rows = Rows(in program);
+        let mut checks = Vector<string>();
+        if (rows.Count > 0) {
+            let words = Words(Text(in rows[0]));
+            let mut w = 2;
+            while (w < words.Count) { checks.Add(words[w].Copy()); w += 1; }
+        }
+        Put(in suite, source, in program);
+        let built = Launch(in suite, in Drive(in ["build", source]), folder, in Vector<byte>(), 60000);
+        if (built.Status != 0) { fail Stop($"{name}: {built.Complained()}"); }
+        let mut live = Vector<Vector<byte>>();
+        foreach (rounds in [3, 9]) {
+            let ran = LaunchWith(in suite, in [TargetFile(folder, "p"), $"{rounds}"], folder, 30000, "SLURB_HEAP", "count");
+            if (ran.Status != 0) { fail Stop($"{name}: {rounds} rounds end with status {ran.Status}\n{ran.Complained()}"); }
+            if (!Starts(in ran.Errors, "heap live ")) { fail Stop($"{name}: {ran.Complained()}"); }
+            if (checks.Count > 0 && checks[0] != "*") {
+                let expected = $"heap live {checks[0]}\n";
+                if (!SameBytes(in ran.Errors, in Bytes(expected))) {
+                    fail Stop($"{name}: {rounds} rounds leave {ran.Complained()}, expected {expected}");
+                }
+            }
+            if (checks.Count > 1) {
+                let once = Bytes(checks[1].Copy());
+                let mut expected = Vector<byte>();
+                let mut r = 0;
+                while (r < rounds) { expected = Glued(in expected, in once); r += 1; }
+                if (!SameBytes(in ran.Output, in expected)) {
+                    fail Stop($"{name}: {rounds} rounds write {Opening(in ran.Output.Clone(), 2000)}");
+                }
+            }
+            live.Add(ran.Errors.Clone());
+        }
+        if (!SameBytes(in live[0], in live[1])) { fail Stop($"{name}: live blocks depend on the rounds: {Opening(in live[0], 200)}{Opening(in live[1], 200)}"); }
+    }
+}

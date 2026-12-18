@@ -1,0 +1,9 @@
+[package]
+name = "middle"
+version = "0.1.0"
+[dependencies]
+base = { path = "../base", target = "base" }
+[[target]]
+name = "middle"
+kind = "dll"
+sources = ["middle.slurb"]

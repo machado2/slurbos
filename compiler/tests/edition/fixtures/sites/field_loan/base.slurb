@@ -1,0 +1,2 @@
+void Two(ref int a, ref int b) {}
+class Item { public int X; public Item() { X = 1; } }

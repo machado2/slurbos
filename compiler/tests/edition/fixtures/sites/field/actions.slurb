@@ -1,0 +1,8 @@
+int Test() {
+    let mut p = Pair();
+    Take(p.A);
+    Take(p.B);
+    p.B = Item();
+    Take(p.A);
+    return 0;
+}

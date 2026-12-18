@@ -1,0 +1,3 @@
+class Item { public Item() {} }
+void Take(Item i) {}
+class Pair { public Item A; public Item B; public Pair() { A = Item(); B = Item(); } }

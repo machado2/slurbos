@@ -1,0 +1,7 @@
+module Middle; import Base.Value; import Base.Check; import Base.Meter;
+static let Offset: int = Start();
+int Start() { Print("init middle\n"); return Value(1); }
+public int Scaled(int v) => Value(v) + Offset;
+public int Guarded(int v) => Check(v);
+public int Read() { let m = Meter(8); return m.Reading; }
+public int Later(int v) { let t = start Value(v); let r = wait t; return r.OrPropagate(); }

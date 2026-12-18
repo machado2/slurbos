@@ -1,0 +1,14 @@
+[package]
+name = "platform-test"
+version = "0.1.0"
+[[target]]
+name = "probe"
+kind = "test"
+entry = "Probe.Main"
+sources = ["main.slurb"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+native = ["m"]

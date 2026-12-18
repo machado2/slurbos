@@ -1,0 +1,12 @@
+module Lib;
+public class Counter : Drop, Clone {
+    public string Name; int total;
+    public Counter(string name) { Name = name; total = 0; }
+    public mut void Add(int n) { total = total + Twice(n); }
+    public int Total() => total;
+    mut void Drop() { Print($"drop {Name} {total}\n"); }
+    public Counter Clone() { let mut c = Counter($"{Name}'"); c.Add(total / 2); return c; }
+}
+int Twice(int n) => n * 2;
+public T Pick<T>(T a, T b, bool first) where T : Clone { if (first) { return a; } return b; }
+public int Count<T>(in Vector<T> items) => items.Count;

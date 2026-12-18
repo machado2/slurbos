@@ -1,0 +1,340 @@
+// Programs of one file: each is built or tested by the driver and its
+// output, status and report are compared with what the language gives.
+module EditionPrograms;
+import Host.Stop;
+import Host.Windows;
+import Host.Combine;
+import Host.Under;
+import Host.Compiler;
+import Host.CreateFolder;
+import Host.ReadFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Lines;
+import Host.Words;
+import Host.Join;
+import Host.Outcome;
+import Host.Names;
+import Host.SameBytes;
+import EditionHost.MakeFifo;
+import EditionKit.Suite;
+import EditionKit.Entry;
+import EditionKit.TargetFile;
+import EditionKit.Fixture;
+import EditionKit.Example;
+import EditionKit.Holds;
+import EditionKit.Starts;
+import EditionKit.Ends;
+import EditionKit.Occurrences;
+import EditionKit.Swapped;
+import EditionKit.Glued;
+import EditionKit.Repeated;
+import EditionKit.Opening;
+import EditionKit.Same;
+import EditionKit.SameAs;
+import EditionKit.Having;
+import EditionKit.Drive;
+import EditionKit.LaunchWith;
+import EditionKit.Launch;
+import EditionKit.Expect;
+import EditionKit.ExpectGiven;
+import EditionKit.Put;
+import EditionKit.PutText;
+import EditionKit.Exported;
+import EditionGenerated.NumberText;
+
+// One source file and the program the driver builds from it.
+class Bench {
+    public string Folder;
+    public string Source;
+    public string Binary;
+    public Bench(string folder) {
+        Folder = folder;
+        Source = Combine(folder, "case.slurb");
+        Binary = TargetFile(folder, "case");
+    }
+}
+
+void Build(in Suite suite, in Bench bench, in Vector<byte> program) {
+    Put(in suite, bench.Source, in program);
+    Expect(in suite, in Drive(in ["build", bench.Source]), bench.Folder, 0);
+}
+
+// Build a program that the driver must refuse, and give what it says.
+Vector<byte> Refused(in Suite suite, in Bench bench, in Vector<byte> program) {
+    Put(in suite, bench.Source, in program);
+    let refused = Expect(in suite, in Drive(in ["build", bench.Source]), bench.Folder, 1);
+    return refused.Errors.Clone();
+}
+
+Outcome Test(in Suite suite, in Bench bench, in Vector<byte> program) {
+    Put(in suite, bench.Source, in program);
+    return Expect(in suite, in Drive(in ["test", bench.Source]), bench.Folder, 0);
+}
+
+Outcome Run(in Suite suite, in Bench bench, int status) {
+    return Expect(in suite, in [bench.Binary], bench.Folder, status);
+}
+
+// Build an example, run it and compare what it prints.
+void Prints(in Suite suite, in Bench bench, string name, string expected) {
+    Build(in suite, in bench, in Example(name));
+    Same(in Run(in suite, in bench, 0).Output, expected, name);
+}
+
+void Tests(in Suite suite, in Bench bench, string name) {
+    Test(in suite, in bench, in Example(name));
+}
+
+// The first programs of the corpus, their cleanup order and reports.
+void Basics(in Suite suite, in Bench bench) {
+    let folder = bench.Folder;
+    Put(in suite, bench.Source, in Glued(in Bytes("\u{feff}"), in Fixture("corpus/program.slurb")));
+    Expect(in suite, in Drive(in ["check", bench.Source]), folder, 0);
+    Same(in Expect(in suite, in Drive(in ["test", bench.Source]), folder, 0).Output, "a\0b\n", "the first program");
+    Build(in suite, in bench, in Example("readers"));
+    let left = Repeated(76, 9000);
+    let right = Repeated(82, 17000);
+    Put(in suite, Combine(folder, "left.txt"), in left);
+    Put(in suite, Combine(folder, "right.txt"), in right);
+    let both = Glued(in left, in right);
+    let mut round = 0;
+    while (round < 10) {
+        SameAs(in Run(in suite, in bench, 0).Output, in both, "two readers");
+        round += 1;
+    }
+    foreach (name in ["inventory", "tasks", "loans", "recovery", "shapes"]) { Tests(in suite, in bench, name.Copy()); }
+    Build(in suite, in bench, in Example("text"));
+    Having(in Run(in suite, in bench, 0).Output, "value=43", "text");
+    Build(in suite, in bench, in Example("drops"));
+    SameAs(in Run(in suite, in bench, 0).Output, in Fixture("programs/drops.txt"), "drops");
+    Build(in suite, in bench, in Example("trace"));
+    let traced = Run(in suite, in bench, 1);
+    if (!Ends(in traced.Output, "Ledger.Rollback;Ledger.Save;Ledger.Outer;Ledger.Main;\n")) { fail Stop($"trace: {traced.Said()}"); }
+    Having(in traced.Errors, Text(in Fixture("programs/trace.txt")), "trace");
+    Build(in suite, in bench, in Example("config"));
+    // Each failed read opens a descriptor; a leak would exhaust this limit.
+    if (!Windows()) {
+        let limited = Launch(in suite, in ["sh", "-c", $"ulimit -n 64 && exec {bench.Binary}"], folder, in Vector<byte>(), 20000);
+        if (limited.Status != 0) { fail Stop($"config with 64 descriptors: status {limited.Status}\n{limited.Complained()}"); }
+    }
+    Tests(in suite, in bench, "borrows");
+    Prints(in suite, in bench, "clones", "drop t'\ndrop t\n");
+    Prints(in suite, in bench, "dictionary", "drop one\n--\ndrop two\ndrop uno\n");
+    Tests(in suite, in bench, "equality");
+    Tests(in suite, in bench, "bytes");
+    Prints(in suite, in bench, "generics", "--\ndrop gone\n--\ndrop t+\ndrop u\ndrop t\n");
+    Tests(in suite, in bench, "dispatch");
+    Prints(in suite, in bench, "containers", "--\ndrop r1\ndrop r2\ndrop x'\ndrop y'\ndrop x\ndrop y\n");
+    Prints(in suite, in bench, "closures", "hi!\ndrop moved\n--\ndrop owned\n");
+    foreach (name in ["iterators", "keys", "wide", "overloads"]) { Tests(in suite, in bench, name.Copy()); }
+    Prints(in suite, in bench, "variants", "--\ndrop leaf'\ndrop leaf\n");
+    Tests(in suite, in bench, "numbers");
+    // Integer conversions and arithmetic check their ranges.
+    let bodies = ["let v: int = 300; return (byte)v;", "let u: uint = 1; let w = -u; return 0;",
+        "let s: sbyte = 127; let t = s + 1; return 0;", "let n: int = -1; let m = (ulong)n; return 0;",
+        "let a: ulong = 18446744073709551615; let b = a * 2; return 0;",
+        "let z = 0.0; let n = (int)(z / z); return 0;", "let b = (byte)256.0; return 0;",
+        "let u = (ulong)-1.0; return 0;", "let l = (long)9.3e18; return 0;"];
+    let open = "{";
+    let close = "}";
+    foreach (body in bodies) {
+        Build(in suite, in bench, in Bytes($"module Ranges;\n{Entry()} {open} {body} {close}\n"));
+        if (!Starts(in Run(in suite, in bench, 1).Errors, "Overflow at line 3:")) { fail Stop($"no overflow: {body}"); }
+    }
+}
+
+// Suspension, storage reuse, handlers of unhandled errors, the entry
+// point and its arguments.
+void Running(in Suite suite, in Bench bench) {
+    let folder = bench.Folder;
+    // conformance: suspension
+    // Resumable descriptor I/O, executors and the synchronous native
+    // bridge.
+    let suspension = Example("suspension");
+    Build(in suite, in bench, in suspension);
+    Same(in Run(in suite, in bench, 0).Output, "immediate\nother 7\ndelayed 1 7\nio error 2\nsame true threads true true\n", "suspension");
+    let listing = ExpectGiven(in suite, in [Compiler()], folder, 0, in suspension);
+    Having(in listing.Output, "sl_thread Suspension.Id,0\n", "the listing");
+    Having(in listing.Output, "sl_thread Suspension.Run,1\n", "the listing");
+    // conformance: reclaim
+    // Exercise storage reuse across repeated construction and cleanup.
+    // The same result must come out with and without poisoned releases.
+    Build(in suite, in bench, in Example("reclaim"));
+    foreach (mode in ["poison", ""]) {
+        let result = LaunchWith(in suite, in [bench.Binary], folder, 20000, "SLURB_HEAP", mode.Copy());
+        if (result.Status != 0 || !SameBytes(in result.Output, in Bytes("29414761\n")) || result.Errors.Count != 0) {
+            fail Stop($"reclaim with SLURB_HEAP={mode}: status {result.Status}\n{result.Said()}{result.Complained()}");
+        }
+    }
+    // conformance: handlers
+    // Unhandled errors go to the selected handlers: a thread's own, then
+    // the executable's for another thread and for Main. A failure
+    // escaping a handler is a panic.
+    let handlers = Example("handlers");
+    Build(in suite, in bench, in handlers);
+    let mut result = Run(in suite, in bench, 1);
+    Same(in result.Output, "quiet thread fault\nreport thread\ndisk 5\njoined 9\nreport Main\ndisk 7\n", "handlers");
+    Same(in result.Errors, "Handlers.Fault.Disk at line 6:26\n  at Handlers.Backup\nHandlers.Fault.Disk at line 43:10\n  at Handlers.Main\n", "handlers");
+    Build(in suite, in bench, in Swapped(in handlers, "Std.ReportUnhandled(failure);", "fail Fault.Lost;"));
+    result = Run(in suite, in bench, 134);
+    if (!Starts(in result.Output, "quiet thread fault\nreport thread\ndisk 5\n")) { fail Stop($"a failing handler: {result.Said()}"); }
+    Same(in result.Errors, "panic: failure in the unhandled-error handler\n", "a failing handler");
+    Prints(in suite, in bench, "commands", "commands ok\n");
+    // conformance: entry
+    // Main may take the program arguments, without the program name.
+    Build(in suite, in bench, in Fixture("programs/arguments.slurb"));
+    Same(in Run(in suite, in bench, 0).Output, "", "no arguments");
+    Same(in Expect(in suite, in [bench.Binary, "one", "two words", ""], folder, 3).Output, "[one]\n[two words]\n[]\n", "three arguments");
+    Build(in suite, in bench, in Fixture("programs/count.slurb"));
+    Same(in Expect(in suite, in [bench.Binary, "a", "b"], folder, 0).Output, "2\n", "two arguments");
+    foreach (parameters in ["int count", "Vector<int> args", "Vector<string> args, int more"]) {
+        let refused = Refused(in suite, in bench, in Swapped(in Fixture("programs/signature.slurb"), "@PARAMETERS@", parameters.Copy()));
+        Having(in refused, "invalid Main signature", parameters.Copy());
+    }
+    // A class raised as an error: the frames it leaves are cleaned up,
+    // the handler reads its fields and the report names it.
+    Build(in suite, in bench, in Example("payloads"));
+    result = Run(in suite, in bench, 1);
+    Same(in result.Output, "drop guard1\nrejected too small 1\ndrop guard2\nminor\ndrop guard3\n3\n", "payloads");
+    Same(in result.Errors, "Payloads.Rejected at line 42:10\n  at Payloads.Main\n", "payloads");
+    // Blocking file operations and thread joins run on I/O workers while
+    // the other tasks of the thread continue. With synchronous calls
+    // the reader of this FIFO would wait forever for the writer queued
+    // behind it. Windows has no FIFO in the file system to hold a
+    // reader back.
+    if (!Windows()) {
+        Build(in suite, in bench, in Example("files"));
+        let working = Combine(folder, "working");
+        CreateFolder(working);
+        MakeFifo(Combine(working, "gate"));
+        Same(in Expect(in suite, in [bench.Binary], working, 0).Output, "read through\ntick 3\ntick 4\nio error 10 true true\n", "files");
+    }
+}
+
+// Calls into native code and back.
+void Native(in Suite suite, in Bench bench) {
+    let folder = bench.Folder;
+    Build(in suite, in bench, in Example("bridge"));
+    let result = Run(in suite, in bench, 7);
+    let lines = Lines(in result.Output);
+    if (lines.Count != 9) { fail Stop($"bridge: {result.Said()}"); }
+    let first = Words(lines[0].Copy());
+    if (first.Count < 2) { fail Stop($"bridge: {result.Said()}"); }
+    let main = first[1].Copy();
+    // conformance: native
+    let expected = $"main {main}\ncallback {main}\ncallback {main}\ncallback {main}\nqueued\nsorted 123 3\nrollback 1\ncancelled 10\nlinked 5";
+    if (Join(in lines, "\n") != expected) { fail Stop($"bridge: {result.Said()}"); }
+    Same(in result.Errors, "Bridge.Problem.Broken at line 25:10\n  at Bridge.Fails\n", "bridge");
+    Prints(in suite, in bench, "callbacks", "0123456789 5\n");
+    let exported = Exported(in suite, bench.Binary);
+    if (!exported.Has("Scaled")) { fail Stop("callbacks: Scaled is not exported"); }
+    Prints(in suite, in bench, "generic_errors", "class propagated\nclass one\nenum\ndrop two\ndrop one\ndrop propagated\n");
+    Prints(in suite, in bench, "native_stack", "210 230 42 24\n");
+    // Last register and stack slots at the declared scalar limit.
+    let mut parameters = Vector<string>();
+    let mut values = Vector<string>();
+    let mut i = 0;
+    while (i < 64) {
+        parameters.Add($"int a{i}");
+        values.Add($"{i}");
+        i += 1;
+    }
+    let head = $"module Slots; extern \"native\" int AtEnd({Join(in parameters, ", ")}) => a0 + a3 + a5 + a63;\n";
+    let call = $"return p({Join(in values, ", ")});";
+    let open = "{";
+    let close = "}";
+    Build(in suite, in bench, in Bytes($"{head}{Entry()} {open} unsafe {open} let p = AtEnd; {call} {close} {close}"));
+    Run(in suite, in bench, 71);
+    if (!Windows()) {
+        // The final zero argument spills. Direct SysV imports must still
+        // supply the vector argument count in AL after preparing the
+        // stack.
+        Build(in suite, in bench, in ReadFile(Under("compiler/tests/abi/native_registers.slurb")));
+        Run(in suite, in bench, 0);
+    } else {
+        // Ole32 forwards COM initialization to the system implementation
+        // on current Windows. Both names must remain callable imports.
+        let package = Combine(folder, "forwarded");
+        CreateFolder(package);
+        Put(in suite, Combine(package, "native_forwarded.slurb"), in ReadFile(Under("compiler/tests/abi/native_forwarded.slurb")));
+        Put(in suite, Combine(package, "slurb.toml"), in Fixture("programs/forwarded.toml"));
+        Expect(in suite, in Drive(in ["test", "--target", "forwarded"]), package, 0);
+    }
+    // The C library differs: long is 32 bits wide on Windows, and msvcrt
+    // names the process identifier _getpid.
+    let mut native = Example("native");
+    if (Windows()) { native = Swapped(in Swapped(in native, "labs", "_abs64"), "getpid", "_getpid"); }
+    Build(in suite, in bench, in native);
+    Same(in Run(in suite, in bench, 0).Output, "7 5000000000 true 99 0 24 5\n", "native");
+}
+
+// Number text, values and their moves, module initializers, panics,
+// and text files.
+void Values(in Suite suite, in Bench bench) {
+    let folder = bench.Folder;
+    Prints(in suite, in bench, "parsing", "5e-324 0 -0 0\n9007199254740992 3.4028235e+38 16777216\nInfinity -Infinity NaN\n3047523.2 0.25\n");
+    NumberText(in suite, bench.Source, bench.Binary);
+    Prints(in suite, in bench, "adapters", "5 64\nw2 w3 \n10\ndrop n2\nkept 2\nbuilt\ndrop n1\ndrop n3\n");
+    Prints(in suite, in bench, "slices", "3 3\n2 40 6 80 10 \n");
+    Prints(in suite, in bench, "methods", "41 text x 2 y 3 left 7\n18\n");
+    Prints(in suite, in bench, "views", "name|value|name|name\n");
+    Prints(in suite, in bench, "moves", Text(in Fixture("programs/moves.txt")));
+    Prints(in suite, in bench, "floats", Text(in Fixture("programs/floats.txt")));
+    Prints(in suite, in bench, "initialization", "init\nanswer 42 42000000000\n");
+    // A failing module initializer is reported before Main runs.
+    Build(in suite, in bench, in Fixture("programs/boot.slurb"));
+    let failed = Run(in suite, in bench, 1);
+    if (failed.Output.Count != 0 || !Holds(in failed.Errors, "Boot.Setup.Broken") || !Holds(in failed.Errors, "at Boot.init")) {
+        fail Stop($"a failing initializer: {failed.Said()}{failed.Complained()}");
+    }
+    // Narrowing a long out of range fails with Overflow.
+    Build(in suite, in bench, in Fixture("programs/narrow.slurb"));
+    Having(in Run(in suite, in bench, 1).Errors, "Overflow at line 2:", "narrowing");
+    Prints(in suite, in bench, "statics", "hello 42\n");
+    // panic and a failed Assert end the process without unwinding.
+    let value = "{x}";
+    let ends = [[$"panic($\"bad value {value}\");", "panic: bad value 3\n"], ["Assert(x == 4);", "panic: assertion failed\n"]];
+    foreach (end in ends) {
+        Build(in suite, in bench, in Swapped(in Fixture("programs/stop.slurb"), "@BODY@", end[0].Copy()));
+        Same(in Run(in suite, in bench, 134).Errors, end[1].Copy(), end[0].Copy());
+    }
+    // One shared body serves every instantiation.
+    let listing = ExpectGiven(in suite, in [Compiler()], folder, 0, in Example("generics"));
+    let exports = Occurrences(in listing.Output, "sl_export Generics.IndexOf");
+    let calls = Occurrences(in listing.Output, "call sl_Generics.IndexOf");
+    if (exports != 1 || calls != 3) { fail Stop($"Generics.IndexOf has {exports} bodies and {calls} calls"); }
+    Build(in suite, in bench, in Example("copy"));
+    Having(in Run(in suite, in bench, 1).Errors, "IoError", "copy without its input");
+    let text = Glued(in Repeated(120, 8188), in Bytes("\u{1f63a}\0\n"));
+    let mark = Bytes("\u{feff}");
+    let input = Combine(folder, "input.txt");
+    let output = Combine(folder, "output.txt");
+    Put(in suite, input, in Glued(in mark, in text));
+    Run(in suite, in bench, 0);
+    SameAs(in ReadFile(output), in text, "the copy");
+    // A lone lead byte of two is not text.
+    let mut broken = mark.Clone();
+    broken.Add(65);
+    broken.Add(195);
+    broken.Add(40);
+    Put(in suite, input, in broken);
+    Having(in Run(in suite, in bench, 1).Errors, "InvalidUtf8 at byte 4", "copy of invalid text");
+    SameAs(in ReadFile(output), in text, "the copy after a failure");
+    Test(in suite, in bench, in Fixture("programs/files.slurb"));
+    SameAs(in ReadFile(Combine(folder, "lossy")), in Bytes("A\u{fffd}("), "the lossy text");
+    SameAs(in ReadFile(Combine(folder, "raw")), in broken, "the raw bytes");
+    // A refused build leaves the last program in place.
+    let before = ReadFile(bench.Binary);
+    PutText(in suite, bench.Source, "int Main() => 0;");
+    Expect(in suite, in Drive(in ["build", bench.Source]), folder, 1);
+    SameAs(in ReadFile(bench.Binary), in before, "the program after a refused build");
+}
+
+public void Programs(in Suite suite) {
+    let bench = Bench(suite.Root);
+    Basics(in suite, in bench);
+    Running(in suite, in bench);
+    Native(in suite, in bench);
+    Values(in suite, in bench);
+}

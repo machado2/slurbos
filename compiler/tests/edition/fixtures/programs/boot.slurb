@@ -1,0 +1,5 @@
+module Boot; enum Setup { Broken }
+static let X: int = Load();
+int Load() { fail Setup.Broken; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print("main"); return 0; }

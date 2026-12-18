@@ -1,0 +1,3 @@
+module Args;
+[OnUnhandled(Std.ReportUnhandled)]
+void Main(Vector<string> args) { Print($"{args.Count}\n"); }

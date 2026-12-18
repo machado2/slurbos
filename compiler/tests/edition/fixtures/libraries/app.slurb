@@ -1,0 +1,7 @@
+module App; import Geometry.Area; import Geometry.Describe;
+import Geometry.Broken; import Geometry.Ratio; import Geometry.Shape;
+import Geometry.First; import Geometry.Choose;
+import Geometry.Sized; import Geometry.Bag; import Geometry.Measure;
+class Cube : Sized { public Cube() {} public int Size() => 3; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Describe("square"); if (Area(2, 5) != 30) { return 1; } if (true) { let s = Shape(4); if (s.Corners() != 4) { return 3; } } if (true) { let mut bag = Bag<Cube>(); bag.Add(Cube()); if (bag.First() != 3) { return 6; } let c = Cube(); if (Measure(in c) != 9) { return 7; } } if (First("a", "b") != "a") { return 4; } let k = 6; let c = Choose(in k, 1); if (*c != 6) { return 5; } let n: long = 3; if (Ratio(n, 4.0) != 0.75) { return 2; } return Broken(1); }

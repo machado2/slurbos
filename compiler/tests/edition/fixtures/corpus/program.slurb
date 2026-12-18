@@ -1,0 +1,32 @@
+
+module Arithmetic;
+bool Odd(int x) => (x & 1) != 0;
+void Output(string s) { Print(s); }
+int Check(int x) {
+    let first = try (x / 0);
+    let n = first catch (error) => error.Is<DivideByZero>() ? 19 : 0;
+    return n;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut i: int = 0x7fff_ffff;
+    let answer = try { i += 1; 0 };
+    let n = answer catch (e) => e.Is<Overflow>() ? 23 : 0;
+    if (i != 2147483647 || n + Check(1) != 42) { return 1; }
+    if (false && (1 / 0 == 0) || !Odd(0b1011)) { return 2; }
+    if (-2147483648 % -1 != 0 || (true ? 8 : 1 / 0) != 8) { return 3; }
+    int x = -2147483648;
+    if ((try (x / -1) catch (e) => 17) != 17) { return 4; }
+    let z = try (byte)256;
+    if (match z { Ok(_) => true, Err(e) => !e.Is<Overflow>() }) { return 5; }
+    let mut mask = 3;
+    mask <<= 5;
+    mask ^= 1;
+    if (mask != 97 || (-2 >> 1) != -1) { return 6; }
+    let none: int? = None;
+    let deep: int?? = Some(None);
+    if ((none ?? 9) != 9 || ((deep ?? Some(4)) ?? 7) != 7) { return 7; }
+    if ('\u{1f63a}' != '😺' || "\u00e1" != "á") { return 8; }
+    Output("a\0b\n");
+    return 0;
+}

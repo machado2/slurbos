@@ -1,0 +1,3 @@
+actions.slurb:4:20: conflicting exclusive loan
+actions.slurb:4:13: note: borrowed here
+actions.slurb:3:13: note: borrowed binding declared here

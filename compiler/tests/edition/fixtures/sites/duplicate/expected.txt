@@ -1,0 +1,2 @@
+actions.slurb:2:5: duplicate function
+base.slurb:2:5: note: previous declaration

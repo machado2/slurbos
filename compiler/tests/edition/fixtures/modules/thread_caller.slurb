@@ -1,0 +1,3 @@
+module Caller; import Lib.Work;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = spawn Work(1); let r = wait t; return r.OrPropagate() - 2; }

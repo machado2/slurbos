@@ -1,0 +1,2 @@
+module Lib; import Caller.Tick;
+public void Wrap() { Tick(); }

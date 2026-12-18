@@ -1,0 +1,3 @@
+module Args;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(@PARAMETERS@) => 0;

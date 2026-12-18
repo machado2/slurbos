@@ -1,0 +1,6 @@
+int Test(bool flag) {
+    let a = Item();
+    if (flag) { Take(a); }
+    Take(a);
+    return 0;
+}

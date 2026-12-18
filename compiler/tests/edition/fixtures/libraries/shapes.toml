@@ -1,0 +1,10 @@
+[package]
+name = "shapes"
+version = "0.1.0"
+[dependencies]
+geometry = { path = "../geometry", target = "geometry" }
+[[target]]
+name = "app"
+kind = "exe"
+sources = ["app.slurb"]
+entry = "App.Main"

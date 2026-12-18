@@ -1,0 +1,4 @@
+module Caller; import Lib.Twice;
+int Sum(in Crate b) => Twice(b.V) + Half(b.V) + Shared;
+static let Shared: int = 2;
+int Half(int v) => v / 2;

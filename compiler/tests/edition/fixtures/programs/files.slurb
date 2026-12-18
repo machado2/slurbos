@@ -1,0 +1,6 @@
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+        File.WriteText("lossy", File.ReadTextLossy("input.txt"));  // conformance: files
+        File.WriteBytes("raw", File.ReadBytes("input.txt"));
+        return 0;
+    }

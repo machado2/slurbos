@@ -1,0 +1,35 @@
+module Caller; import Lib.Named; import Lib.Scaler; import Lib.Shape; import Lib.Describe;
+import Lib.Total; import Lib.Holder; import Lib.Stack; import Lib.Pair; import Lib.Longest;
+class Local : Named, Clone, Drop {
+    public int V;
+    public Local(int v) { V = v; }
+    public string Name() => "local";
+    public int Size() => 7;
+    mut void Drop() { Print($"local {V}\n"); }
+    public Local Clone() => Local(V + 100);
+}
+class Plain : Named { public Plain() {} public string Name() => "local"; public int Size() => 7; }
+class Twice : Scaler { public Twice() {} public int Scale(int v) => v * 2; }
+int Sum<T>(in T a, in Named b) where T : Named => a.Size() + b.Size();
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut s = Stack<int>("ints");
+    s.Push(4); s.Push(5);
+    let top = s.Pop();
+    let mut t = Stack<Local>("locals");
+    t.Push(Local(1)); t.Push(Local(2));
+    let twin = t.Twin(0);
+    let p = Pair<int, string>(3, "x");
+    let q = p.Clone();
+    Print($"{top} {s.Count()} {twin.V} {q.Left} {q.Right} {p == q}\n");
+    let l = Plain();
+    let shape = Shape(4);
+    let h = Holder<Plain>(Plain());
+    let g = Holder<Shape>(Shape(3));
+    let twice = Twice();
+    let mut shapes = Vector<Shape>();
+    shapes.Add(Shape(2));
+    Print($"{Describe(in l)} {Describe(in shape)} {Total(in l, in shape)} {Sum(in shape, in l)} ");
+    Print($"{h.Label()} {g.Label()} {h.Apply(in twice)} {g.Apply(in twice)} {Longest(in shapes, (1, "a"))}\n");
+    return 0;
+}

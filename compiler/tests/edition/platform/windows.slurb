@@ -1,0 +1,60 @@
+// What the edition suite needs from Windows alone.
+module EditionHost;
+import Host.Block;
+import Host.Utf8;
+import Host.Length;
+import Host.HostError;
+
+extern "native" int MultiByteToWideChar(int page, int flags, long text, int size, long wide, int count);
+extern "native" int CreateProcessW(long app, long command, long process, long thread, int inherit,
+    int flags, long environment, long folder, long startup, long information);
+extern "native" int WaitForSingleObject(long handle, int milliseconds);
+extern "native" int GetExitCodeProcess(long handle, long code);
+extern "native" int TerminateProcess(long handle, int code);
+extern "native" int CloseHandle(long handle);
+
+Block Wide(string text) {
+    let bytes = Utf8(text);
+    let count = Length(text) + 1;
+    let result = Block(2 * count);
+    unsafe {
+        if (MultiByteToWideChar(65001, 8, bytes.Data, -1, result.Data, count) == 0) { fail HostError.Path; }
+    }
+    return result;
+}
+
+// Run a program that gets no standard streams at all, as a windowed
+// program started from the desktop does. The result is its exit status,
+// or -1 when it is stopped at the limit in milliseconds.
+public int RunDetached(string program, string folder, int limit) {
+    let line = Wide($"\"{program}\"");
+    let place = Wide(folder);
+    let startup = Block(104);
+    let information = Block(24);
+    let code = Block(4);
+    unsafe {
+        // The startup information says that it names the three
+        // streams, and names none.
+        *((int*)startup.Data) = 104;
+        *((int*)(startup.Data + 60)) = 256;
+        if (CreateProcessW(0, line.Data, 0, 0, 0, 0, 0, place.Data, startup.Data, information.Data) == 0) {
+            fail HostError.Launch(program);
+        }
+        let process = *((long*)information.Data);
+        CloseHandle(*((long*)(information.Data + 8)));
+        let mut status = -1;
+        if (WaitForSingleObject(process, limit) == 0) {
+            GetExitCodeProcess(process, code.Data);
+            status = *((int*)code.Data);
+        } else {
+            TerminateProcess(process, 1);
+        }
+        CloseHandle(process);
+        return status;
+    }
+}
+
+// Windows has no FIFO in the file system.
+public void MakeFifo(string path) {
+    fail HostError.File(path);
+}

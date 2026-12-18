@@ -1,0 +1,3 @@
+module Hello;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print("installed\n"); return 0; }

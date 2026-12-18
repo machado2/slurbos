@@ -1,0 +1,8 @@
+[package]
+name = "across"
+version = "0.1.0"
+[[target]]
+name = "app"
+kind = "exe"
+sources = ["app.slurb", "lib.slurb"]
+entry = "App.Main"

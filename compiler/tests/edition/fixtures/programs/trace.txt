@@ -1,0 +1,10 @@
+Ledger.StoreError.ConnectionLost at line 9:23
+  at Ledger.Rollback
+  at Ledger.Save
+  at Ledger.Outer
+  at Ledger.Main
+caused by Ledger.StoreError.DuplicateKey at line 6:26
+  at Ledger.Write
+  at Ledger.Save
+  at Ledger.Outer
+  at Ledger.Main

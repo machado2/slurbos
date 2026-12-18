@@ -1,0 +1,651 @@
+// Generated checks of number text: parsing must round correctly and
+// printing must give the shortest text that reads back as the same
+// value. Exact integer arithmetic gives the expected results.
+module EditionNumbers;
+import Host.Bytes;
+import Host.Text;
+import Host.Cut;
+import Host.Tail;
+
+// An unsigned integer of any size: limbs of thirty bits, the least
+// significant first, without a zero at the top.
+public class Big : Clone {
+    public Vector<long> Limbs;
+    public Big(long value) {
+        Limbs = Vector<long>();
+        let mut rest = value;
+        while (rest > 0) { Limbs.Add(rest & 1073741823); rest = rest >> 30; }
+    }
+    public bool Zero() => Limbs.Count == 0;
+    // The number of bits up to the highest one that is set.
+    public int Bits() {
+        if (Limbs.Count == 0) { return 0; }
+        let mut top = Limbs[Limbs.Count - 1].Copy();
+        let mut bits = (Limbs.Count - 1) * 30;
+        while (top > 0) { bits += 1; top = top >> 1; }
+        return bits;
+    }
+    mut void Trim() {
+        while (Limbs.Count > 0 && Limbs[Limbs.Count - 1] == 0) { _ = Limbs.RemoveAt(Limbs.Count - 1); }
+    }
+    // Multiply by a number from one up to 2^30.
+    public mut void Times(long small) {
+        let mut carry: long = 0;
+        let mut i = 0;
+        while (i < Limbs.Count) {
+            let value = Limbs[i].Copy() * small + carry;
+            Limbs.Set(i, value & 1073741823);
+            carry = value >> 30;
+            i += 1;
+        }
+        while (carry > 0) { Limbs.Add(carry & 1073741823); carry = carry >> 30; }
+    }
+    // Add a number below 2^30.
+    public mut void Plus(long small) {
+        let mut carry = small;
+        let mut i = 0;
+        while (carry > 0 && i < Limbs.Count) {
+            let value = Limbs[i].Copy() + carry;
+            Limbs.Set(i, value & 1073741823);
+            carry = value >> 30;
+            i += 1;
+        }
+        if (carry > 0) { Limbs.Add(carry); }
+    }
+    // Divide by a number from one up to 2^30 and give the remainder.
+    public mut long Divide(long small) {
+        let mut rest: long = 0;
+        let mut i = Limbs.Count - 1;
+        while (i >= 0) {
+            let value = rest * 1073741824 + Limbs[i].Copy();
+            Limbs.Set(i, value / small);
+            rest = value % small;
+            i -= 1;
+        }
+        Trim();
+        return rest;
+    }
+    // This number times a power of two.
+    public Big Shifted(int bits) {
+        let mut out = Big(0);
+        if (Limbs.Count == 0) { return out; }
+        let mut whole = bits / 30;
+        while (whole > 0) { out.Limbs.Add(0); whole -= 1; }
+        let part = bits % 30;
+        let mut carry: long = 0;
+        let mut i = 0;
+        while (i < Limbs.Count) {
+            let value = (Limbs[i].Copy() << part) | carry;
+            out.Limbs.Add(value & 1073741823);
+            carry = value >> 30;
+            i += 1;
+        }
+        if (carry > 0) { out.Limbs.Add(carry); }
+        return out;
+    }
+    // Negative, zero or positive as this number is below, equal to or
+    // above the other.
+    public int Compare(in Big other) {
+        if (Limbs.Count != other.Limbs.Count) { return Limbs.Count < other.Limbs.Count ? -1 : 1; }
+        let mut i = Limbs.Count - 1;
+        while (i >= 0) {
+            if (Limbs[i] != other.Limbs[i]) { return Limbs[i] < other.Limbs[i] ? -1 : 1; }
+            i -= 1;
+        }
+        return 0;
+    }
+    public mut void Add(in Big other) {
+        let mut carry: long = 0;
+        let mut i = 0;
+        while (i < other.Limbs.Count || carry > 0) {
+            if (i == Limbs.Count) { Limbs.Add(0); }
+            let mut value = Limbs[i].Copy() + carry;
+            if (i < other.Limbs.Count) { value += other.Limbs[i].Copy(); }
+            Limbs.Set(i, value & 1073741823);
+            carry = value >> 30;
+            i += 1;
+        }
+    }
+    // Take away a number that is not above this one.
+    public mut void Subtract(in Big other) {
+        let mut borrow: long = 0;
+        let mut i = 0;
+        while (i < Limbs.Count) {
+            let mut value = Limbs[i].Copy() - borrow;
+            if (i < other.Limbs.Count) { value -= other.Limbs[i].Copy(); }
+            borrow = 0;
+            if (value < 0) { value += 1073741824; borrow = 1; }
+            Limbs.Set(i, value);
+            i += 1;
+        }
+        Trim();
+    }
+    // The decimal digits as character codes, "0" for zero.
+    public Vector<byte> Digits() {
+        let mut rest = Big(0);
+        rest.Limbs = Limbs.Clone();
+        let mut reversed = Vector<byte>();
+        while (!rest.Zero()) {
+            let mut chunk = rest.Divide(1000000000);
+            let mut n = 0;
+            while (n < 9 && (chunk > 0 || !rest.Zero())) {
+                reversed.Add((byte)(48 + chunk % 10));
+                chunk = chunk / 10;
+                n += 1;
+            }
+        }
+        if (reversed.Count == 0) { reversed.Add((byte)48); }
+        let mut digits = Vector<byte>();
+        let mut i = reversed.Count - 1;
+        while (i >= 0) { digits.Add(reversed[i].Copy()); i -= 1; }
+        return digits;
+    }
+}
+
+// Multiply by a power of ten or of five.
+void Scale(ref Big value, int base, int exponent) {
+    let step = base == 10 ? 9 : 12;
+    let mut chunk: long = 1;
+    let mut i = 0;
+    while (i < step) { chunk = chunk * (long)base; i += 1; }
+    let mut left = exponent;
+    while (left >= step) { value.Times(chunk); left -= step; }
+    while (left > 0) { value.Times((long)base); left -= 1; }
+}
+
+public Big FromDigits(in Vector<byte> digits) {
+    let mut value = Big(0);
+    let mut i = 0;
+    while (i < digits.Count) {
+        let mut chunk: long = 0;
+        let mut scale: long = 1;
+        let mut n = 0;
+        while (n < 9 && i < digits.Count) {
+            chunk = chunk * 10 + ((long)digits[i].Copy() - 48);
+            scale = scale * 10;
+            i += 1;
+            n += 1;
+        }
+        value.Times(scale);
+        value.Plus(chunk);
+    }
+    return value;
+}
+
+// A binary number: the mantissa times two to the exponent.
+public class Scaled {
+    public long Mantissa;
+    public int Exponent;
+    public Scaled(long mantissa, int exponent) { Mantissa = mantissa; Exponent = exponent; }
+}
+
+// The number digits times ten to the exponent, rounded to the nearest
+// one with a mantissa of the given bits and an exponent not below the
+// least. A tie goes to the even mantissa. The exponent has no upper
+// limit here.
+public Scaled Nearest(in Big digits, int exponent, int bits, int least) {
+    if (digits.Zero()) { return Scaled(0, least); }
+    let mut top = digits.Clone();
+    let mut bottom = Big(1);
+    if (exponent >= 0) { Scale(ref top, 10, exponent); } else { Scale(ref bottom, 10, 0 - exponent); }
+    let mut power = top.Bits() - bottom.Bits() - bits;
+    if (power < least) { power = least; }
+    let one: long = 1;
+    let full = one << bits;
+    while (true) {
+        let mut rest = power >= 0 ? top.Clone() : top.Shifted(0 - power);
+        let divisor = power >= 0 ? bottom.Shifted(power) : bottom.Clone();
+        let mut quotient: long = 0;
+        let mut i = bits + 1;
+        while (i >= 0) {
+            let step = divisor.Shifted(i);
+            if (rest.Compare(in step) >= 0) {
+                rest.Subtract(in step);
+                quotient = quotient | (one << i);
+            }
+            i -= 1;
+        }
+        if (quotient >= full) { power += 1; continue; }
+        let half = rest.Shifted(1).Compare(in divisor);
+        if (half > 0 || (half == 0 && (quotient & 1) == 1)) { quotient += 1; }
+        if (quotient == full) { quotient = full >> 1; power += 1; }
+        return Scaled(quotient, power);
+    }
+}
+
+// The same rounding of a binary number to fewer bits.
+Scaled Narrowed(in Scaled value, int bits, int least) {
+    let one: long = 1;
+    let mut width = 0;
+    let mut m = value.Mantissa;
+    while (m > 0) { width += 1; m = m >> 1; }
+    let mut power = value.Exponent + width - bits;
+    if (power < least) { power = least; }
+    if (power <= value.Exponent) { return Scaled(value.Mantissa << (value.Exponent - power), power); }
+    let shift = power - value.Exponent;
+    if (shift > 60) { return Scaled(0, least); }
+    let mut kept = value.Mantissa >> shift;
+    let rest = value.Mantissa & ((one << shift) - 1);
+    let half = one << (shift - 1);
+    if (rest > half || (rest == half && (kept & 1) == 1)) { kept += 1; }
+    if (kept == (one << bits)) { kept = kept >> 1; power += 1; }
+    return Scaled(kept, power);
+}
+
+// The bits of a double or a single without its sign. A number beyond
+// the largest one is infinity.
+long Encoded(in Scaled value, bool single) {
+    let bits = single ? 24 : 53;
+    let bias = single ? 127 : 1023;
+    let one: long = 1;
+    let hidden = one << (bits - 1);
+    if (value.Mantissa < hidden) { return value.Mantissa; }
+    let field = (long)(value.Exponent + bits - 1 + bias);
+    if (field >= (long)(2 * bias + 1)) { return (long)(2 * bias + 1) << (bits - 1); }
+    return (field << (bits - 1)) | (value.Mantissa - hidden);
+}
+
+long Infinity(bool single) {
+    let narrow: long = 2139095040;
+    let wide: long = 9218868437227405312;
+    return single ? narrow : wide;
+}
+
+// The mantissa and exponent of the bits of a finite number.
+Scaled Decoded(long bits, bool single) {
+    let width = single ? 24 : 53;
+    let one: long = 1;
+    let hidden = one << (width - 1);
+    let field = (int)(bits >> (width - 1));
+    let fraction = bits & (hidden - 1);
+    let least = single ? -149 : -1074;
+    if (field == 0) { return Scaled(fraction, least); }
+    return Scaled(fraction | hidden, field - 1 + least);
+}
+
+// Decimal digits with the place of the point: the value is 0.digits
+// times ten to the point.
+public class Figures {
+    public Vector<byte> Digits;
+    public int Point;
+    public Figures(Vector<byte> digits, int point) { Digits = digits; Point = point; }
+}
+
+// The exact decimal value of a binary number.
+Figures Exact(in Scaled value) {
+    let mut whole = Big(value.Mantissa);
+    if (value.Exponent >= 0) {
+        let digits = whole.Shifted(value.Exponent).Digits();
+        let count = digits.Count;
+        return Figures(digits, count);
+    }
+    Scale(ref whole, 5, 0 - value.Exponent);
+    let digits = whole.Digits();
+    let count = digits.Count;
+    return Figures(digits, count + value.Exponent);
+}
+
+// The figures rounded to a number of digits, a tie to the even digit.
+// Fewer digits are filled with zeros.
+Figures Kept(in Figures value, int count) {
+    let mut digits = Vector<byte>();
+    let mut i = 0;
+    while (i < count) {
+        digits.Add(i < value.Digits.Count ? value.Digits[i].Copy() : (byte)48);
+        i += 1;
+    }
+    if (value.Digits.Count <= count) { return Figures(digits, value.Point); }
+    let next = value.Digits[count].Copy();
+    let mut more = false;
+    i = count + 1;
+    while (i < value.Digits.Count) {
+        if (value.Digits[i] != 48) { more = true; }
+        i += 1;
+    }
+    let odd = (digits[count - 1].Copy() & 1) == 1;
+    if (next < 53 || (next == 53 && !more && !odd)) { return Figures(digits, value.Point); }
+    i = count - 1;
+    while (i >= 0 && digits[i] == 57) { digits.Set(i, (byte)48); i -= 1; }
+    if (i >= 0) {
+        digits.Set(i, (byte)(digits[i].Copy() + 1));
+        return Figures(digits, value.Point);
+    }
+    digits.Set(0, (byte)49);
+    return Figures(digits, value.Point + 1);
+}
+
+Vector<byte> Stripped(in Vector<byte> digits) {
+    let mut end = digits.Count;
+    while (end > 1 && digits[end - 1] == 48) { end -= 1; }
+    return Cut(in digits, 0, end);
+}
+
+void Pad(ref Vector<byte> out, int count) {
+    let mut i = 0;
+    while (i < count) { out.Add((byte)48); i += 1; }
+}
+
+void Take(ref Vector<byte> out, in Vector<byte> digits, int first, int end) {
+    let mut i = first;
+    while (i < end) { out.Add(digits[i].Copy()); i += 1; }
+}
+
+void PutExponent(ref Vector<byte> out, int exponent, bool signed, int least) {
+    out.Add((byte)101);
+    if (exponent < 0) { out.Add((byte)45); } else if (signed) { out.Add((byte)43); }
+    let size = exponent < 0 ? 0 - exponent : exponent;
+    let text = Bytes($"{size}");
+    Pad(ref out, least - text.Count);
+    foreach (b in text) { out.Add(b); }
+}
+
+// A mantissa with the point after its first digit.
+void PutMantissa(ref Vector<byte> out, in Vector<byte> digits) {
+    out.Add(digits[0].Copy());
+    if (digits.Count > 1) {
+        out.Add((byte)46);
+        Take(ref out, in digits, 1, digits.Count);
+    }
+}
+
+// Digits without zeros at the end, as a Slurb program prints them.
+string Printed(in Vector<byte> digits, int point) {
+    let count = digits.Count;
+    let mut out = Vector<byte>();
+    if (count <= point && point <= 21) {
+        Take(ref out, in digits, 0, count);
+        Pad(ref out, point - count);
+    } else if (0 < point && point <= 21) {
+        Take(ref out, in digits, 0, point);
+        out.Add((byte)46);
+        Take(ref out, in digits, point, count);
+    } else if (-6 < point && point <= 0) {
+        out.Add((byte)48);
+        out.Add((byte)46);
+        Pad(ref out, 0 - point);
+        Take(ref out, in digits, 0, count);
+    } else {
+        PutMantissa(ref out, in digits);
+        PutExponent(ref out, point - 1, true, 1);
+    }
+    return Text(in out);
+}
+
+// The same digits in the other common spelling: a point in every plain
+// number and two digits in every exponent.
+string Written(in Vector<byte> digits, int point) {
+    let count = digits.Count;
+    let mut out = Vector<byte>();
+    if (-4 < point && point <= 16) {
+        if (point <= 0) {
+            out.Add((byte)48);
+            out.Add((byte)46);
+            Pad(ref out, 0 - point);
+            Take(ref out, in digits, 0, count);
+        } else if (point >= count) {
+            Take(ref out, in digits, 0, count);
+            Pad(ref out, point - count);
+            out.Add((byte)46);
+            out.Add((byte)48);
+        } else {
+            Take(ref out, in digits, 0, point);
+            out.Add((byte)46);
+            Take(ref out, in digits, point, count);
+        }
+    } else {
+        PutMantissa(ref out, in digits);
+        PutExponent(ref out, point - 1, true, 2);
+    }
+    return Text(in out);
+}
+
+// All the digits with an exponent.
+string Scientific(in Figures value) {
+    let mut out = Vector<byte>();
+    PutMantissa(ref out, in value.Digits);
+    PutExponent(ref out, value.Point - 1, true, 1);
+    return Text(in out);
+}
+
+// The fewest digits that read back as the positive, finite number with
+// the given bits. A single is read back through a double, as a program
+// that has only doubles would check it.
+Figures Fewest(long bits, bool single) {
+    let exact = Exact(in Decoded(bits, single));
+    let mut count = 1;
+    while (count < 17) {
+        let kept = Kept(in exact, count);
+        let mut back = Nearest(in FromDigits(in kept.Digits), kept.Point - count, 53, -1074);
+        let mut reads = Encoded(in back, false);
+        if (single && reads != Infinity(false)) {
+            back = Narrowed(in back, 24, -149);
+            reads = Encoded(in back, true);
+        }
+        if (reads == bits) { return Figures(Stripped(in kept.Digits), kept.Point); }
+        count += 1;
+    }
+    let kept = Kept(in exact, 17);
+    return Figures(Stripped(in kept.Digits), kept.Point);
+}
+
+long SignBit(bool single) {
+    let one: long = 1;
+    return single ? one << 31 : one << 63;
+}
+
+// The bits without the sign.
+long Magnitude(long bits, bool single) {
+    let narrow: long = 2147483647;
+    let wide: long = 9223372036854775807;
+    return bits & (single ? narrow : wide);
+}
+
+// What a Slurb program prints for the number with the given bits.
+public string Shortest(long bits, bool single) {
+    let negative = (bits & SignBit(single)) != 0;
+    let plain = Magnitude(bits, single);
+    if (plain > Infinity(single)) { return "NaN"; }
+    let sign = negative ? "-" : "";
+    if (plain == Infinity(single)) { return $"{sign}Infinity"; }
+    if (plain == 0) { return $"{sign}0"; }
+    let fewest = Fewest(plain, single);
+    return $"{sign}{Printed(in fewest.Digits, fewest.Point)}";
+}
+
+bool Digit(byte b) => b >= 48 && b <= 57;
+
+// The bits of the double or single nearest to a decimal text: an
+// optional sign, digits with an optional point, an optional exponent.
+public long Parsed(string text, bool single) {
+    let data = Bytes(text);
+    let mut i = 0;
+    let mut negative = false;
+    if (i < data.Count && (data[i] == 45 || data[i] == 43)) { negative = data[i] == 45; i += 1; }
+    let mut digits = Vector<byte>();
+    let mut exponent = 0;
+    while (i < data.Count && Digit(data[i].Copy())) { digits.Add(data[i].Copy()); i += 1; }
+    if (i < data.Count && data[i] == 46) {
+        i += 1;
+        while (i < data.Count && Digit(data[i].Copy())) { digits.Add(data[i].Copy()); exponent -= 1; i += 1; }
+    }
+    if (i < data.Count && (data[i] == 101 || data[i] == 69)) {
+        i += 1;
+        let mut down = false;
+        if (i < data.Count && (data[i] == 45 || data[i] == 43)) { down = data[i] == 45; i += 1; }
+        let mut size = 0;
+        while (i < data.Count && Digit(data[i].Copy())) { size = size * 10 + ((int)data[i].Copy() - 48); i += 1; }
+        exponent += down ? 0 - size : size;
+    }
+    let nearest = Nearest(in FromDigits(in digits), exponent, single ? 24 : 53, single ? -149 : -1074);
+    let bits = Encoded(in nearest, single);
+    return negative ? bits | SignBit(single) : bits;
+}
+
+public bool Finite(long bits, bool single) => Magnitude(bits, single) < Infinity(single);
+
+// The bits as hexadecimal digits of the full width.
+public string Hex(long bits, bool single) {
+    let mut out = Vector<byte>();
+    let mut shift = single ? 28 : 60;
+    while (shift >= 0) {
+        let nibble = (bits >> shift) & 15;
+        out.Add((byte)(nibble < 10 ? 48 + nibble : 87 + nibble));
+        shift -= 4;
+    }
+    return Text(in out);
+}
+
+// A repeatable source of numbers that look random.
+public class Random {
+    ulong state;
+    public Random(long seed) {
+        let mix: ulong = 0x9E3779B97F4A7C15;
+        let mut x = (ulong)seed ^ mix;
+        let mut i = 0;
+        while (i < 16) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            i += 1;
+        }
+        state = x;
+    }
+    public mut ulong Next() {
+        let mut x = state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        state = x;
+        return x;
+    }
+    // A number of the given count of bits, at most 63.
+    public mut long Bits(int count) => (long)(Next() >> (ulong)(64 - count));
+    // A number from zero up to but not including the limit.
+    public mut int Below(int limit) => (int)((Next() >> 11) % (ulong)limit);
+    // A number from the first to the last, both included.
+    public mut int Between(int first, int last) => first + Below(last - first + 1);
+}
+
+// Random digits with a random exponent.
+string Scattered(ref Random random, int most, int lowest, int highest) {
+    let mut out = Vector<byte>();
+    let mut count = random.Between(1, most);
+    while (count > 0) { out.Add((byte)(48 + random.Below(10))); count -= 1; }
+    let exponent = random.Between(lowest, highest);
+    return $"{Text(in out)}e{exponent}";
+}
+
+string Repeat(string unit, int count) {
+    let mut out = Vector<byte>();
+    let one = Bytes(unit);
+    let mut i = 0;
+    while (i < count) { foreach (b in one) { out.Add(b); } i += 1; }
+    return Text(in out);
+}
+
+// Texts to parse: fixed edge cases, the shortest texts of random
+// values, random digits and, for doubles, the exact midpoints between
+// neighbouring values.
+public Vector<string> Texts(bool single, ref Random random) {
+    if (single) {
+        let mut out = ["0", "0.1", "3.4028235e38", "3.4028236e38", "1.4e-45", "7e-46", "7.1e-46",
+            "1.17549435e-38", "16777217", "16777219", "3047523.25", "0.333333333333333333333"];
+        let mut i = 0;
+        while (i < 300) {
+            let bits = random.Bits(31);
+            if (Finite(bits, true)) { out.Add(Shortest(bits, true)); }
+            i += 1;
+        }
+        i = 0;
+        while (i < 200) { out.Add(Scattered(ref random, 30, -60, 30)); i += 1; }
+        return out;
+    }
+    let mut out = ["0", "-0", "1", "0.1", "1e22", "1e23", "9007199254740993", "4.9e-324",
+        "2.4703282292062327e-324", "2.4703282292062328e-324", "1e-400",
+        "2.2250738585072011e-308", "1.7976931348623157e308", "1.7976931348623158e308",
+        ".5", "5.", "+3.25", "0.000001", "1e21", "00000.0000123e+5", "1E-7"];
+    out.Add($"0.{Repeat("0", 300)}2470328229206232720882538{Repeat("9", 900)}");
+    let mut i = 0;
+    while (i < 400) {
+        let bits = random.Bits(63);
+        if (bits == 0) { out.Add("0.0"); }
+        else if (Finite(bits, false)) {
+            let fewest = Fewest(bits, false);
+            out.Add(Written(in fewest.Digits, fewest.Point));
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < 300) { out.Add(Scattered(ref random, 40, -345, 300)); i += 1; }
+    i = 0;
+    while (i < 150) {
+        // The exact midpoint between two neighbouring values.
+        let low = Decoded(random.Bits(62) + 1, false);
+        out.Add(Scientific(in Exact(in Scaled(2 * low.Mantissa + 1, low.Exponent - 1))));
+        i += 1;
+    }
+    return out;
+}
+
+// The value mantissa times two to the exponent, a negative one, times
+// one plus the offset in the nine-hundredth decimal place, to at most
+// 1200 digits.
+string Beside(long mantissa, int exponent, int offset) {
+    let mut value = Big(mantissa);
+    Scale(ref value, 5, 0 - exponent);
+    let mut product = value.Clone();
+    Scale(ref product, 10, 900);
+    if (offset > 0) { product.Add(in value); }
+    if (offset < 0) { product.Subtract(in value); }
+    let digits = product.Digits();
+    let count = digits.Count;
+    let exact = Figures(digits, count + exponent - 900);
+    return Scientific(in count > 1200 ? Kept(in exact, 1200) : exact);
+}
+
+// Literal tokens and the bits of their values.
+public class Literals {
+    public Vector<string> Tokens;
+    public Vector<string> Bits;
+    public Literals() { Tokens = Vector<string>(); Bits = Vector<string>(); }
+}
+
+// Literals with their IEEE encodings, including both sides of
+// underflow, ties, long inputs and values that do not round correctly
+// through a double.
+public Literals Encodings(bool single) {
+    let mut random = Random(11);
+    let mut items = Texts(single, ref random);
+    let one: long = 1;
+    let place = single ? 24 : 53;
+    // Half the smallest value, the tie above one and the tie three
+    // places further, each a little below, exact and a little above.
+    let tie = (one << place) + 1;
+    foreach (offset in [-1, 0, 1]) { items.Add(Beside(1, single ? -150 : -1075, offset)); }
+    foreach (offset in [-1, 0, 1]) { items.Add(Beside(tie, 0 - place, offset)); }
+    foreach (offset in [-1, 0, 1]) { items.Add(Beside(tie + 2, 0 - place, offset)); }
+    let mut found = Literals();
+    let mut index = 0;
+    while (index < items.Count) {
+        let mut text = items[index].Copy();
+        while (text.StartsWith("+")) { text = Tail(text, 1); }
+        if (text.StartsWith(".")) { text = $"0{text}"; }
+        if (text.EndsWith(".")) { text = $"{text}0"; }
+        if (!text.Contains(".") && !text.Contains("e") && !text.Contains("E")) { text = $"{text}.0"; }
+        if (index % 3 == 1 && !text.StartsWith("-")) { text = $"-{text}"; }
+        let bits = Parsed(text, single);
+        if (Finite(bits, single)) {
+            found.Tokens.Add(text);
+            found.Bits.Add(Hex(bits, single));
+        }
+        index += 1;
+    }
+    return found;
+}
+
+// What a program prints for a text it parses: the shortest text of the
+// nearest value, or "overflow" beyond the largest one.
+public string Reading(string text, bool single) {
+    let bits = Parsed(text, single);
+    return Finite(bits, single) ? Shortest(bits, single) : "overflow";
+}

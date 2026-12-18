@@ -1,0 +1,2 @@
+class Item { public Item() {} }
+void Take(Item i) {}

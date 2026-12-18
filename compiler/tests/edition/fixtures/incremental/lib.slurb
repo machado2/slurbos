@@ -1,0 +1,1 @@
+module Lib; int Helper() => 21; public int Value() => Helper() * 2;

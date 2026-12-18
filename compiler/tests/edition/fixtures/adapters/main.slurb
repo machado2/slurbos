@@ -1,0 +1,3 @@
+module Probe; import Adapter.Name;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print(Name()); return 0; }

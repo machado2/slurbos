@@ -1,0 +1,37 @@
+module Lib;
+public interface Named { string Name(); int Size(); }
+public interface Scaler { int Scale(int v); }
+public class Shape : Named {
+    public int Sides;
+    public Shape(int sides) { Sides = sides; }
+    public string Name() => $"shape{Sides}";
+    public int Size() => Sides;
+}
+public class Stack<T> : Drop {
+    Vector<T> items;
+    public string Label;
+    public Stack(string label) { items = Vector<T>(); Label = label; }
+    public mut void Push(T item) { items.Add(item); }
+    public int Count() => items.Count;
+    public mut T Pop() => items.RemoveAt(items.Count - 1);
+    public T Twin(int i) where T : Clone => items[i].Clone();
+    mut void Drop() { Print($"drop {Label} {items.Count}\n"); }
+}
+public class Pair<A, B> : Clone, Equatable {
+    public A Left;
+    public B Right;
+    public Pair(A left, B right) { Left = left; Right = right; }
+}
+public class Holder<T> where T : Named {
+    T item;
+    public Holder(T value) { item = value; }
+    public string Label() => item.Name();
+    public int Apply<S>(in S scaler) where S : Scaler => scaler.Scale(item.Size());
+}
+public string Describe<T>(in T item) where T : Named => $"{item.Name()}:{item.Size()}";
+public int Total(in Named a, in Named b) => a.Size() + b.Size();
+public int Longest(in Vector<Shape> shapes, (int, string) fallback) {
+    let mut best = match fallback { (n, _) => n };
+    foreach (s in shapes) { if (s.Sides > best) { best = s.Sides; } }
+    return best;
+}

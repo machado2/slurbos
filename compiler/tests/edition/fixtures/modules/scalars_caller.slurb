@@ -1,0 +1,6 @@
+module Caller; import Lib.Add; import Lib.Big; import Lib.Name; import Lib.Show;
+import Lib.Narrow;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let a: long = 5000000000; let u: ulong = 2000;
+let f: float = 0.5; let b: byte = 200; let t: sbyte = -3; Show(f);
+Print($"{Add(a, 1.5)} {Big(u)} {Name(7)} {Narrow(b, t)}\n"); return 0; }

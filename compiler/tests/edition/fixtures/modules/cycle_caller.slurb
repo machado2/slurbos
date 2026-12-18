@@ -1,0 +1,5 @@
+module Caller; import Lib.Wrap;
+public void Tick() { Timer.Sleep(1); }
+int F() { Wrap(); return 4; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let t = spawn F(); let r = wait t; return r.OrPropagate() - 4; }

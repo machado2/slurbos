@@ -1,0 +1,5 @@
+int Test() {
+    let mut n = Item();
+    Two(ref n.X, ref n.X);
+    return 0;
+}

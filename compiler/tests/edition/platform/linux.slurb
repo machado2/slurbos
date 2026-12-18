@@ -1,0 +1,20 @@
+// What the edition suite needs from Linux alone.
+module EditionHost;
+import Host.Block;
+import Host.Utf8;
+import Host.HostError;
+
+extern "native" int mkfifo(long path, int mode);
+
+// A FIFO that any user may read and write, less the process's mask.
+public void MakeFifo(string path) {
+    let name = Utf8(path);
+    unsafe {
+        if (mkfifo(name.Data, 438) != 0) { fail HostError.File(path); }
+    }
+}
+
+// Every program on Linux has its standard streams.
+public int RunDetached(string program, string folder, int limit) {
+    fail HostError.Launch(program);
+}

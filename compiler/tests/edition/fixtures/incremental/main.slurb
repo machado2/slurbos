@@ -1,0 +1,3 @@
+module App; import Lib.Value;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Value()}"); return 0; }

@@ -1,0 +1,4 @@
+actions.slurb:2:7: interface method result differs
+base.slurb:2:22: note: required interface method
+base.slurb:2:11: note: interface declared here
+actions.slurb:2:44: note: implementation declared here

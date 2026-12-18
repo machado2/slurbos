@@ -1,0 +1,256 @@
+// What the sections of the edition suite share: the scratch folder, the
+// tools, the programs they start, bytes, fixtures and failures.
+module EditionKit;
+import Host.Stop;
+import Host.Under;
+import Host.Output;
+import Host.Exe;
+import Host.DriverProgram;
+import Host.Windows;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Lossy;
+import Host.Capture;
+import Host.CaptureWith;
+import Host.Outcome;
+import Host.Variable;
+import Host.Complain;
+import Host.HashOf;
+import Host.FindBytes;
+import Host.BytesAt;
+import Host.SameBytes;
+import Host.Cut;
+import Host.Join;
+import Host.Lines;
+import Host.Words;
+import Host.Names;
+
+// The attribute and start of a program's entry.
+public string Entry() => "[OnUnhandled(Std.ReportUnhandled)]\nint Main()";
+
+public class Suite {
+    // The scratch folder every section works in.
+    public string Root;
+    // Whether each file written and each program started is listed on
+    // the error stream.
+    public bool Tracing;
+    public Suite(string root, bool tracing) { Root = root; Tracing = tracing; }
+}
+
+// A path below a folder, from its parts with forward slashes.
+public string Inside(string folder, string relative) {
+    let mut path = folder;
+    foreach (part in relative.Split("/")) { path = Combine(path, part); }
+    return path;
+}
+
+// Where the driver puts a program of a package or of a single source.
+public string TargetFile(string folder, string name) => Inside(folder, $"build/slurb/{name}{Exe()}");
+
+public string LibraryFile(string name) => Windows() ? $"{name}.dll" : $"lib{name}.so";
+
+// The compiler the third stage is built with.
+public string StageTwo() => Combine(Output(), $"stage2{Exe()}");
+
+// Where an evidence file goes: the build folder, or the folder that
+// SLURB_EDITION_EVIDENCE names.
+public string Evidence(string name) {
+    let chosen = Variable("SLURB_EDITION_EVIDENCE");
+    return Combine(chosen != "" ? chosen : Output(), name);
+}
+
+public Vector<byte> Fixture(string name) => ReadFile(Inside(Under("compiler/tests/edition/fixtures"), name));
+
+public string FixtureText(string name) => Text(in Fixture(name));
+
+public Vector<byte> Example(string name) => ReadFile(Combine(Under("compiler/examples"), $"{name}.slurb"));
+
+public bool Holds(in Vector<byte> data, string part) => FindBytes(in data, in Bytes(part), 0) >= 0;
+
+public bool Starts(in Vector<byte> data, string part) => BytesAt(in data, 0, in Bytes(part));
+
+public bool Ends(in Vector<byte> data, string part) {
+    let wanted = Bytes(part);
+    return BytesAt(in data, data.Count - wanted.Count, in wanted);
+}
+
+public bool Exactly(in Vector<byte> data, string text) => SameBytes(in data, in Bytes(text));
+
+// How often a part appears, counting from the end of each appearance.
+public int Occurrences(in Vector<byte> data, string part) {
+    let wanted = Bytes(part);
+    let mut count = 0;
+    let mut at = FindBytes(in data, in wanted, 0);
+    while (at >= 0) {
+        count += 1;
+        at = FindBytes(in data, in wanted, at + wanted.Count);
+    }
+    return count;
+}
+
+// The bytes with a part replaced: at most the given number of
+// appearances from the start, or all of them when the number is zero.
+public Vector<byte> Replaced(in Vector<byte> data, in Vector<byte> before, in Vector<byte> after, int most) {
+    let mut out = Vector<byte>();
+    out.Reserve(data.Count);
+    let mut done = 0;
+    let mut at = 0;
+    while (at < data.Count) {
+        if (before.Count > 0 && (most == 0 || done < most) && BytesAt(in data, at, in before)) {
+            foreach (b in after) { out.Add(b); }
+            at += before.Count;
+            done += 1;
+        } else {
+            out.Add(data[at].Copy());
+            at += 1;
+        }
+    }
+    return out;
+}
+
+public Vector<byte> Swapped(in Vector<byte> data, string before, string after) {
+    return Replaced(in data, in Bytes(before), in Bytes(after), 0);
+}
+
+public Vector<byte> SwappedOnce(in Vector<byte> data, string before, string after) {
+    return Replaced(in data, in Bytes(before), in Bytes(after), 1);
+}
+
+// Two runs of bytes as one.
+public Vector<byte> Glued(in Vector<byte> first, in Vector<byte> second) {
+    let mut out = first.Clone();
+    foreach (b in second) { out.Add(b); }
+    return out;
+}
+
+// A run of one byte.
+public Vector<byte> Repeated(int value, int count) {
+    let mut out = Vector<byte>();
+    out.Reserve(count);
+    let mut i = 0;
+    while (i < count) { out.Add((byte)value); i += 1; }
+    return out;
+}
+
+// The lines of bytes without their line feeds. A last line without one
+// counts when it is not empty.
+public Vector<Vector<byte>> Rows(in Vector<byte> data) {
+    let mut rows = Vector<Vector<byte>>();
+    let mut first = 0;
+    let mut i = 0;
+    while (i <= data.Count) {
+        if (i == data.Count || data[i] == 10) {
+            if (i < data.Count || i > first) { rows.Add(Cut(in data, first, i)); }
+            first = i + 1;
+        }
+        i += 1;
+    }
+    return rows;
+}
+
+// The start of what a program wrote, for a message.
+public string Opening(in Vector<byte> data, int most) {
+    if (data.Count <= most) { return Lossy(in data); }
+    return Lossy(in Cut(in data, 0, most));
+}
+
+public void Demand(bool held, string message) {
+    if (!held) { fail Stop(message); }
+}
+
+public void Same(in Vector<byte> got, string wanted, string what) {
+    if (!Exactly(in got, wanted)) { fail Stop($"{what}: expected\n{wanted}\ngot\n{Opening(in got, 4000)}"); }
+}
+
+public void SameAs(in Vector<byte> got, in Vector<byte> wanted, string what) {
+    if (!SameBytes(in got, in wanted)) {
+        fail Stop($"{what}: expected\n{Opening(in wanted, 4000)}\ngot\n{Opening(in got, 4000)}");
+    }
+}
+
+public void Having(in Vector<byte> got, string part, string what) {
+    if (!Holds(in got, part)) { fail Stop($"{what}: no '{part}' in\n{Opening(in got, 4000)}"); }
+}
+
+// The longest a started program may take, in milliseconds.
+public int Limit() => Windows() ? 60000 : 20000;
+
+public string Spelling(in Vector<string> command) => Join(in command, " ");
+
+// The driver with the words of one command line.
+public Vector<string> Drive(in Vector<string> words) {
+    let mut command = [DriverProgram()];
+    foreach (word in words) { command.Add(word.Copy()); }
+    return command;
+}
+
+void Note(in Suite suite, in Vector<string> command, string folder, in Vector<byte> input, in Outcome outcome) {
+    if (!suite.Tracing) { return; }
+    let said = outcome.Output.Clone();
+    let complained = outcome.Errors.Clone();
+    Complain($"run {outcome.Status} in={HashOf(in input)} out={HashOf(in said)} err={HashOf(in complained)} cwd={folder} {Spelling(in command)}\n");
+}
+
+// Run a program to its end with the bytes as its input and keep what it
+// writes. A program that outlives the limit is a failure.
+public Outcome Launch(in Suite suite, in Vector<string> command, string folder, in Vector<byte> input, int limit) {
+    let outcome = Capture(in command, folder, in input, limit);
+    Note(in suite, in command, folder, in input, in outcome);
+    if (outcome.Expired()) { fail Stop($"{Spelling(in command)}: still running after {limit} ms"); }
+    return outcome;
+}
+
+// The same with one variable of the environment set for that program.
+public Outcome LaunchWith(in Suite suite, in Vector<string> command, string folder, int limit, string name, string value) {
+    let input = Vector<byte>();
+    let outcome = CaptureWith(in command, folder, in input, limit, name, value);
+    Note(in suite, in command, folder, in input, in outcome);
+    if (outcome.Expired()) { fail Stop($"{Spelling(in command)}: still running after {limit} ms"); }
+    return outcome;
+}
+
+// Run a program that must end with the given status.
+public Outcome ExpectGiven(in Suite suite, in Vector<string> command, string folder, int status, in Vector<byte> input) {
+    let outcome = Launch(in suite, in command, folder, in input, Limit());
+    if (outcome.Status != status) {
+        fail Stop($"{Spelling(in command)}: status {outcome.Status}, expected {status}\n{outcome.Complained()}{Opening(in outcome.Output.Clone(), 200)}");
+    }
+    return outcome;
+}
+
+public Outcome Expect(in Suite suite, in Vector<string> command, string folder, int status) {
+    return ExpectGiven(in suite, in command, folder, status, in Vector<byte>());
+}
+
+public void Put(in Suite suite, string path, in Vector<byte> data) {
+    WriteFile(path, in data);
+    if (suite.Tracing) { Complain($"write {HashOf(in data)} {path}\n"); }
+}
+
+public void PutText(in Suite suite, string path, string text) {
+    Put(in suite, path, in Bytes(text));
+}
+
+// The names a program or library exports to the images that load it.
+public Names Exported(in Suite suite, string image) {
+    let mut names = Names();
+    if (!Windows()) {
+        let listing = Expect(in suite, in ["nm", "-D", "--defined-only", image], "", 0);
+        foreach (line in Lines(in listing.Output)) {
+            let words = Words(line.Copy());
+            if (words.Count > 0) { names.Add(words[words.Count - 1].Copy()); }
+        }
+        return names;
+    }
+    let listing = Expect(in suite, in ["objdump", "-p", image], "", 0);
+    let mut table = false;
+    foreach (line in Lines(in listing.Output)) {
+        if (!table) { table = line.Contains("[Ordinal/Name Pointer] Table"); continue; }
+        let words = Words(line.Copy());
+        if (words.Count > 0 && words[0].StartsWith("[")) { names.Add(words[words.Count - 1].Copy()); }
+    }
+    return names;
+}

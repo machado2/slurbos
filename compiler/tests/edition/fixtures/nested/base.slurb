@@ -1,0 +1,7 @@
+module Base;
+static let Unit: int = Ready();
+int Ready() { Print("init base\n"); return 5; }
+public int Value(int v) => v * Unit;
+enum Fault { Low }
+public int Check(int v) { if (v < 0) { fail Fault.Low; } return v; }
+public class Meter { public int Reading; public Meter(int r) { Reading = r; } }

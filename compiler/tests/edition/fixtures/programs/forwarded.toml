@@ -1,0 +1,9 @@
+[package]
+name = "forwarded"
+version = "0.1.0"
+[[target]]
+name = "forwarded"
+kind = "test"
+sources = ["native_forwarded.slurb"]
+entry = "Forwarded.Main"
+native = ["ole32"]

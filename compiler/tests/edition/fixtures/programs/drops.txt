@@ -1,0 +1,26 @@
+drop c
+consume b
+drop b
+drop a
+--
+drop y
+drop x
+--
+drop partial
+--
+--
+drop loop0
+drop loop1
+--
+drop v0
+--
+drop m1
+drop temp
+label opt
+--
+drop opt
+drop m2
+drop v1
+drop v2
+drop whole
+drop second

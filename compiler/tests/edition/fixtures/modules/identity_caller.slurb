@@ -1,0 +1,19 @@
+module Caller;
+import Lib.Fails;
+enum Local { First }
+class Other { public int Code; public Other(int code) { Code = code; } }
+string Kind(int n) {
+    let outcome = try Fails(n);
+    return match outcome {
+        Ok(_) => "ok",
+        Err(error) => error.Is<Local>() || error.Is<Other>() ? "local" : "foreign",
+    };
+}
+int Own() { fail Local.First; }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let own = try Own();
+    let mine = match own { Ok(_) => "ok", Err(error) => error.Is<Local>() ? "local" : "foreign" };
+    Print($"{Kind(0)} {Kind(1)} {mine}\n");
+    return 0;
+}

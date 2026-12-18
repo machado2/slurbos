@@ -1,0 +1,7 @@
+module Lib;
+enum Problem { Bad }
+public int Work(int n) { Timer.Sleep(20 - n); Print($"work {n}\n"); return n * 2; }
+public string Label(in int n, string prefix) { Task.Yield(); return $"{prefix}{*n}"; }
+public int Fails(int n) { Task.Yield(); fail Problem.Bad; }
+public short Narrow(int n) => (short)(0 - n);
+public void Quiet() { Print("quiet\n"); }

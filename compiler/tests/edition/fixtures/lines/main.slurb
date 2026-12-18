@@ -1,0 +1,5 @@
+module App;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    return Answer();
+}

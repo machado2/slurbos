@@ -1,0 +1,3 @@
+module App; import Lib.Shared;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { Print($"{Shared()}\n"); return 0; }

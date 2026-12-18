@@ -1,0 +1,161 @@
+# A returned borrow of a local, and of nothing borrowed.
+in Vector<int> F(in Vector<Vector<int>> v) { let w = [[1]]; return w[0]; }
+in string F() { return "x"; }
+in Vector<int> F(in Vector<int> a, in Vector<int> b) => b; int G() { let mut a = [1]; let mut b = [2]; let f = F(in a, in b); b.Add(3); return f.Count; }
+# A borrowed result keeps its argument borrowed.
+in string F(in Vector<string> v) => v[0]; int G() { let mut v = ["a"]; let f = F(in v); v.Add("b"); return f.Count; }
+# Nested patterns: a missing case and an arm that can never run.
+int F(bool? x) => match x { Some(true) => 1, None => 3 };
+int F(bool? x) => match x { Some(_) => 1, None => 3, _ => 4 };
+int F((int, bool) p) => match p { (0, true) => 1, (_, false) => 2 };
+# Clone and equality are explicit opt-ins checked at the declaration.
+class A { public int X; public A() { X = 1; } } int F() { let a = A(); let b = a.Clone(); return 0; }
+class A { public int X; public A() { X = 1; } } int F() { let a = A(); return a == A() ? 1 : 0; }
+class B { public int X; public B() { X = 1; } } class A : Clone { public B Inner; public A() { Inner = B(); } }
+class A : Clone, Drop { public int X; public A() { X = 1; } mut void Drop() {} }
+enum E { Leaf(int) } int F() => E.Leaf(1) == E.Leaf(1) ? 1 : 0;
+# Optional loans from a dictionary keep it borrowed.
+int F() { let mut d = Dictionary<string, Vector<int>>(); d.Insert("a", [1]); let r = d.Get("a"); d.Insert("b", [2]); return match r { Some(v) => v.Count, None => 0 }; }
+int F() { let d = Dictionary<int, int>(); d.Insert(1, 2); return 0; }
+int F() { let n = 3; return n?.Count ?? 0; }
+# Generic bounds and interface conformance.
+class A { public A() {} } int F<T>(in T a, in T b) where T : Equatable => a == b ? 1 : 0; int G() => F(in A(), in A());
+interface I { int M(); } class A : I { public A() {} }
+interface I { int M(); } class A : I { public A() {} public bool M() => true; }
+interface I { int M(); } class B { public B() {} } int F<T>(T x) where T : I => x.M(); int G() => F(B());
+interface I { int M(); } int F<T>(T x) where T : I => x.N();
+int F<T>(T x) => x.Count;
+enum E { X } T F<T>() { fail E.X; } int G() { let x = F(); return 0; }
+interface I { int M(); } class B { public B() {} } int F(in I x) => x.M(); int G() { let b = B(); return F(in b); }
+# Generic classes.
+class S<T> { public S() {} public int F() where T : Clone => 1; } class P { public P() {} } int G() { let s = S<P>(); return s.F(); }
+class S<T> { public S() {} } int G() { let s = S(); return 0; }
+class S<T> : Copy { public T V; public S(T v) { V = v; } }
+class S<T> { public S() {} } int G() { let s = S<int, int>(); return 0; }
+interface I { int M(); } class R<T> where T : I { public R() {} } int G() { let r = R<int>(); return 0; }
+class S<T> : Equatable { public T V; public S(T v) { V = v; } } class P { public P() {} } int G() { let a = S<P>(P()); let b = S<P>(P()); return a == b ? 1 : 0; }
+class S<T> { public T V; public S(T v) { V = v; } public T Twin() => V.Clone(); }
+# Closures.
+fn() -> int G() { let mut c = 0; let f: fn() -> int = () => { c += 1; return c; }; return f; }
+int G() { let mut c = 0; let f = () => { c += 1; }; c = 5; f(); return c; }
+int G() { let c = 0; let f = () => { c += 1; }; f(); return c; }
+fn() -> int G(in Vector<int> v) { let g: fn() -> int = () => v.Count; return g; }
+class T { public int V; public T() { V = 1; } } int G() { let t = T(); let f = (int x) => x + t.V; let w = t; return f(1); }
+int G() { let f: fn(int) -> int = (a, b) => a; return 0; }
+int G() { let f = (x) => x; return 0; }
+int G() { let f: fn(int) -> int = (a) => a; return f(1, 2); }
+int G() { let f: fn(int) -> int = (a) => "s"; return 0; }
+# Module storage, static methods and assertions.
+static let A: int = B + 1; static let B: int = Foo(); int Foo() => 1;
+static let A: Vector<int> = [1];
+class P { public int X; public P() { X = 1; } public static int F() => X; }
+class P { public P() {} public static int F() => 1; } int G() { let p = P(); return p.F(); }
+class P { public P() {} public int F() => 1; } int G() => P.F();
+int G() { Assert(1); return 0; }
+# Iterators and slices.
+class A { public A() {} } int G() { let mut s = 0; foreach (x in A()) { s += x; } return s; }
+class A { public A() {} public mut int Next() => 1; } int G() { foreach (x in A()) { } return 0; }
+@ITERATOR@int G() { let r = R(); foreach (i in r) { } return 0; }
+@ITERATOR@int G() { let mut r = R(); foreach (i in r) { let n = r.Next(); } return 0; }
+in Vector<int> F(in Vector<int> a) { let v = [1]; return v.Slice(0, 1); }
+int G() { let v = [1, 2]; let s = v.Slice(0, 1); s.Add(3); return 0; }
+# Hashable dictionary keys.
+class P : Copy { public int X; public P() { X = 1; } } int G() { let d = Dictionary<P, int>(); return d.Count; }
+class P : Hashable { public int X; public P() { X = 1; } } int G() { let d = Dictionary<P, int>(); let k = d.Keys(); return d.Count; }
+class P : Hashable { public Vector<int> X; public P() { X = [1]; } }
+# long.
+int G() { let a: long = 9223372036854775808; return 0; }
+int G() { long a = 5; int b = a; return b; }
+# Overloads.
+int F(int a) => 1; int F(int b) => 2;
+int F(int a) => 1; int F(string b) => 2; int G() => F(true);
+int F(long a) => 1; int F(int a, int b) => 2; int G() => F("s");
+int F(int a) => 1; int F(string b) => 2; int G() { let f: fn(int) -> int = F; return 0; }
+int F<T>(T a, int b) => 1; int F<T>(int a, T b) => 2; int G() => F(1, 2);
+# Generic enums.
+enum E<T> { A(T) } int G() { let e: E = E.A(1); return 0; }
+enum E<T> { A(T), B } int G() { let e = E.B; return 0; }
+enum E<T> { A(T) } void G() { fail E<string>.A(1); }
+enum E<T> : Equatable { A(T) } class C { public C() {} } int G() { let a = E.A(C()); let b = E.A(C()); if (a == b) { return 1; } return 0; }
+enum E<T> { A(T) } int G() { let e: E<int, int> = E.A(1); return 0; }
+enum E<T> { A(T) } int G() { let e: E<string> = E.A(1); return 0; }
+# Integer types.
+int G() { let a: byte = 256; return 0; }
+int G() { let a: uint = -1; return 0; }
+int G() { let e: ulong = 1; let i = 2; let z = e + i; return 0; }
+int G() { let x: int = 5; let y: uint = x; return 0; }
+int G() { let x = 99999999999999999999; return 0; }
+int G() { let x: sbyte = -0x81; return 0; }
+# Floating types.
+int G() { let a = 1.5 + 1; return 0; }
+int G() { let a: double = 1; return 0; }
+int G() { let x = 1e309; return 0; }
+int G() { let x = 1.79769313486231581e308; return 0; }
+int G() { let x: float = 3.5e38; return 0; }
+int G() { let x = 1.5; let y = x << 1; return 0; }
+int G() { let x = 1.5f; return 0; }
+int G() { let f: float = 1.0; let d = 2.0; let g: float = f + d; return 0; }
+# Partial moves.
+@MOVES@int G() { let p = Pair(Tag(), Tag()); Take(p.Left); Take(p.Left); return 0; }
+@MOVES@int G() { let p = Pair(Tag(), Tag()); Take(p.Left); All(p); return 0; }
+@MOVES@int G() { let p = Pair(Tag(), Tag()); Take(p.Left); return p.Size(); }
+@MOVES@int G() { let g = Guarded(Tag()); Take(g.Inner); return 0; }
+@MOVES@int G() { let p = Pair(Tag(), Tag()); let mut i = 0; while (i < 2) { Take(p.Left); i = i + 1; } return 0; }
+@MOVES@int G() { let p = Pair(Tag(), Tag()); if (true) { Take(p.Left); } Take(p.Left); return 0; }
+# Text slices are views, not stored fields.
+class Holder { public TextSlice Part; public Holder(TextSlice p) { Part = p; } }
+int G() { let s: TextSlice = "a".Before("b"); let n: int = s; return 0; }
+# Generic methods.
+@GENERIC@int G() { let r = R(); let v = r.Empty(); return 0; }
+@GENERIC@int G() { let r = R(); let v = r.Two(Plain()); return 0; }
+@GENERIC@interface Named { int Size(); } class N : Named { public N() {} public int Size<T>() => 1; }
+@GENERIC@int G() { let r = R(); let s: string = r.Id(5); return 0; }
+# Exclusive slices keep the length of the vector they view.
+int G() { let mut v = [1, 2]; let mut s = v.SliceMut(0, 1); s.Add(3); return 0; }
+int G() { let mut v = [1, 2]; let mut s = v.SliceMut(0, 1); let x = s.RemoveAt(0); return 0; }
+void Grow(ref Vector<int> items) {} int G() { let mut v = [1, 2]; let mut s = v.SliceMut(0, 1); Grow(ref s); return 0; }
+int G() { let v = [1, 2]; let s = v.SliceMut(0, 1); return 0; }
+int G() { let mut v = [1, 2]; let s = v.SliceMut(0, 1); v.Add(1); s.Set(0, 1); return 0; }
+# Iterator<T> and its adapters.
+class Bad : Iterator<int> { public Bad() {} }
+class Bad : Iterator<int> { public Bad() {} public mut string? Next() => None; }
+int G(ref Iterator<int> it) { let v = it.Collect(); return 0; }
+int G(Iterator<int> it) { let x = it.Next(); return 0; }
+int G(Iterator<int> it) { let v = it.Filter((x) => x + 1); return 0; }
+int G(Iterator<int> it) { let v = it.Collect(); let w = it.Collect(); return 0; }
+class Range : Iterator<int> { public Range() {} public mut int? Next() => None; } int G() { let it: Iterator<string> = Range(); return 0; }
+# Native declarations, pointers and unsafe code.
+extern "native" int getpid(); int G() => getpid();
+extern "native" int f(bool b);
+extern "native" int f(string s);
+public extern "native" int f(int v);
+extern "native" int getpid(); int G() { unsafe { let p = getpid; } return 0; }
+extern "native" int f(int v) => v; int G() { let p = f; return 0; }
+extern "native" int f(int v) => v; int f(long v) => 0;
+extern "native" int f(int v) => v; int G() { unsafe { let p: native fn(long) -> int = f; } return 0; }
+extern "native" int f(int v); int G() { unsafe { let p: native fn(int) -> long = f; } return 0; }
+extern "native" int f(int v) => v; int G() { unsafe { let p = f; return p(); } }
+extern "native" int f(int v) => v; int G() { unsafe { let p = f; return p(false); } }
+extern "native" int f(int v) => v; int G() { unsafe { let p = f; let q = p + 1; } return 0; }
+extern "native" int f(int v) => v; int G() { unsafe { let p = f; let q = *p; } return 0; }
+extern "native" void use(native fn(string) -> int f);
+extern "native" void use(native fn(void) -> int f);
+extern "native" int f(int x0,int x1,int x2,int x3,int x4,int x5,int x6,int x7,int x8,int x9,int x10,int x11,int x12,int x13,int x14,int x15,int x16,int x17,int x18,int x19,int x20,int x21,int x22,int x23,int x24,int x25,int x26,int x27,int x28,int x29,int x30,int x31,int x32,int x33,int x34,int x35,int x36,int x37,int x38,int x39,int x40,int x41,int x42,int x43,int x44,int x45,int x46,int x47,int x48,int x49,int x50,int x51,int x52,int x53,int x54,int x55,int x56,int x57,int x58,int x59,int x60,int x61,int x62,int x63,int x64);
+int G(byte* p) => 0;
+extern "native" void* m(ulong n); int G() { unsafe { let p = m(8); let x = *p; } return 0; }
+extern "native" byte* m(ulong n); int G() { unsafe { let p = m(8); return (int)p; } }
+extern "native" byte* m(ulong n); int G() { unsafe { let p = m(8); let q = p + true; } return 0; }
+extern "native" byte* m(ulong n); int G() { unsafe { let p = m(8); let q = p * 2; } return 0; }
+extern "native" int getpid(); int getpid() => 1;
+extern native int f();
+# A callback converted without sync and Drop hooks must be
+# synchronous, also through calls.
+extern "native" int f(int v) { Task.Yield(); return v; } int U() { unsafe { let p = f; } return 0; }
+void Pause() { Timer.Sleep(1); } extern "native" int f(int v) { Pause(); return v; } int U() { unsafe { let p = f; } return 0; }
+int Through(fn() -> int g) => g(); extern "native" int h(int v) => Through(() => v); int U() { unsafe { let p = h; } return 0; }
+class R : Drop { public int X; public R() { X = 1; } mut void Drop() { Task.Yield(); } }
+# Pipes are owned, and a read that may fail must not skip a join.
+int G() { let p = Pipe.Open(); let q = p; p.Close(); return 0; }
+int W(in Pipe p) => 1; int G() { let p = Pipe.Open(); let h = start W(in p); let t = p.ReadText(); _ = wait h; return 0; }
+int G() { let t: Thread<int> = 3; return 0; }
+int G() { let token = Cancellation.Token(); let x = Cancellation.With(token, (n) => n); return 0; }

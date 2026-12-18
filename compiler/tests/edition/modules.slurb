@@ -1,0 +1,198 @@
+// One package of two modules: what crosses the module boundary, what
+// the cache rebuilds after an edit, and a module that spans files.
+module EditionModules;
+import Host.Stop;
+import Host.Windows;
+import Host.Combine;
+import Host.Compiler;
+import Host.ReadFile;
+import Host.RemoveFile;
+import Host.Bytes;
+import Host.Outcome;
+import EditionKit.Suite;
+import EditionKit.Inside;
+import EditionKit.TargetFile;
+import EditionKit.Fixture;
+import EditionKit.Swapped;
+import EditionKit.Glued;
+import EditionKit.Same;
+import EditionKit.Having;
+import EditionKit.Drive;
+import EditionKit.Expect;
+import EditionKit.ExpectGiven;
+import EditionKit.Put;
+import EditionKit.PutText;
+
+// The package: its folder, the caller's source and the provider's.
+class Pair {
+    public string Folder;
+    public string Caller;
+    public string Provider;
+    public Pair(string folder) {
+        Folder = folder;
+        Caller = Combine(folder, "case.slurb");
+        Provider = Combine(folder, "lib.slurb");
+    }
+}
+
+// Run the package's test and give what it prints.
+Vector<byte> Tested(in Suite suite, in Pair pair) {
+    let outcome = Expect(in suite, in Drive(in ["test", "--target", "unit"]), pair.Folder, 0);
+    return outcome.Output.Clone();
+}
+
+// A command of the driver that must refuse the package, and what it says.
+Vector<byte> Refused(in Suite suite, in Pair pair, string command) {
+    let outcome = Expect(in suite, in Drive(in [command]), pair.Folder, 1);
+    return outcome.Errors.Clone();
+}
+
+// Functions of every scalar type, native libraries, and effects that
+// cross modules.
+void Calls(in Suite suite, in Pair pair) {
+    let folder = pair.Folder;
+    Put(in suite, pair.Caller, in Fixture("modules/add_caller.slurb"));
+    PutText(in suite, pair.Provider, "module Lib; public int Add(int a,int b) => a+b;");
+    Tested(in suite, in pair);
+    PutText(in suite, pair.Provider, "module Lib; int Add(int a,int b) => a+b;");
+    Having(in Refused(in suite, in pair, "check"), "Lib.Add", "a private function");
+    PutText(in suite, pair.Provider, "module Lib; public int Add(bool a,int b) => b;");
+    Having(in Refused(in suite, in pair, "build"), "Lib.Add", "another signature");
+    // Every scalar type crosses modules; sibling exports give result
+    // types.
+    let scalars = Fixture("modules/scalars_lib.slurb");
+    Put(in suite, pair.Provider, in scalars);
+    Put(in suite, pair.Caller, in Fixture("modules/scalars_caller.slurb"));
+    Same(in Tested(in suite, in pair), "show 0.5\n7500000000 true n7 -600\n", "scalars across modules");
+    Put(in suite, pair.Provider, in Swapped(in scalars, "double f) => (long)((double)a * f)", "float f) => a"));
+    Having(in Refused(in suite, in pair, "build"), "Lib.Add expects xfh>13, got xfg>13", "a changed parameter");
+    // Native libraries are named by the target.
+    let mut native = Fixture("modules/native_lib.slurb");
+    Put(in suite, pair.Provider, in native);
+    if (Windows()) {
+        // msvcrt has no fabsf.
+        native = Swapped(in Swapped(in native, "fabsf(float x)", "sqrtf(float x)"), "fabsf(v)", "sqrtf(v * v)");
+        Put(in suite, pair.Provider, in native);
+    }
+    Put(in suite, pair.Caller, in Fixture("modules/native_caller.slurb"));
+    Having(in Refused(in suite, in pair, "build"), "native functions need native libraries", "a target without libraries");
+    let manifest = Fixture("modules/slurb.toml");
+    Put(in suite, Combine(folder, "slurb.toml"), in Swapped(in manifest, "entry = \"Caller.Main\"", "entry = \"Caller.Main\"\nnative = [\"c\", \"m\"]"));
+    Same(in Tested(in suite, in pair), "1.5 2.5\n", "native libraries");
+    Put(in suite, Combine(folder, "slurb.toml"), in manifest);
+    // conformance: effects-across-modules
+    // Suspension is inferred across modules, here through an import
+    // cycle. A spawn target that suspends only through two imports gets
+    // an executor; a plain entry would stop the process when the thread
+    // sleeps.
+    let mut provider = Fixture("modules/cycle_lib.slurb");
+    let plain = Fixture("modules/cycle_caller.slurb");
+    Put(in suite, pair.Provider, in provider);
+    Put(in suite, pair.Caller, in plain);
+    Tested(in suite, in pair);
+    // Cached checks: a private helper change rebuilds only its module,
+    // and a changed imported contract rebuilds its callers.
+    let log = Inside(folder, "build/slurb/.cache/cache.log");
+    Tested(in suite, in pair);
+    Same(in ReadFile(log), "hit case.slurb\nhit lib.slurb\n", "the cache log of an unchanged package");
+    provider = Glued(in provider, in Bytes("\nint Helper() => 2;"));
+    Put(in suite, pair.Provider, in provider);
+    Tested(in suite, in pair);
+    Same(in ReadFile(log), "hit case.slurb\nmiss lib.slurb\n", "the cache log after a private change");
+    Put(in suite, pair.Provider, in Swapped(in provider, "public void Wrap() { Tick(); }", "public int Wrap() { Tick(); return 0; }"));
+    Tested(in suite, in pair);
+    Same(in ReadFile(log), "miss case.slurb\nmiss lib.slurb\n", "the cache log after a public change");
+    // A callback whose body may suspend is reachable only through sync.
+    let callback = "\nextern \"native\" int Cb(int v) { F(); return v; }\nint Use() { unsafe { let p = Cb; } return 0; }";
+    Put(in suite, pair.Caller, in Glued(in plain, in Bytes(callback)));
+    Having(in Refused(in suite, in pair, "build"), "a callback that may suspend needs sync", "a suspending callback");
+    Put(in suite, pair.Caller, in Glued(in plain, in Swapped(in Bytes(callback), "let p = Cb;", "let p = sync Cb;")));
+    Expect(in suite, in Drive(in ["build"]), folder, 0);
+}
+
+// Classes, generic functions, interfaces and borrowed results that
+// cross modules.
+void Types(in Suite suite, in Pair pair) {
+    // A public class crosses modules with its methods, Drop and Clone
+    // hooks; a public generic function with descriptors for the caller's
+    // types.
+    let mut provider = Fixture("modules/counter_lib.slurb");
+    let mut caller = Fixture("modules/counter_caller.slurb");
+    Put(in suite, pair.Provider, in provider);
+    Put(in suite, pair.Caller, in caller);
+    Same(in Tested(in suite, in pair), "a 10 10\n4 x 9\n1\ndrop v 0\ndrop a' 10\ndrop a 10\n", "a class across modules");
+    // Borrowed results keep their origin across modules.
+    provider = Glued(in provider, in Bytes("public ref int Slot(int skip, ref int target) => target;\n"));
+    Put(in suite, pair.Provider, in provider);
+    caller = Swapped(in Swapped(in caller, "import Lib.Count;", "import Lib.Count; import Lib.Slot;"),
+        "return 0; }", "let mut n = 4; let r = Slot(1, ref n); *r = *r + 3; return n - 7; }");
+    Put(in suite, pair.Caller, in caller);
+    Tested(in suite, in pair);
+    Put(in suite, pair.Caller, in Swapped(in caller, "*r = *r + 3;", "let c = n; *r = *r + 3;"));
+    Having(in Refused(in suite, in pair, "build"), "conflicting live loan", "a borrowed result");
+    // Public generic classes, public interfaces and functions over
+    // classes, interface loans and interface bounds cross modules.
+    let client = Fixture("modules/shared_client.slurb");
+    Put(in suite, pair.Provider, in Fixture("modules/shared_types.slurb"));
+    Put(in suite, pair.Caller, in client);
+    Same(in Tested(in suite, in pair), "5 1 101 3 x true\nlocal:7 shape4:4 11 11 local shape3 14 6 2\nlocal 101\ndrop locals 2\nlocal 1\nlocal 2\ndrop ints 1\n", "shared types");
+    Put(in suite, pair.Caller, in Swapped(in client, "class Twice : Scaler", "class Twice"));
+    Having(in Refused(in suite, in pair, "build"), "type argument does not conform to the bound", "a class without the interface");
+    Put(in suite, pair.Caller, in Swapped(in client, "import Lib.Scaler; ", ""));
+    Having(in Refused(in suite, in pair, "build"), "unknown bound", "a bound that is not imported");
+}
+
+// Tasks and threads on imported functions, type identity, and a module
+// in several files.
+void Work(in Suite suite, in Pair pair) {
+    let folder = pair.Folder;
+    // A task starts on an imported function through its asynchronous
+    // reference entry: the call returns at once and the continuation
+    // completes the handle on the caller's thread. Two calls interleave,
+    // a borrow, a failure, a narrow result and no result cross the
+    // entry. A direct call keeps its result when the callee suspends.
+    let tasks = Fixture("modules/tasks_caller.slurb");
+    Put(in suite, pair.Provider, in Fixture("modules/tasks_lib.slurb"));
+    Put(in suite, pair.Caller, in tasks);
+    Same(in Tested(in suite, in pair), "quiet\nwork 9\nwork 4\n8 18 n7 -1 -3\nwork 19\n", "tasks on imported functions");
+    let listing = ExpectGiven(in suite, in [Compiler()], folder, 0, in tasks);
+    Having(in listing.Output, "sl_startasync Lib.Label,73", "the listing");
+    // A thread may run an imported function: the importer supplies the
+    // thread entry and calls the owner's function through a checked
+    // import.
+    Put(in suite, pair.Caller, in Fixture("modules/thread_caller.slurb"));
+    Same(in Tested(in suite, in pair), "work 1\n", "a thread on an imported function");
+    // Each module numbers its types from the same start. An error raised
+    // in another module must not pass for a local type with the same
+    // number.
+    Put(in suite, pair.Provider, in Fixture("modules/identity_lib.slurb"));
+    Put(in suite, pair.Caller, in Fixture("modules/identity_caller.slurb"));
+    Expect(in suite, in Drive(in ["build"]), folder, 0);
+    Same(in Expect(in suite, in [TargetFile(folder, "unit")], folder, 0).Output, "foreign foreign local\n", "type identity");
+    // A module may span files. Each file repeats the module statement,
+    // and a diagnostic names the file and line it came from.
+    let more = Combine(folder, "more.slurb");
+    let manifest = Fixture("modules/slurb.toml");
+    let wider = Swapped(in manifest, "\"case.slurb\", \"lib.slurb\"", "\"case.slurb\", \"lib.slurb\", \"more.slurb\"");
+    Having(in wider, "more.slurb", "the manifest");
+    Put(in suite, Combine(folder, "slurb.toml"), in wider);
+    Put(in suite, pair.Provider, in Fixture("modules/files_lib.slurb"));
+    Put(in suite, pair.Caller, in Fixture("modules/files_caller.slurb"));
+    let second = Fixture("modules/files_more.slurb");
+    Put(in suite, more, in second);
+    Tested(in suite, in pair);
+    Put(in suite, more, in Swapped(in second, "Half(b.V) + Shared", "Half(b.V) + Missing()"));
+    Having(in Refused(in suite, in pair, "build"), "more.slurb:2:", "the file of a diagnostic");
+    Having(in Refused(in suite, in pair, "build"), "unknown function", "the diagnostic");
+    RemoveFile(more);
+    Put(in suite, Combine(folder, "slurb.toml"), in manifest);
+}
+
+public void Modules(in Suite suite) {
+    // conformance: packages
+    let pair = Pair(suite.Root);
+    Put(in suite, Combine(suite.Root, "slurb.toml"), in Fixture("modules/slurb.toml"));
+    Calls(in suite, in pair);
+    Types(in suite, in pair);
+    Work(in suite, in pair);
+}

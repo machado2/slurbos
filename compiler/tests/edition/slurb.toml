@@ -1,0 +1,15 @@
+[package]
+name = "edition"
+version = "0.1.0"
+
+[[target]]
+name = "edition"
+kind = "exe"
+entry = "Edition.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb", "../../host/capture.slurb", "../../driver/toolchain.slurb", "../../kit/zlib.slurb", "../../kit/archive.slurb", "kit.slurb", "corpus.slurb", "checks.slurb", "numbers.slurb", "generated.slurb", "builds.slurb", "programs.slurb", "modules.slurb", "libraries.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb", "platform/windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb", "platform/linux.slurb"]

@@ -1,0 +1,32 @@
+module Geometry;
+static let Scale: int = Prepare();
+int Prepare() {
+    File.WriteText("marker.txt", "initialized");
+    return 3;
+}
+public int Area(int w, int h) => w * h * Scale;
+public int Describe(string name) {
+    Print($"shape {name}\n");
+    return 0;
+}
+enum Problem { Bad }
+int Fails() { fail Problem.Bad; }
+public int Broken(int v) => v + Fails();
+public double Ratio(long a, double b) => (double)a / b;
+public class Shape : Drop {
+    public int Sides;
+    public Shape(int sides) { Sides = sides; }
+    public int Corners() => Sides * Scale / 3;
+    mut void Drop() { Print($"drop {Sides}\n"); }
+}
+public T First<T>(T a, T b) => a;
+public in int Choose(in int a, int b) => a;
+public interface Sized { int Size(); }
+public class Bag<T> : Drop where T : Sized {
+    Vector<T> items;
+    public Bag() { items = Vector<T>(); }
+    public mut void Add(T item) { items.Add(item); }
+    public int First() => items[0].Size();
+    mut void Drop() { Print($"drop bag {items.Count}\n"); }
+}
+public int Measure(in Sized item) => item.Size() * Scale;

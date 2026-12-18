@@ -1,0 +1,21 @@
+let v = [1]; let b = v; return v.Count;
+let v = [1]; if (true) { let b = v; } return v.Count;
+let v = [1]; v.Add(3); return 0;
+let mut v = [1]; let a = v[0]; v.Add(2); return a.Copy();
+let mut v = [1]; let a = v.GetMut(0); let b = v.GetMut(0); *a = 9; return 0;
+let mut v = [1]; let mut a = v[0]; *a = 9; return 0;
+return 1__2;
+return 0b2;
+return 0x;
+return 1 && 2;
+return true ? 1 : false;
+return 0; /*
+try (1 / 0); return 0;
+let n: int = false; return n;
+return match true { true => 0 };
+return match false { true => 0, false if true => 1 };
+let c = '\uD800'; return 0;
+let c = 'ab'; return 0;
+return true catch (e) => 0;
+let n = None; return 0;
+return 1 ?? 2;

@@ -1,0 +1,304 @@
+// Shared libraries: a client and its provider built apart, the
+// compatibility report, libraries that depend on libraries, and the
+// installable archive.
+module EditionLibraries;
+import Host.Stop;
+import Host.Windows;
+import Host.Combine;
+import Host.Leaf;
+import Host.Under;
+import Host.Root;
+import Host.HostName;
+import Host.Exe;
+import Host.Exists;
+import Host.CreateFolder;
+import Host.MakeFolders;
+import Host.RemoveFile;
+import Host.Sorted;
+import Host.ReadFile;
+import Host.Text;
+import Host.Tail;
+import Host.Lines;
+import Host.Words;
+import Host.Join;
+import Host.Outcome;
+import Host.Names;
+import Host.TarFile;
+import Host.TarUnpack;
+import EditionKit.Suite;
+import EditionKit.Inside;
+import EditionKit.TargetFile;
+import EditionKit.LibraryFile;
+import EditionKit.Fixture;
+import EditionKit.Holds;
+import EditionKit.Swapped;
+import EditionKit.SwappedOnce;
+import EditionKit.Same;
+import EditionKit.SameAs;
+import EditionKit.Having;
+import EditionKit.Limit;
+import EditionKit.Drive;
+import EditionKit.LaunchWith;
+import EditionKit.Expect;
+import EditionKit.Put;
+import EditionKit.Exported;
+
+// A library package, and the copy of its library that a client loads.
+class Provider {
+    public string Folder;
+    public string Source;
+    public string Library;
+    public string Installed;
+    public Vector<byte> Program;
+    public Provider(string folder, string name, string installed, Vector<byte> program) {
+        Folder = folder;
+        Source = Combine(folder, $"{name}.slurb");
+        Library = LibraryFile(name);
+        Installed = installed;
+        Program = program;
+    }
+}
+
+// Rebuild only the provider with one change to its source and install
+// it without relinking the client.
+void Rebuilt(in Suite suite, in Provider provider, string before, string after) {
+    Put(in suite, provider.Source, in SwappedOnce(in provider.Program, before, after));
+    Expect(in suite, in Drive(in ["build"]), provider.Folder, 0);
+    Put(in suite, provider.Installed, in ReadFile(Inside(provider.Folder, $"build/slurb/{provider.Library}")));
+}
+
+// The lines of a report after its first.
+string Frames(in Vector<byte> report) {
+    let lines = Lines(in report);
+    let mut frames = Vector<string>();
+    let mut i = 1;
+    while (i < lines.Count) { frames.Add(lines[i].Copy()); i += 1; }
+    return Join(in frames, "\n");
+}
+
+void Forget(string path) {
+    if (Exists(path)) { RemoveFile(path); }
+}
+
+// The changes to the provider that a client built before them refuses,
+// each with the contract it misses.
+Vector<Vector<string>> Breaking() => [
+    ["public int Area(int w, int h)", "public int Area(in int w, int h)", "+Geometry.Area 11"],
+    ["public int Area(int w, int h) => w * h * Scale;", "public bool Area(int w, int h) => true;", "+Geometry.Area 11"],
+    ["public int Area(int w, int h) => w * h", "public int Area(int w, string h) => w", "+Geometry.Area 11"],
+    ["public int Describe", "int Describe", "+Geometry.Describe/effect 0"],
+    // A function that may now suspend changes its contract.
+    ["    Print($\"shape {name}\\n\");", "    Task.Yield();\n    Print($\"shape {name}\\n\");", "+Geometry.Describe/effect 0"],
+    ["public double Ratio(long a, double b) => (double)a / b;", "public double Ratio(long a, float b) => (double)a;",
+        "+Geometry.Ratio xfh>50"],
+    // An imported class checks its field layout and each method contract.
+    ["    public int Sides;\n    public Shape(int sides) { Sides = sides; }",
+        "    public byte Kind;\n    public int Sides;\n    public Shape(int sides) { Kind = 1; Sides = sides; }",
+        "+Geometry.Shape/layout 1_F0.1Sides._D"],
+    // A class that stops declaring Drop changes what importers must run.
+    ["public class Shape : Drop {", "public class Shape {", "+Geometry.Shape/layout 1_F0.1Sides._D"],
+    // A generic class checks its bounds, an interface its methods.
+    ["public class Bag<T> : Drop where T : Sized", "public class Bag<T> : Drop where T : Sized, Clone",
+        "+Geometry.Bag/layout vp0_F0.0items._DG1I0Geometry@Sized."],
+    ["public interface Sized { int Size(); }", "public interface Sized { int Size(); int Extra(); }",
+        "+Geometry.Sized/layout Size.1m_"],
+    ["public int Measure(in Sized item)", "public int Measure(in Sized item, int scale)",
+        "+Geometry.Measure g0_inGeometry@Sized."],
+    ["public int Corners()", "public long Corners()", "+Geometry.Shape.Corners m"],
+    ["public T First<T>(T a, T b)", "public T First<T>(T a, T b) where T : Clone", "+Geometry.First g1_p0p0>p0"],
+    // The origin of a borrowed result is part of the signature.
+    ["public in int Choose(in int a, int b) => a;", "public in int Choose(int a, in int b) => b;", "+Geometry.Choose 71>51"]];
+
+// A shared library package and its client are built separately. The
+// client checks the actual provider before any initialization runs.
+public void Libraries(in Suite suite) {
+    // conformance: libraries
+    let root = Combine(suite.Root, "packages");
+    let folder = Combine(root, "geometry");
+    let client = Combine(root, "shapes");
+    MakeFolders(folder);
+    CreateFolder(client);
+    let geometry = Fixture("libraries/geometry.slurb");
+    Put(in suite, Combine(folder, "slurb.toml"), in Fixture("libraries/geometry.toml"));
+    Put(in suite, Combine(client, "slurb.toml"), in Fixture("libraries/shapes.toml"));
+    Put(in suite, Combine(folder, "geometry.slurb"), in geometry);
+    Put(in suite, Combine(client, "app.slurb"), in Fixture("libraries/app.slurb"));
+    Expect(in suite, in Drive(in ["build"]), client, 0);
+    let app = TargetFile(client, "app");
+    let file = LibraryFile("geometry");
+    let library = Inside(client, $"build/slurb/{file}");
+    let marker = Combine(client, "marker.txt");
+    let provider = Provider(folder, "geometry", library, geometry);
+    // Plain functions cross the library boundary through the reference
+    // entries of slurb-sysv64-1 or slurb-win64-1; methods and generic
+    // bodies use the profile's direct entries.
+    let symbols = Exported(in suite, library);
+    if (!symbols.Has("sl_ref.Geometry.Area") || symbols.Has("sl_ref.Geometry.First")) { fail Stop("the library's reference entries are wrong"); }
+    Having(in Expect(in suite, in ["nm", app], client, 0).Output, "sl_ref.Geometry.Area", "the client's symbols");
+    let printed = "shape square\ndrop 4\ndrop bag 1\n";
+    let mut result = Expect(in suite, in [app], client, 1);
+    Same(in result.Output, printed, "the client");
+    Same(in ReadFile(marker), "initialized", "the marker");
+    if (Frames(in result.Errors) != "  at Geometry.Fails\n  at Geometry.Broken\n  at App.Main") { fail Stop($"the client's report: {result.Complained()}"); }
+    // conformance: abi
+    // The compatibility report compares a rebuilt library with the one
+    // the client was built against, and agrees with what the client
+    // does.
+    let first = Combine(root, $"first-{file}");
+    Put(in suite, first, in ReadFile(library));
+    let report = Drive(in ["abi", first, library]);
+    Having(in Expect(in suite, in report, client, 0).Output, "verdict  compatible", "the report of the same library");
+    // An added, unused export keeps the client working.
+    Rebuilt(in suite, in provider, "public int Broken", "public int Extra(int v) => v;\npublic int Broken");
+    Forget(marker);
+    Same(in Expect(in suite, in [app], client, 1).Output, printed, "the client of a wider library");
+    if (!Exists(marker)) { fail Stop("a wider library is not initialized"); }
+    let mut verdict = Expect(in suite, in report, client, 0);
+    Having(in verdict.Output, "added    Geometry.Extra 1\n", "the report of a wider library");
+    Having(in verdict.Output, "verdict  compatible", "the report of a wider library");
+    foreach (change in Breaking()) {
+        let missing = change[2].Copy();
+        Rebuilt(in suite, in provider, change[0].Copy(), change[1].Copy());
+        Forget(marker);
+        result = Expect(in suite, in [app], client, 1);
+        if (result.Output.Count != 0 || Exists(marker)) { fail Stop($"{change[1]}: the client starts: {result.Said()}"); }
+        Same(in result.Errors, $"slurb: incompatible provider {file}: missing {missing}\n", change[1].Copy());
+        verdict = Expect(in suite, in report, client, 1);
+        let words = Words(missing.Copy());
+        let name = Tail(words[0].Copy(), 1);
+        Having(in verdict.Output, "verdict  incompatible", change[1].Copy());
+        if (!Holds(in verdict.Output, $"changed  {name} ") && !Holds(in verdict.Output, $"removed  {name} ")) {
+            fail Stop($"{change[1]}: the report does not name {name}: {verdict.Said()}");
+        }
+    }
+    // A provider built for another ABI profile is rejected the same way.
+    Rebuilt(in suite, in provider, "xx", "xx");
+    Forget(marker);
+    let profile = Windows() ? "windows-app-x64" : "linux-app-x64";
+    let other = Windows() ? "windows-app-x65" : "linux-app-x65";
+    Put(in suite, library, in Swapped(in ReadFile(library), $"{profile} stack16", $"{other} stack16"));
+    result = Expect(in suite, in [app], client, 1);
+    Having(in result.Errors, $"missing SLM1 {profile}", "a provider of another profile");
+    if (Exists(marker)) { fail Stop("a provider of another profile is initialized"); }
+}
+
+// A library may depend on other libraries. The executable checks its
+// own providers, each library checks the providers it imports from, and
+// only then are they initialized, dependencies first.
+public void Nested(in Suite suite) {
+    // conformance: nested
+    let root = Combine(suite.Root, "graph");
+    let base = Combine(root, "base");
+    let top = Combine(root, "top");
+    foreach (name in ["base", "middle", "top"]) {
+        let folder = Combine(root, name.Copy());
+        MakeFolders(folder);
+        Put(in suite, Combine(folder, "slurb.toml"), in Fixture($"nested/{name}.toml"));
+        Put(in suite, Combine(folder, $"{name}.slurb"), in Fixture($"nested/{name}.slurb"));
+    }
+    Expect(in suite, in Drive(in ["build"]), top, 0);
+    let app = TargetFile(top, "top");
+    let printed = "init base\ninit middle\n15 15 8 20\n";
+    let mut result = Expect(in suite, in [app], top, 1);
+    Same(in result.Output, printed, "the program");
+    // Libraries export both reference entries of their plain functions.
+    let file = LibraryFile("base");
+    let library = Inside(top, $"build/slurb/{file}");
+    let symbols = Exported(in suite, library);
+    if (!symbols.Has("sl_ref.Base.Value") || !symbols.Has("sl_async.Base.Value")) { fail Stop("the library's reference entries are missing"); }
+    if (Frames(in result.Errors) != "  at Base.Check\n  at Middle.Guarded\n  at Top.Main") { fail Stop($"the program's report: {result.Complained()}"); }
+    let provider = Provider(base, "base", library, Fixture("nested/base.slurb"));
+    // A provider that only another library imports from is still checked
+    // before any initializer runs.
+    let changes = [
+        ["public int Check(int v)", "public int Check(int v, int w)", "+Base.Check 1"],
+        ["public int Reading;", "public long Reading;", "+Base.Meter/layout 1_F0.1Reading."]];
+    foreach (change in changes) {
+        Rebuilt(in suite, in provider, change[0].Copy(), change[1].Copy());
+        result = Expect(in suite, in [app], top, 1);
+        Same(in result.Output, "", change[1].Copy());
+        Same(in result.Errors, $"slurb: incompatible provider {file}: missing {change[2]}\n", change[1].Copy());
+    }
+    Rebuilt(in suite, in provider, "xx", "xx");
+    Same(in Expect(in suite, in [app], top, 1).Output, printed, "the program with its first provider");
+    // A package imports only from its direct dependencies.
+    let manifest = Fixture("nested/top.toml");
+    let source = Fixture("nested/top.slurb");
+    let direct = "base = { path = \"../base\", target = \"base\" }\n";
+    Put(in suite, Combine(top, "slurb.toml"), in Swapped(in manifest, direct, ""));
+    Having(in Expect(in suite, in Drive(in ["build"]), top, 1).Errors, "missing or private provider for Base.Value", "an indirect import");
+    // No direct Base dependency is needed when only Middle uses it.
+    Put(in suite, Combine(top, "top.slurb"), in Swapped(in Swapped(in source, "import Base.Value;", ""), "Value(3)", "15"));
+    Expect(in suite, in Drive(in ["build"]), top, 0);
+    Same(in Expect(in suite, in [app], top, 1).Output, printed, "the program without a direct dependency");
+    Rebuilt(in suite, in provider, "public int Reading;", "public long Reading;");
+    result = Expect(in suite, in [app], top, 1);
+    if (result.Output.Count != 0) { fail Stop($"an indirect provider is not checked: {result.Said()}"); }
+    Having(in result.Errors, "+Base.Meter/layout", "an indirect provider");
+    Put(in suite, Combine(top, "top.slurb"), in source);
+    Put(in suite, Combine(top, "slurb.toml"), in manifest);
+    let cycle = "[dependencies]\nmiddle = { path = \"../middle\", target = \"middle\" }\n[[target]]";
+    Put(in suite, Combine(base, "slurb.toml"), in Swapped(in Fixture("nested/base.toml"), "[[target]]", cycle));
+    Having(in Expect(in suite, in Drive(in ["build"]), top, 1).Errors, "dependency cycle through package", "a cycle");
+}
+
+// The packaging tool. It writes the installable archive
+// slurb-0.1-<host>-x86_64.tar.gz into the folder and prints two words:
+// the path of the archive and its SHA-256 in hexadecimal.
+//
+// The tool is not written in Slurb yet. When it is, this function runs
+// it with the folder as its argument and gives the two words it prints.
+Vector<string> Packed(in Suite suite, string folder) {
+    fail Stop("package: the packaging tool is not yet available");
+}
+
+// Unpack the archive below a folder: every file and folder of it, none
+// of them outside the folder, and nothing that is not a file or a
+// folder.
+void Unpacked(string archive, string folder) {
+    MakeFolders(folder);
+    TarUnpack(in TarFile(archive), folder);
+}
+
+// A program of the installed toolchain runs without the compiler that
+// the working tree names. What it prints, without the space around it.
+string Installed(in Suite suite, in Vector<string> command, string folder) {
+    let outcome = LaunchWith(in suite, in command, folder, Limit(), "SLURB_COMPILER", "");
+    if (outcome.Status != 0) { fail Stop($"{Join(in command, " ")}: status {outcome.Status}\n{outcome.Complained()}"); }
+    let said = Text(in outcome.Output);
+    return said.Trim();
+}
+
+// The installable archive is reproducible, and the toolchain unpacked
+// from it builds and runs a program away from the source tree.
+public void Package(in Suite suite) {
+    // conformance: package
+    let root = Combine(suite.Root, "release");
+    CreateFolder(root);
+    let first = Packed(in suite, Combine(root, "a"));
+    let second = Packed(in suite, Combine(root, "b"));
+    if (first.Count != 2 || second.Count != 2 || first[1] != second[1] || Leaf(first[0].Copy()) != Leaf(second[0].Copy())) {
+        fail Stop($"two archives differ: {Join(in first, " ")} and {Join(in second, " ")}");
+    }
+    let installed = Combine(root, "installed");
+    Unpacked(first[0].Copy(), installed);
+    let homes = Sorted(installed);
+    if (homes.Count != 1) { fail Stop($"the archive unpacks to {homes.Count} entries"); }
+    let home = Combine(installed, homes[0].Copy());
+    SameAs(in ReadFile(Combine(home, "LICENSE")), in ReadFile(Under("LICENSE")), "the license of the archive");
+    if (!Exists(Combine(home, "README.md"))) { fail Stop("the archive has no README.md"); }
+    let work = Combine(root, "work");
+    CreateFolder(work);
+    let hello = Combine(work, "hello.slurb");
+    Put(in suite, hello, in Fixture("package/hello.slurb"));
+    let driver = Inside(home, $"bin/slurb{Exe()}");
+    let version = $"Slurb 0.1 ({HostName()}-x86_64)";
+    if (Installed(in suite, in [driver, "--version"], work) != version) { fail Stop("the installed driver names another version"); }
+    let script = Inside(home, "bin/slurb.cmd");
+    if (Windows() && Exists(script)) {
+        if (Installed(in suite, in [script, "--version"], work) != version) { fail Stop("slurb.cmd names another version"); }
+    }
+    let built = Installed(in suite, in [driver, "build", hello], work);
+    if (home.StartsWith(Root()) || !built.EndsWith($"hello{Exe()}")) { fail Stop($"the installed driver builds {built}"); }
+    Same(in Expect(in suite, in [TargetFile(work, "hello")], work, 0).Output, "installed\n", "the program of the installed toolchain");
+}

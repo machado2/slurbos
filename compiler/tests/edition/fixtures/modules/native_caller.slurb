@@ -1,0 +1,3 @@
+module Caller; import Lib.Root; import Lib.Magnitude;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let f: float = -2.5; Print($"{Root(2.25)} {Magnitude(f)}\n"); return 0; }

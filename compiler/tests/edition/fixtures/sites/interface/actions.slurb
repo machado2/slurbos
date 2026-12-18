@@ -1,0 +1,1 @@
+class R : Size { public R() {} public bool Count() => true; }

@@ -1,0 +1,4 @@
+module Caller; import Lib.Twice;
+class Crate { public int V; public Crate(int v) { V = v; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let b = Crate(4); return Sum(in b) - 12; }

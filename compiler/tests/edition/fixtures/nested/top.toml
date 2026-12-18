@@ -1,0 +1,11 @@
+[package]
+name = "top"
+version = "0.1.0"
+[dependencies]
+middle = { path = "../middle", target = "middle" }
+base = { path = "../base", target = "base" }
+[[target]]
+name = "top"
+kind = "exe"
+sources = ["top.slurb"]
+entry = "Top.Main"

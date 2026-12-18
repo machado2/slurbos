@@ -1,0 +1,3 @@
+actions.slurb:7:12: use after move
+actions.slurb:4:12: note: moved here
+actions.slurb:3:13: note: binding declared here

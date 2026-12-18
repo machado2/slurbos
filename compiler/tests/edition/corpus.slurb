@@ -1,0 +1,160 @@
+// The positive and negative corpus. Both compiler stages accept or
+// reject each program alike and write the same assembly and messages.
+module EditionCorpus;
+import Host.Stop;
+import Host.Compiler;
+import Host.Variable;
+import Host.Bytes;
+import Host.Lines;
+import Host.Lossy;
+import Host.SameBytes;
+import Host.Outcome;
+import EditionKit.Suite;
+import EditionKit.Entry;
+import EditionKit.Fixture;
+import EditionKit.Example;
+import EditionKit.StageTwo;
+import EditionKit.Holds;
+import EditionKit.Swapped;
+import EditionKit.Glued;
+import EditionKit.Opening;
+import EditionKit.ExpectGiven;
+
+// Declarations that several rejected programs start with.
+string Moves() => "class Tag { public Tag() {} } class Pair { public Tag Left; public Tag Right; public Pair(Tag l, Tag r) { Left = l; Right = r; } int Size() => 2; } class Guarded : Drop { public Tag Inner; public Guarded(Tag t) { Inner = t; } mut void Drop() {} } void Take(Tag t) {} void All(Pair p) {} ";
+string Generic() => "class Plain { public Plain() {} } class R { public R() {} public T Id<T>(T v) => v; public Vector<T> Two<T>(T v) where T : Clone { let mut x = Vector<T>(); x.Add(v.Clone()); x.Add(v); return x; } public Vector<T> Empty<T>() => Vector<T>(); } ";
+string Iterator() => "class R { int c; public R() { c = 0; } public mut int? Next() { if (c > 2) { return None; } c += 1; return Some(c); } } ";
+
+// The examples that exercise one feature each, in corpus order.
+Vector<string> Features() => ["shapes", "text", "drops", "trace", "config", "borrows", "clones", "dictionary",
+    "equality", "bytes", "generics", "dispatch", "containers", "closures", "statics", "iterators", "keys", "wide",
+    "overloads", "variants", "initialization", "numbers", "floats", "moves", "views", "methods", "slices",
+    "adapters", "parsing", "native", "callbacks", "suspension", "bridge", "files", "reclaim", "handlers",
+    "payloads", "native_stack", "generic_errors"];
+
+// The programs both stages must accept.
+Vector<Vector<byte>> Accepted() {
+    let mut cases = Vector<Vector<byte>>();
+    cases.Add(Fixture("corpus/program.slurb"));
+    foreach (name in ["copy", "recovery", "loans", "tasks", "inventory"]) { cases.Add(Example(name.Copy())); }
+    foreach (name in Features()) { cases.Add(Example(name.Copy())); }
+    return cases;
+}
+
+// The entries of a list fixture: one a line, without the comment lines.
+Vector<string> Entries(string name) {
+    let mut entries = Vector<string>();
+    let lines = Lines(in Fixture(name));
+    foreach (line in lines) {
+        if (line != "" && !line.StartsWith("#")) { entries.Add(line.Copy()); }
+    }
+    return entries;
+}
+
+// A program with one edit that must make it invalid.
+void Edit(ref Vector<Vector<byte>> rejected, in Vector<byte> program, string before, string after) {
+    rejected.Add(Swapped(in program, before, after));
+}
+
+// The programs both stages must reject.
+Vector<Vector<byte>> Rejected(in Vector<byte> commands) {
+    let mut rejected = Vector<Vector<byte>>();
+    let opening = " {\n";
+    let closing = "\n}";
+    foreach (body in Entries("corpus/bodies.txt")) { rejected.Add(Bytes($"{Entry()}{opening}{body}{closing}")); }
+    // A comment with a byte that is not UTF-8.
+    let mut stray = Bytes($"{Entry()}{opening}return 0; // ");
+    stray.Add((byte)128);
+    rejected.Add(Glued(in stray, in Bytes($"\n{closing}")));
+    let edits = [
+        ["Command(\"finish\")", "Command(\"check\")"],
+        ["Command(\"finish\")", "Command(\"if\")"],
+        ["Command(\"finish\")", "Command(\"bad-name\")"],
+        ["finish;", "finish extra;"],
+        ["{value * 2}", "value"],
+        ["{value * 2}", "{true}"],
+        ["notes/a.txt \"", "notes/a.txt\""],
+        ["notes/a.txt \"", "notes/*.txt \""],
+        ["notes/a.txt \"", "{missing} \""],
+        ["void Finish()", "void Finish<T>()"]];
+    foreach (edit in edits) {
+        if (!Holds(in commands, edit[0].Copy())) { fail Stop($"commands.slurb has no '{edit[0]}'"); }
+        Edit(ref rejected, in commands, edit[0].Copy(), edit[1].Copy());
+    }
+    let brace = "{";
+    let end = "}";
+    foreach (body in Entries("corpus/tasks.txt")) {
+        rejected.Add(Bytes($"int F() => 1; int G(ref int x) => *x; {Entry()} {brace}{body}{end}"));
+    }
+    foreach (line in Entries("corpus/declarations.txt")) {
+        let mut declaration = Bytes(line.Copy());
+        declaration = Swapped(in declaration, "@MOVES@", Moves());
+        declaration = Swapped(in declaration, "@GENERIC@", Generic());
+        declaration = Swapped(in declaration, "@ITERATOR@", Iterator());
+        rejected.Add(Glued(in declaration, in Bytes($"\n{Entry()} => 0;")));
+    }
+    let inventory = Example("inventory");
+    Edit(ref rejected, in inventory, "let mut item", "let item");
+    Edit(ref rejected, in inventory, "Quantity = quantity;", "");
+    Edit(ref rejected, in inventory, "item.Restock(5);", "item.Quantity = 5;");
+    Edit(ref rejected, in inventory, "item.Restock(5);", "let b = item;");
+    // A handler is a void (in UnhandledError) function of the module.
+    let handlers = Example("handlers");
+    Edit(ref rejected, in handlers, "[OnUnhandled(Report)]", "[OnUnhandled(Missing)]");
+    Edit(ref rejected, in handlers, "[OnUnhandled(Report)]", "[OnUnhandled(Backup)]");
+    Edit(ref rejected, in handlers, "spawn(onUnhandled: Quiet)", "spawn(onUnhandled: Refresh)");
+    Edit(ref rejected, in handlers, "void Quiet(in UnhandledError failure)", "int Quiet(in UnhandledError failure)");
+    Edit(ref rejected, in handlers, "Std.ReportUnhandled(failure);", "Std.ReportUnhandled(3);");
+    // Generic error constructors require all type arguments.
+    let payloads = Example("payloads");
+    Edit(ref rejected, in payloads, "class Rejected {", "class Rejected<T> {");
+    Edit(ref rejected, in payloads, "fail Rejected(\"escaped\", 4);", "fail \"escaped\";");
+    Edit(ref rejected, in payloads, "error.Is<Minor>()", "error.Is<Unknown>()");
+    return rejected;
+}
+
+bool Listed(in Vector<Vector<byte>> programs, in Vector<byte> code) {
+    foreach (program in programs) {
+        if (SameBytes(in program, in code)) { return true; }
+    }
+    return false;
+}
+
+// Give one program to both stages.
+void Both(in Suite suite, in Vector<byte> code, bool bad) {
+    let second = ExpectGiven(in suite, in [StageTwo()], suite.Root, bad ? 1 : 0, in code);
+    let third = ExpectGiven(in suite, in [Compiler()], suite.Root, bad ? 1 : 0, in code);
+    if (bad && !(Holds(in second.Errors, ":") && Holds(in third.Errors, ":"))) {
+        fail Stop($"a rejection names no place: {second.Complained()}{third.Complained()}");
+    }
+    if (!SameBytes(in second.Output, in third.Output) || !SameBytes(in second.Errors, in third.Errors)) {
+        fail Stop($"the stages differ: {second.Complained()}{third.Complained()}");
+    }
+}
+
+public void Corpus(in Suite suite) {
+    // conformance: corpus
+    let commands = Example("commands");
+    let rejected = Rejected(in commands);
+    let mut programs = Accepted();
+    programs.Add(commands);
+    let accepted = programs.Count;
+    foreach (program in rejected) { programs.Add(program.Clone()); }
+    // SLURB_ALL_FAILURES=1 lists every failing case instead of the first.
+    let survey = Variable("SLURB_ALL_FAILURES") != "";
+    let mut failures = 0;
+    let mut i = 0;
+    while (i < programs.Count) {
+        let code = programs[i];
+        let bad = i >= accepted || Listed(in rejected, in code);
+        let checked = try Both(in suite, in code, bad);
+        checked catch (e) => {
+            if (!survey) { fail e; }
+            let reason = match e.As<Stop>() { Some(stop) => stop.Message, None => "internal failure" };
+            Print($"FAILED {reason} {Opening(in code, 400)}\n");
+            failures += 1;
+        };
+        i += 1;
+    }
+    if (failures > 0) { fail Stop($"{failures} corpus cases failed"); }
+}

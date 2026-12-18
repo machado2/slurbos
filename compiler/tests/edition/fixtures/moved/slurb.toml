@@ -1,0 +1,8 @@
+[package]
+name = "moved"
+version = "0.1.0"
+[[target]]
+name = "unit"
+kind = "test"
+sources = ["main.slurb", "@PLACE@"]
+entry = "App.Main"

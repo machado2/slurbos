@@ -1,0 +1,10 @@
+module Caller; import Lib.Work; import Lib.Label; import Lib.Fails; import Lib.Narrow;
+import Lib.Quiet;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+let a = start Work(4); let b = start Work(9); let k = 7; let c = start Label(in k, "n");
+let d = start Fails(1); let e = start Narrow(3); let q = start Quiet();
+let x = wait a; let y = wait b; let z = wait c; let f = wait d; let g = wait e; _ = wait q;
+let message = f catch (err) => 0 - 1;
+Print($"{x.OrPropagate()} {y.OrPropagate()} {z.OrPropagate()} {message} {g.OrPropagate()}\n");
+return Work(19) - 38; }

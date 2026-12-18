@@ -1,0 +1,344 @@
+// Checks whose programs and expectations are generated: the bits of
+// floating literals, the texts of parsed numbers, and the coverage of
+// match patterns against a finite-domain oracle.
+module EditionGenerated;
+import Host.Stop;
+import Host.Compiler;
+import Host.Bytes;
+import Host.Text;
+import Host.Join;
+import Host.Outcome;
+import Host.BytesAt;
+import Host.Cut;
+import EditionKit.Suite;
+import EditionKit.StageTwo;
+import EditionKit.Fixture;
+import EditionKit.Holds;
+import EditionKit.Swapped;
+import EditionKit.Rows;
+import EditionKit.SameAs;
+import EditionKit.Drive;
+import EditionKit.Launch;
+import EditionKit.Expect;
+import EditionKit.ExpectGiven;
+import EditionKit.Put;
+import EditionNumbers.Random;
+import EditionNumbers.Texts;
+import EditionNumbers.Reading;
+import EditionNumbers.Literals;
+import EditionNumbers.Encodings;
+
+// The immediates of the instructions that load one register, in order.
+Vector<string> Immediates(in Vector<byte> assembly, string register) {
+    let lead = Bytes($"mov {register},0x");
+    let mut found = Vector<string>();
+    foreach (row in Rows(in assembly)) {
+        if (row.Count <= lead.Count || !BytesAt(in row, 0, in lead)) { continue; }
+        let mut plain = true;
+        let mut i = lead.Count;
+        while (i < row.Count) {
+            let b = row[i].Copy();
+            if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) { plain = false; }
+            i += 1;
+        }
+        if (plain) { found.Add(Text(in Cut(in row, lead.Count, row.Count))); }
+    }
+    return found;
+}
+
+// Compare the compiler's immediates, independent of the parser and
+// formatter in the runtime. The literals include signed zero and exact
+// halfway cases.
+public void LiteralBits(in Suite suite) {
+    foreach (single in [false, true]) {
+        let kind = single ? "float" : "double";
+        let register = single ? "eax" : "rax";
+        let items = Encodings(single);
+        let mut first = 0;
+        while (first < items.Tokens.Count) {
+            let end = first + 64 < items.Tokens.Count ? first + 64 : items.Tokens.Count;
+            let mut lines = ["module Literals;\n"];
+            let mut i = first;
+            while (i < end) {
+                lines.Add($"{kind} F{i - first}() => {items.Tokens[i]};\n");
+                i += 1;
+            }
+            let source = Bytes(Join(in lines, ""));
+            foreach (compiler in [StageTwo(), Compiler()]) {
+                let listing = ExpectGiven(in suite, in [compiler.Copy()], suite.Root, 0, in source);
+                let actual = Immediates(in listing.Output, register);
+                if (actual.Count != end - first) {
+                    fail Stop($"{compiler}: {actual.Count} {kind} immediates for {end - first} literals");
+                }
+                i = first;
+                while (i < end) {
+                    if (actual[i - first] != items.Bits[i]) {
+                        fail Stop($"{compiler}: {kind} {items.Tokens[i]} is {actual[i - first]}, expected {items.Bits[i]}");
+                    }
+                    i += 1;
+                }
+            }
+            first = end;
+        }
+    }
+}
+
+// A program that prints each parsed value must print the shortest text
+// of the nearest value.
+public void NumberText(in Suite suite, string source, string binary) {
+    foreach (single in [false, true]) {
+        let mut random = Random(7);
+        let items = Texts(single, ref random);
+        let mut quoted = Vector<string>();
+        let mut expected = Vector<string>();
+        foreach (item in items) {
+            quoted.Add($"        \"{item}\"");
+            expected.Add($"{Reading(item.Copy(), single)}\n");
+        }
+        let mut program = Swapped(in Fixture("numbers/case.slurb"), "@ITEMS@", Join(in quoted, ",\n"));
+        program = Swapped(in program, "@METHOD@", single ? "ParseFloat" : "ParseDouble");
+        Put(in suite, source, in program);
+        Expect(in suite, in Drive(in ["build", source]), suite.Root, 0);
+        let ran = Expect(in suite, in [binary], suite.Root, 0);
+        SameAs(in ran.Output, in Bytes(Join(in expected, "")), single ? "parsed singles" : "parsed doubles");
+    }
+}
+
+// One arm of a match: its pattern, the values it matches and whether
+// it has a guard.
+class Arm : Clone {
+    public string Pattern;
+    public Vector<bool> Members;
+    public bool Guarded;
+    public Arm(string pattern, Vector<bool> members, bool guarded) {
+        Pattern = pattern; Members = members; Guarded = guarded;
+    }
+}
+
+// A match over a type with a finite set of values.
+class Matrix {
+    public string Type;
+    public int Values;
+    public Vector<Arm> Arms;
+    public Matrix(string type, int values, Vector<Arm> arms) { Type = type; Values = values; Arms = arms; }
+}
+
+Vector<bool> Flags(int count, bool value) {
+    let mut flags = Vector<bool>();
+    let mut i = 0;
+    while (i < count) { flags.Add(value); i += 1; }
+    return flags;
+}
+
+// Whether the arm matches a value that no earlier one took.
+bool Adds(in Vector<bool> members, in Vector<bool> seen) {
+    let mut i = 0;
+    while (i < members.Count) {
+        if (members[i].Copy() && !seen[i].Copy()) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+void Include(ref Vector<bool> seen, in Vector<bool> members) {
+    let mut i = 0;
+    while (i < members.Count) {
+        if (members[i].Copy()) { seen.Set(i, true); }
+        i += 1;
+    }
+}
+
+bool Full(in Vector<bool> seen) {
+    foreach (flag in seen) { if (!flag) { return false; } }
+    return true;
+}
+
+// What the compiler must say about a match.
+string Classified(in Matrix matrix) {
+    let mut seen = Flags(matrix.Values, false);
+    foreach (arm in matrix.Arms) {
+        if (!Adds(in arm.Members, in seen)) { return "unreachable arm"; }
+        if (!arm.Guarded) { Include(ref seen, in arm.Members); }
+    }
+    return Full(in seen) ? "accepted" : "nonexhaustive match";
+}
+
+// Random matches built from simple patterns: a mix of valid ones and
+// both kinds of failure.
+void Combinations(ref Random random, string type, in Vector<Arm> atoms, int count, ref Vector<Matrix> out) {
+    let values = atoms[0].Members.Count;
+    let mut i = 0;
+    while (i < count) {
+        let mut arms = Vector<Arm>();
+        let mut live = Flags(values, false);
+        let mut left = random.Between(1, 10);
+        while (left > 0) {
+            left -= 1;
+            let mut chosen = Vector<int>();
+            let wanted = random.Between(1, 3);
+            while (chosen.Count < wanted) {
+                let pick = random.Below(atoms.Count);
+                let mut fresh = true;
+                foreach (other in chosen) { if (other == pick) { fresh = false; } }
+                if (fresh) { chosen.Add(pick); }
+            }
+            let mut names = Vector<string>();
+            let mut members = Flags(values, false);
+            let mut c = 0;
+            while (c < chosen.Count) {
+                let pick = chosen[c].Copy();
+                names.Add(atoms[pick].Pattern.Copy());
+                Include(ref members, in atoms[pick].Members);
+                c += 1;
+            }
+            let guarded = random.Below(5) == 0;
+            if (i % 3 != 0 && !Adds(in members, in live)) { continue; }
+            if (!guarded) { Include(ref live, in members); }
+            arms.Add(Arm(Join(in names, " | "), members, guarded));
+        }
+        if (i % 3 == 2 && !Full(in live)) { arms.Add(Arm("_", Flags(values, true), false)); }
+        out.Add(Matrix(type, values, arms));
+        i += 1;
+    }
+}
+
+// The patterns of three booleans and the values each one matches.
+Vector<Arm> Triples(bool nested) {
+    let words = ["true", "false", "_"];
+    let mut atoms = Vector<Arm>();
+    let mut code = 0;
+    while (code < 27) {
+        let a = code / 9;
+        let b = code / 3 % 3;
+        let c = code % 3;
+        let mut members = Vector<bool>();
+        let mut value = 0;
+        while (value < 8) {
+            let x = value / 4;
+            let y = value / 2 % 2;
+            let z = value % 2;
+            members.Add((a == 2 || a == x) && (b == 2 || b == y) && (c == 2 || c == z));
+            value += 1;
+        }
+        let text = nested ? $"({words[a]},({words[b]},{words[c]}))" : $"({words[a]},{words[b]},{words[c]})";
+        atoms.Add(Arm(text, members, false));
+        code += 1;
+    }
+    return atoms;
+}
+
+// The patterns of an optional boolean beside a boolean.
+Vector<Arm> Optionals() {
+    let lefts = ["None", "Some(true)", "Some(false)", "Some(_)", "_"];
+    let rights = ["true", "false", "_"];
+    let mut atoms = Vector<Arm>();
+    let mut l = 0;
+    while (l < 5) {
+        let mut r = 0;
+        while (r < 3) {
+            let mut members = Vector<bool>();
+            let mut value = 0;
+            while (value < 6) {
+                let x = value / 2;
+                let y = value % 2;
+                members.Add((l == 4 || l == x || (l == 3 && x != 0)) && (r == 2 || r == y));
+                value += 1;
+            }
+            atoms.Add(Arm($"({lefts[l]},{rights[r]})", members, false));
+            r += 1;
+        }
+        l += 1;
+    }
+    return atoms;
+}
+
+// Every value of a byte type in a random order, complete, with one
+// missing, with a final wildcard and with a repeated value.
+void Bytes256(ref Random random, string type, int first, ref Vector<Matrix> out) {
+    let mut arms = Vector<Arm>();
+    let mut n = 0;
+    while (n < 256) {
+        let mut members = Flags(256, false);
+        members.Set(n, true);
+        arms.Add(Arm($"{first + n}", members, false));
+        n += 1;
+    }
+    let mut i = 255;
+    while (i > 0) {
+        let j = random.Below(i + 1);
+        let moved = arms[i].Clone();
+        arms.Set(i, arms[j].Clone());
+        arms.Set(j, moved);
+        i -= 1;
+    }
+    let wildcard = Arm("_", Flags(256, true), false);
+    let mut shorter = arms.Clone();
+    _ = shorter.RemoveAt(255);
+    let mut repeated = Vector<Arm>();
+    i = 0;
+    while (i < 32) { repeated.Add(arms[i].Clone()); i += 1; }
+    repeated.Add(arms[8].Clone());
+    let mut closed = arms.Clone();
+    closed.Add(wildcard.Clone());
+    let mut patched = shorter.Clone();
+    patched.Add(wildcard);
+    out.Add(Matrix(type, 256, arms));
+    out.Add(Matrix(type, 256, shorter));
+    out.Add(Matrix(type, 256, closed));
+    out.Add(Matrix(type, 256, patched));
+    out.Add(Matrix(type, 256, repeated));
+}
+
+Vector<Matrix> Matrices() {
+    let mut random = Random(2701);
+    let mut out = Vector<Matrix>();
+    Combinations(ref random, "(bool,bool,bool)", in Triples(false), 360, ref out);
+    Combinations(ref random, "(bool,(bool,bool))", in Triples(true), 360, ref out);
+    Combinations(ref random, "(bool?,bool)", in Optionals(), 180, ref out);
+    Bytes256(ref random, "byte", 0, ref out);
+    Bytes256(ref random, "sbyte", -128, ref out);
+    return out;
+}
+
+// Both stages must accept each match or reject it for the reason the
+// oracle gives.
+public void Patterns(in Suite suite) {
+    let mut kinds = Vector<string>();
+    let mut counts = Vector<int>();
+    let mut total = 0;
+    let opening = " x, bool guard) => match x { ";
+    let closing = " };\n";
+    foreach (matrix in Matrices()) {
+        let expected = Classified(in matrix);
+        let mut arms = Vector<string>();
+        let mut i = 0;
+        while (i < matrix.Arms.Count) {
+            let guard = matrix.Arms[i].Guarded ? " if guard" : "";
+            arms.Add($"{matrix.Arms[i].Pattern}{guard} => {i}");
+            i += 1;
+        }
+        let joined = Join(in arms, ", ");
+        let lead = "module Cover; int F(";
+        let data = Bytes($"{lead}{matrix.Type}{opening}{joined}{closing}");
+        foreach (compiler in [StageTwo(), Compiler()]) {
+            let result = Launch(in suite, in [compiler.Copy()], "", in data, 10000);
+            if (expected == "accepted") {
+                if (result.Status != 0) { fail Stop($"{compiler} rejects {Text(in data)}{result.Complained()}"); }
+            } else if (result.Status == 0 || !Holds(in result.Errors, expected)) {
+                fail Stop($"{compiler}: expected {expected} for {Text(in data)}{result.Complained()}");
+            }
+        }
+        let mut at = 0;
+        while (at < kinds.Count && kinds[at] != expected) { at += 1; }
+        if (at == kinds.Count) { kinds.Add(expected); counts.Add(0); }
+        counts.Set(at, counts[at].Copy() + 1);
+        total += 1;
+    }
+    let mut parts = Vector<string>();
+    let mut k = 0;
+    while (k < kinds.Count) { parts.Add($"'{kinds[k]}': {counts[k]}"); k += 1; }
+    let left = "{";
+    let right = "}";
+    let listed = Join(in parts, ", ");
+    Print($"Checked {total} pattern matrices per stage ({left}{listed}{right}).\n");
+}

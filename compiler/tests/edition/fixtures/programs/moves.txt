@@ -1,0 +1,14 @@
+take a
+drop a
+right b
+take c
+drop c
+kept b
+drop d
+chosen e
+take f
+drop f
+end
+drop g
+drop e
+drop b

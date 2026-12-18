@@ -1,0 +1,7 @@
+module Caller; import Lib.Counter; import Lib.Pick; import Lib.Count;
+class Local : Clone { public int V; public Local(int v) { V = v; } }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let mut c = Counter("a"); c.Add(5); let d = c.Clone();
+Print($"{c.Name} {c.Total()} {d.Total()}\n"); let v = [Counter("v")];
+Print($"{Pick(3, 4, false)} {Pick("x", "y", true)} {Pick(Local(9), Local(8), true).V}\n");
+let mut w = Vector<int>(); w.Add(1); Print($"{Count(in w)}\n"); return 0; }

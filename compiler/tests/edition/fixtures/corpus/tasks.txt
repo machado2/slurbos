@@ -1,0 +1,6 @@
+let h = start F(); return 0;
+let h = start F(); let r = wait h; _ = wait h; return 0;
+let h = start F(); if (true) { _ = wait h; } return 0;
+let h = start F(); let x = 1 / 0; _ = wait h; return x;
+let mut n = 0; let h = start G(ref n); n = 2; _ = wait h; return n;
+let mut n = 0; let h = spawn G(ref n); _ = wait h; return n;

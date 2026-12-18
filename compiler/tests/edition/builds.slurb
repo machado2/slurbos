@@ -1,0 +1,376 @@
+// Package builds: the cache across edits and repair, debug lines,
+// platform sources and windowed programs, a source that moves, and
+// declarations of every kind across a module boundary.
+module EditionBuilds;
+import Host.Stop;
+import Host.Windows;
+import Host.Combine;
+import Host.Parent;
+import Host.CreateFolder;
+import Host.MakeFolders;
+import Host.Replace;
+import Host.Sorted;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Lines;
+import Host.Words;
+import Host.Length;
+import Host.Join;
+import Host.Micros;
+import Host.Outcome;
+import Host.Unsigned;
+import Host.BytesAt;
+import Host.SameBytes;
+import Host.Cut;
+import EditionHost.RunDetached;
+import EditionKit.Suite;
+import EditionKit.Inside;
+import EditionKit.TargetFile;
+import EditionKit.LibraryFile;
+import EditionKit.Evidence;
+import EditionKit.Fixture;
+import EditionKit.Holds;
+import EditionKit.Ends;
+import EditionKit.Occurrences;
+import EditionKit.Swapped;
+import EditionKit.Glued;
+import EditionKit.Rows;
+import EditionKit.Opening;
+import EditionKit.Same;
+import EditionKit.Having;
+import EditionKit.Drive;
+import EditionKit.Expect;
+import EditionKit.Put;
+import EditionKit.PutText;
+
+// A source file name that is not ASCII.
+string Accented() => "m\u00f3dulo.slurb";
+
+// Milliseconds with two decimals.
+string Millis(long micros) {
+    let mut whole = micros / 1000;
+    let mut part = (micros % 1000 + 5) / 10;
+    if (part == 100) { whole += 1; part = 0; }
+    return $"{whole}.{part < 10 ? "0" : ""}{part}";
+}
+
+// Build the two modules, check which of them the cache served and what
+// the program prints, and note the time the build took.
+void Measure(in Suite suite, string folder, string edit, string caller, string callee, string expected, ref Vector<string> rows) {
+    let before = Micros();
+    Expect(in suite, in Drive(in ["build"]), folder, 0);
+    let elapsed = Micros() - before;
+    let log = ReadFile(Inside(folder, "build/slurb/.cache/cache.log"));
+    Same(in log, $"{caller} main.slurb\n{callee} {Accented()}\n", $"cache log after {edit}");
+    let ran = Expect(in suite, in [TargetFile(folder, "timed")], folder, 0);
+    Same(in ran.Output, expected, $"output after {edit}");
+    rows.Add($"{edit} {Millis(elapsed)} {caller} {callee}");
+}
+
+// Whether a name is a SHA-256 in hexadecimal.
+bool Hashed(string name) {
+    if (Length(name) != 64) { return false; }
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) { return false; }
+    }
+    return true;
+}
+
+// Measure the same two-module application across edits and cache repair.
+public void Incremental(in Suite suite) {
+    let folder = Combine(suite.Root, "incremental");
+    CreateFolder(folder);
+    Put(in suite, Combine(folder, "slurb.toml"), in Fixture("incremental/slurb.toml"));
+    Put(in suite, Combine(folder, "main.slurb"), in Fixture("incremental/main.slurb"));
+    let library = Combine(folder, Accented());
+    let mut provider = Fixture("incremental/lib.slurb");
+    Put(in suite, library, in provider);
+    let cache = Inside(folder, "build/slurb/.cache");
+    let mut rows = ["# slurb build, two modules, elapsed wall time in ms", "# edit ms caller provider"];
+    Measure(in suite, folder, "clean", "miss", "miss", "42", ref rows);
+    Measure(in suite, folder, "unchanged", "hit", "hit", "42", ref rows);
+    provider = Swapped(in provider, "21", "20");
+    Put(in suite, library, in provider);
+    Measure(in suite, folder, "private-body", "hit", "miss", "40", ref rows);
+    Put(in suite, library, in Swapped(in Swapped(in provider, "public int", "public long"), "Helper() *", "(long)Helper() *"));
+    Measure(in suite, folder, "public-result", "miss", "miss", "40", ref rows);
+    let mut entries = Vector<string>();
+    foreach (name in Sorted(cache)) { if (Hashed(name.Copy())) { entries.Add(Combine(cache, name.Copy())); } }
+    // A well-formed entry from another module has a valid payload
+    // checksum. It must not become a hit under the other module's key.
+    let mut payloads = Vector<Vector<byte>>();
+    foreach (entry in entries) { payloads.Add(ReadFile(entry.Copy())); }
+    if (payloads.Count < 2) { fail Stop($"the cache holds {payloads.Count} translations"); }
+    let mut i = 0;
+    while (i < entries.Count) {
+        Put(in suite, entries[i].Copy(), in payloads[(i + 1) % payloads.Count]);
+        i += 1;
+    }
+    Measure(in suite, folder, "wrong-slot", "miss", "miss", "40", ref rows);
+    foreach (name in Sorted(cache)) {
+        if (Hashed(name.Copy())) {
+            let entry = Combine(cache, name.Copy());
+            Put(in suite, entry, in Cut(in ReadFile(entry), 0, 55));
+        }
+    }
+    Measure(in suite, folder, "truncated-cache", "miss", "miss", "40", ref rows);
+    Measure(in suite, folder, "repaired", "hit", "hit", "40", ref rows);
+    let store = Combine(cache, "objects");
+    let names = Sorted(store);
+    let mut objects = Vector<Vector<byte>>();
+    foreach (name in names) { objects.Add(ReadFile(Combine(store, name.Copy()))); }
+    if (objects.Count < 4) { fail Stop($"the cache holds {objects.Count} objects"); }
+    i = 0;
+    while (i < names.Count) {
+        Put(in suite, Combine(store, names[i].Copy()), in Cut(in objects[i], 0, objects[i].Count - 1));
+        i += 1;
+    }
+    Measure(in suite, folder, "truncated-objects", "hit", "hit", "40", ref rows);
+    let mut restored = 0;
+    i = 0;
+    while (i < names.Count) {
+        if (SameBytes(in ReadFile(Combine(store, names[i].Copy())), in objects[i])) { restored += 1; }
+        i += 1;
+    }
+    if (restored < 2) { fail Stop($"{restored} truncated objects were rebuilt"); }
+    foreach (name in Sorted(cache)) {
+        if (name.StartsWith(".cache-")) { fail Stop($"the cache keeps {name}"); }
+    }
+    WriteFile(Evidence("incremental.txt"), in Bytes($"{Join(in rows, "\n")}\n"));
+}
+
+bool Decimal(string word) {
+    let mut any = false;
+    foreach (b in word.Utf8Bytes()) {
+        if (b < 48 || b > 57) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+bool Address(string word) {
+    if (!word.StartsWith("0x") || Length(word) < 3) { return false; }
+    let mut at = 0;
+    foreach (b in word.Utf8Bytes()) {
+        if (at >= 2 && !((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) { return false; }
+        at += 1;
+    }
+    return true;
+}
+
+// The addresses of the decoded line table that start a statement: a
+// line number, the address and the mark "x".
+Vector<string> Statements(in Vector<byte> decoded) {
+    let words = Words(Text(in decoded));
+    let mut addresses = Vector<string>();
+    let mut i = 0;
+    while (i + 2 < words.Count) {
+        if (Decimal(words[i].Copy()) && Address(words[i + 1].Copy()) && words[i + 2].StartsWith("x")) {
+            addresses.Add(words[i + 1].Copy());
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    return addresses;
+}
+
+// Whether a symbol table names a global function of a size above zero.
+bool Function(in Vector<byte> symbols, string name) {
+    foreach (row in Rows(in symbols)) {
+        let words = Words(Text(in row));
+        let count = words.Count;
+        if (count < 6 || words[count - 1] != $"sl_{name}") { continue; }
+        let size = words[count - 6].Copy();
+        if (Decimal(words[count - 2].Copy()) && words[count - 3] == "DEFAULT" && words[count - 4] == "GLOBAL" &&
+            words[count - 5] == "FUNC" && Decimal(size) && !size.StartsWith("0") &&
+            Ends(in row, $"{words[count - 2]} sl_{name}") && Holds(in row, $"{size} FUNC")) { return true; }
+    }
+    return false;
+}
+
+// Resolve instructions in two modules and a second file of one module.
+public void DebugLines(in Suite suite) {
+    let folder = Combine(suite.Root, "debug lines");
+    CreateFolder(folder);
+    Put(in suite, Combine(folder, "slurb.toml"), in Fixture("lines/slurb.toml"));
+    // Two files start with a byte order mark, and one of them has
+    // line ends of two bytes.
+    let mark = Bytes("\u{feff}");
+    Put(in suite, Combine(folder, "main.slurb"), in Glued(in mark, in Swapped(in Fixture("lines/main.slurb"), "\n", "\r\n")));
+    Put(in suite, Combine(folder, "next file.slurb"), in Glued(in mark, in Fixture("lines/next.slurb")));
+    Put(in suite, Combine(folder, "lib.slurb"), in Fixture("lines/lib.slurb"));
+    let binary = TargetFile(folder, "lines");
+    Expect(in suite, in Drive(in ["build", "--debug"]), folder, 0);
+    Expect(in suite, in [binary], folder, 42);
+    let decoded = Expect(in suite, in ["objdump", "--dwarf=decodedline", binary], folder, 0);
+    let info = Expect(in suite, in ["objdump", "--dwarf=info", binary], folder, 0);
+    if (Occurrences(in info.Output, "DW_TAG_subprogram") < 3) { fail Stop($"too few subprograms: {info.Said()}"); }
+    let functions = ["App.Main", "App.Answer", "Lib.Twice"];
+    foreach (name in functions) { Having(in info.Output, name.Copy(), "debug information"); }
+    let addresses = Statements(in decoded.Output);
+    if (addresses.Count == 0) { fail Stop($"no statement addresses: {decoded.Said()}"); }
+    let mut resolve = ["addr2line", "-e", binary];
+    foreach (address in addresses) { resolve.Add(address.Copy()); }
+    let resolved = Expect(in suite, in resolve, folder, 0);
+    let locations = Lines(in resolved.Output);
+    foreach (wanted in ["main.slurb:4", "next file.slurb:3", "lib.slurb:4"]) {
+        let mut found = false;
+        foreach (location in locations) { if (location.EndsWith(wanted.Copy())) { found = true; } }
+        if (!found) { fail Stop($"no instruction at {wanted}: {resolved.Said()}"); }
+    }
+    if (!Windows()) {
+        let frames = Expect(in suite, in ["readelf", "--debug-dump=frames", binary], folder, 0);
+        if (Occurrences(in frames.Output, "FDE cie=") < 3) { fail Stop($"too few frame descriptions: {frames.Said()}"); }
+        Having(in frames.Output, "DW_CFA_def_cfa_register: r6", "frame descriptions");
+        Having(in frames.Output, "DW_CFA_undefined: r16", "frame descriptions");
+        Having(in Expect(in suite, in ["readelf", "-lW", binary], folder, 0).Output, "GNU_EH_FRAME", "program headers");
+        let symbols = Expect(in suite, in ["readelf", "-sW", binary], folder, 0);
+        foreach (name in functions) {
+            if (!Function(in symbols.Output, name.Copy())) {
+                fail Stop($"no sized function symbol for {name}: {Opening(in symbols.Output.Clone(), 4000)}");
+            }
+        }
+    }
+    Expect(in suite, in Drive(in ["build", "--release"]), folder, 0);
+    let sections = Expect(in suite, in ["objdump", "-h", binary], folder, 0);
+    if (Holds(in sections.Output, ".debug_line")) { fail Stop("a release build keeps its line table"); }
+    Expect(in suite, in [binary], folder, 42);
+}
+
+// Only the active host adapter participates in the module graph.
+public void PlatformPackages(in Suite suite) {
+    // conformance: packages
+    let folder = Combine(suite.Root, "adapters");
+    CreateFolder(folder);
+    let manifest = Combine(folder, "slurb.toml");
+    let package = Fixture("adapters/slurb.toml");
+    Put(in suite, manifest, in package);
+    Put(in suite, Combine(folder, "main.slurb"), in Fixture("adapters/main.slurb"));
+    foreach (host in ["windows", "linux"]) {
+        PutText(in suite, Combine(folder, $"{host}.slurb"), $"module Adapter; public string Name() => \"{host}\";");
+    }
+    let selected = Windows() ? "windows" : "linux";
+    let other = Windows() ? "linux" : "windows";
+    Same(in Expect(in suite, in Drive(in ["test"]), folder, 0).Output, selected, "the host adapter");
+    PutText(in suite, Combine(folder, $"{other}.slurb"), "invalid unused source");
+    Same(in Expect(in suite, in Drive(in ["test"]), folder, 0).Output, selected, "the host adapter");
+    let application = Swapped(in package, "kind = \"test\"", "kind = \"exe\"");
+    let program = TargetFile(folder, "probe");
+    foreach (setting in ["", "windowed = false", "windowed = true"]) {
+        let subsystem = setting == "windowed = true" ? 2 : 3;
+        Put(in suite, manifest, in Swapped(in application, "entry =", $"{setting}\nentry ="));
+        Expect(in suite, in Drive(in ["build"]), folder, 0);
+        if (Windows()) {
+            let data = ReadFile(program);
+            let header = (int)Unsigned(in data, 60, 4);
+            if (!BytesAt(in data, header, in Bytes("PE\0\0"))) { fail Stop("the program has no PE header"); }
+            // The subsystem follows the COFF header in the PE32+ header.
+            let found = Unsigned(in data, header + 24 + 68, 2);
+            if (found != (long)subsystem) { fail Stop($"'{setting}' gives subsystem {found}, expected {subsystem}"); }
+            if (subsystem == 2) {
+                // A windowed program launched without any console
+                // handles can still write optional diagnostics and
+                // exit normally.
+                let status = RunDetached(program, folder, 10000);
+                if (status != 0) { fail Stop($"a windowed program without streams ends with status {status}"); }
+            }
+        }
+        Same(in Expect(in suite, in [program], folder, 0).Output, selected, "the built adapter");
+    }
+    Put(in suite, manifest, in Swapped(in package, "entry =", "windowed = true\nentry ="));
+    Having(in Expect(in suite, in Drive(in ["check"]), folder, 1).Errors, "expected windowed", "a windowed test");
+    Put(in suite, manifest, in Swapped(in application, "entry =", "windowed = \"yes\"\nentry ="));
+    Having(in Expect(in suite, in Drive(in ["check"]), folder, 1).Errors, "expected windowed", "a windowed text");
+    let edits = [
+        [$"platform.{other}", "platform.other"],
+        [$"\"{other}.slurb\"", "\"typo.txt\""],
+        ["native = [\"m\"]", "native = [\"-lbad option\"]"],
+        ["native = [\"kernel32\"]", "unknown = true"]];
+    foreach (edit in edits) {
+        Put(in suite, manifest, in Swapped(in package, edit[0].Copy(), edit[1].Copy()));
+        Having(in Expect(in suite, in Drive(in ["check"]), folder, 1).Errors, "probe: expected", edit[1].Copy());
+    }
+}
+
+// A source file that moves between directories of its package keeps
+// its module declaration: imports by qualified name still resolve and a
+// declaration without public stays private to the module.
+public void Moved(in Suite suite) {
+    // conformance: moved
+    let folder = Combine(suite.Root, "moved");
+    MakeFolders(Inside(folder, "deep/er"));
+    let manifest = Fixture("moved/slurb.toml");
+    let main = Combine(folder, "main.slurb");
+    Put(in suite, Combine(folder, "lib.slurb"), in Fixture("moved/lib.slurb"));
+    foreach (place in ["lib.slurb", "deep/er/lib.slurb"]) {
+        if (place != "lib.slurb") { Replace(Combine(folder, "lib.slurb"), Inside(folder, place.Copy())); }
+        Put(in suite, Combine(folder, "slurb.toml"), in Swapped(in manifest, "@PLACE@", place.Copy()));
+        Put(in suite, main, in Fixture("moved/uses.slurb"));
+        Same(in Expect(in suite, in Drive(in ["test", "--target", "unit"]), folder, 0).Output, "5\n", place.Copy());
+        Put(in suite, main, in Fixture("moved/hidden.slurb"));
+        Having(in Expect(in suite, in Drive(in ["check"]), folder, 1).Errors, "missing or private provider for Lib.Hidden", place.Copy());
+    }
+}
+
+// Public declarations of every kind cross a module boundary, between
+// the sources of one package and into a shared library alike: module
+// storage and its mutexes, enums and classes as error types with one
+// identity, handlers, thread targets, parameterized interfaces,
+// borrowed results, and the thread-bound mark of a class.
+public void Across(in Suite suite) {
+    // conformance: across
+    let expected = "7 lib-3 cool 5 1 1 true 9 hi! 3 head\nhandled Main\n";
+    let library = Fixture("across/lib.slurb");
+    let application = Fixture("across/app.slurb");
+    let bound = Swapped(in Swapped(in application, "int Raise()", "int Use(Local l) => l.N;\nint Raise()"),
+        "let t = spawn Work(4);", "let t = spawn Work(4); let l = Local(1); let u = spawn Use(l);");
+    let refusal = "a thread-bound value stays on its thread";
+    let package = Combine(suite.Root, "across");
+    CreateFolder(package);
+    Put(in suite, Combine(package, "slurb.toml"), in Fixture("across/package.toml"));
+    Put(in suite, Combine(package, "lib.slurb"), in library);
+    Put(in suite, Combine(package, "app.slurb"), in application);
+    Expect(in suite, in Drive(in ["build"]), package, 0);
+    Same(in Expect(in suite, in [TargetFile(package, "app")], package, 1).Output, expected, "one package");
+    Put(in suite, Combine(package, "app.slurb"), in bound);
+    Having(in Expect(in suite, in Drive(in ["build"]), package, 1).Errors, refusal, "one package");
+    let provider = Inside(suite.Root, "shared/lib");
+    let client = Inside(suite.Root, "shared/app");
+    MakeFolders(provider);
+    CreateFolder(client);
+    Put(in suite, Combine(provider, "slurb.toml"), in Fixture("across/provider.toml"));
+    Put(in suite, Combine(provider, "lib.slurb"), in library);
+    Put(in suite, Combine(client, "slurb.toml"), in Fixture("across/client.toml"));
+    Put(in suite, Combine(client, "app.slurb"), in application);
+    Expect(in suite, in Drive(in ["build"]), provider, 0);
+    Expect(in suite, in Drive(in ["build", "--debug"]), client, 0);
+    let program = TargetFile(client, "app");
+    Same(in Expect(in suite, in [program], client, 1).Output, expected, "a shared library");
+    let shared = Combine(Parent(program), LibraryFile("lib"));
+    Having(in Expect(in suite, in ["objdump", "--dwarf=decodedline", shared], client, 0).Output, "lib.slurb", "the library's line table");
+    if (!Windows()) {
+        Having(in Expect(in suite, in ["readelf", "-lW", shared], client, 0).Output, "GNU_EH_FRAME", "the library's program headers");
+    } else {
+        // Interrupted cache writes must not leave the linker or a
+        // running client with a partial runtime or a dangling import
+        // library.
+        let objects = Inside(client, "build/slurb/.cache/objects");
+        foreach (lead in ["slurbrt.dll-", "kernel32-", "KERNELBASE-"]) {
+            let mut found = 0;
+            foreach (name in Sorted(objects)) {
+                if (name.StartsWith(lead.Copy())) {
+                    PutText(in suite, Combine(objects, name.Copy()), "partial");
+                    found += 1;
+                }
+            }
+            if (found == 0) { fail Stop($"the cache holds no {lead}* object"); }
+        }
+        Expect(in suite, in Drive(in ["build", "--debug"]), client, 0);
+        Same(in Expect(in suite, in [program], client, 1).Output, expected, "a repaired cache");
+    }
+    Put(in suite, Combine(client, "app.slurb"), in bound);
+    Having(in Expect(in suite, in Drive(in ["build"]), client, 1).Errors, refusal, "a shared library");
+}
