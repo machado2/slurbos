@@ -1,0 +1,109 @@
+module HostTest;
+import Host.Run;
+import Host.Start;
+import Host.Child;
+import Host.Expired;
+import Host.Text;
+import Host.Bytes;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.HashOf;
+import Host.Sha256;
+import Host.Windows;
+import Host.Parent;
+import Host.Leaf;
+import Host.Stem;
+import Host.Suffix;
+import Host.Combine;
+import Host.Absolute;
+import Host.Posix;
+import Host.Below;
+import Host.CurrentFolder;
+import Host.ProgramPath;
+import Host.TempFolder;
+import Host.MakeFolders;
+import Host.RemoveTree;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.Join;
+import Host.Variable;
+import Host.SetVariable;
+import Host.FindProgram;
+import Host.Micros;
+import Host.Processors;
+import Host.Replace;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 0) { return Helper(in args); }
+    let empty = Bytes("");
+    if (HashOf(in empty) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") { return 1; }
+    let abc = Bytes("abc");
+    if (HashOf(in abc) != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { return 2; }
+    let mut big = Sha256();
+    let mut i = 0;
+    while (i < 1000) { big.AddText("abcdefghij"); i += 1; }
+    if (big.Hex() != "dce9b45e4f753351e0334bbae236195ad216b15c9b29fa0872dadd83cd10854d") { return 3; }
+
+    if (Leaf("a/b/c.tar.gz") != "c.tar.gz" || Stem("a/b/c.tar.gz") != "c.tar" || Suffix("a/b/c.tar.gz") != ".gz") { return 4; }
+    if (Parent("name") != "." || Leaf("name") != "name" || Suffix("name") != "" || Suffix(".hidden") != "") { return 5; }
+    if (Posix(Parent("a/b/c")) != "a/b") { return 6; }
+    let here = CurrentFolder();
+    if (Absolute(".") != here || Absolute(Combine(Combine("x", ".."), ".")) != here) { return 7; }
+    if (Below(Absolute("x/y.txt"), here) != "x/y.txt") { return 8; }
+    if (!Exists(ProgramPath()) || IsFolder(ProgramPath()) || !IsFolder(here)) { return 9; }
+
+    let work = TempFolder(here, "host-test-");
+    let deep = Combine(Combine(work, "one"), "two");
+    MakeFolders(deep);
+    WriteText(Combine(deep, "b.txt"), "second\n");
+    WriteText(Combine(deep, "a.txt"), "first\n");
+    WriteText(Combine(deep, "C.txt"), "third\n");
+    let names = Sorted(deep);
+    if (Join(in names, ",") != "C.txt,a.txt,b.txt") { return 10; }
+    Replace(Combine(deep, "a.txt"), Combine(deep, "b.txt"));
+    let moved = ReadFile(Combine(deep, "b.txt"));
+    if (Text(in moved) != "first\n" || Exists(Combine(deep, "a.txt"))) { return 11; }
+
+    let tool = FindProgram("nasm");
+    if (tool == "" || !Exists(tool) || FindProgram("no-such-program-here") != "") { return 12; }
+    let said = Combine(work, "out.txt");
+    if (Run(in ["nasm", "-v"], "", "", said, "", 0) != 0) { return 13; }
+    let version = ReadFile(said);
+    if (!Text(in version).StartsWith("NASM version")) { return 14; }
+    // A failing program: errors and output share one file.
+    let status = Run(in ["nasm", "missing-file.asm"], deep, "", said, said, 0);
+    let complaint = ReadFile(said);
+    if (status == 0 || !Text(in complaint).Contains("missing-file.asm")) { return 15; }
+
+    SetVariable("SLURB_HOST_TEST", "a value");
+    if (Variable("SLURB_HOST_TEST") != "a value" || Variable("SLURB_HOST_UNSET") != "") { return 16; }
+    let began = Micros();
+    // This program repeats itself as a child that sleeps or echoes.
+    let me = ProgramPath();
+    WriteText(Combine(work, "in.txt"), "from a file");
+    if (Run(in [me.Copy(), "echo", "two words", "quote\"d"], work, Combine(work, "in.txt"), said, "", 0) != 7) { return 17; }
+    let echoed = ReadFile(said);
+    if (Text(in echoed) != "two words|quote\"d|a value|from a file\n") { Print(Text(in echoed)); return 18; }
+    if (Run(in [me.Copy(), "sleep"], "", "", "", "", 300) != Expired()) { return 19; }
+    let mut first = Start(in [me.Copy(), "nap"], "", "", "", "");
+    let mut second = Start(in [me.Copy(), "nap"], "", "", "", "");
+    if (first.Poll() || second.Poll()) { return 20; }
+    if (first.Wait(0) != 3 || second.Wait(5000) != 3) { return 21; }
+    let took = (Micros() - began) / 1000;
+    if (took < 300 || took > 5000) { return 22; }
+    RemoveTree(work);
+    if (Exists(work)) { return 23; }
+    Print($"host ok ({(Windows() ? "windows" : "linux")}, {Processors()} processors, {took} ms)\n");
+    return 0;
+}
+
+// The child modes of the test above.
+public int Helper(in Vector<string> args) {
+    if (args[0] == "sleep") { Timer.Sleep(20000); return 0; }
+    if (args[0] == "nap") { Timer.Sleep(400); return 3; }
+    let text = File.ReadText("in.txt");
+    Print($"{args[1]}|{args[2]}|{Variable("SLURB_HOST_TEST")}|{text}\n");
+    return 7;
+}

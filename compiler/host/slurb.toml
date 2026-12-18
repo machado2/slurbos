@@ -1,0 +1,15 @@
+[package]
+name = "host"
+version = "0.1.0"
+
+[[target]]
+name = "run"
+kind = "test"
+entry = "HostTest.Main"
+sources = ["text.slurb", "paths.slurb", "sha256.slurb", "tests/run.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]

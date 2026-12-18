@@ -1,0 +1,220 @@
+module Host;
+
+bool Slash(byte b) => b == 47 || (b == 92 && Windows());
+
+public string Separator() => Windows() ? "\\" : "/";
+
+// Order by bytes: negative, zero or positive.
+public int Compare(string a, string b) {
+    let x = a.Utf8Bytes();
+    let y = b.Utf8Bytes();
+    let mut i = 0;
+    while (i < x.Count && i < y.Count) {
+        if (x[i] != y[i]) { return (int)x[i] - (int)y[i]; }
+        i += 1;
+    }
+    return x.Count - y.Count;
+}
+
+void SortRange(ref Vector<string> items, ref Vector<string> spare, int first, int end) {
+    if (end - first < 2) { return; }
+    let mid = (first + end) / 2;
+    SortRange(ref items, ref spare, first, mid);
+    SortRange(ref items, ref spare, mid, end);
+    let mut a = first;
+    let mut b = mid;
+    let mut at = first;
+    while (a < mid || b < end) {
+        if (b == end || (a < mid && Compare(items[a].Copy(), items[b].Copy()) <= 0)) {
+            spare.Set(at, items[a].Copy()); a += 1;
+        } else {
+            spare.Set(at, items[b].Copy()); b += 1;
+        }
+        at += 1;
+    }
+    at = first;
+    while (at < end) { items.Set(at, spare[at].Copy()); at += 1; }
+}
+
+public void Sort(ref Vector<string> items) {
+    let mut spare = Vector<string>();
+    foreach (item in items) { spare.Add(item.Copy()); }
+    let count = items.Count;
+    SortRange(ref items, ref spare, 0, count);
+}
+
+// The byte offset after the root of an absolute path, or zero.
+int Root(in Vector<byte> path) {
+    if (Windows()) {
+        if (path.Count >= 3 && path[1] == 58 && Slash(path[2].Copy())) { return 3; }
+        return 0;
+    }
+    return path.Count >= 1 && path[0] == 47 ? 1 : 0;
+}
+
+public bool IsAbsolute(string path) {
+    let bytes = Bytes(path);
+    return Root(in bytes) > 0;
+}
+
+int LastSlash(in Vector<byte> path) {
+    let mut i = path.Count - 1;
+    while (i >= 0) {
+        if (Slash(path[i].Copy())) { return i; }
+        i -= 1;
+    }
+    return -1;
+}
+
+// The folder that holds a path: "." for a bare name, the root for a root.
+public string Parent(string path) {
+    let bytes = Bytes(path);
+    let cut = LastSlash(in bytes);
+    if (cut < 0) { return "."; }
+    let root = Root(in bytes);
+    if (cut < root) { return TextOf(in bytes, 0, root); }
+    return TextOf(in bytes, 0, cut);
+}
+
+public string Leaf(string path) {
+    let bytes = Bytes(path);
+    return TextOf(in bytes, LastSlash(in bytes) + 1, bytes.Count);
+}
+
+int LastDot(in Vector<byte> name) {
+    let mut i = name.Count - 1;
+    while (i > 0) {
+        if (name[i] == 46) { return i; }
+        i -= 1;
+    }
+    return name.Count;
+}
+
+// The last suffix of the final name with its dot, or nothing.
+public string Suffix(string path) {
+    let name = Bytes(Leaf(path));
+    return TextOf(in name, LastDot(in name), name.Count);
+}
+
+public string Stem(string path) {
+    let name = Bytes(Leaf(path));
+    return TextOf(in name, 0, LastDot(in name));
+}
+
+public string Combine(string folder, string name) {
+    if (IsAbsolute(name) || folder == "") { return name; }
+    let bytes = Bytes(folder);
+    if (Slash(bytes[bytes.Count - 1].Copy())) { return $"{folder}{name}"; }
+    return $"{folder}{Separator()}{name}";
+}
+
+// An absolute path without "." and ".." steps, in the host's spelling.
+// Links are left as they are written.
+public string Absolute(string path) {
+    let full = Bytes(IsAbsolute(path) ? path : Combine(CurrentFolder(), path));
+    let root = Root(in full);
+    let mut steps = Vector<string>();
+    let mut first = root;
+    let mut i = root;
+    while (i <= full.Count) {
+        if (i == full.Count || Slash(full[i].Copy())) {
+            let step = TextOf(in full, first, i);
+            if (step == "..") {
+                if (steps.Count > 0) { _ = steps.RemoveAt(steps.Count - 1); }
+            } else if (step != "" && step != ".") { steps.Add(step); }
+            first = i + 1;
+        }
+        i += 1;
+    }
+    let mut head = TextOf(in full, 0, root);
+    if (Windows()) { head = $"{TextOf(in full, 0, 2)}\\"; }
+    return $"{head}{Join(in steps, Separator())}";
+}
+
+// A path with forward slashes, as archives and reports spell it.
+public string Posix(string path) {
+    let mut bytes = Bytes(path);
+    let mut i = 0;
+    while (i < bytes.Count) {
+        if (bytes[i] == 92) { bytes.Set(i, (byte)47); }
+        i += 1;
+    }
+    return Text(in bytes);
+}
+
+// The path below a folder that contains it, with forward slashes.
+public string Below(string path, string folder) {
+    let whole = Bytes(path);
+    let base = Bytes(folder);
+    if (whole.Count <= base.Count) { fail HostError.Path; }
+    let mut i = 0;
+    while (i < base.Count) {
+        if (whole[i] != base[i]) { fail HostError.Path; }
+        i += 1;
+    }
+    if (!Slash(whole[base.Count].Copy())) { fail HostError.Path; }
+    return Posix(TextOf(in whole, base.Count + 1, whole.Count));
+}
+
+public void MakeFolders(string path) {
+    if (IsFolder(path)) { return; }
+    let parent = Parent(path);
+    if (parent != path && parent != "." && !IsFolder(parent)) { MakeFolders(parent); }
+    _ = CreateFolder(path);
+    if (!IsFolder(path)) { fail HostError.File(path); }
+}
+
+// Remove a file or a whole folder. A missing path is already removed.
+public void RemoveTree(string path) {
+    if (!IsFolder(path)) { RemoveFile(path); return; }
+    let names = List(path);
+    foreach (name in names) { RemoveTree(Combine(path, name.Copy())); }
+    RemoveFolder(path);
+}
+
+// A new, empty folder under a parent, named with the prefix.
+public string TempFolder(string parent, string prefix) {
+    let mut attempt = 0;
+    while (attempt < 1000) {
+        let path = Combine(parent, $"{prefix}{ProcessId()}-{Micros() % 1000000000}-{attempt}");
+        if (CreateFolder(path)) { return path; }
+        attempt += 1;
+    }
+    fail HostError.File(parent);
+}
+
+public void WriteFile(string path, in Vector<byte> data) {
+    File.WriteBytes(path, data.Clone());
+}
+
+public void WriteText(string path, string text) {
+    File.WriteBytes(path, Bytes(text));
+}
+
+// Replace a file in one step, so no reader sees half of it.
+public void Publish(string path, in Vector<byte> data) {
+    let staged = $"{path}.{ProcessId()}-{Micros() % 1000000000}.tmp";
+    File.WriteBytes(staged, data.Clone());
+    Replace(staged, path);
+}
+
+public void CopyFile(string source, string target) {
+    File.WriteBytes(target, File.ReadBytes(source));
+}
+
+public Vector<string> Sorted(string folder) {
+    let mut names = List(folder);
+    Sort(ref names);
+    return names;
+}
+
+// Run a program to its end. Empty paths leave a stream or the folder as
+// they are in this process. The result is the exit status. With a limit
+// in milliseconds above zero, a program still running then is stopped
+// and the result is Expired().
+public int Run(in Vector<string> command, string folder, string input, string output, string errors, int limit) {
+    let mut child = Start(in command, folder, input, output, errors);
+    return child.Wait(limit);
+}
+
+public int Expired() => -2147483648;

@@ -1,0 +1,341 @@
+module Host;
+
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+extern "native" int MultiByteToWideChar(int page, int flags, long text, int size, long wide, int count);
+extern "native" int WideCharToMultiByte(int page, int flags, long wide, int count, long text, int size, long fill, long used);
+extern "native" int CreateProcessW(long app, long command, long process, long thread, int inherit,
+    int flags, long environment, long folder, long startup, long information);
+extern "native" int WaitForSingleObject(long handle, int milliseconds);
+extern "native" int GetExitCodeProcess(long handle, long code);
+extern "native" int TerminateProcess(long handle, int code);
+extern "native" int CloseHandle(long handle);
+extern "native" long GetStdHandle(int which);
+extern "native" long CreateFileW(long path, int access, int share, long security,
+    int disposition, int flags, long template);
+extern "native" int GetFileAttributesW(long path);
+extern "native" long FindFirstFileW(long pattern, long found);
+extern "native" int FindNextFileW(long search, long found);
+extern "native" int FindClose(long search);
+extern "native" int CreateDirectoryW(long path, long security);
+extern "native" int RemoveDirectoryW(long path);
+extern "native" int DeleteFileW(long path);
+extern "native" int SetFileAttributesW(long path, int attributes);
+extern "native" int MoveFileExW(long source, long target, int flags);
+extern "native" int GetCurrentDirectoryW(int size, long text);
+extern "native" int GetModuleFileNameW(long image, long text, int size);
+extern "native" int GetEnvironmentVariableW(long name, long text, int size);
+extern "native" int SetEnvironmentVariableW(long name, long text);
+extern "native" int SearchPathW(long path, long name, long extension, int size, long text, long part);
+extern "native" int QueryPerformanceCounter(long count);
+extern "native" int QueryPerformanceFrequency(long count);
+extern "native" int GetCurrentProcessId();
+extern "native" int GetActiveProcessorCount(int group);
+
+public bool Windows() => true;
+
+public class Block : Drop {
+    public long Data;
+    public int Length;
+    public Block(int size) {
+        if (size < 1 || size > 67108864) { fail HostError.Memory; }
+        Length = size;
+        unsafe { Data = (long)calloc((ulong)size, 1); }
+        if (Data == 0) { fail HostError.Memory; }
+    }
+    mut void Drop() { unsafe { free((void*)Data); } }
+}
+
+public Block Utf8(string s) {
+    let bytes = s.Utf8Bytes();
+    let result = Block(bytes.Count + 1);
+    unsafe {
+        let p = (byte*)result.Data;
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (bytes[i] == (byte)0) { fail HostError.Path; }
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+    }
+    return result;
+}
+
+// The text of count bytes of native memory.
+public string Native(long data, int count) {
+    let mut bytes = Vector<byte>();
+    unsafe {
+        let p = (byte*)data;
+        let mut i = 0;
+        while (i < count) { bytes.Add(*(p + i)); i += 1; }
+    }
+    return Text(in bytes);
+}
+
+Block Wide(string text) {
+    let bytes = Utf8(text);
+    let count = text.Utf8Bytes().Count + 1;
+    let result = Block(2 * count);
+    unsafe {
+        if (MultiByteToWideChar(65001, 8, bytes.Data, -1, result.Data, count) == 0) { fail HostError.Path; }
+    }
+    return result;
+}
+
+// The text of a UTF-16 string that ends in a zero unit.
+string Narrow(long wide) {
+    unsafe {
+        let size = WideCharToMultiByte(65001, 0, wide, -1, 0, 0, 0, 0);
+        if (size <= 0) { fail HostError.Text; }
+        let out = Block(size);
+        WideCharToMultiByte(65001, 0, wide, -1, out.Data, size, 0, 0);
+        return Native(out.Data, size - 1);
+    }
+}
+
+public bool Exists(string path) {
+    let name = Wide(path);
+    unsafe { return GetFileAttributesW(name.Data) != -1; }
+}
+
+public bool IsFolder(string path) {
+    let name = Wide(path);
+    unsafe {
+        let attributes = GetFileAttributesW(name.Data);
+        return attributes != -1 && (attributes & 16) != 0;
+    }
+}
+
+// The names in a folder, in no particular order.
+public Vector<string> List(string folder) {
+    let pattern = Wide($"{folder}\\*");
+    let found = Block(592);
+    let mut names = Vector<string>();
+    unsafe {
+        let search = FindFirstFileW(pattern.Data, found.Data);
+        if (search == -1) { fail HostError.File(folder); }
+        let mut more = true;
+        while (more) {
+            let name = Narrow(found.Data + 44);
+            if (name != "." && name != "..") { names.Add(name); }
+            more = FindNextFileW(search, found.Data) != 0;
+        }
+        FindClose(search);
+    }
+    return names;
+}
+
+// True when this call made the folder.
+public bool CreateFolder(string path) {
+    let name = Wide(path);
+    unsafe { return CreateDirectoryW(name.Data, 0) != 0; }
+}
+
+public void RemoveFolder(string path) {
+    let name = Wide(path);
+    unsafe { RemoveDirectoryW(name.Data); }
+}
+
+public void RemoveFile(string path) {
+    let name = Wide(path);
+    unsafe {
+        if (DeleteFileW(name.Data) == 0 && GetFileAttributesW(name.Data) != -1) {
+            // A read-only file needs its attribute cleared first.
+            SetFileAttributesW(name.Data, 128);
+            if (DeleteFileW(name.Data) == 0) { fail HostError.File(path); }
+        }
+    }
+}
+
+public void Replace(string source, string target) {
+    let from = Wide(source);
+    let to = Wide(target);
+    unsafe {
+        if (MoveFileExW(from.Data, to.Data, 1) == 0) { fail HostError.File(target); }
+    }
+}
+
+public void MarkExecutable(string path) { }
+
+public string CurrentFolder() {
+    let text = Block(65536);
+    unsafe {
+        if (GetCurrentDirectoryW(32768, text.Data) == 0) { fail HostError.Path; }
+    }
+    return Narrow(text.Data);
+}
+
+public string ProgramPath() {
+    let text = Block(65536);
+    unsafe {
+        if (GetModuleFileNameW(0, text.Data, 32768) == 0) { fail HostError.Path; }
+    }
+    return Narrow(text.Data);
+}
+
+// The value of an environment variable, or nothing when it is not set.
+public string Variable(string name) {
+    let key = Wide(name);
+    let text = Block(65536);
+    unsafe {
+        let size = GetEnvironmentVariableW(key.Data, text.Data, 32768);
+        if (size <= 0 || size >= 32768) { return ""; }
+    }
+    return Narrow(text.Data);
+}
+
+// Programs started later see the value. Nothing removes the variable.
+public void SetVariable(string name, string value) {
+    let key = Wide(name);
+    let text = Wide(value);
+    let mut data: long = 0;
+    if (value != "") { data = text.Data; }
+    unsafe { SetEnvironmentVariableW(key.Data, data); }
+}
+
+// The file a program name starts, or nothing when the path has none.
+public string FindProgram(string name) {
+    let key = Wide(name);
+    let extension = Wide(".exe");
+    let text = Block(65536);
+    unsafe {
+        let size = SearchPathW(0, key.Data, extension.Data, 32768, text.Data, 0);
+        if (size <= 0 || size >= 32768) { return ""; }
+    }
+    return Narrow(text.Data);
+}
+
+// Microseconds on a clock that never goes back.
+public long Micros() {
+    let words = Block(16);
+    unsafe {
+        QueryPerformanceCounter(words.Data);
+        QueryPerformanceFrequency(words.Data + 8);
+        let count = *((long*)words.Data);
+        let rate = *((long*)(words.Data + 8));
+        return count / rate * 1000000 + count % rate * 1000000 / rate;
+    }
+}
+
+public int ProcessId() { unsafe { return GetCurrentProcessId(); } }
+
+public int Processors() { unsafe { return GetActiveProcessorCount(65535); } }
+
+// One argument as CreateProcess and the C runtime of the child split it.
+string Quoted(string argument) {
+    let mut plain = argument.Count > 0;
+    foreach (b in argument.Utf8Bytes()) {
+        if (b == 32 || b == 9 || b == 34) { plain = false; }
+    }
+    if (plain) { return argument; }
+    let mut out = "\"";
+    let mut slashes = 0;
+    foreach (c in argument.Scalars()) {
+        if (c == '\\') { slashes += 1; out = $"{out}\\"; continue; }
+        if (c == '"') {
+            let mut i = 0;
+            while (i < slashes + 1) { out = $"{out}\\"; i += 1; }
+        }
+        slashes = 0;
+        out = $"{out}{c}";
+    }
+    let mut i = 0;
+    while (i < slashes) { out = $"{out}\\"; i += 1; }
+    return $"{out}\"";
+}
+
+long Stream(string path, bool write, int standard) {
+    if (path == "") { unsafe { return GetStdHandle(standard); } }
+    let name = Wide(path);
+    let security = Block(24);
+    unsafe {
+        *((int*)security.Data) = 24;
+        *((int*)(security.Data + 16)) = 1;
+        // GENERIC_WRITE and CREATE_ALWAYS, or GENERIC_READ and OPEN_EXISTING.
+        let handle = write ? CreateFileW(name.Data, 0x40000000, 3, security.Data, 2, 128, 0)
+                           : CreateFileW(name.Data, -2147483648, 3, security.Data, 3, 128, 0);
+        if (handle == -1) { fail HostError.File(path); }
+        return handle;
+    }
+}
+
+// A started program. Poll it, wait for it or stop it. A program that is
+// neither waited for nor stopped keeps running after this value is gone.
+public class Child : Drop {
+    long process;
+    public bool Done;
+    public int Status;
+    public Child(long handle) { process = handle; Done = false; Status = 0; }
+    mut void Finish(int status) {
+        Status = status;
+        Done = true;
+        unsafe { CloseHandle(process); }
+        process = 0;
+    }
+    // True once the program has ended. Status then holds its exit status.
+    public mut bool Poll() {
+        if (Done) { return true; }
+        let code = Block(4);
+        unsafe {
+            if (WaitForSingleObject(process, 0) != 0) { return false; }
+            GetExitCodeProcess(process, code.Data);
+            Finish(*((int*)code.Data));
+        }
+        return true;
+    }
+    public mut void Stop() {
+        if (Done) { return; }
+        unsafe {
+            TerminateProcess(process, 1);
+            WaitForSingleObject(process, -1);
+        }
+        Finish(Expired());
+    }
+    // Wait for the end. A limit in milliseconds above zero stops a
+    // program that is still running then, and the status is Expired().
+    public mut int Wait(int limit) {
+        if (Done) { return Status; }
+        let code = Block(4);
+        unsafe {
+            if (WaitForSingleObject(process, limit > 0 ? limit : -1) == 0) {
+                GetExitCodeProcess(process, code.Data);
+                Finish(*((int*)code.Data));
+            }
+        }
+        Stop();
+        return Status;
+    }
+    mut void Drop() {
+        if (process != 0) { unsafe { CloseHandle(process); } }
+    }
+}
+
+// Start a program. Empty paths leave a stream or the folder as they are
+// in this process. The same path for output and errors shares one file.
+public Child Start(in Vector<string> command, string folder, string input, string output, string errors) {
+    let mut line = "";
+    foreach (part in command) { line = line == "" ? Quoted(part) : $"{line} {Quoted(part)}"; }
+    let text = Wide(line);
+    let place = Wide(folder == "" ? "." : folder);
+    let startup = Block(104);
+    let information = Block(24);
+    let source = Stream(input, false, -10);
+    let target = Stream(output, true, -11);
+    let report = errors == output && output != "" ? target : Stream(errors, true, -12);
+    unsafe {
+        *((int*)startup.Data) = 104;
+        *((int*)(startup.Data + 60)) = 256;
+        *((long*)(startup.Data + 80)) = source;
+        *((long*)(startup.Data + 88)) = target;
+        *((long*)(startup.Data + 96)) = report;
+        let mut home: long = 0;
+        if (folder != "") { home = place.Data; }
+        let started = CreateProcessW(0, text.Data, 0, 0, 1, 0, 0, home, startup.Data, information.Data);
+        if (input != "") { CloseHandle(source); }
+        if (output != "") { CloseHandle(target); }
+        if (errors != "" && errors != output) { CloseHandle(report); }
+        if (started == 0) { fail HostError.Launch(command[0].Copy()); }
+        CloseHandle(*((long*)(information.Data + 8)));
+        return Child(*((long*)information.Data));
+    }
+}

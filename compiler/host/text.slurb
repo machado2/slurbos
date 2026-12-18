@@ -1,0 +1,75 @@
+module Host;
+
+public enum HostError { Text, Memory, Path, Launch(string program), File(string path) }
+
+// Joining one character at a time would copy a quadratic number of bytes.
+string JoinText(in Vector<string> blocks, int first, int end) {
+    if (end == first) { return ""; }
+    if (end == first + 1) { return blocks[first].Copy(); }
+    let mid = (first + end) / 2;
+    let a = JoinText(in blocks, first, mid);
+    let b = JoinText(in blocks, mid, end);
+    return $"{a}{b}";
+}
+
+// The text of UTF-8 bytes from first up to end. Tools read only what
+// they wrote or what an assembler printed, so a bad sequence is an error.
+public string TextOf(in Vector<byte> data, int first, int end) {
+    let mut blocks = Vector<string>();
+    let mut run = "";
+    let mut size = 0;
+    let mut i = first;
+    while (i < end) {
+        let lead = (int)data[i].Copy();
+        i += 1;
+        let mut value = lead;
+        if (lead >= 128) {
+            if (lead < 194 || lead > 244) { fail HostError.Text; }
+            let count = lead < 224 ? 1 : (lead < 240 ? 2 : 3);
+            value = lead & (63 >> count);
+            let mut j = 0;
+            while (j < count) {
+                if (i == end || data[i] < 128 || data[i] > 191) { fail HostError.Text; }
+                value = value * 64 + ((int)data[i].Copy() & 63);
+                j += 1; i += 1;
+            }
+            if ((count == 2 && value < 2048) || (count == 3 && value < 65536) ||
+                (value >= 55296 && value <= 57343) || value > 1114111) { fail HostError.Text; }
+        }
+        run = $"{run}{(char)value}";
+        size += 1;
+        if (size == 32) { blocks.Add(run); run = ""; size = 0; }
+    }
+    if (size > 0) { blocks.Add(run); }
+    return JoinText(in blocks, 0, blocks.Count);
+}
+
+public string Text(in Vector<byte> data) => TextOf(in data, 0, data.Count);
+
+public Vector<byte> Bytes(string text) {
+    let mut data = Vector<byte>();
+    foreach (b in text.Utf8Bytes()) { data.Add(b); }
+    return data;
+}
+
+public void Append(ref Vector<byte> data, string text) {
+    foreach (b in text.Utf8Bytes()) { data.Add(b); }
+}
+
+public string Join(in Vector<string> parts, string separator) {
+    let mut blocks = Vector<string>();
+    let mut i = 0;
+    while (i < parts.Count) {
+        blocks.Add(i == 0 ? parts[i].Copy() : $"{separator}{parts[i]}");
+        i += 1;
+    }
+    return JoinText(in blocks, 0, blocks.Count);
+}
+
+public Vector<byte> ReadFile(string path) {
+    let raw = File.ReadBytes(path);
+    let mut data = Vector<byte>();
+    data.Reserve(raw.Count);
+    foreach (b in raw) { data.Add(b); }
+    return data;
+}

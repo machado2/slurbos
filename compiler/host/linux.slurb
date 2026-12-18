@@ -1,0 +1,306 @@
+module Host;
+
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+extern "native" ulong strlen(long text);
+extern "native" int fork();
+extern "native" int execvp(long file, long arguments);
+extern "native" void _exit(int status);
+extern "native" int waitpid(int process, long status, int options);
+extern "native" int kill(int process, int signal);
+extern "native" int open(long path, int flags, int mode);
+extern "native" int close(int fd);
+extern "native" int dup2(int from, int to);
+extern "native" int chdir(long path);
+extern "native" int access(long path, int mode);
+extern "native" int stat(long path, long info);
+extern "native" long opendir(long path);
+extern "native" long readdir(long folder);
+extern "native" int closedir(long folder);
+extern "native" int mkdir(long path, int mode);
+extern "native" int rmdir(long path);
+extern "native" int unlink(long path);
+extern "native" int rename(long source, long target);
+extern "native" int chmod(long path, int mode);
+extern "native" long getcwd(long text, ulong size);
+extern "native" long readlink(long path, long text, ulong size);
+extern "native" long getenv(long name);
+extern "native" int setenv(long name, long value, int replace);
+extern "native" int unsetenv(long name);
+extern "native" int clock_gettime(int clock, long time);
+extern "native" int getpid();
+extern "native" long sysconf(int name);
+
+public bool Windows() => false;
+
+public class Block : Drop {
+    public long Data;
+    public int Length;
+    public Block(int size) {
+        if (size < 1 || size > 67108864) { fail HostError.Memory; }
+        Length = size;
+        unsafe { Data = (long)calloc((ulong)size, 1); }
+        if (Data == 0) { fail HostError.Memory; }
+    }
+    mut void Drop() { unsafe { free((void*)Data); } }
+}
+
+public Block Utf8(string s) {
+    let bytes = s.Utf8Bytes();
+    let result = Block(bytes.Count + 1);
+    unsafe {
+        let p = (byte*)result.Data;
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (bytes[i] == (byte)0) { fail HostError.Path; }
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+    }
+    return result;
+}
+
+// The text of count bytes of native memory.
+public string Native(long data, int count) {
+    let mut bytes = Vector<byte>();
+    unsafe {
+        let p = (byte*)data;
+        let mut i = 0;
+        while (i < count) { bytes.Add(*(p + i)); i += 1; }
+    }
+    return Text(in bytes);
+}
+
+// The text of a string that ends in a zero byte.
+string Terminated(long data) {
+    unsafe { return Native(data, (int)strlen(data)); }
+}
+
+public bool Exists(string path) {
+    let name = Utf8(path);
+    unsafe { return access(name.Data, 0) == 0; }
+}
+
+public bool IsFolder(string path) {
+    let name = Utf8(path);
+    // Linux x86-64 struct stat holds the mode after three eight-byte words.
+    let info = Block(144);
+    unsafe {
+        return stat(name.Data, info.Data) == 0 && (*((int*)(info.Data + 24)) & 0xf000) == 0x4000;
+    }
+}
+
+// The names in a folder, in no particular order.
+public Vector<string> List(string folder) {
+    let name = Utf8(folder);
+    let mut names = Vector<string>();
+    unsafe {
+        let search = opendir(name.Data);
+        if (search == 0) { fail HostError.File(folder); }
+        let mut entry = readdir(search);
+        while (entry != 0) {
+            // The name follows the inode, the offset, the length and the type.
+            let found = Terminated(entry + 19);
+            if (found != "." && found != "..") { names.Add(found); }
+            entry = readdir(search);
+        }
+        closedir(search);
+    }
+    return names;
+}
+
+// True when this call made the folder.
+public bool CreateFolder(string path) {
+    let name = Utf8(path);
+    unsafe { return mkdir(name.Data, 493) == 0; }
+}
+
+public void RemoveFolder(string path) {
+    let name = Utf8(path);
+    unsafe { rmdir(name.Data); }
+}
+
+public void RemoveFile(string path) {
+    let name = Utf8(path);
+    unsafe {
+        if (unlink(name.Data) != 0 && access(name.Data, 0) == 0) { fail HostError.File(path); }
+    }
+}
+
+public void Replace(string source, string target) {
+    let from = Utf8(source);
+    let to = Utf8(target);
+    unsafe {
+        if (rename(from.Data, to.Data) != 0) { fail HostError.File(target); }
+    }
+}
+
+public void MarkExecutable(string path) {
+    let name = Utf8(path);
+    unsafe {
+        if (chmod(name.Data, 493) != 0) { fail HostError.File(path); }
+    }
+}
+
+public string CurrentFolder() {
+    let text = Block(8192);
+    unsafe {
+        if (getcwd(text.Data, 8192) == 0) { fail HostError.Path; }
+    }
+    return Terminated(text.Data);
+}
+
+public string ProgramPath() {
+    let link = Utf8("/proc/self/exe");
+    let text = Block(8192);
+    unsafe {
+        let size = readlink(link.Data, text.Data, 8191);
+        if (size <= 0) { fail HostError.Path; }
+        return Native(text.Data, (int)size);
+    }
+}
+
+// The value of an environment variable, or nothing when it is not set.
+public string Variable(string name) {
+    let key = Utf8(name);
+    unsafe {
+        let value = getenv(key.Data);
+        if (value == 0) { return ""; }
+        return Terminated(value);
+    }
+}
+
+// Programs started later see the value. Nothing removes the variable.
+public void SetVariable(string name, string value) {
+    let key = Utf8(name);
+    let text = Utf8(value);
+    unsafe {
+        if (value == "") { unsetenv(key.Data); }
+        else { setenv(key.Data, text.Data, 1); }
+    }
+}
+
+// The file a program name starts, or nothing when the path has none.
+public string FindProgram(string name) {
+    if (name.Contains("/")) { return Exists(name) ? name : ""; }
+    let folders = Variable("PATH").Split(":");
+    foreach (folder in folders) {
+        let path = $"{(folder == "" ? "." : folder)}/{name}";
+        let file = Utf8(path);
+        unsafe {
+            if (access(file.Data, 1) == 0 && !IsFolder(path)) { return path; }
+        }
+    }
+    return "";
+}
+
+// Microseconds on a clock that never goes back.
+public long Micros() {
+    let time = Block(16);
+    unsafe {
+        clock_gettime(1, time.Data);
+        return *((long*)time.Data) * 1000000 + *((long*)(time.Data + 8)) / 1000;
+    }
+}
+
+public int ProcessId() { unsafe { return getpid(); } }
+
+public int Processors() {
+    unsafe {
+        let count = sysconf(84);
+        return count < 1 ? 1 : (int)count;
+    }
+}
+
+// A started program. Poll it, wait for it or stop it. A program that is
+// neither waited for nor stopped keeps running after this value is gone.
+public class Child {
+    int process;
+    public bool Done;
+    public int Status;
+    public Child(int id) { process = id; Done = false; Status = 0; }
+    // The exit status, 128 and the signal for a signal, as a shell counts.
+    mut bool Collect(int options) {
+        let word = Block(4);
+        unsafe {
+            let mut ended = waitpid(process, word.Data, options);
+            while (ended == -1 && options == 0) { ended = waitpid(process, word.Data, options); }
+            if (ended != process) { return false; }
+            let raw = *((int*)word.Data);
+            Status = (raw & 127) == 0 ? (raw >> 8) & 255 : 128 + (raw & 127);
+        }
+        Done = true;
+        return true;
+    }
+    // True once the program has ended. Status then holds its exit status.
+    public mut bool Poll() {
+        if (Done) { return true; }
+        return Collect(1);
+    }
+    public mut void Stop() {
+        if (Done) { return; }
+        unsafe { kill(process, 9); }
+        Collect(0);
+        Status = Expired();
+    }
+    // Wait for the end. A limit in milliseconds above zero stops a
+    // program that is still running then, and the status is Expired().
+    public mut int Wait(int limit) {
+        if (Done) { return Status; }
+        if (limit <= 0) { Collect(0); return Status; }
+        let end = Micros() + (long)limit * 1000;
+        let mut pause = 1;
+        while (!Collect(1)) {
+            if (Micros() >= end) { Stop(); return Status; }
+            Timer.Sleep(pause);
+            if (pause < 20) { pause += 1; }
+        }
+        return Status;
+    }
+}
+
+// Start a program. Empty paths leave a stream or the folder as they are
+// in this process. The same path for output and errors shares one file.
+public Child Start(in Vector<string> command, string folder, string input, string output, string errors) {
+    let mut texts = Vector<Block>();
+    let list = Block(8 * (command.Count + 1));
+    let mut i = 0;
+    foreach (part in command) {
+        let text = Utf8(part);
+        unsafe { *((long*)(list.Data + 8 * i)) = text.Data; }
+        texts.Add(text);
+        i += 1;
+    }
+    let place = Utf8(folder == "" ? "." : folder);
+    let source = Utf8(input == "" ? "." : input);
+    let target = Utf8(output == "" ? "." : output);
+    let report = Utf8(errors == "" ? "." : errors);
+    unsafe {
+        let id = fork();
+        if (id < 0) { fail HostError.Launch(command[0].Copy()); }
+        if (id == 0) {
+            // The new process only redirects its streams and replaces itself.
+            if (input != "") {
+                let fd = open(source.Data, 0, 0);
+                if (fd < 0 || dup2(fd, 0) < 0) { _exit(126); }
+                close(fd);
+            }
+            // O_WRONLY | O_CREAT | O_TRUNC, mode 0644
+            if (output != "") {
+                let fd = open(target.Data, 577, 420);
+                if (fd < 0 || dup2(fd, 1) < 0) { _exit(126); }
+                if (errors == output && dup2(fd, 2) < 0) { _exit(126); }
+                close(fd);
+            }
+            if (errors != "" && errors != output) {
+                let fd = open(report.Data, 577, 420);
+                if (fd < 0 || dup2(fd, 2) < 0) { _exit(126); }
+                close(fd);
+            }
+            if (folder != "" && chdir(place.Data) != 0) { _exit(126); }
+            execvp(*((long*)list.Data), list.Data);
+            _exit(127);
+        }
+        return Child(id);
+    }
+}
