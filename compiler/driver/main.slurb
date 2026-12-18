@@ -1,0 +1,408 @@
+module Host;
+
+string Unreadable(string file, AnyError error) {
+    return match error.As<TomlError>() {
+        Some(TomlError.Syntax(line)) => $"{file}:{line}: invalid manifest",
+        Some(TomlError.Duplicate(key)) => $"{file}: {key} is set twice",
+        None => $"{file}: unreadable manifest",
+    };
+}
+
+// The manifest of a package folder.
+Json Manifest(string path) {
+    let file = Combine(path, "slurb.toml");
+    if (!Exists(file)) { fail Stop($"{file}: no package manifest"); }
+    let read = try ParseToml(in ReadFile(file));
+    let package = read catch (e) => { fail Stop(Unreadable(file, e)); };
+    let named = package.Has("package") && package.Get("package").Kind == 5 &&
+        Word(package.Get("package"), "name") != "" && Word(package.Get("package"), "version") != "";
+    if (!named) { fail Stop("package name and version are required"); }
+    return package;
+}
+
+// A text member, or nothing when it is absent or not a text.
+string Word(in Json table, string key) {
+    if (table.Kind != 5 || !table.Has(key) || table.Get(key).Kind != 3) { return ""; }
+    return table.Member(key);
+}
+
+bool TargetName(string name) {
+    let mut any = false;
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45)) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+bool LibraryWord(string name) {
+    let mut any = false;
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45 ||
+            b == 46 || b == 43)) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+// The sources and native libraries one table of a target names.
+void Gather(in Json part, string name, string folder, bool chosen, ref Target target) {
+    if (part.Has("sources")) {
+        let paths = part.Get("sources");
+        let mut valid = paths.Kind == 4;
+        foreach (p in paths.Items) { if (p.Kind != 3 || Suffix(p.Text()) != ".slurb") { valid = false; } }
+        if (!valid) { fail Stop($"{name}: expected .slurb sources"); }
+        if (chosen) { foreach (p in paths.Items) { target.Sources.Add(Spelled(Combine(folder, p.Text()))); } }
+    }
+    if (part.Has("native")) {
+        let libraries = part.Get("native");
+        let mut valid = libraries.Kind == 4;
+        foreach (l in libraries.Items) { if (l.Kind != 3 || !LibraryWord(l.Text())) { valid = false; } }
+        if (!valid) { fail Stop($"{name}: expected native library names"); }
+        if (chosen) { foreach (l in libraries.Items) { target.Libraries.Add(l.Text()); } }
+    }
+}
+
+// The targets to build: the one selected, the tests, or all of them. A
+// single source file is a program that uses the C library.
+Vector<Target> Targets(string path, string selected, bool testing, in Json package) {
+    let mut targets = Vector<Target>();
+    if (!IsFolder(path)) {
+        if (selected != "") { fail Stop("--target requires a package"); }
+        let mut target = Target(Stem(path), "exe");
+        target.Sources.Add(path);
+        target.Libraries.Add("c");
+        targets.Add(target);
+        return targets;
+    }
+    if (!package.Has("target") || package.Get("target").Kind != 4) { fail Stop("the package has no targets"); }
+    let mut seen = Names();
+    foreach (table in package.Get("target").Items) {
+        let name = Word(in table, "name");
+        if (!TargetName(name) || !seen.Add(name)) { fail Stop($"invalid or duplicate target '{name}'"); }
+        let kind = Word(in table, "kind");
+        if (kind != "exe" && kind != "test" && kind != "dll") { fail Stop($"{name}: unsupported target kind {kind}"); }
+        if (table.Has("windowed") && (kind != "exe" || table.Get("windowed").Kind != 1)) {
+            fail Stop($"{name}: expected windowed to be a boolean on an executable target");
+        }
+        if (kind == "dll" && table.Has("entry")) { fail Stop($"{name}: a shared library omits entry"); }
+        if (selected != "" && name != selected) { continue; }
+        if (testing && kind != "test") { continue; }
+        // Add the host adapter to the shared sources before dependency
+        // scanning. The unused adapter never enters the symbol table.
+        let mut target = Target(name, kind);
+        target.Entry = Word(in table, "entry");
+        target.Windowed = table.Has("windowed") && table.Get("windowed").Bool();
+        Gather(in table, name, path, true, ref target);
+        if (table.Has("platform")) {
+            let platforms = table.Get("platform");
+            let mut valid = platforms.Kind == 5;
+            foreach (key in platforms.Keys) { if (key != "windows" && key != "linux") { valid = false; } }
+            if (!valid) { fail Stop($"{name}: expected windows or linux platform"); }
+            let mut p = 0;
+            while (p < platforms.Keys.Count) {
+                let part = platforms.Items[p];
+                let mut plain = part.Kind == 5;
+                foreach (key in part.Keys) { if (key != "native" && key != "sources") { plain = false; } }
+                if (!plain) { fail Stop($"{name}: expected platform sources and native libraries"); }
+                Gather(in part, name, path, platforms.Keys[p] == HostName(), ref target);
+                p += 1;
+            }
+        }
+        if (target.Sources.Count == 0) { fail Stop($"{name}: expected source paths"); }
+        targets.Add(target);
+    }
+    return targets;
+}
+
+// The libraries a build places beside a package's binaries: each file
+// with the package that provides it and where it was built.
+class Closure : Clone {
+    public Vector<string> Files;
+    public Vector<string> Owners;
+    public Vector<string> Origins;
+    public Closure() { Files = Vector<string>(); Owners = Vector<string>(); Origins = Vector<string>(); }
+    public int Find(string file) {
+        let mut i = 0;
+        while (i < Files.Count) {
+            if (Files[i] == file) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Add(string file, string owner, string origin) { Files.Add(file); Owners.Add(owner); Origins.Add(origin); }
+}
+
+// The library targets already built in this run.
+class Built {
+    public Vector<string> Keys;
+    public Vector<Closure> Closures;
+    public Built() { Keys = Vector<string>(); Closures = Vector<Closure>(); }
+    public int Find(string key) {
+        let mut i = 0;
+        while (i < Keys.Count) {
+            if (Keys[i] == key) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+}
+
+// What stays the same while a package's dependency graph is built.
+class Graph {
+    public string Stage;
+    public bool Debug;
+    public Built Done;
+    public Session Tools;
+    public Graph(string stage, bool debug) { Stage = stage; Debug = debug; Done = Built(); Tools = Session(); }
+}
+
+// Build each local dependency's shared library target, after that
+// package's own dependencies, and place the whole graph beside the
+// package's binaries, where they load it from. Returns the libraries of
+// the direct dependencies: a package imports only from those.
+Table Dependencies(string path, string directory, ref Graph graph, in Vector<string> chain, ref Closure closure) {
+    let mut libraries = Table();
+    if (!IsFolder(path)) { return libraries; }
+    let package = Manifest(path);
+    let name = Word(package.Get("package"), "name");
+    foreach (above in chain) { if (above == name) { fail Stop($"dependency cycle through package {name}"); } }
+    let mut identities = Names();
+    identities.Add(name);
+    let mut d = 0;
+    while (package.Has("dependencies") && d < package.Get("dependencies").Keys.Count) {
+        let key = package.Get("dependencies").Keys[d].Copy();
+        let spec = package.Get("dependencies").Items[d];
+        d += 1;
+        let mut plain = spec.Kind == 5 && Word(in spec, "path") != "" && Word(in spec, "target") != "";
+        if (plain) { foreach (member in spec.Keys) { if (member != "path" && member != "target" && member != "load") { plain = false; } } }
+        if (!plain) { fail Stop($"dependency {key}: expected path and target"); }
+        let mode = spec.Has("load") ? Word(in spec, "load") : "startup";
+        if (mode != "startup" && mode != "lazy") { fail Stop($"dependency {key}: load must be startup or lazy"); }
+        let root = Absolute(Combine(path, Word(in spec, "path")));
+        let other = Manifest(root);
+        let identity = Word(other.Get("package"), "name");
+        if (identity != key) { fail Stop($"dependency {key}: the package at {Word(in spec, "path")} is '{identity}'"); }
+        if (!identities.Add(identity)) { fail Stop($"conflicting providers of package {identity}"); }
+        let wanted = Word(in spec, "target");
+        let chosen = Targets(root, wanted, false, in other);
+        if (chosen.Count != 1 || chosen[0].Kind != "dll") {
+            fail Stop($"dependency {key}: '{wanted}' is not a shared library target");
+        }
+        let library = LibraryFile(wanted);
+        let slot = $"{root}\n{wanted}";
+        if (graph.Done.Find(slot) < 0) {
+            let built = TempFolder(graph.Stage, "tmp");
+            let mut inner = Closure();
+            let mut longer = chain.Clone();
+            longer.Add(name);
+            let needed = Dependencies(root, built, ref graph, in longer, ref inner);
+            let mut job = Job("dll", Combine(Combine(Combine(root, "build"), "slurb"), ".cache"), identity);
+            job.Debug = graph.Debug;
+            _ = CompileTarget(in chosen[0], built, in needed, in job, ref graph.Tools);
+            inner.Add(library, identity, Combine(built, library));
+            graph.Done.Keys.Add(slot);
+            graph.Done.Closures.Add(inner);
+        }
+        let inner = graph.Done.Closures[graph.Done.Find(slot)].Clone();
+        if (libraries.Has(library)) { fail Stop($"two dependencies provide {library}"); }
+        libraries.Set(library, mode);
+        let mut i = 0;
+        while (i < inner.Files.Count) {
+            // One file name names one package target in the whole graph.
+            let known = closure.Find(inner.Files[i].Copy());
+            if (known < 0) {
+                closure.Add(inner.Files[i].Copy(), inner.Owners[i].Copy(), inner.Origins[i].Copy());
+            } else if (closure.Origins[known] != inner.Origins[i]) {
+                fail Stop($"packages {closure.Owners[known]} and {inner.Owners[i]} both provide {inner.Files[i]}");
+            }
+            i += 1;
+        }
+    }
+    MakeFolders(directory);
+    let mut i = 0;
+    while (i < closure.Files.Count) {
+        let staged = Combine(directory, $"{closure.Files[i]}.tmp");
+        CopyFile(closure.Origins[i].Copy(), staged);
+        Replace(staged, Combine(directory, closure.Files[i].Copy()));
+        i += 1;
+    }
+    return libraries;
+}
+
+void Install(string output, string directory, string backup, ref Vector<string> changed) {
+    foreach (name in Sorted(output)) {
+        let destination = Combine(directory, name.Copy());
+        if (Exists(destination)) { CopyFile(destination, Combine(backup, name.Copy())); }
+        Replace(Combine(output, name.Copy()), destination);
+        changed.Add(name.Copy());
+    }
+}
+
+// Nothing in the previous installation changes until every target has
+// succeeded. Keep backups for rollback if a destination is locked.
+void Deliver(string output, string directory) {
+    let backup = Combine(Parent(output), "backup");
+    MakeFolders(backup);
+    let mut changed = Vector<string>();
+    let moved = try Install(output, directory, backup, ref changed);
+    moved catch (e) => {
+        let mut i = changed.Count - 1;
+        while (i >= 0) {
+            let old = Combine(backup, changed[i].Copy());
+            let destination = Combine(directory, changed[i].Copy());
+            if (Exists(old)) { Replace(old, destination); } else { RemoveFile(destination); }
+            i -= 1;
+        }
+        fail Stop($"{directory}: cannot replace the installed files");
+    };
+}
+
+class Request {
+    public string Command;
+    public string Path;
+    public string Target;
+    public bool Debug;
+    // The staging folder of this run, once there is one.
+    public string Stage;
+    // What "run" starts once the build is in place, and with which words.
+    public string Program;
+    public Vector<string> Words;
+    public Request() {
+        Command = ""; Path = ""; Target = ""; Debug = false; Stage = ""; Program = ""; Words = Vector<string>();
+    }
+}
+
+string Usage() {
+    let build = "usage: slurb [--version] [--target TARGET] [--debug | --release] {check,build,test} [path]\n";
+    return $"{build}       slurb [--target TARGET] [--debug | --release] run path [argument ...]\n";
+}
+
+int Work(ref Request request) {
+    let path = Absolute(request.Path != "" ? request.Path : CurrentFolder());
+    let folder = IsFolder(path);
+    if (!folder && (!Exists(path) || Suffix(path) != ".slurb")) { fail Stop($"{path}: expected a package folder or a .slurb file"); }
+    let directory = Combine(Combine(folder ? path : Parent(path), "build"), "slurb");
+    let spec = folder ? Manifest(path) : JNull();
+    let units = Targets(path, request.Target, request.Command == "test", in spec);
+    let package = folder ? Word(spec.Get("package"), "name") : Stem(path);
+    if (units.Count == 0) { fail Stop("no matching target"); }
+    if (request.Command == "run") {
+        if (units.Count != 1 || units[0].Kind == "dll") { fail Stop("run: name one program with --target"); }
+        request.Program = Combine(directory, $"{units[0].Name}{Exe()}");
+    }
+    MakeFolders(directory);
+    let stage = TempFolder(directory, ".build-");
+    request.Stage = stage;
+    let output = Combine(stage, "output");
+    let mut graph = Graph(stage, request.Debug);
+    let mut closure = Closure();
+    let libraries = Dependencies(path, output, ref graph, in Vector<string>(), ref closure);
+    foreach (unit in units) {
+        let mut job = Job(request.Command == "run" ? "build" : request.Command, Combine(directory, ".cache"), package);
+        job.Debug = request.Debug;
+        let status = CompileTarget(in unit, output, in libraries, in job, ref graph.Tools);
+        if (status != 0) {
+            Complain($"{unit.Name}: test exited with {status}\n");
+            return 1;
+        }
+    }
+    if (request.Command != "check") { Deliver(output, directory); }
+    if (request.Command == "build") {
+        foreach (unit in units) {
+            Print($"{Combine(directory, unit.Kind == "dll" ? LibraryFile(unit.Name) : $"{unit.Name}{Exe()}")}\n");
+        }
+    }
+    return 0;
+}
+
+// The message of a failure, as the tool reports it.
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a tool printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+        },
+    };
+}
+
+int Failed(AnyError error) {
+    Complain($"slurb: {Reason(error)}\n");
+    return 1;
+}
+
+// Remove the staging folder of a run whether or not it succeeded.
+int Staged(ref Request request) {
+    let done = try Work(ref request);
+    if (request.Stage != "") { RemoveTree(request.Stage); }
+    return done catch (e) => Failed(e);
+}
+
+// The built program with the words that followed its path, on this
+// process's own streams. Its exit status is the driver's.
+int Started(in Request request) {
+    let mut command = Vector<string>();
+    command.Add(request.Program);
+    foreach (word in request.Words) { command.Add(word.Copy()); }
+    let status = try Run(in command, "", "", "", "", 0);
+    return status catch (e) => Failed(e);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    // With no arguments this is the compiler: a module on standard input,
+    // assembly on standard output.
+    if (args.Count == 0) { return Run(in [Compiler()], "", "", "", "", 0); }
+    let mut request = Request();
+    let mut modes = 0;
+    let mut i = 0;
+    while (i < args.Count) {
+        let word = args[i].Copy();
+        i += 1;
+        if (request.Command == "run" && request.Path != "") {
+            // Everything after the path belongs to the program.
+            request.Words.Add(word);
+        } else if (word == "--version") {
+            Print($"Slurb 0.1 ({HostName()}-x86_64)\n");
+            return 0;
+        } else if (word == "-h" || word == "--help") {
+            Print(Usage());
+            return 0;
+        } else if (word == "--debug" || word == "--release") {
+            request.Debug = word == "--debug";
+            modes += 1;
+        } else if (word == "--target" && i < args.Count) {
+            request.Target = args[i].Copy();
+            i += 1;
+        } else if (word.StartsWith("--target=")) {
+            request.Target = Tail(word, 9);
+        } else if (word.StartsWith("-") || (request.Command != "" && request.Path != "")) {
+            Complain($"{Usage()}slurb: error: unrecognized arguments: {word}\n");
+            return 2;
+        } else if (request.Command == "") {
+            if (word != "check" && word != "build" && word != "test" && word != "run") {
+                Complain($"{Usage()}slurb: error: invalid command {word}\n");
+                return 2;
+            }
+            request.Command = word;
+        } else {
+            request.Path = word;
+        }
+    }
+    if (request.Command == "" || modes > 1) {
+        Complain($"{Usage()}slurb: error: expected one command and at most one of --debug and --release\n");
+        return 2;
+    }
+    if (request.Command == "run" && request.Path == "") {
+        Complain($"{Usage()}slurb: error: run needs the path of a package or a source file\n");
+        return 2;
+    }
+    let status = Staged(ref request);
+    if (status != 0 || request.Command != "run") { return status; }
+    return Started(in request);
+}

@@ -1,0 +1,679 @@
+module Host;
+
+public Vector<string> TextsOf(in Json list) {
+    Require(list.Kind == 4, "list");
+    let mut texts = Vector<string>();
+    foreach (item in list.Items) { texts.Add(item.Text()); }
+    return texts;
+}
+
+bool Listed(in Vector<string> items, string wanted) {
+    foreach (item in items) { if (item == wanted) { return true; } }
+    return false;
+}
+
+// A member that can be absent, as a text no contract can hold.
+string Maybe(in Json node, string key) => node.Has(key) ? node.Member(key) : "\n";
+
+public string Needed(in Table table, string key) {
+    if (!table.Has(key)) { fail Stop("invalid SLMD unit or unresolved reference"); }
+    return table.Or(key, "");
+}
+
+// A qualified name: two or more identifiers, then an optional instance mark.
+public bool IsSymbol(string text) {
+    let mark = Rest(text, (int)'$');
+    if (text.Contains("$")) {
+        let digits = mark.StartsWith("p") || mark.StartsWith("m") ? Tail(mark, 1) : mark;
+        if (!Digits(digits)) { return false; }
+    }
+    let parts = Pieces(Head(text, (int)'$'), (int)'.');
+    if (parts.Count < 2) { return false; }
+    foreach (part in parts) { if (!Identifier(part.Copy())) { return false; } }
+    return true;
+}
+
+// Whether a text is a prefix followed by decimal digits.
+bool Numbered(string text, string prefix) => text.StartsWith(prefix) && Digits(Tail(text, Length(prefix)));
+
+bool IsHex(string text) {
+    let mut count = 0;
+    foreach (b in text.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102))) { return false; }
+        count += 1;
+    }
+    return count > 0 && count % 2 == 0;
+}
+
+bool Printable(string text) {
+    foreach (b in text.Utf8Bytes()) { if (b < 32 || b > 126) { return false; } }
+    return true;
+}
+
+// The interface bounds of an item's type parameters.
+Vector<string> Bounds(in Json item) {
+    let mut found = Vector<string>();
+    foreach (p in item.Get("typeParameters").Items) {
+        foreach (b in p.Get("bounds").Items) {
+            let bound = b.Text();
+            if (bound.StartsWith("n")) { found.Add(bound); }
+        }
+    }
+    return found;
+}
+
+Vector<string> NominalRefs(in Json item) {
+    let mut refs = Vector<string>();
+    if (item.Has("fields")) {
+        foreach (f in item.Get("fields").Items) { refs.Add(f.Member("type")); }
+    }
+    if (item.Has("variants")) {
+        foreach (variant in item.Get("variants").Items) {
+            foreach (f in variant.Get("payload").Items) { refs.Add(f.Member("type")); }
+        }
+    }
+    if (item.Has("slots")) {
+        foreach (slot in item.Get("slots").Items) {
+            foreach (p in slot.Get("parameters").Items) { refs.Add(p.Text()); }
+            refs.Add(slot.Member("result"));
+            foreach (b in Bounds(in slot)) { refs.Add(b.Copy()); }
+        }
+    }
+    foreach (b in Bounds(in item)) { refs.Add(b.Copy()); }
+    return refs;
+}
+
+// The definitions and imports of one module's link contracts.
+public class Projection {
+    public Table Definitions;
+    public Table Imports;
+    public Projection() { Definitions = Table(); Imports = Table(); }
+}
+
+public Projection Project(in Vector<string> lines, string home, string host) {
+    let header = $"SLM1 {host}-app-x64 stack16 i32 b32 str64 sync {home}";
+    Require(lines.Count > 0 && lines[0] == header, "profile");
+    let mut found = Projection();
+    let mut i = 1;
+    while (i < lines.Count) {
+        let line = lines[i].Copy();
+        i += 1;
+        let defined = line.StartsWith("+");
+        let declared = line.StartsWith("=");
+        Require(Printable(line) && (defined || declared || line.StartsWith("-")), "contract");
+        let parts = Words(Tail(line, 1));
+        Require(parts.Count == 2, "contract");
+        let name = parts[0].Copy();
+        let value = parts[1].Copy();
+        let suffix = Rest(name, (int)'/');
+        Require(IsSymbol(Head(name, (int)'/')) &&
+            (suffix == "" || suffix == "layout" || suffix == "effect" || suffix == "shape"), $"symbol {name}");
+        if (declared) {
+            Require(IsHex(value), "empty public declaration");
+        } else if (defined) {
+            Require(!found.Definitions.Has(name) && name.StartsWith($"{home}."), $"definition {name}");
+            found.Definitions.Set(name, value);
+        } else {
+            Require(found.Imports.Or(name, value) == value, $"import {name}");
+            found.Imports.Set(name, value);
+        }
+    }
+    return found;
+}
+
+void SortInts(ref Vector<int> items) {
+    let mut i = 1;
+    while (i < items.Count) {
+        let value = items[i].Copy();
+        let mut j = i;
+        while (j > 0 && items[j - 1] > value) { items.Set(j, items[j - 1].Copy()); j -= 1; }
+        items.Set(j, value);
+        i += 1;
+    }
+}
+
+// Every parameter a set of types reaches must be one of the first count.
+// Gives the parameters reached, in ascending order.
+Vector<int> CheckParams(in Json graph, in Vector<string> refs, int count) {
+    let mut pending = refs.Clone();
+    let mut seen = Names();
+    let mut found = Vector<int>();
+    while (pending.Count > 0) {
+        let code = pending.RemoveAt(pending.Count - 1);
+        if (!seen.Add(code)) { continue; }
+        let node = graph.Get(code);
+        if (node.Member("kind") == "parameter") {
+            let index = node.Get("index").Int();
+            Require(index < count, $"unbound type parameter {code}");
+            found.Add(index);
+        }
+        foreach (argument in node.Get("arguments").Items) { pending.Add(argument.Text()); }
+    }
+    SortInts(ref found);
+    return found;
+}
+
+// Whether a mask of at most eight bits names only the first count items.
+bool Fits(long mask, int count) {
+    let mut limit: long = 1;
+    let mut i = 0;
+    while (i < count && i < 8) { limit = limit * 2; i += 1; }
+    return mask < limit;
+}
+
+// The compact numeric result of a plain reference entry, or -1.
+int ReturnCode(string result) {
+    let codes = [1, 2, 3, 4, 5, 6, 51, 52, 9, 14, 15, 16, 17, 18, 13, 19, 50];
+    let mut i = 0;
+    foreach (b in "123456789abcdefgh".Utf8Bytes()) {
+        if (result.Utf8Bytes().Count == 1 && result.Utf8Bytes()[0] == b) { return codes[i].Copy(); }
+        i += 1;
+    }
+    return -1;
+}
+
+Json Kinded(string kind) {
+    let mut item = JObject();
+    item.Set("kind", JText(kind));
+    return item;
+}
+
+Json FnRecord(in Json raw, in Json types, in Table definitions, ref Json graph, string target) {
+    let name = raw.Member("name");
+    let result = raw.Member("result");
+    let mut owner = JNull();
+    if (Pieces(name, (int)'.').Count == 3) {
+        let holder = types.Get(BeforeLast(name, (int)'.'));
+        Require(holder.Member("kind") == "class", $"method owner {name}");
+        owner = JObject();
+        owner.Set("name", JText(holder.Member("name")));
+        owner.Set("typeParameters", holder.Get("typeParameters").Clone());
+    }
+    let method = !owner.IsNull();
+    let signature = raw.Member("signature");
+    let mut reader = Reader(signature);
+    let signed = reader.Signature(ref graph, in owner);
+    let params = TextsOf(raw.Get("parameters"));
+    Require(signed.Types == params, $"signature of {name}");
+    let mut returned = Reader(result);
+    _ = returned.Reference(ref graph);
+    let transfer = raw.Get("transfer").Long();
+    let generics = signed.Params.Count;
+    Require(transfer >= 0 && transfer < 4398046511104 &&
+        Fits((transfer >> 26) & 255, generics) && Fits((transfer >> 34) & 255, generics) &&
+        Fits(transfer & 255, generics) && Fits((transfer >> 8) & 255, params.Count) &&
+        Fits((transfer >> 17) & 255, params.Count), $"thread transfer contract of {name}");
+    let origin = raw.Member("origin");
+    if (graph.Get(result).Get("borrowed").Bool()) {
+        let exclusive = graph.Get(result).Get("mutable").Bool();
+        let mut lenders = Vector<string>();
+        if (method && !signed.Receiver.Get("static").Bool() &&
+            (!exclusive || signed.Receiver.Get("mutable").Bool())) { lenders.Add("receiver"); }
+        let mut p = 0;
+        while (p < params.Count) {
+            let node = graph.Get(params[p].Copy());
+            if (node.Get("borrowed").Bool() && (!exclusive || node.Get("mutable").Bool())) { lenders.Add($"{p + 1}"); }
+            p += 1;
+        }
+        // A body can use a proper subset. Require receiver first, ascending
+        // indices, no duplicates and a unique spelling for the entire set.
+        let mut valid = lenders.Count > 1;
+        if (origin != "all") {
+            let chosen = Pieces(origin, (int)',');
+            let mut kept = Vector<string>();
+            foreach (lender in lenders) {
+                if (Listed(in chosen, lender.Copy())) { kept.Add(lender.Copy()); }
+            }
+            valid = chosen == kept && (chosen.Count == 1 || chosen != lenders);
+        }
+        Require(valid, $"returned loan origin of {name}");
+    } else {
+        Require(origin == "0", $"unexpected loan origin of {name}");
+    }
+    let open = raw.Get("public").Bool();
+    let effect = raw.Get("suspends").Bool();
+    if (open && !method) {
+        Require(definitions.Or($"{name}/effect", "") == (effect ? "1" : "0"), $"effect of {name}");
+    }
+    let contract = Needed(in definitions, name);
+    let generic = contract.StartsWith("g");
+    if (method || generic) {
+        let whole = result != "1" ? $"{signature}>{result}" : signature;
+        Require(contract == whole, $"contract of {name}");
+    } else if (open) {
+        // Plain reference entries retain the original compact numeric ABI.
+        let mut digits = Join(in params, "");
+        if (digits == "") { digits = "0"; }
+        if (!Digits(digits)) { digits = $"x{digits}"; }
+        let code = ReturnCode(result);
+        let whole = result != "1" ? $"{digits}>{code}" : digits;
+        Require(generics == 0 && code >= 0 && contract == whole, $"reference contract of {name}");
+    }
+    let mut entries = Vector<string>();
+    entries.Add($"sl_{name}");
+    if (open && !method && !generic) { entries.Add($"sl_ref.{name}"); entries.Add($"sl_async.{name}"); }
+    Require(TextsOf(raw.Get("native")) == entries, $"entry list of {name}");
+    let mut reference = JNull();
+    if (entries.Count == 3) {
+        let windows = target == "windows-x86_64";
+        let places = windows ? ["rcx", "rdx", "r8", "r9", "rsp+40"] : ["rdi", "rsi", "rdx", "rcx", "r8"];
+        let roles = ["call", "slots", "generic", "success", "failure"];
+        let mut inputs = JObject();
+        let mut r = 0;
+        while (r < 5) { inputs.Set(roles[r].Copy(), JText(places[r].Copy())); r += 1; }
+        let mut slots = JList();
+        let mut s = 0;
+        while (s < params.Count) {
+            let mut slot = JObject();
+            slot.Set("type", JText(params[s].Copy()));
+            slot.Set("offset", JInt(s * 8));
+            slot.Set("ownership", JText(graph.Get(params[s].Copy()).Member("ownership")));
+            slots.Add(slot);
+            s += 1;
+        }
+        reference = JObject();
+        reference.Set("sync", JText(entries[1].Copy()));
+        reference.Set("asynchronous", JText(entries[2].Copy()));
+        reference.Set("status", JText("eax"));
+        reference.Set("inputs", inputs);
+        reference.Set("slots", slots);
+        reference.Set("successSize", JInt(graph.Get(result).Get("size").Long()));
+        reference.Set("failureSize", JInt(8));
+        reference.Set("continuation", JTexts(in (windows ? ["rsp+48", "rsp+56"] : ["rsp+8", "rsp+16"])));
+    }
+    let mut reached = params.Clone();
+    reached.Add(result);
+    foreach (item in raw.Get("locals").Items) {
+        Require(Identifier(item.Member("name")) && item.Get("mutable").Kind == 1, $"local of {name}");
+        let kind = item.Member("type");
+        let mut local = Reader(kind);
+        reached.Add(local.Reference(ref graph));
+    }
+    // Arguments from the highest stack slot down: the receiver, the declared
+    // parameters, then the hidden descriptors and tables.
+    let mut arguments = JList();
+    if (method) { arguments.Add(Kinded(signed.Receiver.Get("static").Bool() ? "reserved" : "receiver")); }
+    let mut a = 0;
+    while (a < params.Count) {
+        let mut item = Kinded("argument");
+        item.Set("type", JText(params[a].Copy()));
+        item.Set("index", JInt(a));
+        arguments.Add(item);
+        a += 1;
+    }
+    let plain = arguments.Size();
+    foreach (item in signed.Extra.Items) { arguments.Add(item.Clone()); }
+    let total = arguments.Size();
+    let mut extra = JList();
+    a = 0;
+    while (a < total) {
+        arguments.Items.GetMut(a).Set("offset", JInt((total - a) * 16));
+        if (a >= plain) { extra.Add(arguments.Items[a].Clone()); }
+        a += 1;
+    }
+    foreach (p in signed.Params) {
+        foreach (bound in p.Bounds) { if (bound.StartsWith("n")) { reached.Add(bound.Copy()); } }
+    }
+    _ = CheckParams(in graph, in reached, generics);
+    let mut item = JObject();
+    item.Set("name", JText(name));
+    item.Set("result", JText(result));
+    item.Set("origin", JText(origin));
+    item.Set("transfer", JInt(transfer));
+    item.Set("parameters", JTexts(in params));
+    item.Set("typeParameters", ParamsJson(in signed.Params));
+    item.Set("receiver", signed.Receiver.Clone());
+    item.Set("locals", raw.Get("locals").Clone());
+    item.Set("public", JBool(open));
+    item.Set("signature", JText(signature));
+    item.Set("contract", JText(contract));
+    item.Set("native", JTexts(in entries));
+    item.Set("reference", reference);
+    item.Set("convention", JText("stack16"));
+    item.Set("slotSize", JInt(16));
+    item.Set("arguments", arguments);
+    item.Set("hidden", extra);
+    item.Set("success", JText("rax"));
+    item.Set("failure", JText("runtime"));
+    item.Set("suspends", JBool(effect));
+    item.Set("scheduler", JText(effect ? "executor" : "plain"));
+    return item;
+}
+
+// Whether an implementation's type is the interface's type with the
+// interface's arguments in place of its parameters.
+bool Matches(in Json formal, in Json graph, in Vector<string> arguments, int outer, string expected, string actual) {
+    let left = formal.Get(expected);
+    let right = graph.Get(actual);
+    if (left.Member("kind") == "parameter") {
+        let index = left.Get("index").Int();
+        if (index < arguments.Count) { return arguments[index] == actual; }
+        // Method parameters follow the interface's parameters at the call
+        // site and the class's parameters in the implementation.
+        return right.Member("kind") == "parameter" && right.Get("index").Int() == outer + index - arguments.Count;
+    }
+    foreach (key in ["kind", "identity", "name", "declaration"]) {
+        if (Maybe(in left, key.Copy()) != Maybe(in right, key.Copy())) { return false; }
+    }
+    let wanted = left.Get("arguments");
+    let given = right.Get("arguments");
+    if (wanted.Size() != given.Size()) { return false; }
+    let mut i = 0;
+    while (i < wanted.Size()) {
+        if (!Matches(in formal, in graph, in arguments, outer, wanted.At(i).Text(), given.At(i).Text())) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+bool SameBounds(in Json formal, in Json graph, in Vector<string> arguments, int outer,
+    in Json expected, in Json actual, int first) {
+    if (expected.Size() != actual.Size() - first) { return false; }
+    let mut i = 0;
+    while (i < expected.Size()) {
+        let wanted = TextsOf(expected.At(i).Get("bounds"));
+        let mut remaining = TextsOf(actual.At(first + i).Get("bounds"));
+        if (wanted.Count != remaining.Count) { return false; }
+        foreach (a in wanted) {
+            let mut found = -1;
+            let mut j = 0;
+            while (j < remaining.Count && found < 0) {
+                let b = remaining[j].Copy();
+                let same = a.StartsWith("n") && b.StartsWith("n")
+                    ? Matches(in formal, in graph, in arguments, outer, a.Copy(), b) : a == b;
+                if (same) { found = j; }
+                j += 1;
+            }
+            if (found < 0) { return false; }
+            _ = remaining.RemoveAt(found);
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// One class's claim to implement an instance of an interface.
+class Claim {
+    public string Owner;
+    public string Face;
+    public Vector<string> Methods;
+    public Vector<string> Arguments;
+    public Claim(string owner, string face, Vector<string> methods, Vector<string> arguments) {
+        Owner = owner; Face = face; Methods = methods; Arguments = arguments;
+    }
+}
+
+void CheckSlots(in Claim claim, in Json functions, in Json types, in Json formal, in Json graph, in Json declaration) {
+    let owner = claim.Owner;
+    let face = claim.Face;
+    let methods = claim.Methods.Clone();
+    let arguments = claim.Arguments.Clone();
+    Require(arguments.Count == declaration.Get("parameters").Int(), $"interface arity {face}");
+    let holder = types.Get(owner);
+    let outer = holder.Get("parameters").Int();
+    let slots = declaration.Get("slots");
+    Require(slots.Size() == methods.Count, "conformance slot count");
+    let mut i = 0;
+    while (i < methods.Count) {
+        let slot = slots.At(i);
+        let method = methods[i].Copy();
+        i += 1;
+        Require(Head(method, (int)'$') == $"{owner}.{slot.Member("name")}", "conformance order");
+        let body = functions.Get(method);
+        let receiver = body.Get("receiver");
+        let generic = body.Get("typeParameters");
+        let mut same = generic.Size() >= outer && holder.Get("typeParameters").Size() == outer;
+        let mut p = 0;
+        while (same && p < outer) {
+            same = SameJson(generic.At(p), holder.Get("typeParameters").At(p));
+            p += 1;
+        }
+        let given = body.Get("parameters");
+        let wanted = slot.Get("parameters");
+        let mut ok = same && !receiver.Get("static").Bool() &&
+            receiver.Get("mutable").Bool() == slot.Get("mutable").Bool() &&
+            SameBounds(in formal, in graph, in arguments, outer, slot.Get("typeParameters"), in generic, outer) &&
+            given.Size() == wanted.Size();
+        p = 0;
+        while (ok && p < wanted.Size()) {
+            ok = Matches(in formal, in graph, in arguments, outer, wanted.At(p).Text(), given.At(p).Text());
+            p += 1;
+        }
+        ok = ok && Matches(in formal, in graph, in arguments, outer, slot.Member("result"), body.Member("result"));
+        Require(ok, $"conformance of {method}");
+    }
+}
+
+// Match a concrete implementation against the instantiated interface.
+// Walk type nodes so substitution never rewrites digits in nominal names.
+void VerifySlots(string owner, string face, in Vector<string> methods, in Json functions, in Json types,
+    in Json graph, in Table imports) {
+    let target = graph.Get(face).Member("identity");
+    let claim = Claim(owner, face, methods.Clone(), TextsOf(graph.Get(face).Get("arguments")));
+    if (types.Has(target)) {
+        CheckSlots(in claim, in functions, in types, in graph, in graph, types.Get(target));
+        return;
+    }
+    let mut formal = JObject();
+    let mut reader = Reader(Needed(in imports, $"{target}/layout"));
+    let declaration = reader.Nominal(ref formal, target, "interface", true);
+    CheckSlots(in claim, in functions, in types, in formal, in graph, in declaration);
+}
+
+void SortByName(ref Json list) {
+    let mut names = Vector<string>();
+    let mut order = Vector<int>();
+    foreach (item in list.Items) { order.Add(names.Count); names.Add(item.Member("name")); }
+    let mut i = 1;
+    while (i < order.Count) {
+        let at = order[i].Copy();
+        let mut j = i;
+        while (j > 0 && Compare(names[order[j - 1].Copy()].Copy(), names[at].Copy()) > 0) {
+            order.Set(j, order[j - 1].Copy());
+            j -= 1;
+        }
+        order.Set(j, at);
+        i += 1;
+    }
+    let mut sorted = Vector<Json>();
+    foreach (at in order) { sorted.Add(list.Items[at.Copy()].Clone()); }
+    list.Items = sorted;
+}
+
+// Reconstruct all derived fields. A reader verifies the original tables
+// against this result, including nested arguments and concrete slot order.
+public Json Resolve(in Json record) {
+    let home = record.Member("module");
+    let target = record.Member("target");
+    let lines = TextsOf(record.Get("contracts"));
+    let found = Project(in lines, home, Head(target, (int)'-'));
+    let mut graph = JObject();
+    let mut types = JObject();
+    let mut functions = JObject();
+    let mut data = JList();
+    let mut conformances = JList();
+    let mut descriptors = JList();
+    foreach (table in ["types", "functions", "data"]) {
+        let mut names = Names();
+        foreach (raw in record.Get(table.Copy()).Items) {
+            let name = raw.Member("name");
+            Require(IsSymbol(name) && name.StartsWith($"{home}.") && names.Add(name),
+                $"duplicate or invalid identity {name}");
+        }
+    }
+    foreach (raw in record.Get("types").Items) {
+        let name = raw.Member("name");
+        let layout = raw.Member("contract");
+        let visible = found.Definitions.Has($"{name}/layout");
+        if (visible) { Require(layout == found.Definitions.Or($"{name}/layout", ""), $"layout for {name}"); }
+        let mut reader = Reader(layout);
+        let item = reader.Nominal(ref graph, name, raw.Member("kind"), visible);
+        types.Set(name, item);
+    }
+    foreach (name in found.Definitions.Keys) {
+        if (name.EndsWith("/layout")) {
+            Require(types.Has(BeforeLast(name.Copy(), (int)'/')), $"missing layout {name}");
+        }
+    }
+    foreach (item in types.Items) {
+        let count = item.Get("parameters").Int();
+        if (item.Member("kind") == "interface") {
+            foreach (slot in item.Get("slots").Items) {
+                let mut refs = TextsOf(slot.Get("parameters"));
+                refs.Add(slot.Member("result"));
+                foreach (b in Bounds(in slot)) { refs.Add(b.Copy()); }
+                _ = CheckParams(in graph, in refs, count + slot.Get("typeParameters").Size());
+            }
+        } else {
+            _ = CheckParams(in graph, in NominalRefs(in item), count);
+        }
+    }
+    foreach (raw in record.Get("functions").Items) {
+        let item = FnRecord(in raw, in types, in found.Definitions, ref graph, target);
+        functions.Set(raw.Member("name"), item);
+    }
+    let mut symbols = Names();
+    foreach (name in functions.Keys) { symbols.Add(name.Copy()); }
+    foreach (raw in record.Get("data").Items) {
+        let name = raw.Member("name");
+        let kind = raw.Member("type");
+        let symbol = raw.Get("native");
+        let mut reader = Reader(kind);
+        _ = reader.Reference(ref graph);
+        _ = CheckParams(in graph, in [kind], 0);
+        let visible = found.Definitions.Has(name);
+        if (visible) {
+            Require(found.Definitions.Or(name, "") == $"s{kind}" && !symbol.IsNull() && symbol.Text() == $"sl_{name}",
+                $"data contract {name}");
+            symbols.Add(name);
+        } else if (!symbol.IsNull() && symbol.Text() != "") {
+            Require(Numbered(symbol.Text(), $"sl_{home}.g"), $"data symbol {name}");
+        }
+        let mut item = JObject();
+        item.Set("name", JText(name));
+        item.Set("type", JText(kind));
+        item.Set("public", JBool(visible));
+        item.Set("native", symbol.Clone());
+        data.Add(item);
+    }
+    let mut plain = 0;
+    foreach (key in found.Definitions.Keys) {
+        if (!key.Contains("/")) {
+            plain += 1;
+            Require(symbols.Has(key.Copy()), "missing symbol record");
+        }
+    }
+    Require(plain == symbols.Count(), "missing symbol record");
+    let mut described = Names();
+    foreach (raw in record.Get("descriptors").Items) {
+        let kind = raw.Member("type");
+        let symbol = raw.Member("native");
+        let mut reader = Reader(kind);
+        _ = reader.Reference(ref graph);
+        let template = CheckParams(in graph, in [kind], 8);
+        Require(Numbered(symbol, "sl_desc_"), "descriptor symbol");
+        Require(described.Add($"type {kind}") && described.Add(symbol), "duplicate descriptor");
+        let entries = raw.Get("entries");
+        Require(entries.Kind == 5 && entries.Size() == 3 && entries.Has("drop") && entries.Has("clone") &&
+            entries.Has("equality"), "descriptor entries");
+        let drop = entries.Member("drop");
+        let clone = entries.Get("clone");
+        let equality = entries.Get("equality");
+        Require((drop == "sl_nothing" || drop == "sl_unsharer" || drop == "sl_unerrorer" || Numbered(drop, "sl_glue_")) &&
+            (clone.IsNull() || clone.Text() == "sl_nothing" || clone.Text() == "sl_keeper" || Numbered(clone.Text(), "sl_clone_")) &&
+            (equality.IsNull() || equality.Text() == $"sl_eqfn_{Tail(symbol, 8)}"), "descriptor entries");
+        let mut context = JList();
+        foreach (index in template) {
+            let mut place = JObject();
+            place.Set("parameter", JInt(index.Copy()));
+            place.Set("offset", JInt(-8 * (index.Copy() + 1)));
+            context.Add(place);
+        }
+        let mut operations = JObject();
+        operations.Set("drop", JInt(0));
+        operations.Set("clone", JInt(8));
+        operations.Set("equality", JInt(16));
+        operations.Set("name", JInt(24));
+        operations.Set("identity", JInt(32));
+        let mut item = JObject();
+        item.Set("type", JText(kind));
+        item.Set("native", JText(symbol));
+        item.Set("entries", entries.Clone());
+        item.Set("size", JInt(40));
+        item.Set("alignment", JInt(8));
+        item.Set("context", context);
+        item.Set("operations", operations);
+        descriptors.Add(item);
+    }
+    let mut conformed = Names();
+    foreach (raw in record.Get("conformances").Items) {
+        let owner = raw.Member("type");
+        let face = raw.Member("interface");
+        let methods = TextsOf(raw.Get("slots"));
+        let mut reader = Reader(face);
+        _ = reader.Reference(ref graph);
+        Require(types.Get(owner).Member("kind") == "class" && Maybe(graph.Get(face), "declaration") == "interface",
+            $"conformance of {owner}");
+        Require(conformed.Add($"{owner} {face}"), "duplicate conformance");
+        _ = CheckParams(in graph, in [face], types.Get(owner).Get("parameters").Int());
+        VerifySlots(owner, face, in methods, in functions, in types, in graph, in found.Imports);
+        let mut effects = JList();
+        foreach (method in methods) { effects.Add(JBool(functions.Get(method.Copy()).Get("suspends").Bool())); }
+        let mut item = JObject();
+        item.Set("type", JText(owner));
+        item.Set("interface", JText(face));
+        item.Set("slots", JTexts(in methods));
+        item.Set("typeParameters", types.Get(owner).Get("typeParameters").Clone());
+        item.Set("effects", effects);
+        conformances.Add(item);
+    }
+    // Give each use of a nominal type the size of its declaration.
+    let mut outside = JObject();
+    let mut scratch = JObject();
+    let mut n = 0;
+    while (n < graph.Items.Count) {
+        if (graph.Items[n].Member("kind") != "nominal") { n += 1; continue; }
+        let name = graph.Items[n].Member("identity");
+        let declaration = graph.Items[n].Member("declaration");
+        let arity = graph.Items[n].Get("arguments").Size();
+        if (!types.Has(name) && !outside.Has(name)) {
+            Require(found.Imports.Has($"{name}/layout"), $"unresolved type {name}");
+            let mut reader = Reader(found.Imports.Or($"{name}/layout", ""));
+            let item = reader.Nominal(ref scratch, name, declaration, true);
+            outside.Set(name, item);
+        }
+        let mut size: long = 0;
+        let mut small = false;
+        {
+            let item = types.Has(name) ? types.Get(name) : outside.Get(name);
+            Require(declaration == item.Member("kind"), $"nominal kind for {name}");
+            Require(arity == item.Get("parameters").Int(), $"generic arity for {name}");
+            size = item.Get("size").Long();
+            small = declaration == "enum" && !item.Get("boxed").Bool();
+        }
+        let node = graph.Items.GetMut(n);
+        node.Set("storageSize", JInt(size));
+        if (small) { node.Set("size", JInt(4)); node.Set("alignment", JInt(4)); }
+        n += 1;
+    }
+    let mut imports = JList();
+    foreach (name in found.Imports.SortedKeys()) {
+        let mut item = JObject();
+        item.Set("name", JText(name.Copy()));
+        item.Set("contract", JText(found.Imports.Or(name.Copy(), "")));
+        imports.Add(item);
+    }
+    let mut typeList = JList();
+    foreach (item in types.Items) { typeList.Add(item.Clone()); }
+    let mut functionList = JList();
+    foreach (item in functions.Items) { functionList.Add(item.Clone()); }
+    let mut derived = JObject();
+    derived.Set("types", typeList);
+    derived.Set("functions", functionList);
+    derived.Set("data", data);
+    derived.Set("conformances", conformances);
+    derived.Set("descriptors", descriptors);
+    derived.Set("typeGraph", graph);
+    derived.Set("imports", imports);
+    return derived;
+}

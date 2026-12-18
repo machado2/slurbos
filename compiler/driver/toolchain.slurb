@@ -1,0 +1,140 @@
+module Host;
+
+// A build that cannot continue, with the message its tool prints.
+public class Stop {
+    public string Message;
+    public Stop(string message) { Message = message; }
+}
+
+// The folder that holds compiler/mvp: the source tree, or an unpacked
+// release with the tool in bin.
+string FindRoot() {
+    let mut folder = Parent(ProgramPath());
+    while (true) {
+        if (IsFolder(Combine(Combine(folder, "compiler"), "mvp"))) { return folder; }
+        let above = Parent(folder);
+        if (above == folder) { fail Stop("no compiler/mvp folder above this program"); }
+        folder = above;
+    }
+}
+
+static let root: string = FindRoot();
+
+public string Root() => root;
+public string HostName() => Windows() ? "windows" : "linux";
+public string Exe() => Windows() ? ".exe" : "";
+public string ObjectSuffix() => Windows() ? ".obj" : ".o";
+
+// A path below the root, from its parts with forward slashes.
+public string Under(string relative) {
+    let mut path = root;
+    foreach (part in relative.Split("/")) { path = Combine(path, part); }
+    return path;
+}
+
+public string Output() => Under($"build/{HostName()}");
+
+// The compiler that reads a module on standard input and writes assembly.
+public string Compiler() {
+    let chosen = Variable("SLURB_COMPILER");
+    return chosen != "" ? chosen : Combine(Output(), $"stage3{Exe()}");
+}
+
+// Run a tool that must succeed. Its messages go where ours go.
+public void Tool(in Vector<string> command, string folder) {
+    let status = Run(in command, folder, "", "", "", 0);
+    if (status != 0) { fail Stop($"{command[0]} failed with status {status}"); }
+}
+
+// Run a tool that must succeed and take what it prints.
+public Vector<byte> Listing(in Vector<string> command, string work) {
+    let said = Combine(work, "tool.out");
+    let status = Run(in command, "", "", said, "", 0);
+    if (status != 0) { fail Stop($"{command[0]} failed with status {status}"); }
+    return ReadFile(said);
+}
+
+public class Answer {
+    public int Status;
+    public Vector<byte> Output;
+    public string Errors;
+    public Answer(int status, Vector<byte> output, string errors) { Status = status; Output = output; Errors = errors; }
+}
+
+// Give the compiler driver records and a source, and take its answer.
+public Answer Ask(in Vector<byte> input, string work) {
+    let source = Combine(work, "compiler.in");
+    let said = Combine(work, "compiler.out");
+    let errors = Combine(work, "compiler.err");
+    WriteFile(source, in input);
+    let status = Run(in [Compiler()], "", source, said, errors, 0);
+    let complaint = ReadFile(errors);
+    let trimmed = try Text(in complaint);
+    return Answer(status, ReadFile(said), (trimmed catch (e) => "unreadable compiler message").Trim());
+}
+
+// What a Slurb library says it provides, for the link check.
+public class Provided {
+    public string Path;
+    public Vector<string> Records;
+    public Provided(string path, Vector<string> records) { Path = path; Records = records; }
+}
+
+class Import {
+    public string Owner;
+    public string Name;
+    public string Signature;
+    public Import(string owner, string name, string signature) { Owner = owner; Name = name; Signature = signature; }
+}
+
+void Contract(string owner, in Vector<string> records, string header, string target,
+    ref Table providers, ref Vector<Import> imports) {
+    if (records.Count == 0 || !records[0].StartsWith(header)) {
+        fail Stop($"{owner}: incompatible Slurb ABI or target, expected {target}");
+    }
+    let mut module_ = "";
+    foreach (record in records) {
+        if (record.StartsWith("SLM1 ")) {
+            if (!record.StartsWith(header)) { fail Stop($"{owner}: incompatible Slurb ABI or target, expected {target}"); }
+            module_ = Tail(record, Length(header));
+            if (module_ == "" || module_.Contains(" ")) { fail Stop($"{owner}: invalid module"); }
+            continue;
+        }
+        if (record.StartsWith("=")) { continue; }   // a public class declaration
+        let parts = Words(Tail(record, 1));
+        if (parts.Count != 2) { fail Stop($"{owner}: invalid contract record"); }
+        let name = parts[0].Copy();
+        if (record.StartsWith("-")) { imports.Add(Import(owner, name, parts[1].Copy())); }
+        else if (!record.StartsWith("+") || !name.StartsWith($"{module_}.") || providers.Has(name)) {
+            fail Stop($"{owner}: invalid or duplicate provider for {name}");
+        } else { providers.Set(name, parts[1].Copy()); }
+    }
+}
+
+// The link contracts an object carries, without the padding after them.
+public Vector<string> ObjectContracts(string object) {
+    let section = Resuffixed(object, ".slmeta");
+    Tool(in ["objcopy", "-O", "binary", "-j", ".slmeta", object, section], "");
+    let mut data = ReadFile(section);
+    while (data.Count > 0 && data[data.Count - 1] == 0) { _ = data.RemoveAt(data.Count - 1); }
+    return Lines(in data);
+}
+
+// Check every import against exactly one provider. Extra metadata comes
+// from Slurb libraries.
+public void Contracts(in Vector<string> objects, string target, in Vector<Provided> extra) {
+    let mut providers = Table();
+    let mut imports = Vector<Import>();
+    let header = $"SLM1 {target}-x64 stack16 i32 b32 str64 sync ";
+    foreach (object in objects) {
+        let records = ObjectContracts(object.Copy());
+        Contract(object.Copy(), in records, header, target, ref providers, ref imports);
+    }
+    foreach (library in extra) {
+        Contract(library.Path.Copy(), in library.Records, header, target, ref providers, ref imports);
+    }
+    foreach (item in imports) {
+        let got = providers.Or(item.Name.Copy(), "None");
+        if (got != item.Signature) { fail Stop($"{item.Owner}: {item.Name} expects {item.Signature}, got {got}"); }
+    }
+}

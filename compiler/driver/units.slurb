@@ -1,0 +1,561 @@
+module Host;
+
+// The conformances of one class, ordered by interface.
+Vector<int> Implementations(in Json conformances, string owner) {
+    let mut found = Vector<int>();
+    let mut i = 0;
+    while (i < conformances.Size()) {
+        if (conformances.At(i).Member("type") == owner) {
+            let face = conformances.At(i).Member("interface");
+            let mut at = found.Count;
+            found.Add(i);
+            while (at > 0 && Compare(conformances.At(found[at - 1].Copy()).Member("interface"), face) > 0) {
+                found.Set(at, found[at - 1].Copy());
+                at -= 1;
+            }
+            found.Set(at, i);
+        }
+        i += 1;
+    }
+    return found;
+}
+
+// What one export depends on: where it starts and what it may reach.
+class Reach {
+    public Table External;
+    public Table Available;
+    public Dictionary<string, int> Types;
+    public Reach() { External = Table(); Available = Table(); Types = Dictionary<string, int>(); }
+}
+
+string Export(in Json record, in Reach reach, string signature, in Vector<string> refs, in Vector<string> roots) {
+    let graph = record.Get("typeGraph");
+    let types = record.Get("types");
+    let conformances = record.Get("conformances");
+    let mut pending = refs.Clone();
+    let mut queue = roots.Clone();
+    let mut seen = Names();
+    let mut layouts = Table();
+    let mut label = signature;
+    while (pending.Count > 0 || queue.Count > 0) {
+        if (pending.Count > 0) {
+            let code = pending.RemoveAt(pending.Count - 1);
+            if (!seen.Add(code)) { continue; }
+            let node = graph.Get(code);
+            foreach (argument in node.Get("arguments").Items) { pending.Add(argument.Text()); }
+            if (node.Has("identity")) { queue.Add(node.Member("identity")); }
+            continue;
+        }
+        let key = queue.RemoveAt(queue.Count - 1);
+        if (layouts.Has(key)) { continue; }
+        if (reach.External.Has(key)) {
+            // Merge the provider's closed set of nominal definitions.
+            // During binding a sibling can still be awaiting its inputs.
+            if (!reach.Available.Has($"{key}/shape")) { continue; }
+            let parts = Pieces(reach.Available.Or($"{key}/shape", ""), (int)'|');
+            Require(parts.Count >= 2 && parts[0] == "stack16-4" && parts[1] == "layout", $"layout projection of {key}");
+            label = "layout";
+            let mut m = 2;
+            while (m < parts.Count) {
+                let member = parts[m].Copy();
+                m += 1;
+                Require(member.Contains("="), $"layout projection of {key}");
+                let identity = Head(member, (int)'=');
+                let value = Rest(member, (int)'=');
+                Require(IsSymbol(identity) && layouts.Or(identity, value) == value, $"conflicting layout of {identity}");
+                layouts.Set(identity, value);
+            }
+            let fields = Pieces(layouts.Or(key, ""), (int)':');
+            Require(fields.Count >= 2 && fields[1] == reach.External.Or(key, ""), $"imported layout of {key}");
+            continue;
+        }
+        let at = reach.Types.Get(key) ?? -1;
+        if (at < 0) { fail Stop("invalid SLMD unit or unresolved reference"); }
+        let item = types.At(at);
+        let mut layout = $"{item.Member("kind")}:{item.Member("contract")}";
+        foreach (code in NominalRefs(in item)) { pending.Add(code.Copy()); }
+        foreach (index in Implementations(in conformances, key)) {
+            let c = conformances.At(index.Copy());
+            let face = c.Member("interface");
+            pending.Add(face);
+            let mut slots = Vector<string>();
+            let mut s = 0;
+            while (s < c.Get("slots").Size() && s < c.Get("effects").Size()) {
+                slots.Add($"{c.Get("slots").At(s).Text()}={c.Get("effects").At(s).Bool() ? 1 : 0}");
+                s += 1;
+            }
+            layout = $"{layout}:{face}:{Join(in slots, ":")}";
+        }
+        layouts.Set(key, layout);
+    }
+    let mut parts = Vector<string>();
+    parts.Add("stack16-4");
+    parts.Add(label);
+    foreach (key in layouts.SortedKeys()) { parts.Add($"{key}={layouts.Or(key.Copy(), "")}"); }
+    return Join(in parts, "|");
+}
+
+// Finite, stable, per-export projections of reachable nominal graphs.
+// References stop at qualified identities. Sorting the visited definitions
+// removes traversal order while retaining layout and argument order.
+// The available shapes are the record's own imports unless others are given.
+public Table Shapes(in Json record, in Table available, bool given) {
+    let mut reach = Reach();
+    let mut i = 0;
+    foreach (item in record.Get("types").Items) { reach.Types.Insert(item.Member("name"), i); i += 1; }
+    foreach (item in record.Get("imports").Items) {
+        let name = item.Member("name");
+        if (name.EndsWith("/layout")) { reach.External.Set(BeforeLast(name, (int)'/'), item.Member("contract")); }
+        if (!given && name.EndsWith("/shape")) { reach.Available.Set(name, item.Member("contract")); }
+    }
+    if (given) {
+        let mut k = 0;
+        while (k < available.Keys.Count) {
+            reach.Available.Set(available.Keys[k].Copy(), available.Values[k].Copy());
+            k += 1;
+        }
+    }
+    let mut shapes = Table();
+    foreach (item in record.Get("types").Items) {
+        if (item.Get("public").Bool()) {
+            let name = item.Member("name");
+            shapes.Set($"{name}/shape", Export(in record, in reach, "layout", in Vector<string>(), in [name]));
+        }
+    }
+    foreach (body in record.Get("functions").Items) {
+        if (body.Get("public").Bool()) {
+            let signature = $"{body.Member("signature")}:{body.Member("result")}:{body.Member("origin")}:{body.Get("suspends").Bool() ? 1 : 0}:{body.Get("native").Size()}:{body.Get("transfer").Long()}";
+            let mut refs = TextsOf(body.Get("parameters"));
+            refs.Add(body.Member("result"));
+            foreach (b in Bounds(in body)) { refs.Add(b.Copy()); }
+            let mut roots = Vector<string>();
+            if (!body.Get("receiver").IsNull()) { roots.Add(body.Get("receiver").Member("identity")); }
+            shapes.Set($"{body.Member("name")}/shape", Export(in record, in reach, signature, in refs, in roots));
+        }
+    }
+    foreach (value in record.Get("data").Items) {
+        if (value.Get("public").Bool()) {
+            let kind = value.Member("type");
+            shapes.Set($"{value.Member("name")}/shape", Export(in record, in reach, kind, in [kind], in Vector<string>()));
+        }
+    }
+    return shapes;
+}
+
+// Join the two bounded compiler words into one public effect mask.
+public long TransferMask(in Vector<string> words, int first) {
+    let count = words.Count - first;
+    Require(count == 1 || count == 2, "transfer word count");
+    let low = Number(words[first].Copy());
+    let high = count == 2 ? Number(words[first + 1].Copy()) : 0;
+    Require(low >= 0 && low < 67108864 && high >= 0 && high < 65536, "transfer word");
+    return low + high * 67108864;
+}
+
+// Whether a layout starts as an enum's does: E, three digits, then _V.
+bool EnumLayout(string layout) =>
+    layout.StartsWith("E") && Length(layout) >= 6 && Digits(Part(layout, 1, 4)) && Part(layout, 4, 6) == "_V";
+
+Json UnitRecord(string host, string package, in Vector<byte> assembly, in Vector<string> contracts) {
+    Require(contracts.Count > 0, "profile");
+    let header = Words(contracts[0].Copy());
+    Require(header.Count > 0, "profile");
+    let home = header[header.Count - 1].Copy();
+    let found = Project(in contracts, home, host);
+    let code = Picked(in assembly, in ["sl_desc_", "; public ", "sl_reference_enter ", "; md "]);
+    let mut operations = JObject();
+    let mut open = Names();
+    let mut reference = Names();
+    foreach (line in code) {
+        if (line.StartsWith("sl_desc_")) {
+            let symbol = line.Before(": dq ");
+            let words = Pieces(line.After(": dq "), (int)',');
+            Require(line.Contains(": dq ") && words.Count == 5 && words[3] == ".name" && words[4] == ".identity" &&
+                !operations.Has(symbol), "descriptor definition");
+            let mut entries = JObject();
+            entries.Set("drop", JText(words[0].Copy()));
+            entries.Set("clone", words[1] == "0" ? JNull() : JText(words[1].Copy()));
+            entries.Set("equality", words[2] == "0" ? JNull() : JText(words[2].Copy()));
+            operations.Set(symbol, entries);
+        } else if (line.StartsWith("; public ")) {
+            open.Add(Tail(line.Copy(), 9));
+        } else if (line.StartsWith("sl_reference_enter ")) {
+            let words = Words(line.Copy());
+            reference.Add(words[1].Copy());
+        }
+    }
+    let mut types = JObject();
+    let mut functions = JList();
+    let mut data = JList();
+    let mut conformances = JList();
+    let mut descriptors = JList();
+    let mut locals = JObject();
+    let mut effects = Table();
+    let mut signatures = Table();
+    let mut transfers = JObject();
+    let mut declarations = Vector<Vector<string>>();
+    let mut used = Names();
+    foreach (line in code) {
+        if (!line.StartsWith("; md ")) { continue; }
+        let words = Words(Tail(line.Copy(), 5));
+        Require(words.Count >= 2, "declaration");
+        let key = words[0].Copy();
+        let name = words[1].Copy();
+        let identity = $"{home}.{name}";
+        if (key == "class" || key == "enum" || key == "interface") {
+            Require(!types.Has(identity) && words.Count >= 3, $"duplicate type {identity}");
+            let mut item = JObject();
+            item.Set("name", JText(identity));
+            item.Set("kind", JText(key));
+            item.Set("contract", JText(words[2].Copy()));
+            types.Set(identity, item);
+        } else if (key == "data") {
+            Require(words.Count == 5, "data declaration");
+            let mut symbol = words[4] == "1" ? JText($"sl_{home}.g{words[3]}") : JNull();
+            if (open.Has(identity)) { symbol = JText($"sl_{identity}"); }
+            let mut item = JObject();
+            item.Set("name", JText(identity));
+            item.Set("type", JText(words[2].Copy()));
+            item.Set("native", symbol);
+            data.Add(item);
+        } else if (key == "implements") {
+            Require(words.Count >= 3, "conformance declaration");
+            let mut slots = JList();
+            let mut s = 3;
+            while (s < words.Count) { slots.Add(JText(words[s].Copy())); s += 1; }
+            let mut item = JObject();
+            item.Set("type", JText(identity));
+            item.Set("interface", JText(words[2].Copy()));
+            item.Set("slots", slots);
+            conformances.Add(item);
+        } else if (key == "descriptor") {
+            Require(words.Count >= 3 && operations.Has(words[2].Copy()) && used.Add(words[2].Copy()), "descriptor record");
+            let mut item = JObject();
+            item.Set("type", JText(name));
+            item.Set("native", JText(words[2].Copy()));
+            item.Set("entries", operations.Get(words[2].Copy()).Clone());
+            descriptors.Add(item);
+        } else if (key == "local") {
+            Require(words.Count >= 5, "local declaration");
+            let mut item = JObject();
+            item.Set("name", JText(words[2].Copy()));
+            item.Set("type", JText(words[3].Copy()));
+            item.Set("mutable", JBool(words[4] == "1"));
+            if (!locals.Has(name)) { locals.Set(name, JList()); }
+            locals.GetMut(name).Add(item);
+        } else if (key == "transfer") {
+            transfers.Set(name, JInt(TransferMask(in words, 2)));
+        } else if (key == "effect") {
+            Require(words.Count >= 3, "effect declaration");
+            effects.Set(name, words[2].Copy());
+        } else if (key == "signature") {
+            Require(words.Count >= 3, "signature declaration");
+            signatures.Set(name, words[2].Copy());
+        } else if (key == "function") {
+            Require(words.Count >= 5, "function declaration");
+            declarations.Add(words.Clone());
+        } else {
+            fail Stop($"unknown SLMD declaration {key}");
+        }
+    }
+    Require(used.Count() == operations.Size(), "missing descriptor record");
+    let mut d = 0;
+    while (d < found.Definitions.Keys.Count) {
+        let symbol = found.Definitions.Keys[d].Copy();
+        let layout = found.Definitions.Values[d].Copy();
+        d += 1;
+        let identity = BeforeLast(symbol, (int)'/');
+        if (symbol.EndsWith("/layout") && !types.Has(identity)) {
+            let mut item = JObject();
+            item.Set("name", JText(identity));
+            item.Set("kind", JText(EnumLayout(layout) ? "enum" : "interface"));
+            item.Set("contract", JText(layout));
+            types.Set(identity, item);
+        }
+    }
+    foreach (words in declarations) {
+        let name = words[1].Copy();
+        let node = words[2].Copy();
+        let mut entries = Vector<string>();
+        entries.Add($"sl_{name}");
+        if (reference.Has(name)) { entries.Add($"sl_ref.{name}"); entries.Add($"sl_async.{name}"); }
+        let mut params = JList();
+        let mut p = 5;
+        while (p < words.Count) { params.Add(JText(words[p].Copy())); p += 1; }
+        let mut item = JObject();
+        item.Set("name", JText(name));
+        item.Set("public", JBool(open.Has(name)));
+        item.Set("native", JTexts(in entries));
+        item.Set("result", JText(words[3].Copy()));
+        item.Set("signature", JText(Needed(in signatures, node)));
+        item.Set("parameters", params);
+        item.Set("locals", locals.Has(node) ? locals.Get(node).Clone() : JList());
+        item.Set("origin", JText(words[4].Copy()));
+        item.Set("transfer", transfers.Has(node) ? transfers.Get(node).Clone() : JInt(0));
+        item.Set("suspends", JBool(Needed(in effects, node) == "1"));
+        functions.Add(item);
+    }
+    let mut typeList = JList();
+    foreach (item in types.Items) { typeList.Add(item.Clone()); }
+    let mut record = JObject();
+    record.Set("target", JText($"{host}-x86_64"));
+    record.Set("abi", JText($"slurb-stack16-{host}-4"));
+    record.Set("package", JText(package));
+    record.Set("module", JText(home));
+    record.Set("types", typeList);
+    record.Set("functions", functions);
+    record.Set("data", data);
+    record.Set("conformances", conformances);
+    record.Set("descriptors", descriptors);
+    record.Set("contracts", JTexts(in contracts));
+    let derived = Resolve(in record);
+    let mut k = 0;
+    while (k < derived.Keys.Count) {
+        record.Set(derived.Keys[k].Copy(), derived.Items[k].Clone());
+        k += 1;
+    }
+    let shapes = Shapes(in record, in Table(), false);
+    foreach (name in shapes.SortedKeys()) {
+        record.GetMut("contracts").Add(JText($"+{name} {shapes.Or(name.Copy(), "")}"));
+    }
+    return record;
+}
+
+// A failure of any other kind while reading a unit is a malformed unit.
+Stop Malformed(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => Stop(stop.Message),
+        None => Stop("invalid SLMD unit or unresolved reference"),
+    };
+}
+
+// Build one record from resolved compiler output and object contracts.
+public Json Unit(string host, string package, in Vector<byte> assembly, in Vector<string> contracts) {
+    let made = try UnitRecord(host, package, in assembly, in contracts);
+    return made catch (e) => { fail Malformed(e); };
+}
+
+Names RequiredShapes(in Json record) {
+    let mut names = Names();
+    foreach (item in record.Get("imports").Items) {
+        let name = item.Member("name");
+        if (!name.EndsWith("/shape") && name != "Console.Print" && name != "Platform.Abort") {
+            names.Add($"{Head(name, (int)'/')}/shape");
+        }
+    }
+    return names;
+}
+
+void BindRecords(ref Vector<Json> records, in Vector<Json> providers) {
+    let mut available = Table();
+    let empty = Table();
+    foreach (record in providers) {
+        let shapes = Shapes(in record, in empty, false);
+        let mut k = 0;
+        while (k < shapes.Keys.Count) {
+            Require(!available.Has(shapes.Keys[k].Copy()), $"duplicate provider of {shapes.Keys[k]}");
+            available.Set(shapes.Keys[k].Copy(), shapes.Values[k].Copy());
+            k += 1;
+        }
+    }
+    foreach (record in records) {
+        let shapes = Shapes(in record, in empty, false);
+        let mut k = 0;
+        while (k < shapes.Keys.Count) {
+            Require(!available.Has(shapes.Keys[k].Copy()), $"duplicate provider of {shapes.Keys[k]}");
+            available.Set(shapes.Keys[k].Copy(), shapes.Values[k].Copy());
+            k += 1;
+        }
+    }
+    // Each pass can add only reachable nominal identities. Recursive and
+    // mutually dependent modules converge once no new layout is reached.
+    let mut changed = true;
+    while (changed) {
+        changed = false;
+        foreach (record in records) {
+            let shapes = Shapes(in record, in available, true);
+            let mut k = 0;
+            while (k < shapes.Keys.Count) {
+                if (Needed(in available, shapes.Keys[k].Copy()) != shapes.Values[k]) {
+                    changed = true;
+                    available.Set(shapes.Keys[k].Copy(), shapes.Values[k].Copy());
+                }
+                k += 1;
+            }
+        }
+    }
+    let mut r = 0;
+    while (r < records.Count) {
+        let record = records.GetMut(r);
+        r += 1;
+        let needed = RequiredShapes(in record).Sorted();
+        let contracts = record.GetMut("contracts");
+        let mut i = 0;
+        while (i < contracts.Items.Count) {
+            let line = contracts.Items[i].Text();
+            let words = Words(line);
+            if (line.StartsWith("+") && words.Count > 0 && words[0].EndsWith("/shape")) {
+                let symbol = Tail(words[0].Copy(), 1);
+                contracts.Items.Set(i, JText($"+{symbol} {Needed(in available, symbol)}"));
+            }
+            i += 1;
+        }
+        foreach (name in needed) {
+            Require(available.Has(name.Copy()), $"missing typed provider of {name}");
+            contracts.Add(JText($"-{name} {available.Or(name.Copy(), "")}"));
+        }
+        let imports = record.GetMut("imports");
+        foreach (name in needed) {
+            let mut item = JObject();
+            item.Set("name", JText(name.Copy()));
+            item.Set("contract", JText(available.Or(name.Copy(), "")));
+            imports.Add(item);
+        }
+        SortByName(ref imports);
+    }
+}
+
+// Pin the exact representation dependencies of each imported symbol.
+public void Bind(ref Vector<Json> records, in Vector<Json> providers) {
+    let bound = try BindRecords(ref records, in providers);
+    bound catch (e) => { fail Malformed(e); };
+}
+
+void ValidateRecord(in Json record, string host) {
+    Require(record.Kind == 5 && record.Has("target") && record.Member("target") == $"{host}-x86_64" &&
+        record.Has("abi") && record.Member("abi") == $"slurb-stack16-{host}-4", "target or ABI");
+    let home = record.Member("module");
+    Require(Identifier(home) && record.Member("package") != "", "unit identity");
+    foreach (table in ["types", "functions", "data", "conformances", "descriptors", "imports"]) {
+        let list = record.Get(table.Copy());
+        let mut whole = list.Kind == 4;
+        foreach (item in list.Items) { if (item.Kind != 5) { whole = false; } }
+        Require(whole, $"table {table}");
+    }
+    let derived = Resolve(in record);
+    let mut k = 0;
+    while (k < derived.Keys.Count) {
+        let key = derived.Keys[k].Copy();
+        Require(SameJson(record.Get(key), derived.Items[k]), $"inconsistent {key}");
+        k += 1;
+    }
+    let found = Project(in TextsOf(record.Get("contracts")), home, host);
+    let required = RequiredShapes(in record);
+    let mut typed = 0;
+    let mut i = 0;
+    while (i < found.Imports.Keys.Count) {
+        if (found.Imports.Keys[i].EndsWith("/shape")) {
+            typed += 1;
+            Require(required.Has(found.Imports.Keys[i].Copy()) && found.Imports.Values[i].StartsWith("stack16-4|"),
+                "missing or invalid typed import");
+        }
+        i += 1;
+    }
+    Require(typed == required.Count(), "missing or invalid typed import");
+    let shapes = Shapes(in record, in Table(), false);
+    let mut structural = 0;
+    i = 0;
+    while (i < found.Definitions.Keys.Count) {
+        let key = found.Definitions.Keys[i].Copy();
+        if (key.EndsWith("/shape")) {
+            structural += 1;
+            Require(shapes.Or(key, "") == found.Definitions.Values[i], $"structural contracts for {home}");
+        }
+        i += 1;
+    }
+    Require(structural == shapes.Count(), $"structural contracts for {home}");
+}
+
+public void Validate(in Json record, string host) {
+    let checked = try ValidateRecord(in record, host);
+    checked catch (e) => { fail Malformed(e); };
+}
+
+void PutWord(ref Vector<byte> out, long value, int bytes) {
+    let mut rest = value;
+    let mut i = 0;
+    while (i < bytes) { out.Add((byte)(rest & 255)); rest = rest >> 8; i += 1; }
+}
+
+// One unit as a section record: the magic, schema 1, the payload size, the
+// canonical JSON, and zeros up to a multiple of eight bytes.
+public Vector<byte> EncodeUnit(in Json record, string host) {
+    Validate(in record, host);
+    let payload = Encode(in record);
+    let mut out = Vector<byte>();
+    out.Reserve(payload.Count + 24);
+    foreach (b in "SLMD".Utf8Bytes()) { out.Add(b); }
+    PutWord(ref out, 1, 4);
+    PutWord(ref out, payload.Count, 8);
+    foreach (b in payload) { out.Add(b); }
+    while (out.Count % 8 != 0) { out.Add((byte)0); }
+    return out;
+}
+
+long Word(in Vector<byte> data, int at, int bytes) {
+    let mut value: long = 0;
+    let mut i = bytes - 1;
+    while (i >= 0) { value = value * 256 + (long)data[at + i].Copy(); i -= 1; }
+    return value;
+}
+
+// The units of a metadata section, in the order the section holds them.
+public Vector<Json> DecodeUnits(in Vector<byte> blob, string host) {
+    let mut units = Vector<Json>();
+    let mut modules = Names();
+    let mut cursor = 0;
+    while (cursor < blob.Count) {
+        if (blob.Count - cursor < 16) { fail Stop("truncated SLMD header"); }
+        let magic = blob[cursor] == 83 && blob[cursor + 1] == 76 && blob[cursor + 2] == 77 && blob[cursor + 3] == 68;
+        let schema = Word(in blob, cursor + 4, 4);
+        let size = Word(in blob, cursor + 8, 8);
+        let first = cursor + 16;
+        if (!magic || schema != 1 || size < 0 || size > blob.Count - first) {
+            fail Stop("invalid SLMD record or padding");
+        }
+        let end = first + (int)size;
+        cursor = end + (8 - (int)size % 8) % 8;
+        if (cursor > blob.Count) { fail Stop("invalid SLMD record or padding"); }
+        let mut p = end;
+        while (p < cursor) {
+            if (blob[p] != 0) { fail Stop("invalid SLMD record or padding"); }
+            p += 1;
+        }
+        let mut payload = Vector<byte>();
+        payload.Reserve((int)size);
+        p = first;
+        while (p < end) { payload.Add(blob[p].Copy()); p += 1; }
+        let read = try Decode(in payload);
+        let record = read catch (e) => { fail Stop("invalid SLMD JSON"); };
+        Validate(in record, host);
+        if (!modules.Add(record.Member("module"))) { fail Stop("duplicate SLMD unit"); }
+        units.Add(record);
+    }
+    if (units.Count == 0) { fail Stop("missing SLMD metadata"); }
+    // Sibling imports must still agree when reading a previously linked
+    // image. External imports are checked against resident dependencies.
+    let mut projections = Vector<Projection>();
+    foreach (unit in units) {
+        projections.Add(Project(in TextsOf(unit.Get("contracts")), unit.Member("module"), host));
+    }
+    let mut f = 0;
+    while (f < projections.Count) {
+        let count = projections[f].Imports.Keys.Count;
+        let mut i = 0;
+        while (i < count) {
+            let key = projections[f].Imports.Keys[i].Copy();
+            let expected = projections[f].Imports.Values[i].Copy();
+            let home = Head(key, (int)'.');
+            let mut m = 0;
+            while (m < modules.Items.Count) {
+                if (modules.Items[m] == home) {
+                    Require(projections[m].Definitions.Or(key, "\n") == expected, $"provider contract of {key}");
+                }
+                m += 1;
+            }
+            i += 1;
+        }
+        f += 1;
+    }
+    return units;
+}

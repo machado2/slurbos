@@ -1,0 +1,455 @@
+module Host;
+
+// The files of one module, compiled together. Each file keeps its module
+// statement and imports; diagnostics name the file a line came from.
+public class Source {
+    public Vector<string> Files;
+    public Vector<Vector<byte>> Parts;
+    // All passes, diagnostics and line programs must use the bytes the
+    // module scanner saw, even if an editor saves during a build.
+    public Vector<byte> Data;
+    public Source(Vector<string> files, Vector<Vector<byte>> parts) {
+        let mut data = Vector<byte>();
+        let mut p = 0;
+        while (p < parts.Count) {
+            let part = parts[p];
+            let marked = part.Count >= 3 && part[0] == 239 && part[1] == 187 && part[2] == 191;
+            let mut i = p > 0 && marked ? 3 : 0;
+            while (i < part.Count) { data.Add(part[i].Copy()); i += 1; }
+            if (parts.Count > 1 && (data.Count == 0 || data[data.Count - 1] != 10)) { data.Add((byte)10); }
+            p += 1;
+        }
+        Files = files; Parts = parts; Data = data;
+    }
+    public string Path() => Files[0].Copy();
+    public string Name() => Leaf(Files[0].Copy());
+    // The lines of one file as the scanner counts them.
+    int LineCount(int file) {
+        let text = Parts[file];
+        let mut count = 0;
+        let mut i = 0;
+        while (i < text.Count) {
+            if (text[i] == 10 && (i == 0 || text[i - 1] != 13)) { count += 1; }
+            if (text[i] == 13) { count += 1; }
+            i += 1;
+        }
+        if (text.Count == 0 || (text[text.Count - 1] != 10 && text[text.Count - 1] != 13)) { count += 1; }
+        return count;
+    }
+    string Located(string message) {
+        let first = Head(message, (int)':');
+        let second = Head(Rest(message, (int)':'), (int)':');
+        if (!Digits(first) || !Digits(second) || Pieces(message, (int)':').Count < 3) { return $"{Files[0]}:{message}"; }
+        let mut line = Number(first);
+        let mut f = 0;
+        while (f < Files.Count) {
+            let count = LineCount(f);
+            if (line <= count || f == Files.Count - 1) { break; }
+            line -= count;
+            f += 1;
+        }
+        return $"{Files[f]}:{line}{Tail(message, Length(first))}";
+    }
+    // The primary diagnostic and related declarations can come from
+    // different files. Use the scanner's newline rules for every site.
+    public string Locate(string message) {
+        let mut placed = Vector<string>();
+        foreach (line in Pieces(message, 10)) { placed.Add(Located(line.Copy())); }
+        return Join(in placed, "\n");
+    }
+}
+
+Source Alone(string file, in Vector<byte> text) {
+    let mut files = Vector<string>();
+    files.Add(file);
+    let mut parts = Vector<Vector<byte>>();
+    parts.Add(text.Clone());
+    return Source(files, parts);
+}
+
+// What the compiler prints for driver records placed before a source.
+Vector<string> Answered(in Vector<byte> records, in Source source, string work) {
+    let mut input = records.Clone();
+    foreach (b in source.Data) { input.Add(b); }
+    let answer = Ask(in input, work);
+    if (answer.Status != 0) { fail Stop(source.Locate(answer.Errors)); }
+    return Lines(in answer.Output);
+}
+
+// Group the listed files by the module each declares, in listing order.
+public Vector<Source> ModuleUnits(in Vector<string> files, string work) {
+    let mut texts = Vector<Vector<byte>>();
+    foreach (file in files) {
+        if (!Exists(file.Copy())) { fail Stop($"{file}: no such source file"); }
+        texts.Add(ReadFile(file.Copy()));
+    }
+    let mut units = Vector<Source>();
+    if (files.Count == 1) {
+        units.Add(Alone(files[0].Copy(), in texts[0]));
+        return units;
+    }
+    let mut modules = Names();
+    let mut owners = Vector<int>();
+    let mut i = 0;
+    while (i < files.Count) {
+        let lines = Answered(in Bytes("#texts\n"), in Alone(files[i].Copy(), in texts[i]), work);
+        let words = Words(lines[0].Copy());
+        modules.Add(words[1].Copy());
+        let mut m = 0;
+        while (modules.Items[m] != words[1]) { m += 1; }
+        owners.Add(m);
+        i += 1;
+    }
+    let mut m = 0;
+    while (m < modules.Items.Count) {
+        let mut group = Vector<string>();
+        let mut parts = Vector<Vector<byte>>();
+        i = 0;
+        while (i < files.Count) {
+            if (owners[i] == m) { group.Add(files[i].Copy()); parts.Add(texts[i].Clone()); }
+            i += 1;
+        }
+        units.Add(Source(group, parts));
+        m += 1;
+    }
+    return units;
+}
+
+Vector<byte> CacheDigest(string path, in Vector<byte> data) {
+    // A complete entry copied to a different slot is also a cache miss.
+    let mut hash = Sha256();
+    hash.AddText(Leaf(path));
+    hash.Put((byte)0);
+    hash.Add(in data);
+    return hash.Digest();
+}
+
+// The data of a cache entry, or nothing when it is absent or damaged.
+public Vector<byte> CacheRead(string path) {
+    let mut data = Vector<byte>();
+    if (!Exists(path)) { return data; }
+    let stored = ReadFile(path);
+    if (stored.Count <= 32) { return data; }
+    data.Reserve(stored.Count - 32);
+    let mut i = 32;
+    while (i < stored.Count) { data.Add(stored[i].Copy()); i += 1; }
+    let digest = CacheDigest(path, in data);
+    i = 0;
+    while (i < 32) {
+        if (digest[i] != stored[i]) { return Vector<byte>(); }
+        i += 1;
+    }
+    return data;
+}
+
+// Never expose half an entry or share a temporary between concurrent builds.
+public void CacheWrite(string path, in Vector<byte> data) {
+    let mut whole = CacheDigest(path, in data);
+    whole.Reserve(data.Count + 32);
+    foreach (b in data) { whole.Add(b); }
+    Publish(path, in whole);
+}
+
+public Vector<byte> Unhex(string text) {
+    let mut data = Vector<byte>();
+    let mut high = -1;
+    foreach (b in text.Utf8Bytes()) {
+        let c = (int)b;
+        let digit = c >= 48 && c <= 57 ? c - 48 : (c >= 97 && c <= 102 ? c - 87 : (c >= 65 && c <= 70 ? c - 55 : -1));
+        if (digit < 0) { fail Stop("invalid class declaration record"); }
+        if (high < 0) { high = digit; } else { data.Add((byte)(high * 16 + digit)); high = -1; }
+    }
+    if (high >= 0) { fail Stop("invalid class declaration record"); }
+    return data;
+}
+
+// The declaration texts of public classes, several under one name when a
+// class is generic over differently bounded parameters.
+public class Declarations {
+    public Vector<string> Owners;
+    public Vector<Vector<byte>> Texts;
+    public Declarations() { Owners = Vector<string>(); Texts = Vector<Vector<byte>>(); }
+    public bool Has(string name) {
+        foreach (owner in Owners) { if (owner == name) { return true; } }
+        return false;
+    }
+    public mut void Add(string name, Vector<byte> text) { Owners.Add(name); Texts.Add(text); }
+    // Forget the texts under the names another set is about to supply.
+    public mut void Replace(in Declarations other) {
+        let mut owners = Vector<string>();
+        let mut texts = Vector<Vector<byte>>();
+        let mut i = 0;
+        while (i < Owners.Count) {
+            if (!other.Has(Owners[i].Copy())) { owners.Add(Owners[i].Copy()); texts.Add(Texts[i].Clone()); }
+            i += 1;
+        }
+        i = 0;
+        while (i < other.Owners.Count) {
+            owners.Add(other.Owners[i].Copy());
+            texts.Add(other.Texts[i].Clone());
+            i += 1;
+        }
+        Owners = owners; Texts = texts;
+    }
+    // Positions by name, keeping the order of texts under one name.
+    public Vector<int> Ordered() {
+        let mut order = Vector<int>();
+        let mut i = 0;
+        while (i < Owners.Count) {
+            let mut j = order.Count;
+            order.Add(i);
+            while (j > 0 && Compare(Owners[order[j - 1].Copy()].Copy(), Owners[i].Copy()) > 0) {
+                order.Set(j, order[j - 1].Copy());
+                j -= 1;
+            }
+            order.Set(j, i);
+            i += 1;
+        }
+        return order;
+    }
+    // The driver record of one text.
+    public Vector<byte> Record(int at) {
+        let mut record = Bytes($"#class {Owners[at]} {Texts[at].Count}\n");
+        foreach (b in Texts[at]) { record.Add(b); }
+        return record;
+    }
+}
+
+// Driver records giving the compiler the result type of each public
+// function that other modules may import, when it is not int, and the
+// suspension effects of library functions. Sibling modules report their
+// contracts in an exports pass.
+public class Plan {
+    // Records for the compiler, each under the name it lets a module import.
+    public Vector<string> Symbols;
+    public Vector<Vector<byte>> Records;
+    public Tally Effects;
+    public Tally Loans;
+    public Tally Transfers;
+    // What each module imports, when there is more than one module.
+    public bool Filtered;
+    public Vector<Names> Wanted;
+    public Plan() {
+        Symbols = Vector<string>(); Records = Vector<Vector<byte>>();
+        Effects = Tally(); Loans = Tally(); Transfers = Tally();
+        Filtered = false; Wanted = Vector<Names>();
+    }
+}
+
+// Absent summaries retain the signature's full set of possible lenders.
+public long LoanMask(string origin, bool method) {
+    if (origin == "0" || origin == "all") { return 0; }
+    let mut mask: long = 0;
+    foreach (position in Pieces(origin, (int)',')) {
+        let mut bit: long = 1;
+        if (position != "receiver") {
+            let mut shift = Number(position.Copy()) - 1 + (method ? 1 : 0);
+            if (shift < 0 || shift > 62) { fail Stop("invalid returned loan origin"); }
+            while (shift > 0) { bit = bit * 2; shift -= 1; }
+        }
+        mask += bit;
+    }
+    return mask;
+}
+
+public Plan Records(in Vector<Source> sources, in Vector<Provider> providers, string work) {
+    let mut plan = Plan();
+    let mut results = Table();
+    let mut classes = Declarations();
+    foreach (provider in providers) {
+        classes.Replace(in provider.Classes);
+        foreach (unit in provider.Units) {
+            foreach (body in unit.Get("functions").Items) {
+                if (!body.Get("public").Bool()) { continue; }
+                let name = body.Member("name");
+                let mask = LoanMask(body.Member("origin"), !body.Get("receiver").IsNull());
+                if (mask != 0) { plan.Loans.Set(name, mask); }
+                let transfer = body.Get("transfer").Long();
+                if (transfer != 0) { plan.Transfers.Set(name, transfer); }
+            }
+        }
+        foreach (line in provider.Records) {
+            if (!line.StartsWith("+")) { continue; }
+            let words = Words(Tail(line.Copy(), 1));
+            if (words.Count != 2) { fail Stop($"{provider.FileName}: invalid library metadata"); }
+            let name = words[0].Copy();
+            if (name.EndsWith("/shape")) { continue; }
+            if (name.EndsWith("/effect")) {
+                plan.Effects.Set(Head(name, (int)'/'), words[1] == "1" ? 1 : 0);
+            } else {
+                let result = Rest(words[1].Copy(), (int)'>');
+                results.Set(name, result == "" ? "1" : result);
+            }
+        }
+    }
+    if (sources.Count > 1) {
+        // The texts pass resolves no names, so every module's public
+        // declarations are known before any module's signatures are read.
+        foreach (source in sources) {
+            foreach (line in Answered(in Bytes("#texts\n"), in source, work)) {
+                if (line.StartsWith("class ")) {
+                    let words = Words(line.Copy());
+                    if (words.Count != 3) { fail Stop($"{source.Path()}: invalid compiler record"); }
+                    classes.Add(words[1].Copy(), Unhex(words[2].Copy()));
+                }
+            }
+        }
+        let mut declared = Vector<byte>();
+        foreach (at in classes.Ordered()) {
+            foreach (b in classes.Record(at.Copy())) { declared.Add(b); }
+        }
+        Append(ref declared, "#exports\n");
+        plan.Filtered = true;
+        foreach (source in sources) {
+            let mut wanted = Names();
+            foreach (line in Answered(in declared, in source, work)) {
+                if (line.StartsWith("import ")) {
+                    wanted.Add(Tail(line.Copy(), 7));
+                } else if (!line.StartsWith("class ")) {
+                    let words = Words(line.Copy());
+                    if (words.Count != 4) { fail Stop($"{source.Path()}: invalid compiler record"); }
+                    results.Set(words[1].Copy(), words[3].Copy());
+                }
+            }
+            plan.Wanted.Add(wanted);
+        }
+    }
+    // A public class arrives as its declaration text, which the importer
+    // reads like a local declaration without compiling its method bodies.
+    foreach (name in results.SortedKeys()) {
+        let kind = results.Or(name.Copy(), "1");
+        if (kind != "1" && !classes.Has(name.Copy()) && !name.Contains("$")) {
+            plan.Symbols.Add(name.Copy());
+            plan.Records.Add(Bytes($"#import {name} {kind}\n"));
+        }
+    }
+    foreach (at in classes.Ordered()) {
+        plan.Symbols.Add(classes.Owners[at.Copy()].Copy());
+        plan.Records.Add(classes.Record(at.Copy()));
+    }
+    return plan;
+}
+
+// The module and name of a function, without an instance mark or a method.
+string Imported(string name) {
+    let parts = Pieces(Head(name, (int)'$'), (int)'.');
+    return parts.Count < 2 ? parts[0].Copy() : $"{parts[0]}.{parts[1]}";
+}
+
+// Compile every module. A module learns which of its imports may suspend
+// from "#effect" records. Sibling effects start as synchronous and grow
+// until no module reports a new suspending public function, so recursion
+// across modules reaches the least fixed point. A returned loan starts
+// with all eligible sources. As other bodies resolve, supply their precise
+// sets via #loans and retry any provisional diagnostics.
+//
+// Checked output is cached per module. The key covers the compiler, the
+// module source and only the contracts of the functions it imports, so a
+// change elsewhere that keeps those contracts reuses the cached result.
+// cache.log records a hit or miss per module for the last compilation.
+public Vector<Vector<byte>> TranslateAll(in Vector<Source> sources, ref Plan plan, string cache, string work) {
+    MakeFolders(cache);
+    let mut identity = Sha256();
+    identity.Add(in ReadFile(Compiler()));
+    let compiler = identity.Digest();
+    let mut missed = Vector<bool>();
+    foreach (source in sources) { missed.Add(false); }
+    while (true) {
+        let mut outputs = Vector<Vector<byte>>();
+        let mut found = plan.Effects.Clone();
+        let mut learned = plan.Loans.Clone();
+        let mut required = plan.Transfers.Clone();
+        let mut failures = Vector<string>();
+        let mut s = 0;
+        while (s < sources.Count) {
+            let source = sources[s];
+            let at = s;
+            s += 1;
+            let mut data = Vector<byte>();
+            let mut r = 0;
+            while (r < plan.Records.Count) {
+                if (!plan.Filtered || plan.Wanted[at].Has(plan.Symbols[r].Copy())) {
+                    foreach (b in plan.Records[r]) { data.Add(b); }
+                }
+                r += 1;
+            }
+            foreach (name in plan.Effects.SortedKeys()) {
+                if (plan.Effects.Or(name.Copy(), 0) != 0 &&
+                    (!plan.Filtered || plan.Wanted[at].Has(Head(name.Copy(), (int)'$')))) {
+                    Append(ref data, $"#effect {name}\n");
+                }
+            }
+            foreach (name in plan.Loans.SortedKeys()) {
+                let mask = plan.Loans.Or(name.Copy(), 0);
+                if (mask != 0 && (!plan.Filtered || plan.Wanted[at].Has(Imported(name.Copy())))) {
+                    Append(ref data, $"#loans {name} {mask}\n");
+                }
+            }
+            foreach (name in plan.Transfers.SortedKeys()) {
+                let mask = plan.Transfers.Or(name.Copy(), 0);
+                if (mask != 0 && (!plan.Filtered || plan.Wanted[at].Has(Imported(name.Copy())))) {
+                    Append(ref data, $"#send {name} {mask % 67108864} {mask / 67108864}\n");
+                }
+            }
+            foreach (b in source.Data) { data.Add(b); }
+            let mut key = Sha256();
+            key.AddText("slurb-cache-2");
+            key.Put((byte)0);
+            key.Add(in compiler);
+            key.Add(in data);
+            let entry = Combine(cache, key.Hex());
+            let mut output = CacheRead(entry);
+            if (output.Count == 0) {
+                let answer = Ask(in data, work);
+                if (answer.Status != 0) {
+                    failures.Add(source.Locate(answer.Errors));
+                    continue;
+                }
+                output = answer.Output.Clone();
+                CacheWrite(entry, in output);
+                missed.Set(at, true);
+            }
+            let lines = Picked(in output, in ["; md transfer ", "sl_effect ", "; md function "]);
+            outputs.Add(output);
+            let mut masks = Tally();
+            foreach (line in lines) {
+                if (line.StartsWith("; md transfer ")) {
+                    let row = Words(Tail(line.Copy(), 2));
+                    masks.Set(row[2].Copy(), TransferMask(in row, 3));
+                }
+            }
+            foreach (line in lines) {
+                if (line.StartsWith("sl_effect ")) {
+                    let pair = Pieces(Tail(line.Copy(), 10), (int)',');
+                    if (pair.Count != 2) { fail Stop($"{source.Path()}: invalid compiler record"); }
+                    let name = pair[0].Copy();
+                    found.Set(name, found.Or(name, 0) != 0 || pair[1] == "1" ? 1 : 0);
+                }
+                if (line.StartsWith("; md function ")) {
+                    let words = Words(Tail(line.Copy(), 14));
+                    if (words.Count < 4) { fail Stop($"{source.Path()}: invalid compiler record"); }
+                    let name = words[0].Copy();
+                    if (name.Contains("$p")) { continue; }
+                    if (masks.Has(words[1].Copy())) { required.Set(name, masks.Or(words[1].Copy(), 0)); }
+                    let mask = LoanMask(words[3].Copy(), Pieces(name, (int)'.').Count == 3);
+                    if (mask != 0) { learned.Set(name, mask); } else { learned.Remove(name); }
+                }
+            }
+        }
+        if ((found.Same(in plan.Effects) && learned.Same(in plan.Loans) && required.Same(in plan.Transfers)) ||
+            sources.Count == 1) {
+            if (failures.Count > 0) { fail Stop(failures[0].Copy()); }
+            let mut log = Vector<byte>();
+            let mut i = 0;
+            while (i < sources.Count) {
+                Append(ref log, $"{missed[i].Copy() ? "miss" : "hit"} {sources[i].Name()}\n");
+                i += 1;
+            }
+            Publish(Combine(cache, "cache.log"), in log);
+            return outputs;
+        }
+        plan.Effects = found;
+        plan.Loans = learned;
+        plan.Transfers = required;
+    }
+}

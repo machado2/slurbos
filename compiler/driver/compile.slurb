@@ -1,0 +1,272 @@
+module Host;
+
+// One target of a package, or a single source file as a program.
+public class Target {
+    public string Name;
+    public Vector<string> Sources;
+    // The function to start at, or nothing for the only handler.
+    public string Entry;
+    public string Kind;
+    public Vector<string> Libraries;
+    public bool Windowed;
+    public Target(string name, string kind) {
+        Name = name; Kind = kind; Sources = Vector<string>(); Entry = ""; Libraries = Vector<string>(); Windowed = false;
+    }
+}
+
+// How the targets of one run are built.
+public class Job {
+    public string Action;
+    public string Cache;
+    public string Package;
+    public bool Debug;
+    // Keep a private check build out of the assembler's repeated
+    // branch-shortening passes. The option enters the object key.
+    public bool Quick;
+    public Job(string action, string cache, string package) {
+        Action = action; Cache = cache; Package = package; Debug = false; Quick = false;
+    }
+}
+
+void Visit(string home, in Vector<string> path, ref Vector<string> done, in Names modules, in Vector<Names> needs, in Names inits) {
+    let mut at = -1;
+    let mut i = 0;
+    while (i < modules.Items.Count) {
+        if (modules.Items[i] == home) { at = i; }
+        i += 1;
+    }
+    foreach (name in done) { if (name == home) { return; } }
+    if (at < 0) { return; }
+    let mut seen = -1;
+    i = 0;
+    while (i < path.Count && seen < 0) {
+        if (path[i] == home) { seen = i; }
+        i += 1;
+    }
+    if (seen >= 0) {
+        // Calls may form cycles; initialization order may not.
+        i = seen;
+        while (i < path.Count) {
+            if (inits.Has(path[i].Copy())) { fail Stop($"module initialization cycle through {home}"); }
+            i += 1;
+        }
+        return;
+    }
+    let mut longer = path.Clone();
+    longer.Add(home);
+    foreach (provider in needs[at].Sorted()) { Visit(provider.Copy(), in longer, ref done, in modules, in needs, in inits); }
+    done.Add(home);
+}
+
+// Initialize a module after the modules it imports.
+Vector<string> Ordered(in Names inits, in Names modules, in Vector<Names> needs) {
+    let mut done = Vector<string>();
+    foreach (home in modules.Items) { Visit(home.Copy(), in Vector<string>(), ref done, in modules, in needs, in inits); }
+    let mut order = Vector<string>();
+    foreach (home in done) { if (inits.Has(home.Copy())) { order.Add(home.Copy()); } }
+    return order;
+}
+
+// Never publish partial binaries. Classify the entry and imports using
+// compiler records, not by scanning comments or strings in user source.
+int Compile(in Target target, in Table libraries, in Job job, ref Session session, ref Image image) {
+    let name = target.Name;
+    let work = image.Work.Copy();
+    let directory = image.Directory.Copy();
+    let shared = target.Kind == "dll";
+    let mut providers = Vector<Provider>();
+    // Direct dependency file names and their startup or first-use policy.
+    foreach (file in libraries.Keys) {
+        let mut provider = LoadProvider(Combine(directory, file.Copy()), work);
+        provider.Lazy = libraries.Or(file.Copy(), "") == "lazy";
+        providers.Add(provider);
+    }
+    let sources = ModuleUnits(in target.Sources, work);
+    let mut plan = Records(in sources, in providers, work);
+    let outputs = TranslateAll(in sources, ref plan, image.Cache, work);
+    let mut debug = DebugImage();
+    let mut modules = Names();
+    let mut needs = Vector<Names>();
+    let mut entries = Names();
+    let mut kinds = Vector<Vector<string>>();
+    let mut open = Names();
+    let mut inits = Names();
+    let mut natives = Names();
+    let mut slots = Names();
+    let mut index = 0;
+    while (index < sources.Count) {
+        let asm = Combine(work, $"unit{index}.asm");
+        let code = DeferredReferences(in outputs[index], in providers);
+        if (job.Debug) { WriteFile(asm, in debug.Annotate(in sources[index], in code)); } else { WriteFile(asm, in code); }
+        let path = sources[index].Path();
+        let mut home = -1;
+        foreach (line in Picked(in outputs[index], in ["sl_header ", "sl_import ", "sl_startasync ", "; handler ",
+            "sl_unhandled ", "; public ", "sl_bind ", "; init ", "sl_layout -", "; native ", "; native-export ",
+            "sl_dataref ", "sl_nameref ", "sl_nametable ", "sl_reference_enter "])) {
+            let words = Words(line.Copy());
+            let second = words.Count > 1 ? words[1].Copy() : "";
+            let third = words.Count > 2 ? words[2].Copy() : "";
+            let after = Pieces(line.Copy(), (int)',');
+            if (line.StartsWith("sl_header ")) {
+                if (modules.Add(second)) { needs.Add(Names()); }
+                home = 0;
+                while (modules.Items[home] != second) { home += 1; }
+            }
+            if ((line.StartsWith("sl_import ") || line.StartsWith("sl_startasync ")) && home >= 0) {
+                needs.GetMut(home).Add(Head(second, (int)'.'));
+            }
+            if (line.StartsWith("; handler ")) {
+                if (!entries.Add(third)) { fail Stop($"{path}: duplicate handler {third}"); }
+                let mut kind = Vector<string>();
+                let mut k = 3;
+                while (k < words.Count) { kind.Add(words[k].Copy()); k += 1; }
+                kinds.Add(kind);
+            }
+            if (line.StartsWith("sl_unhandled ")) { image.Custom = true; }
+            if (line.StartsWith("; public ")) { open.Add(third); }
+            if (line.StartsWith("sl_import ")) { image.Uses.Add(path, Head(Tail(line.Copy(), 10), (int)',')); }
+            if (line.StartsWith("sl_bind ") || line.StartsWith("sl_startasync ")) { image.Uses.Add(path, Head(second, (int)',')); }
+            if (line.StartsWith("; init ")) { inits.Add(third); }
+            if (line.StartsWith("sl_layout -")) { image.Uses.Layouts.Add(Head(Tail(line.Copy(), 11), (int)',')); }
+            if (line.StartsWith("; native ")) { natives.Add(third); }
+            if (line.StartsWith("; native-export ")) { image.Exported.Add(third); }
+            if (line.StartsWith("sl_dataref ") && after.Count > 1) { slots.Add(after[1].Copy()); }
+            if (line.StartsWith("sl_nameref ") && after.Count > 1) { slots.Add($"sl_names.{after[1]}"); }
+            if (line.StartsWith("sl_nametable ")) { image.Exported.Add($"sl_names.{second}"); }
+            if (line.StartsWith("sl_reference_enter ")) {
+                image.Exported.Add($"sl_ref.{second}");
+                image.Exported.Add($"sl_async.{second}");
+            }
+        }
+        let mut defines = Vector<string>();
+        defines.Add("-DAPPLICATION");
+        if (shared) { defines.Add("-DSHARED"); }
+        if (job.Quick) { defines.Add("-O1"); }
+        image.Objects.Add(CachedObject(ref session, image.Cache, asm, Combine(work, $"unit{index}.o"), in defines));
+        index += 1;
+    }
+    image.Own.AddAll(in open.Items);
+    foreach (provider in providers) {
+        foreach (symbol in provider.Open.Items) {
+            if (!open.Add(symbol.Copy())) { fail Stop($"{provider.FileName}: duplicate public identity"); }
+        }
+        foreach (home in provider.Headers.Keys) {
+            if (modules.Has(home.Copy())) { fail Stop($"{provider.FileName}: duplicate module identity"); }
+        }
+    }
+    // Load only the libraries this target imports from.
+    let mut used = Names();
+    used.AddAll(in image.Uses.Symbols);
+    while (providers.Count > 0) {
+        let provider = providers.RemoveAt(0);
+        let mut needed = false;
+        foreach (symbol in provider.Open.Items) { if (used.Has(symbol.Copy())) { needed = true; } }
+        foreach (layout in image.Uses.Layouts.Items) {
+            if (provider.Headers.Has(Head(layout.Copy(), (int)'.'))) { needed = true; }
+        }
+        if (needed) { image.Providers.Add(provider); }
+    }
+    if (shared) {
+        if (entries.Count() > 0) { fail Stop($"{name}: a library cannot select Main"); }
+    } else if (entries.Count() != 1 || (target.Entry != "" && !entries.Has(target.Entry))) {
+        fail Stop($"{name}: expected one [OnUnhandled(Std.ReportUnhandled)] on {target.Entry != "" ? target.Entry : "Main"}");
+    }
+    let mut u = 0;
+    while (u < image.Uses.Symbols.Count) {
+        let symbol = image.Uses.Symbols[u].Copy();
+        if (symbol != "Console.Print" && !open.Has(symbol)) {
+            fail Stop($"{image.Uses.Sources[u]}: missing or private provider for {symbol}");
+        }
+        u += 1;
+    }
+    // The entry's result type and whether it takes the program arguments.
+    if (entries.Count() > 0) {
+        image.Entry = entries.Items[0].Copy();
+        image.EntryKind = kinds[0].Clone();
+    } else {
+        image.EntryKind.Add("1");
+    }
+    if (Windows()) {
+        image.Runtime = CachedObject(ref session, image.Cache, Under("compiler/runtime/windows.asm"),
+            Combine(work, "runtime.o"), in Vector<string>());
+    } else {
+        let mut defines = Vector<string>();
+        defines.Add($"-DENTRY=sl_{image.Entry}");
+        if (image.EntryKind[0] == "5") { defines.Add("-DVOID_MAIN"); }
+        if (image.Takes("args")) { defines.Add("-DMAIN_ARGS"); }
+        image.Runtime = CachedObject(ref session, image.Cache, Under("compiler/runtime/linux.asm"),
+            Combine(work, "runtime.o"), in defines);
+    }
+    let mut checked = image.Objects.Clone();
+    checked.Add(image.Runtime);
+    let mut extra = Vector<Provided>();
+    foreach (provider in image.Providers) { extra.Add(Provided(provider.Path, provider.Records.Clone())); }
+    Contracts(in checked, Profile(), in extra);
+    // The linker has checked the compact projection extracted by the link
+    // check. Retain the complete aligned unit in the image.
+    let mut typed = Vector<Json>();
+    index = 0;
+    while (index < image.Objects.Count) {
+        let lines = Lines(in Metadata(image.Objects[index].Copy()));
+        typed.Add(Unit(HostName(), job.Package != "" ? job.Package : name, in outputs[index], in lines));
+        index += 1;
+    }
+    let mut resident = Vector<Json>();
+    foreach (provider in image.Providers) {
+        foreach (unit in provider.Units) { resident.Add(unit.Clone()); }
+    }
+    Bind(ref typed, in resident);
+    index = 0;
+    while (index < image.Objects.Count) {
+        let object = image.Objects[index].Copy();
+        let contracts = TextsOf(typed[index].Get("contracts"));
+        WriteFile(Resuffixed(object, ".slmeta"), in Bytes($"{Join(in contracts, "\n")}\n"));
+        let payload = Resuffixed(object, ".slmd");
+        WriteFile(payload, in EncodeUnit(in typed[index], HostName()));
+        Tool(in ["objcopy", "--update-section", $".slmeta={payload}", "--set-section-alignment", ".slmeta=8", object], "");
+        index += 1;
+    }
+    image.Order = Ordered(in inits, in modules, in needs);
+    if (natives.Count() > 0 && target.Libraries.Count == 0) {
+        fail Stop($"{name}: native functions need native libraries in the target");
+    }
+    if (natives.Count() > 0 && !Windows()) {
+        foreach (library in target.Libraries) { image.Foreign.Add(LinuxLibrary(library.Copy())); }
+    }
+    if (image.Lazy()) {
+        if (shared) { fail Stop("lazy dependencies require an executable or test target"); }
+        let deferred = DeferredObject(in image);
+        image.Objects.Add(deferred);
+    }
+    if (Windows()) {
+        if (natives.Count() > 0) {
+            image.Foreign = NativeImports(ref session, in image, in SystemLibraries(name, in target.Libraries), in natives);
+        }
+        // Storage and name tables of this image's own modules are reached
+        // through address slots defined with the image.
+        foreach (slot in slots.Sorted()) {
+            let parts = Pieces(slot.Copy(), (int)'.');
+            let mut home = slot.StartsWith("sl_names.") && parts.Count > 1 ? parts[1].Copy() : parts[0].Copy();
+            if (home.StartsWith("sl_")) { home = Tail(home, 3); }
+            let mut remote = false;
+            foreach (provider in image.Providers) { if (provider.Headers.Has(home)) { remote = true; } }
+            if (!remote) { image.Local.Add(slot.Copy()); }
+        }
+        return WindowsTarget(ref session, in image);
+    }
+    if (shared) { return Library(in image); }
+    return Program(in image);
+}
+
+// Build one target into a folder. The result is the status of a test.
+public int CompileTarget(in Target target, string directory, in Table libraries, in Job job, ref Session session) {
+    MakeFolders(directory);
+    let mut image = Image(target.Name, directory, TempFolder(directory, ".slurb-"));
+    image.Cache = job.Cache != "" ? job.Cache : Combine(directory, ".cache");
+    image.Action = job.Action;
+    image.Shared = target.Kind == "dll";
+    image.Windowed = target.Windowed;
+    let status = try Compile(in target, in libraries, in job, ref session, ref image);
+    RemoveTree(image.Work);
+    return status.OrPropagate();
+}

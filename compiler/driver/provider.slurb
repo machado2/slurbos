@@ -1,0 +1,361 @@
+module Host;
+
+// The section of a library image that holds its metadata. A PE section
+// name of more than eight bytes would need the string table.
+public string ProvidedSection() => Windows() ? ".slprov" : ".slprovider";
+
+public string LibraryFile(string name) => Windows() ? $"{name}.dll" : $"lib{name}.so";
+
+public string LibraryName(string file) =>
+    Windows() ? Part(file, 0, Length(file) - 4) : Part(file, 3, Length(file) - 3);
+
+// What one Slurb library provides, read from its image.
+public class Provider {
+    public string Path;
+    public string FileName;
+    public string Name;
+    public Vector<string> Records;
+    public Names Open;
+    // The ABI header line of each module in the library.
+    public Table Headers;
+    public Declarations Classes;
+    public Vector<Json> Units;
+    public Names Exports;
+    public bool Lazy;
+    public Provider(string path) {
+        Path = path; FileName = Leaf(path); Name = LibraryName(Leaf(path));
+        Records = Vector<string>(); Open = Names(); Headers = Table(); Classes = Declarations();
+        Units = Vector<Json>(); Exports = Names(); Lazy = false;
+    }
+}
+
+int Field(in Vector<byte> data, int at, int bytes) {
+    if (at < 0 || at + bytes > data.Count) { fail Stop("invalid PE image"); }
+    let mut value = 0;
+    let mut i = bytes - 1;
+    while (i >= 0) { value = value * 256 + (int)data[at + i].Copy(); i -= 1; }
+    return value;
+}
+
+// The file offset of an address inside one of the image's sections.
+int FileOffset(in Vector<byte> data, int table, int count, int address, string name) {
+    let mut i = 0;
+    while (i < count) {
+        let first = Field(in data, table + 40 * i + 12, 4);
+        let size = Field(in data, table + 40 * i + 8, 4);
+        if (address >= first && address < first + size) {
+            return address - first + Field(in data, table + 40 * i + 20, 4);
+        }
+        i += 1;
+    }
+    fail Stop($"{name}: invalid export table");
+}
+
+// The names a PE image exports.
+public Names PeExports(string path) {
+    let data = ReadFile(path);
+    let name = Leaf(path);
+    let mut found = Names();
+    let header = Field(in data, 60, 4);
+    if (header < 0 || header + 140 > data.Count || data[header] != 80 || data[header + 1] != 69 ||
+        data[header + 2] != 0 || data[header + 3] != 0 || data[header + 24] != 11 || data[header + 25] != 2) {
+        fail Stop($"{name}: not a 64-bit PE image");
+    }
+    let count = Field(in data, header + 6, 2);
+    let table = header + 24 + Field(in data, header + 20, 2);
+    let address = Field(in data, header + 136, 4);
+    if (address == 0) { return found; }
+    let directory = FileOffset(in data, table, count, address, name);
+    let names = FileOffset(in data, table, count, Field(in data, directory + 32, 4), name);
+    let total = Field(in data, directory + 24, 4);
+    let mut i = 0;
+    while (i < total) {
+        let first = FileOffset(in data, table, count, Field(in data, names + 4 * i, 4), name);
+        let mut end = first;
+        while (end < data.Count && data[end] != 0) { end += 1; }
+        found.Add(TextOf(in data, first, end));
+        i += 1;
+    }
+    return found;
+}
+
+Vector<byte> Section(string image, string section, string work) {
+    let output = Combine(work, $"{Leaf(image)}.provider");
+    Tool(in ["objcopy", "-O", "binary", "-j", section, image, output], "");
+    return ReadFile(output);
+}
+
+// A library's public symbols are those its units declare, and each has
+// its native definition among the image's exports.
+void Declared(in Provider provider) {
+    let file = provider.FileName.Copy();
+    let mut declared = Names();
+    foreach (unit in provider.Units) {
+        foreach (table in ["functions", "data"]) {
+            foreach (item in unit.Get(table.Copy()).Items) {
+                if (item.Get("public").Bool()) { declared.Add(item.Member("name")); }
+            }
+        }
+    }
+    let mut same = declared.Count() == provider.Open.Count();
+    foreach (name in declared.Items) { if (!provider.Open.Has(name.Copy())) { same = false; } }
+    if (!same) { fail Stop($"{file}: public symbols disagree with SLMD"); }
+    foreach (unit in provider.Units) {
+        foreach (body in unit.Get("functions").Items) {
+            if (!body.Get("public").Bool()) { continue; }
+            foreach (entry in body.Get("native").Items) {
+                if (!provider.Exports.Has(entry.Text())) { fail Stop($"{file}: missing native definition of {entry.Text()}"); }
+            }
+        }
+    }
+    foreach (symbol in provider.Open.Items) {
+        if (!provider.Exports.Has($"sl_{symbol}")) { fail Stop($"{file}: missing native definition of {symbol}"); }
+    }
+}
+
+// Read the metadata a library was built with; the executable records the
+// parts it depends on and checks them again when it starts.
+public Provider LoadProvider(string path, string work) {
+    let mut provider = Provider(path);
+    let file = provider.FileName.Copy();
+    if (!Exists(path)) { fail Stop($"missing library {file}"); }
+    let mut said = Section(path, ProvidedSection(), work);
+    while (said.Count > 0 && said[said.Count - 1] == 0) { _ = said.RemoveAt(said.Count - 1); }
+    let lines = Lines(in said);
+    provider.Units = DecodeUnits(in Section(path, ".slmeta", work), HostName());
+    let mut projection = Vector<string>();
+    foreach (line in lines) { if (!line.StartsWith("public ")) { projection.Add(line.Copy()); } }
+    let mut recorded = Vector<string>();
+    foreach (unit in provider.Units) {
+        foreach (line in TextsOf(unit.Get("contracts"))) { recorded.Add(line.Copy()); }
+    }
+    Sort(ref projection);
+    Sort(ref recorded);
+    if (projection != recorded) { fail Stop($"{file}: inconsistent startup contracts"); }
+    foreach (line in lines) {
+        if (line.StartsWith("=")) {
+            provider.Classes.Add(Head(Tail(line.Copy(), 1), 32), Unhex(Rest(line.Copy(), 32)));
+        } else if (line.StartsWith("SLM1 ")) {
+            let words = Words(line.Copy());
+            provider.Headers.Set(words[words.Count - 1].Copy(), line.Copy());
+            provider.Records.Add(line.Copy());
+        } else if (line.StartsWith("public ")) {
+            provider.Open.Add(Tail(line.Copy(), 7));
+        } else if (line.StartsWith("+")) {
+            provider.Records.Add(line.Copy());
+        } else if (!line.StartsWith("-")) {
+            // This library's own imports are retained in its SLMD units
+            // and checked by its verification entry. They are not imports
+            // of the next client, which sees only direct dependencies.
+            fail Stop($"{file}: invalid library metadata");
+        }
+    }
+    if (Windows()) {
+        provider.Exports = PeExports(path);
+    } else {
+        foreach (line in Lines(in Listing(in ["nm", "-D", "--defined-only", path], work))) {
+            let words = Words(line.Copy());
+            if (words.Count > 0) { provider.Exports.Add(words[words.Count - 1].Copy()); }
+        }
+    }
+    Declared(in provider);
+    return provider;
+}
+
+// What a target imports and where: each imported symbol with the source
+// that names it, and the types whose layouts it relies on.
+public class Uses {
+    public Vector<string> Sources;
+    public Vector<string> Symbols;
+    public Names Layouts;
+    public Uses() { Sources = Vector<string>(); Symbols = Vector<string>(); Layouts = Names(); }
+    public mut void Add(string source, string symbol) { Sources.Add(source); Symbols.Add(symbol); }
+}
+
+// The metadata lines an importer requires of a library: the ABI header of
+// each module it imports from, the contract of each imported function, the
+// layout of each imported type and each public identity.
+public Vector<string> Expected(in Provider provider, in Uses uses) {
+    let mut used = Names();
+    foreach (symbol in uses.Symbols) { if (provider.Open.Has(symbol.Copy())) { used.Add(symbol.Copy()); } }
+    let mut types = Names();
+    foreach (name in uses.Layouts.Items) {
+        if (provider.Headers.Has(Head(name.Copy(), (int)'.'))) { types.Add(name.Copy()); }
+    }
+    let mut headers = Names();
+    foreach (symbol in used.Items) { headers.Add(provider.Headers.Or(Head(symbol.Copy(), (int)'.'), "")); }
+    foreach (symbol in types.Items) { headers.Add(provider.Headers.Or(Head(symbol.Copy(), (int)'.'), "")); }
+    let mut lines = headers.Sorted();
+    foreach (record in provider.Records) {
+        if (!record.StartsWith("+")) { continue; }
+        let words = Words(Tail(record.Copy(), 1));
+        let base = Head(words[0].Copy(), (int)'/');
+        if (used.Has(base) || types.Has(base)) { lines.Add(record.Copy()); }
+    }
+    foreach (symbol in used.Sorted()) { lines.Add($"public {symbol}"); }
+    return lines;
+}
+
+// A text as NASM data: quoted, or as byte values when it holds a quote.
+public string Quote(string text) {
+    if (!text.Contains("\"")) { return $"\"{text}\""; }
+    let mut values = Vector<string>();
+    foreach (b in text.Utf8Bytes()) { values.Add($"{(int)b}"); }
+    return Join(in values, ",");
+}
+
+public Names UndefinedSymbols(in Vector<string> objects, string work) {
+    let mut command = Vector<string>();
+    command.Add("nm");
+    command.Add("-u");
+    foreach (object in objects) { command.Add(object.Copy()); }
+    let mut found = Names();
+    foreach (line in Lines(in Listing(in command, work))) {
+        let words = Words(line.Copy());
+        if (words.Count > 0 && !line.EndsWith(":")) { found.Add(words[words.Count - 1].Copy()); }
+    }
+    return found;
+}
+
+// The lines that bind one provider, and the startup check of an eager one.
+public class Binding {
+    public Vector<string> Lines;
+    public Vector<string> Check;
+    public Binding() { Lines = Vector<string>(); Check = Vector<string>(); }
+}
+
+// Private address slots for PE providers and deferred ELF providers.
+// Hidden ELF trampolines cannot interpose on the library's own exports.
+public Binding ProviderBindings(int index, in Provider provider, in Uses uses, in Names undefined) {
+    let name = provider.Name;
+    let entries = [$"sl_provider.{name}", $"sl_verify.{name}", $"sl_init.{name}"];
+    foreach (entry in entries) {
+        if (!provider.Exports.Has(entry.Copy())) { fail Stop($"{provider.FileName}: not a Slurb library"); }
+    }
+    let mut calls = Names();
+    foreach (symbol in undefined.Items) { if (provider.Exports.Has(symbol.Copy())) { calls.Add(symbol.Copy()); } }
+    calls.Add(entries[1].Copy());
+    calls.Add(entries[2].Copy());
+    let called = calls.Sorted();
+    let mut slots = Names();
+    slots.AddAll(in called);
+    foreach (symbol in undefined.Items) {
+        if (symbol.StartsWith("__imp_") && provider.Exports.Has(Tail(symbol.Copy(), 6))) { slots.Add(Tail(symbol.Copy(), 6)); }
+    }
+    let bound = slots.Sorted();
+    let gate = $"sl_demand.{name}";
+    let visibility = Windows() ? "" : ":function hidden";
+    let path = Windows() ? provider.FileName : $"$ORIGIN/{provider.FileName}";
+    let mut made = Binding();
+    made.Lines.Add(Windows() ? "section .rdata" : "section .rodata");
+    made.Lines.Add($"expect{index}:");
+    foreach (line in Expected(in provider, in uses)) { made.Lines.Add($"    db {Quote(line.Copy())},0"); }
+    made.Lines.Add("    db 0");
+    made.Lines.Add($"file{index}: db {Quote(path)},0");
+    made.Lines.Add($"entry{index}: db {Quote(entries[0].Copy())},0");
+    let mut number = 0;
+    foreach (symbol in bound) { made.Lines.Add($"name{index}_{number}: db {Quote(symbol.Copy())},0"); number += 1; }
+    made.Lines.Add("align 8");
+    made.Lines.Add($"bind{index}:");
+    number = 0;
+    foreach (symbol in bound) { made.Lines.Add($"    dq name{index}_{number},__imp_{symbol}"); number += 1; }
+    made.Lines.Add("    dq 0");
+    made.Lines.Add("section .data");
+    made.Lines.Add("align 8");
+    foreach (symbol in bound) {
+        made.Lines.Add(Windows() ? $"global __imp_{symbol}" : $"global __imp_{symbol}:data hidden");
+        made.Lines.Add($"__imp_{symbol}: dq 0");
+    }
+    made.Lines.Add("section .text");
+    foreach (symbol in called) {
+        if (provider.Lazy && (symbol == entries[0] || symbol == entries[1] || symbol == entries[2])) { continue; }
+        made.Lines.Add($"global {symbol}{visibility}");
+        made.Lines.Add($"{symbol}:");
+        if (provider.Lazy) { made.Lines.Add($"    call {gate}"); }
+        made.Lines.Add($"    jmp [rel __imp_{symbol}]");
+    }
+    let check = [$"    lea rsi,[rel file{index}]", $"    lea rdi,[rel expect{index}]",
+        $"    lea rdx,[rel bind{index}]", $"    lea rcx,[rel entry{index}]", "    call sl_attach_provider"];
+    if (!provider.Lazy) {
+        foreach (line in check) { made.Check.Add(line.Copy()); }
+        return made;
+    }
+    // The flag opens only after the actual provider's entire graph passed
+    // validation and its initializers returned. Verification and
+    // initialization bypass the guard and are private to this object.
+    foreach (line in ["section .data", "align 8", $"ready{index}: dq 0,load{index}",
+        "section .text", $"global {gate}{visibility}", $"{gate}:",
+        "    pushfq", $"    cmp byte [rel ready{index}],0", "    jne .done",
+        "    push rax", $"    lea rax,[rel ready{index}]", "    call demand",
+        "    pop rax", ".done:", "    popfq", "    ret",
+        $"load{index}:", "    sub rsp,8"]) { made.Lines.Add(line.Copy()); }
+    foreach (line in check) { made.Lines.Add(line.Copy()); }
+    made.Lines.Add($"    call [rel __imp_{entries[1]}]");
+    made.Lines.Add($"    call [rel __imp_{entries[2]}]");
+    made.Lines.Add("    add rsp,8");
+    made.Lines.Add("    ret");
+    return made;
+}
+
+bool WordByte(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+
+// Calls and address-taken functions can use a trampoline. A variable or
+// error name needs the actual address, even on its first use.
+public Vector<byte> DeferredReferences(in Vector<byte> assembly, in Vector<Provider> providers) {
+    let mut lazy = Table();
+    foreach (provider in providers) {
+        if (provider.Lazy) {
+            foreach (home in provider.Headers.Keys) { lazy.Set(home.Copy(), provider.Name); }
+        }
+    }
+    if (lazy.Count() == 0) { return assembly.Clone(); }
+    let data = Bytes("sl_dataref ");
+    let name = Bytes("sl_nameref ");
+    let mut out = Vector<byte>();
+    out.Reserve(assembly.Count);
+    let mut first = 0;
+    while (first < assembly.Count) {
+        let mut end = first;
+        while (end < assembly.Count && assembly[end] != 10) { end += 1; }
+        let mut replaced = false;
+        if (end - first > 11 && assembly[first] == 115 && assembly[first + 1] == 108 && assembly[first + 2] == 95) {
+            let mut kind = 0;
+            let mut i = 0;
+            while (i < 11 && assembly[first + i] == data[i]) { i += 1; }
+            if (i == 11) { kind = 1; }
+            i = 0;
+            while (i < 11 && assembly[first + i] == name[i]) { i += 1; }
+            if (i == 11) { kind = 2; }
+            // A register word, a comma, then a symbol without spaces.
+            let mut comma = first + 11;
+            while (comma < end && WordByte((int)assembly[comma].Copy())) { comma += 1; }
+            let mut plain = kind > 0 && comma > first + 11 && comma < end - 1 && assembly[comma] == 44;
+            i = comma + 1;
+            while (plain && i < end) {
+                let c = (int)assembly[i].Copy();
+                if (c == 32 || (c >= 9 && c <= 13)) { plain = false; }
+                i += 1;
+            }
+            if (plain) {
+                let register = TextOf(in assembly, first + 11, comma);
+                let mut symbol = TextOf(in assembly, comma + 1, end);
+                if (kind == 2) { symbol = $"sl_names.{symbol}"; }
+                let mut bare = symbol.StartsWith("sl_names.") ? Tail(symbol, 9) : symbol;
+                if (bare.StartsWith("sl_")) { bare = Tail(bare, 3); }
+                let home = Head(bare, (int)'.');
+                if (lazy.Has(home)) {
+                    let gate = $"sl_demand.{lazy.Or(home, "")}";
+                    Append(ref out, $"extern {gate}, __imp_{symbol}\ncall {gate}\nmov {register},[rel __imp_{symbol}]");
+                    replaced = true;
+                }
+            }
+        }
+        if (!replaced) {
+            let mut i = first;
+            while (i < end) { out.Add(assembly[i].Copy()); i += 1; }
+        }
+        if (end < assembly.Count) { out.Add((byte)10); }
+        first = end + 1;
+    }
+    return out;
+}

@@ -1,0 +1,509 @@
+module Host;
+
+// Hosted SLMD schema 1. The stack16-4 grammar is shared by layout,
+// signature, descriptor and startup records. No compiler-local type
+// numbers are used to decide compatibility.
+
+public void Require(bool ok, string message) {
+    if (!ok) { fail Stop($"invalid SLMD {message}"); }
+}
+
+string ScalarName(int c) {
+    if (c == (int)'1') { return "int"; } if (c == (int)'2') { return "bool"; } if (c == (int)'3') { return "string"; }
+    if (c == (int)'4') { return "char"; } if (c == (int)'5') { return "void"; } if (c == (int)'6') { return "byte"; }
+    if (c == (int)'a') { return "sbyte"; } if (c == (int)'b') { return "short"; } if (c == (int)'c') { return "ushort"; }
+    if (c == (int)'d') { return "uint"; } if (c == (int)'e') { return "ulong"; } if (c == (int)'f') { return "long"; }
+    if (c == (int)'g') { return "float"; } if (c == (int)'h') { return "double"; } if (c == (int)'x') { return "TextSlice"; }
+    if (c == (int)'y') { return "Bytes"; } if (c == (int)'A') { return "AnyError"; } if (c == (int)'P') { return "Pipe"; }
+    if (c == (int)'Y') { return "CancellationToken"; } if (c == (int)'U') { return "UnhandledError"; }
+    if (c == (int)'z') { return "never"; }
+    return "";
+}
+
+int ScalarSize(int c) {
+    if (c == (int)'1' || c == (int)'4' || c == (int)'d' || c == (int)'g') { return 4; }
+    if (c == (int)'2' || c == (int)'6' || c == (int)'a') { return 1; }
+    if (c == (int)'b' || c == (int)'c') { return 2; }
+    if (c == (int)'5' || c == (int)'z') { return 0; }
+    return 8;
+}
+
+string UnaryName(int c) {
+    if (c == (int)'v') { return "Vector"; } if (c == (int)'B') { return "Box"; } if (c == (int)'o') { return "Option"; }
+    if (c == (int)'w') { return "Result"; } if (c == (int)'l') { return "Iterator"; } if (c == (int)'X') { return "Mutex"; }
+    if (c == (int)'i') { return "in"; } if (c == (int)'r') { return "ref"; } if (c == (int)'I') { return "Slice"; }
+    if (c == (int)'J') { return "SliceMut"; } if (c == (int)'G') { return "Guard"; } if (c == (int)'N') { return "pointer"; }
+    if (c == (int)'T') { return "Task"; } if (c == (int)'H') { return "Thread"; } if (c == (int)'R') { return "Root"; }
+    return "";
+}
+
+string NominalName(int c) {
+    if (c == (int)'C' || c == (int)'s') { return "class"; }
+    if (c == (int)'E' || c == (int)'u') { return "enum"; }
+    if (c == (int)'n') { return "interface"; }
+    return "";
+}
+
+// Fields or payload words: eight bytes each from a first offset.
+public Json WordsOf(in Vector<string> types, int first) {
+    let mut list = JList();
+    let mut i = 0;
+    while (i < types.Count) {
+        let mut word = JObject();
+        word.Set("offset", JInt(first + i * 8));
+        word.Set("type", JText(types[i].Copy()));
+        list.Add(word);
+        i += 1;
+    }
+    return list;
+}
+
+// One type parameter with its bounds, in declaration order.
+public class Param : Clone {
+    public int Index;
+    public Vector<string> Bounds;
+    public Param(int index) { Index = index; Bounds = Vector<string>(); }
+    public bool Bound(string bound) {
+        foreach (b in Bounds) { if (b == bound) { return true; } }
+        return false;
+    }
+}
+
+public Json ParamsJson(in Vector<Param> params) {
+    let mut list = JList();
+    foreach (p in params) {
+        let mut item = JObject();
+        item.Set("index", JInt(p.Index));
+        item.Set("bounds", JTexts(in p.Bounds));
+        list.Add(item);
+    }
+    return list;
+}
+
+public Vector<Param> ParamsFrom(in Json list) {
+    let mut params = Vector<Param>();
+    foreach (item in list.Items) {
+        let mut p = Param(item.Get("index").Int());
+        foreach (bound in item.Get("bounds").Items) { p.Bounds.Add(bound.Text()); }
+        params.Add(p);
+    }
+    return params;
+}
+
+// The hidden arguments of a generic body: one descriptor per parameter,
+// then one table per interface bound.
+public Json Hidden(in Vector<Param> params) {
+    let mut list = JList();
+    foreach (p in params) {
+        let mut item = JObject();
+        item.Set("kind", JText("descriptor"));
+        item.Set("parameter", JInt(p.Index));
+        list.Add(item);
+    }
+    foreach (p in params) {
+        foreach (bound in p.Bounds) {
+            if (bound.StartsWith("n")) {
+                let mut item = JObject();
+                item.Set("kind", JText("table"));
+                item.Set("parameter", JInt(p.Index));
+                item.Set("interface", JText(bound.Copy()));
+                list.Add(item);
+            }
+        }
+    }
+    return list;
+}
+
+public class Signed {
+    public Vector<string> Types;
+    public Vector<Param> Params;
+    public Json Receiver;
+    public Json Extra;
+    public Signed(Vector<string> types, Vector<Param> params, Json receiver, Json extra) {
+        Types = types; Params = params; Receiver = receiver; Extra = extra;
+    }
+}
+
+public class Slots {
+    public Vector<Param> Params;
+    public Json List;
+    public Slots(Vector<Param> params, Json list) { Params = params; List = list; }
+}
+
+// Read one prefix-encoded contract. Names, argument lists and tuple
+// elements can themselves contain delimiters, so never split on them.
+public class Reader {
+    Vector<byte> text;
+    string whole;
+    public int Pos;
+    public Reader(string source) {
+        let bytes = Bytes(source);
+        let mut ascii = bytes.Count > 0;
+        foreach (b in bytes) { if (b > 127) { ascii = false; } }
+        Require(ascii, "type or signature");
+        text = bytes; whole = source; Pos = 0;
+    }
+    int At(int i) => i < text.Count ? (int)text[i].Copy() : -1;
+    int Peek() => At(Pos);
+    mut bool Take(string token) {
+        let bytes = token.Utf8Bytes();
+        if (Pos + bytes.Count > text.Count) { return false; }
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (text[Pos + i] != bytes[i]) { return false; }
+            i += 1;
+        }
+        Pos += bytes.Count;
+        return true;
+    }
+    mut void Need(string token) {
+        let at = Pos;
+        Require(Take(token), $"contract {whole} at {at}, expected {token}");
+    }
+    mut int ReadAny() {
+        let c = Peek();
+        Require(c >= 0 && c != 10, $"contract {whole} at {Pos}");
+        Pos += 1;
+        return c;
+    }
+    mut int ReadDigit(int low, int high) {
+        let c = Peek() - 48;
+        Require(c >= low && c <= high, $"contract {whole} at {Pos}");
+        Pos += 1;
+        return c;
+    }
+    mut int ReadNumber() {
+        let first = Pos;
+        let mut value = 0;
+        while (Peek() >= 48 && Peek() <= 57) { value = value * 10 + Peek() - 48; Pos += 1; }
+        Require(Pos > first, $"contract {whole} at {Pos}");
+        return value;
+    }
+    mut string ReadIdent() {
+        let first = Pos;
+        while (true) {
+            let c = Peek();
+            let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+            if (!letter && (Pos == first || c < 48 || c > 57)) { break; }
+            Pos += 1;
+        }
+        Require(Pos > first, $"contract {whole} at {Pos}");
+        return TextOf(text, first, Pos);
+    }
+    mut string ReadFlags() {
+        let first = Pos;
+        foreach (flag in ["T", "C", "D", "L", "E", "H"]) { Take(flag.Copy()); }
+        return TextOf(text, first, Pos);
+    }
+    mut void End() {
+        Require(Pos == text.Count, $"trailing contract data in {whole}");
+    }
+    mut void Sequence(ref Json graph, int depth, ref Vector<string> args) {
+        while (!Take(".")) { args.Add(Type(ref graph, depth + 1)); }
+    }
+    public mut string Type(ref Json graph, int depth) {
+        Require(depth < 100, "type nesting");
+        let begin = Pos;
+        let c = ReadAny();
+        let mut args = Vector<string>();
+        let mut item = JObject();
+        let mutable = c == (int)'8' || c == (int)'r' || c == (int)'J';
+        let borrowed = mutable || c == (int)'7' || c == (int)'i' || c == (int)'I';
+        item.Set("size", JInt(8));
+        item.Set("alignment", JInt(8));
+        item.Set("ownership", JText(borrowed ? (mutable ? "exclusive" : "shared") : "owned"));
+        item.Set("nullable", JBool(c == (int)'o'));
+        item.Set("mutable", JBool(mutable));
+        item.Set("borrowed", JBool(borrowed));
+        let mut kind = "";
+        if (ScalarName(c) != "") {
+            let size = ScalarSize(c);
+            kind = "builtin";
+            item.Set("name", JText(ScalarName(c)));
+            item.Set("size", JInt(size));
+            item.Set("alignment", JInt(size == 0 ? 1 : size));
+        } else if (c == (int)'p') {
+            kind = "parameter";
+            item.Set("index", JInt(ReadDigit(0, 7)));
+        } else if (c == (int)'7' || c == (int)'8' || c == (int)'9') {
+            kind = c == (int)'7' ? "in" : (c == (int)'8' ? "ref" : "Vector");
+            let mut nested = Reader("1");
+            args.Add(nested.Type(ref graph, 0));
+        } else if (UnaryName(c) != "") {
+            kind = UnaryName(c);
+            args.Add(Type(ref graph, depth + 1));
+        } else if (c == (int)'D' || c == (int)'W') {
+            kind = c == (int)'D' ? "Dictionary" : "Result";
+            args.Add(Type(ref graph, depth + 1));
+            args.Add(Type(ref graph, depth + 1));
+        } else if (c == (int)'t' || c == (int)'j') {
+            if (c == (int)'j') {
+                args.Add(Type(ref graph, depth + 1));
+                kind = "function";
+                item.Set("result", JText(args[0].Copy()));
+            } else { kind = "tuple"; }
+            Sequence(ref graph, depth, ref args);
+            if (c == (int)'j') {
+                let mut rest = Vector<string>();
+                let mut i = 1;
+                while (i < args.Count) { rest.Add(args[i].Copy()); i += 1; }
+                item.Set("parameters", JTexts(in rest));
+            } else {
+                Require(args.Count >= 2, "tuple arity");
+                item.Set("fields", WordsOf(in args, 0));
+                item.Set("storageSize", JInt(args.Count * 8));
+            }
+        } else if (NominalName(c) != "") {
+            let owner = ReadIdent();
+            Need("@");
+            let name = ReadIdent();
+            kind = "nominal";
+            item.Set("identity", JText($"{owner}.{name}"));
+            item.Set("declaration", JText(NominalName(c)));
+            if (c == (int)'n') {
+                while (Take("$")) { args.Add(Type(ref graph, depth + 1)); }
+            }
+            Need(".");
+            if (c == (int)'s' || c == (int)'u') {
+                Sequence(ref graph, depth, ref args);
+                Require(args.Count > 0, "empty generic instance");
+            }
+        } else {
+            fail Stop($"unknown SLMD type code {TextOf(text, begin, text.Count)}");
+        }
+        item.Set("kind", JText(kind));
+        if (kind == "Vector") {
+            item.Set("elementStride", JInt(8)); item.Set("storageSize", JInt(24));
+            item.Set("countOffset", JInt(0)); item.Set("capacityOffset", JInt(8)); item.Set("bufferOffset", JInt(16));
+        } else if (kind == "Dictionary") {
+            item.Set("storageSize", JInt(16)); item.Set("entryStride", JInt(24));
+            item.Set("keyOffset", JInt(8)); item.Set("valueOffset", JInt(16));
+        } else if (kind == "Result") {
+            item.Set("storageSize", JInt(c == (int)'W' ? 24 : 16));
+            item.Set("valueOffset", JInt(0)); item.Set("errorOffset", JInt(8));
+            if (c == (int)'W') { item.Set("payloadOffset", JInt(16)); }
+        } else if (kind == "Option" || kind == "Box") {
+            item.Set("storageSize", JInt(16)); item.Set("valueOffset", JInt(0));
+        }
+        item.Set("arguments", JTexts(in args));
+        let code = TextOf(text, begin, Pos);
+        graph.Set(code, item);
+        return code;
+    }
+    public mut string Reference(ref Json graph) {
+        let code = Type(ref graph, 0);
+        End();
+        return code;
+    }
+    mut Vector<Param> Parameters(ref Json graph, int count, int first) {
+        Require(first >= 0 && count >= 0 && first + count <= 8, "generic arity");
+        let mut params = Vector<Param>();
+        let mut p = first;
+        while (p < first + count) { params.Add(Param(p)); p += 1; }
+        while (Peek() == (int)'K' || Peek() == (int)'Q' || Peek() == (int)'I') {
+            let kind = ReadAny();
+            let n = ReadDigit(0, 7) - first;
+            Require(n >= 0 && n < count, "constraint parameter");
+            let mut bound = kind == (int)'K' ? "Clone" : "Equatable";
+            if (kind == (int)'I') {
+                let mut nested = Reader($"n{TextOf(text, Pos, text.Count)}");
+                bound = nested.Type(ref graph, 0);
+                Pos += nested.Pos - 1;
+            }
+            let slot = params.GetMut(n);
+            Require(!slot.Bound(bound), "duplicate bound");
+            slot.Bounds.Add(bound);
+        }
+        return params;
+    }
+    mut Vector<Param> Counted(ref Json graph, int low, int high, int first) {
+        let count = ReadDigit(low, high);
+        return Parameters(ref graph, count, first);
+    }
+    public mut Slots ReadSlots(ref Json graph) {
+        let mut params = Vector<Param>();
+        if (text.Count >= 3 && At(0) == (int)'G' && At(1) >= (int)'1' && At(1) <= (int)'4' && At(2) == (int)'_') {
+            Need("G");
+            params = Counted(ref graph, 1, 4, 0);
+            Need("_");
+        }
+        let mut slots = JList();
+        if (!Take("0")) {
+            while (Pos < text.Count) {
+                let changes = Take("$");
+                let name = ReadIdent();
+                Need(".");
+                let result = Type(ref graph, 0);
+                Need("m");
+                let mut args = Vector<string>();
+                while (Peek() != (int)'_' && Peek() != (int)'Z') { args.Add(Type(ref graph, 0)); }
+                let mut own = Vector<Param>();
+                if (Take("Z")) { own = Counted(ref graph, 1, 8, params.Count); }
+                Need("_");
+                let mut slot = JObject();
+                slot.Set("index", JInt(slots.Size()));
+                slot.Set("offset", JInt(8 * (slots.Size() + 1)));
+                slot.Set("name", JText(name));
+                slot.Set("mutable", JBool(changes));
+                slot.Set("result", JText(result));
+                slot.Set("parameters", JTexts(in args));
+                slot.Set("typeParameters", ParamsJson(in own));
+                slot.Set("hidden", Hidden(in own));
+                slots.Add(slot);
+            }
+        }
+        End();
+        return Slots(params, slots);
+    }
+    public mut Json Nominal(ref Json graph, string name, string kind, bool visible) {
+        let mut item = JObject();
+        item.Set("name", JText(name));
+        item.Set("kind", JText(kind));
+        item.Set("public", JBool(visible));
+        item.Set("contract", JText(whole));
+        item.Set("alignment", JInt(8));
+        let mut params = Vector<Param>();
+        let mut members = Names();
+        let mut distinct = true;
+        if (kind == "class") {
+            let mut fields = JList();
+            if (!Take("0")) {
+                while (Pos < text.Count && Peek() != (int)'_') {
+                    let t = Type(ref graph, 0);
+                    Need("_F");
+                    let offset = ReadNumber();
+                    Require(offset == 8 * fields.Size(), $"field offset in {name}");
+                    Need(".");
+                    let open = ReadDigit(0, 1) == 1;
+                    let label = ReadIdent();
+                    Need(".");
+                    if (!members.Add(label)) { distinct = false; }
+                    let mut field = JObject();
+                    field.Set("name", JText(label));
+                    field.Set("type", JText(t));
+                    field.Set("offset", JInt(offset));
+                    field.Set("public", JBool(open));
+                    fields.Add(field);
+                }
+            }
+            let mut flags = "";
+            if (Take("_")) {
+                flags = ReadFlags();
+                if (Take("G")) { params = Counted(ref graph, 1, 8, 0); }
+                Require(flags != "" || params.Count > 0, "class qualifiers");
+            }
+            let mut extra = Hidden(in params);
+            let count = extra.Size();
+            let mut i = 0;
+            while (i < count) {
+                let word = i < params.Count ? params.Count - 1 - i : i;
+                extra.Items.GetMut(i).Set("offset", JInt((fields.Size() + word) * 8));
+                i += 1;
+            }
+            let mut traits = Vector<string>();
+            if (flags.Contains("T")) { traits.Add("ThreadBound"); }
+            if (flags.Contains("C")) { traits.Add("Copy"); }
+            if (flags.Contains("D")) { traits.Add("Drop"); }
+            if (flags.Contains("L")) { traits.Add("Clone"); }
+            if (flags.Contains("E")) { traits.Add("Equatable"); }
+            if (flags.Contains("H")) { traits.Add("Hashable"); }
+            item.Set("size", JInt(8 * (fields.Size() + count + 1)));
+            item.Set("fields", fields);
+            item.Set("hidden", extra);
+            item.Set("traits", JTexts(in traits));
+        } else if (kind == "enum") {
+            Need("E");
+            params = Counted(ref graph, 0, 8, 0);
+            item.Set("equatable", JBool(ReadDigit(0, 1) == 1));
+            item.Set("hashable", JBool(ReadDigit(0, 1) == 1));
+            let mut variants = JList();
+            let mut boxed = params.Count > 0;
+            let mut largest = 0;
+            while (Take("_V")) {
+                let tag = ReadNumber();
+                Require(tag == variants.Size(), $"enum discriminant in {name}");
+                Need(".");
+                let label = ReadIdent();
+                Need(".");
+                let mut types = Vector<string>();
+                while (Take("$")) { types.Add(Type(ref graph, 0)); }
+                if (!members.Add(label)) { distinct = false; }
+                if (types.Count > 0) { boxed = true; }
+                if (8 + 8 * types.Count > largest) { largest = 8 + 8 * types.Count; }
+                let mut variant = JObject();
+                variant.Set("name", JText(label));
+                variant.Set("tag", JInt(tag));
+                variant.Set("payload", WordsOf(in types, 8));
+                variant.Set("size", JInt(8 + 8 * types.Count));
+                variants.Add(variant);
+            }
+            Require(variants.Size() > 0, "empty enum");
+            item.Set("variants", variants);
+            item.Set("tagOffset", JInt(0));
+            item.Set("boxed", JBool(boxed));
+            item.Set("tagSize", JInt(boxed ? 8 : 4));
+            item.Set("size", JInt(boxed ? largest : 4));
+            item.Set("alignment", JInt(boxed ? 8 : 4));
+        } else {
+            Require(kind == "interface", "nominal kind");
+            let read = ReadSlots(ref graph);
+            let mut methods = Names();
+            let mut unique = true;
+            foreach (slot in read.List.Items) {
+                if (!methods.Add(slot.Get("name").Text())) { unique = false; }
+            }
+            Require(unique, "duplicate interface method");
+            item.Set("size", JInt(16));
+            item.Set("tableSize", JInt(8 + read.List.Size() * 8));
+            params = read.Params.Clone();
+            item.Set("slots", read.List.Clone());
+        }
+        End();
+        item.Set("parameters", JInt(params.Count));
+        item.Set("typeParameters", ParamsJson(in params));
+        Require(distinct, $"duplicate member of {name}");
+        return item;
+    }
+    // The types of a signature. A method names its owner's record; a
+    // module function gives a null owner.
+    public mut Signed Signature(ref Json graph, in Json owner) {
+        let mut types = Vector<string>();
+        if (owner.IsNull()) {
+            Need("g");
+            let params = Counted(ref graph, 0, 8, 0);
+            Need("_");
+            while (Pos < text.Count) { types.Add(Type(ref graph, 0)); }
+            let extra = Hidden(in params);
+            return Signed(types, params, JNull(), extra);
+        }
+        Need("m");
+        while (Pos < text.Count && Peek() != (int)'_') { types.Add(Type(ref graph, 0)); }
+        let mut params = ParamsFrom(owner.Get("typeParameters"));
+        let mut mutable = false;
+        let mut fixed = false;
+        let outer = params.Count;
+        if (Take("_")) {
+            mutable = Take("M");
+            fixed = Take("S");
+            let more = Parameters(ref graph, outer, 0);
+            let mut i = 0;
+            while (i < outer) {
+                let p = params.GetMut(i);
+                foreach (b in more[i].Bounds) {
+                    if (!p.Bound(b.Copy())) { p.Bounds.Add(b.Copy()); }
+                }
+                i += 1;
+            }
+            if (Take("G")) {
+                foreach (p in Counted(ref graph, 1, 8, outer)) { params.Add(p); }
+            }
+        }
+        End();
+        let mut receiver = JObject();
+        receiver.Set("identity", JText(owner.Get("name").Text()));
+        receiver.Set("mutable", JBool(mutable));
+        receiver.Set("static", JBool(fixed));
+        let extra = fixed || params.Count > outer ? Hidden(in params) : JList();
+        return Signed(types, params, receiver, extra);
+    }
+}

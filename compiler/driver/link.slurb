@@ -1,0 +1,605 @@
+module Host;
+
+public string Profile() => Windows() ? "windows-app" : "linux-app";
+
+// What one driver run has already worked out about its tools.
+public class Session {
+    Vector<byte> assembler;
+    Table tools;
+    public Session() { assembler = Vector<byte>(); tools = Table(); }
+    // The digest of a tool's program file, as hexadecimal text.
+    public mut string ToolIdentity(string program) {
+        if (!tools.Has(program)) {
+            let path = FindProgram(program);
+            if (path == "") { fail Stop($"{program} is not installed"); }
+            let mut hash = Sha256();
+            hash.Add(in ReadFile(path));
+            tools.Set(program, hash.Hex());
+        }
+        return tools.Or(program, "");
+    }
+    // One fingerprint per run for the assembler and all includes.
+    public mut Vector<byte> Assembler(string work) {
+        if (assembler.Count > 0) { return assembler.Clone(); }
+        let mut key = Sha256();
+        key.AddText("slurb-object-1");
+        key.Put((byte)0);
+        key.AddText(Profile());
+        key.Put((byte)0);
+        key.Add(in Listing(in ["nasm", "-v"], work));
+        key.AddText(Variable("NASMENV"));
+        key.Put((byte)0);
+        foreach (folder in ["compiler/runtime", "compiler/mvp", "compiler/bootstrap/src"]) {
+            foreach (name in Sorted(Under(folder.Copy()))) {
+                if (!name.EndsWith(".asm") && !name.EndsWith(".inc")) { continue; }
+                key.AddText($"{folder}/{name}");
+                key.Put((byte)0);
+                let mut hash = Sha256();
+                hash.Add(in ReadFile(Combine(Under(folder.Copy()), name.Copy())));
+                key.Add(in hash.Digest());
+            }
+        }
+        assembler = key.Digest();
+        return assembler.Clone();
+    }
+}
+
+public string Assemble(string source, string output, in Vector<string> defines) {
+    let mut command = Vector<string>();
+    foreach (word in ["nasm", "-Werror", "--reproducible", "-f", Windows() ? "win64" : "elf64"]) { command.Add(word.Copy()); }
+    foreach (folder in ["compiler/mvp", "compiler/bootstrap/src", "compiler/runtime"]) {
+        command.Add("-I");
+        command.Add($"{Under(folder.Copy())}/");
+    }
+    command.Add($"-DTARGET='{Profile()}-x64'");
+    foreach (define in defines) { command.Add(define.Copy()); }
+    command.Add("-o");
+    command.Add(output);
+    command.Add(Leaf(source));
+    Tool(in command, Parent(source));
+    return output;
+}
+
+// Keep the linker's working objects private to the current build.
+//
+// The key includes the exact assembly, including selected providers and
+// any debug paths. Metadata and imports are rechecked on every link.
+public string CachedObject(ref Session session, string cache, string source, string output, in Vector<string> defines) {
+    let mut key = Sha256();
+    key.Add(in session.Assembler(Parent(output)));
+    key.AddText(Profile());
+    key.Put((byte)0);
+    key.AddText(Leaf(source));
+    foreach (define in defines) { key.Put((byte)0); key.AddText(define.Copy()); }
+    key.Put((byte)0);
+    key.Add(in ReadFile(source));
+    let folder = Combine(cache, "objects");
+    MakeFolders(folder);
+    let entry = Combine(folder, key.Hex());
+    let data = CacheRead(entry);
+    if (data.Count == 0) {
+        _ = Assemble(source, output, in defines);
+        CacheWrite(entry, in ReadFile(output));
+    } else {
+        WriteFile(output, in data);
+    }
+    return output;
+}
+
+// Assembly text built a line at a time.
+public class Draft {
+    public Vector<byte> Data;
+    public Draft() { Data = Vector<byte>(); }
+    mut void Put(string text) {
+        foreach (b in text.Utf8Bytes()) { Data.Add(b); }
+    }
+    public mut void Line(string text) { Put(text); Data.Add((byte)10); }
+    public mut void All(in Vector<string> lines) {
+        foreach (line in lines) { Line(line.Copy()); }
+    }
+    mut void Decimal(int value) {
+        if (value >= 100) { Data.Add((byte)(48 + value / 100)); }
+        if (value >= 10) { Data.Add((byte)(48 + value / 10 % 10)); }
+        Data.Add((byte)(48 + value % 10));
+    }
+    // Bytes as rows of db values.
+    public mut void Blob(in Vector<byte> blob, int width) {
+        let mut i = 0;
+        while (i < blob.Count) {
+            Put("    db ");
+            let mut j = i;
+            while (j < blob.Count && j < i + width) {
+                if (j > i) { Data.Add((byte)44); }
+                Decimal((int)blob[j].Copy());
+                j += 1;
+            }
+            Data.Add((byte)10);
+            i += width;
+        }
+    }
+}
+
+// One target being built: what its modules gave and what links with them.
+public class Image {
+    public string Name;
+    public string Directory;
+    public string Work;
+    public string Cache;
+    public string Action;
+    public bool Shared;
+    public bool Windowed;
+    public Vector<string> Objects;
+    public Names Own;
+    public Vector<string> Order;
+    public Vector<string> Foreign;
+    public Names Exported;
+    public Vector<Provider> Providers;
+    public Uses Uses;
+    public bool Custom;
+    public string Runtime;
+    public Vector<string> Local;
+    public string Entry;
+    public Vector<string> EntryKind;
+    public Image(string name, string directory, string work) {
+        Name = name; Directory = directory; Work = work; Cache = ""; Action = "build";
+        Shared = false; Windowed = false; Objects = Vector<string>(); Own = Names(); Order = Vector<string>();
+        Foreign = Vector<string>(); Exported = Names(); Providers = Vector<Provider>(); Uses = Uses();
+        Custom = false; Runtime = ""; Local = Vector<string>(); Entry = "Platform.Abort"; EntryKind = Vector<string>();
+    }
+    public bool Takes(string word) {
+        foreach (kind in EntryKind) { if (kind == word) { return true; } }
+        return false;
+    }
+    public bool Lazy() {
+        foreach (provider in Providers) { if (provider.Lazy) { return true; } }
+        return false;
+    }
+}
+
+// The link contracts written beside an object, without padding.
+public Vector<byte> Metadata(string object) {
+    let mut data = ReadFile(Resuffixed(object, ".slmeta"));
+    while (data.Count > 0 && data[data.Count - 1] == 0) { _ = data.RemoveAt(data.Count - 1); }
+    return data;
+}
+
+// What a library says it provides: its modules' contracts, then its
+// public symbols.
+Vector<byte> ProvidedBlob(in Image image) {
+    let mut blob = Vector<byte>();
+    foreach (object in image.Objects) {
+        foreach (b in Metadata(object.Copy())) { blob.Add(b); }
+    }
+    foreach (symbol in image.Own.Sorted()) { Append(ref blob, $"public {symbol}\n"); }
+    return blob;
+}
+
+public string Definition(string work, string file, in Vector<string> exports, string kind) {
+    let path = Combine(work, $"{file}.def");
+    let mut text = Bytes($"{kind} {file}\nEXPORTS\n");
+    foreach (name in exports) { Append(ref text, $"\"{name}\"\n"); }
+    WriteFile(path, in text);
+    return path;
+}
+
+// Make an import library for named functions, including DLL forwarders.
+string WindowsArchive(ref Session session, in Image image, string name, in Vector<string> exports, string tag) {
+    let source = Definition(image.Work, $"{name}.dll", in exports, "LIBRARY");
+    let mut key = Sha256();
+    key.AddText("win64-import-1");
+    key.Put((byte)0);
+    key.Add(in Unhex(session.ToolIdentity("dlltool")));
+    key.Add(in Unhex(session.ToolIdentity("as")));
+    key.Add(in ReadFile(source));
+    let entry = Combine(Combine(image.Cache, "objects"), $"{tag}{name}-{key.Hex()}");
+    let library = Combine(image.Work, $"{tag}{name}.a");
+    let data = CacheRead(entry);
+    if (data.Count == 0) {
+        Tool(in ["dlltool", "-m", "i386:x86-64", "-D", $"{name}.dll", "-d", source, "-l", library], "");
+        CacheWrite(entry, in ReadFile(library));
+    } else {
+        WriteFile(library, in data);
+    }
+    return library;
+}
+
+// The system functions the runtime itself calls.
+Vector<string> WindowsImports(ref Session session, in Image image) {
+    let kernel32 = ["LoadLibraryExA", "GetProcAddress", "ExitProcess", "ExitThread", "GetStdHandle", "WriteFile",
+        "ReadFile", "CreateFileW", "CloseHandle", "GetLastError", "VirtualAlloc", "VirtualFree", "VirtualProtect",
+        "VirtualQuery", "CreateThread", "ResumeThread", "GetCurrentThreadId", "SwitchToThread", "TlsAlloc",
+        "TlsGetValue", "TlsSetValue", "GetProcessHeap", "HeapAlloc", "HeapFree", "QueryPerformanceCounter",
+        "QueryPerformanceFrequency", "MultiByteToWideChar", "WideCharToMultiByte", "GetCommandLineW",
+        "GetEnvironmentVariableA", "GetConsoleMode", "SetConsoleOutputCP"];
+    let kernelbase = ["WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll"];
+    let mut libraries = Vector<string>();
+    libraries.Add(WindowsArchive(ref session, in image, "kernel32", in kernel32, ""));
+    libraries.Add(WindowsArchive(ref session, in image, "KERNELBASE", in kernelbase, ""));
+    return libraries;
+}
+
+// A native library is a DLL of the system directory, bound by the system
+// loader. The C library and its mathematics are msvcrt.dll.
+Vector<string> SystemLibraries(string name, in Vector<string> libraries) {
+    let mut files = Vector<string>();
+    foreach (library in libraries) {
+        let leaf = library == "c" || library == "m" ? "msvcrt.dll" : $"{library}.dll";
+        let file = Combine(Combine(Variable("SystemRoot"), "System32"), leaf);
+        if (!Exists(file)) { fail Stop($"{name}: no system library {leaf}"); }
+        let mut known = false;
+        foreach (other in files) { if (other == file) { known = true; } }
+        if (!known) { files.Add(file); }
+    }
+    return files;
+}
+
+// ld can mistake a forwarded function in a DLL for imported data. Keep the
+// public DLL name and leave forwarding to the Windows loader. Resolve each
+// declared name once, in manifest order.
+Vector<string> NativeImports(ref Session session, in Image image, in Vector<string> files, in Names symbols) {
+    let mut resolved = Names();
+    let mut libraries = Vector<string>();
+    foreach (path in files) {
+        let exports = PeExports(path.Copy());
+        let mut needed = Vector<string>();
+        foreach (symbol in symbols.Items) {
+            if (!resolved.Has(symbol.Copy()) && exports.Has(symbol.Copy())) { needed.Add(symbol.Copy()); }
+        }
+        if (needed.Count > 0) {
+            Sort(ref needed);
+            libraries.Add(WindowsArchive(ref session, in image, Stem(path.Copy()), in needed, "native-"));
+            resolved.AddAll(in needed);
+        }
+    }
+    return libraries;
+}
+
+// The runtime every image of the process shares, placed beside them.
+string RuntimeLibrary(ref Session session, in Image image, in Vector<string> systems) {
+    let mut key = Sha256();
+    key.AddText("win64-runtime-1");
+    key.Put((byte)0);
+    key.Add(in Unhex(session.ToolIdentity("nm")));
+    key.Add(in Unhex(session.ToolIdentity("ld")));
+    let mut inputs = Vector<string>();
+    inputs.Add(image.Runtime);
+    foreach (path in systems) { inputs.Add(path.Copy()); }
+    foreach (path in inputs) {
+        let mut hash = Sha256();
+        hash.Add(in ReadFile(path.Copy()));
+        key.Add(in hash.Digest());
+    }
+    let cached = Combine(Combine(image.Cache, "objects"), $"slurbrt.dll-{key.Hex()}");
+    let mut data = CacheRead(cached);
+    if (data.Count == 0) {
+        let mut exports = Vector<string>();
+        foreach (line in Lines(in Listing(in ["nm", "-g", "--defined-only", image.Runtime], image.Work))) {
+            let words = Words(line.Copy());
+            if (words.Count > 0 && words[words.Count - 1].StartsWith("sl_")) { exports.Add(words[words.Count - 1].Copy()); }
+        }
+        Sort(ref exports);
+        let built = Combine(image.Work, "slurbrt.dll");
+        let mut command = Vector<string>();
+        foreach (word in ["ld", "-shared", "--no-insert-timestamp", "-e", "0", "-o", built, image.Runtime,
+            Definition(image.Work, "slurbrt.dll", in exports, "LIBRARY")]) { command.Add(word.Copy()); }
+        foreach (path in systems) { command.Add(path.Copy()); }
+        Tool(in command, "");
+        data = ReadFile(built);
+        CacheWrite(cached, in data);
+    }
+    let destination = Combine(image.Directory, "slurbrt.dll");
+    Publish(destination, in data);
+    return destination;
+}
+
+// The assembly adapter carries private link checks, never a Slurb unit.
+string RuntimeObject(in Image image) {
+    let output = Combine(image.Work, "adapter.o");
+    Tool(in ["objcopy", "--rename-section", ".slmeta=.slrt", image.Runtime, output], "");
+    return output;
+}
+
+Vector<string> Eager(in Image image) {
+    let mut names = Vector<string>();
+    foreach (provider in image.Providers) { if (!provider.Lazy) { names.Add(provider.Name); } }
+    return names;
+}
+
+string DeferredObject(in Image image) {
+    let mut text = Draft();
+    text.All(in ["bits 64", "default rel", "%include \"deferred.inc\""]);
+    let undefined = UndefinedSymbols(in image.Objects, image.Work);
+    let mut index = 0;
+    foreach (provider in image.Providers) {
+        if (!provider.Lazy) { continue; }
+        text.All(in ProviderBindings(index, in provider, in image.Uses, in undefined).Lines);
+        index += 1;
+    }
+    let source = Combine(image.Work, "deferred.asm");
+    WriteFile(source, in text.Data);
+    return Assemble(source, Combine(image.Work, "deferred.o"), in Vector<string>());
+}
+
+int Launch(string program) {
+    return Run(in [program], "", "", "", "", 0);
+}
+
+// Link a PE executable or DLL. An image that uses libraries, and every
+// library, shares the runtime in slurbrt.dll beside it; an executable on
+// its own contains the runtime.
+//
+// The image does not name its Slurb libraries in its import table, where
+// the system would bind them before any check could run and refuse the
+// process for a missing symbol. It calls them through address slots of its
+// own instead. At startup the runtime loads each library from the
+// program's directory, checks its metadata against the contracts recorded
+// here, and only then fills the slots; no library image runs code when it
+// loads. Every library is checked before any is initialized, as on Linux.
+int WindowsTarget(ref Session session, in Image image) {
+    let name = image.Name;
+    let mut text = Draft();
+    text.All(in ["bits 64", "default rel", "extern sl_attach_provider",
+        "section .rdata$sltrace1 rdata align=8", "sltrace_start:",
+        "section .rdata$sltrace3 rdata align=8", "sltrace_stop:"]);
+    foreach (home in image.Order) { text.Line($"extern sl_{home}.init"); }
+    let undefined = UndefinedSymbols(in image.Objects, image.Work);
+    let mut checks = Vector<string>();
+    let eager = Eager(in image);
+    let mut index = 0;
+    foreach (provider in image.Providers) {
+        if (provider.Lazy) { continue; }
+        let made = ProviderBindings(index, in provider, in image.Uses, in undefined);
+        text.All(in made.Lines);
+        foreach (line in made.Check) { checks.Add(line.Copy()); }
+        index += 1;
+    }
+    text.Line("section .data");
+    foreach (slot in image.Local) {
+        text.Line($"extern {slot}");
+        text.Line($"global __imp_{slot}");
+        text.Line($"__imp_{slot}: dq {slot}");
+    }
+    foreach (provider in eager) { checks.Add($"    call sl_verify.{provider}"); }
+    let mut starts = Vector<string>();
+    foreach (provider in eager) { starts.Add($"    call sl_init.{provider}"); }
+    foreach (home in image.Order) { starts.Add($"    call sl_{home}.init"); }
+    if (image.Shared) {
+        text.Line($"section {ProvidedSection()} rdata align=8");
+        text.Line("provided:");
+        text.Blob(in ProvidedBlob(in image), 64);
+        text.All(in ["    db 0", "section .data", "verified: db 0", "started: db 0", "section .text"]);
+        foreach (part in ["provider", "verify", "init"]) { text.Line($"global sl_{part}.{name}"); }
+        text.All(in [$"sl_provider.{name}:", "    lea rax,[rel provided]", "    lea rdx,[rel sltrace_start]",
+            "    lea rcx,[rel sltrace_stop]", "    ret",
+            $"sl_verify.{name}:", "    cmp byte [rel verified],0", "    jne .done",
+            "    mov byte [rel verified],1", "    sub rsp,8"]);
+        text.All(in checks);
+        text.All(in ["    add rsp,8", ".done:", "    ret",
+            $"sl_init.{name}:", "    cmp byte [rel started],0", "    jne .done",
+            "    mov byte [rel started],1", "    sub rsp,8"]);
+        text.All(in starts);
+        text.All(in ["    add rsp,8", ".done:", "    ret"]);
+    } else {
+        if (!image.Custom) {
+            text.Line("global sl_unhandled_handler");
+            text.Line("sl_unhandled_handler: dq 0");
+        } else {
+            text.Line("extern sl_unhandled_handler");
+        }
+        // Bit 4: os_write accepts absent standard output streams in GUI processes.
+        let flags = (image.EntryKind.Count > 0 && image.EntryKind[0] == "5" ? 1 : 0) + (image.Takes("args") ? 2 : 0) +
+            (image.Windowed ? 4 : 0);
+        text.All(in ["section .text", "global _start", "extern sl_run", $"extern sl_{image.Entry}",
+            "_start:", "    sub rsp,56", $"    lea rcx,[rel sl_{image.Entry}]", "    lea rdx,[rel startup]",
+            "    mov r8,[rel sl_unhandled_handler]", $"    mov r9d,{flags}",
+            "    lea rax,[rel sltrace_start]", "    mov [rsp+32],rax",
+            "    lea rax,[rel sltrace_stop]", "    mov [rsp+40],rax", "    call sl_run",
+            "startup:", "    sub rsp,8"]);
+        text.All(in checks);
+        text.All(in starts);
+        text.All(in ["    add rsp,8", "    ret"]);
+    }
+    let source = Combine(image.Work, "image.asm");
+    WriteFile(source, in text.Data);
+    let mut objects = image.Objects.Clone();
+    objects.Add(Assemble(source, Combine(image.Work, "image.o"), in Vector<string>()));
+    if (image.Action == "check") { return 0; }
+    let systems = WindowsImports(ref session, in image);
+    let mut base = Vector<string>();
+    if (image.Shared || image.Providers.Count > 0) {
+        base.Add(RuntimeLibrary(ref session, in image, in systems));
+    } else {
+        base.Add(RuntimeObject(in image));
+        foreach (library in systems) { base.Add(library.Copy()); }
+    }
+    let mut command = Vector<string>();
+    if (image.Shared) {
+        let mut exports = Vector<string>();
+        foreach (symbol in image.Own.Sorted()) { exports.Add($"sl_{symbol}"); }
+        foreach (part in ["provider", "verify", "init"]) { exports.Add($"sl_{part}.{name}"); }
+        foreach (symbol in image.Exported.Sorted()) { exports.Add(symbol.Copy()); }
+        let built = Combine(image.Work, "library.dll");
+        foreach (word in ["ld", "-shared", "--no-insert-timestamp", "-e", "0", "-o", built]) { command.Add(word.Copy()); }
+        foreach (object in objects) { command.Add(object.Copy()); }
+        command.Add(Definition(image.Work, LibraryFile(name), in exports, "LIBRARY"));
+        foreach (library in base) { command.Add(library.Copy()); }
+        foreach (library in image.Foreign) { command.Add(library.Copy()); }
+        Tool(in command, "");
+        Replace(built, Combine(image.Directory, LibraryFile(name)));
+        return 0;
+    }
+    let built = Combine(image.Work, "program.exe");
+    foreach (word in ["ld", "-e", "_start", "--subsystem", image.Windowed ? "windows" : "console",
+        "--no-insert-timestamp", "--stack", "8388608", "-o", built]) { command.Add(word.Copy()); }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    // Native entries marked public are exported from the executable too.
+    if (image.Exported.Count() > 0) {
+        command.Add(Definition(image.Work, $"{name}.exe", in image.Exported.Sorted(), "NAME"));
+    }
+    foreach (library in base) { command.Add(library.Copy()); }
+    foreach (library in image.Foreign) { command.Add(library.Copy()); }
+    Tool(in command, "");
+    let destination = Combine(image.Directory, $"{name}.exe");
+    Replace(built, destination);
+    return image.Action == "test" ? Launch(destination) : 0;
+}
+
+// A Slurb library exports its public functions, one metadata query, one
+// verification entry and one initialization entry. Its ELF image runs no
+// code when loaded. Verification checks the libraries this one imports
+// from against the contracts recorded here and then verifies those
+// libraries in turn, so the executable checks the whole graph before it
+// initializes any of it. Initialization runs once, dependencies first.
+int Library(in Image image) {
+    let name = image.Name;
+    let mut text = Draft();
+    text.All(in ["bits 64", "default rel", "section .note.GNU-stack noalloc noexec nowrite progbits",
+        "extern __start_sltrace, __stop_sltrace", "extern sl_check_provider"]);
+    foreach (home in image.Order) { text.Line($"extern sl_{home}.init"); }
+    foreach (provider in image.Providers) {
+        foreach (entry in ["provider", "verify", "init"]) { text.Line($"extern sl_{entry}.{provider.Name}"); }
+    }
+    text.Line("section .slprovider progbits alloc noexec nowrite align=8");
+    text.Line("provided:");
+    text.Blob(in ProvidedBlob(in image), 64);
+    text.Line("    db 0");
+    text.Line("section .rodata");
+    let mut index = 0;
+    foreach (provider in image.Providers) {
+        text.Line($"expect{index}:");
+        foreach (line in Expected(in provider, in image.Uses)) { text.Line($"    db {Quote(line.Copy())},0"); }
+        text.Line("    db 0");
+        text.Line($"file{index}: db {Quote(provider.FileName)},0");
+        index += 1;
+    }
+    text.All(in ["section .data", "verified: db 0", "started: db 0", "section .text"]);
+    foreach (entry in ["provider", "verify", "init"]) { text.Line($"global sl_{entry}.{name}:function"); }
+    text.All(in [$"sl_provider.{name}:", "    lea rax,[rel provided]", "    lea rdx,[rel __start_sltrace]",
+        "    lea rcx,[rel __stop_sltrace]", "    ret",
+        $"sl_verify.{name}:", "    cmp byte [rel verified],0", "    jne .done",
+        "    mov byte [rel verified],1", "    sub rsp,8"]);
+    index = 0;
+    foreach (provider in image.Providers) {
+        text.All(in [$"    call sl_provider.{provider.Name} wrt ..plt", $"    lea rdi,[rel expect{index}]",
+            $"    lea rsi,[rel file{index}]", "    call sl_check_provider wrt ..plt"]);
+        index += 1;
+    }
+    foreach (provider in image.Providers) { text.Line($"    call sl_verify.{provider.Name} wrt ..plt"); }
+    text.All(in ["    add rsp,8", ".done:", "    ret",
+        $"sl_init.{name}:", "    cmp byte [rel started],0", "    jne .done",
+        "    mov byte [rel started],1", "    sub rsp,8"]);
+    foreach (provider in image.Providers) { text.Line($"    call sl_init.{provider.Name} wrt ..plt"); }
+    foreach (home in image.Order) { text.Line($"    call sl_{home}.init"); }
+    text.All(in ["    add rsp,8", ".done:", "    ret"]);
+    let source = Combine(image.Work, "provider.asm");
+    WriteFile(source, in text.Data);
+    let mut objects = image.Objects.Clone();
+    objects.Add(Assemble(source, Combine(image.Work, "provider.o"), in Vector<string>()));
+    if (image.Action == "check") { return 0; }
+    let mut exports = Vector<string>();
+    foreach (symbol in image.Own.Sorted()) { exports.Add($"sl_{symbol};"); }
+    foreach (entry in ["provider", "verify", "init"]) { exports.Add($"sl_{entry}.{name};"); }
+    foreach (symbol in image.Exported.Sorted()) { exports.Add($"{symbol};"); }
+    let script = Combine(image.Work, "exports.map");
+    WriteFile(script, in Bytes($"{{ global: {Join(in exports, " ")} local: *; }};\n"));
+    let built = Combine(image.Work, "library.so");
+    // Bind the runtime imports at load time: the private ABI passes values
+    // in r10 and r11, which a lazy PLT resolver may clobber. A library
+    // finds the libraries it imports from beside itself.
+    let mut command = Vector<string>();
+    foreach (word in ["ld", "-shared", "-z", "noexecstack", "-z", "text", "-z", "now", "--eh-frame-hdr",
+        "--hash-style=gnu", "-soname", $"lib{name}.so", "--version-script", script, "-o", built]) { command.Add(word.Copy()); }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    if (image.Providers.Count > 0) {
+        foreach (word in ["-rpath", "$ORIGIN", "-L", image.Directory]) { command.Add(word.Copy()); }
+    }
+    foreach (provider in image.Providers) { command.Add($"-l{provider.Name}"); }
+    foreach (library in image.Foreign) { command.Add(library.Copy()); }
+    Tool(in command, "");
+    Replace(built, Combine(image.Directory, $"lib{name}.so"));
+    return 0;
+}
+
+// The runtime calls sl_startup once before Main. It checks every library
+// against the contracts recorded here, has each library verify the
+// libraries it imports from, then initializes the libraries and finally
+// the executable's own modules.
+string Startup(in Image image) {
+    let mut text = Draft();
+    text.All(in ["bits 64", "default rel", "section .note.GNU-stack noalloc noexec nowrite progbits",
+        "section .text", "global sl_startup", "extern sl_check_provider"]);
+    foreach (home in image.Order) { text.Line($"extern sl_{home}.init"); }
+    let mut data = Vector<string>();
+    data.Add("section .rodata");
+    let mut body = Vector<string>();
+    body.Add("sl_startup:");
+    body.Add("    sub rsp,8");
+    let mut index = 0;
+    foreach (provider in image.Providers) {
+        if (provider.Lazy) { continue; }
+        let name = provider.Name;
+        text.All(in [$"extern sl_provider.{name}", $"extern sl_verify.{name}", $"extern sl_init.{name}"]);
+        data.Add($"expect{index}:");
+        foreach (line in Expected(in provider, in image.Uses)) { data.Add($"    db {Quote(line.Copy())},0"); }
+        data.Add("    db 0");
+        data.Add($"file{index}: db {Quote(provider.FileName)},0");
+        foreach (line in [$"    call sl_provider.{name}", $"    lea rdi,[rel expect{index}]",
+            $"    lea rsi,[rel file{index}]", "    call sl_check_provider"]) { body.Add(line.Copy()); }
+        index += 1;
+    }
+    foreach (name in Eager(in image)) { body.Add($"    call sl_verify.{name}"); }
+    foreach (name in Eager(in image)) { body.Add($"    call sl_init.{name}"); }
+    foreach (home in image.Order) { body.Add($"    call sl_{home}.init"); }
+    body.Add("    add rsp,8");
+    body.Add("    ret");
+    if (!image.Custom) {
+        // No handler was selected: the runtime prints the standard report.
+        foreach (line in ["global sl_unhandled_handler", "section .data", "sl_unhandled_handler: dq 0"]) { body.Add(line.Copy()); }
+    }
+    text.All(in data);
+    text.Line("section .text");
+    text.All(in body);
+    let source = Combine(image.Work, "startup.asm");
+    WriteFile(source, in text.Data);
+    return Assemble(source, Combine(image.Work, "startup.o"), in Vector<string>());
+}
+
+// Match the x86-64 glibc loader used for native entries. Runtime-only
+// distributions can lack the unversioned libc.so and libm.so scripts.
+string LinuxLibrary(string name) =>
+    name == "c" || name == "m" || name == "X11" ? $"-l:lib{name}.so.6" : $"-l{name}";
+
+// Link an ELF executable and run it when it is a test.
+int Program(in Image image) {
+    let mut objects = image.Objects.Clone();
+    objects.Add(RuntimeObject(in image));
+    objects.Add(Startup(in image));
+    if (image.Action == "check") { return 0; }
+    let built = Combine(image.Work, "program");
+    let mut command = Vector<string>();
+    foreach (word in ["ld", "-z", "noexecstack", "--eh-frame-hdr", "-o", built, "-e", "_start"]) { command.Add(word.Copy()); }
+    let loader = "/lib64/ld-linux-x86-64.so.2";
+    if (image.Providers.Count > 0) {
+        // The system loader maps the providers. The runtime checks them
+        // before running any Slurb code in them.
+        foreach (word in ["--export-dynamic", "-dynamic-linker", loader, "-rpath", "$ORIGIN",
+            "-rpath-link", image.Directory, "-L", image.Directory]) { command.Add(word.Copy()); }
+    } else if (image.Foreign.Count > 0 || image.Exported.Count() > 0) {
+        // Native libraries are bound by the system loader. The runtime
+        // does not initialize libc beyond what the loader runs.
+        command.Add("-dynamic-linker");
+        command.Add(loader);
+    }
+    foreach (symbol in image.Exported.Sorted()) { command.Add($"--export-dynamic-symbol={symbol}"); }
+    if (image.Lazy()) {
+        foreach (word in ["-z", "now", "-z", "origin"]) { command.Add(word.Copy()); }
+    }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    foreach (name in Eager(in image)) { command.Add($"-l{name}"); }
+    foreach (library in image.Foreign) { command.Add(library.Copy()); }
+    if (image.Lazy()) { command.Add(LinuxLibrary("c")); }
+    Tool(in command, "");
+    let destination = Combine(image.Directory, image.Name);
+    Replace(built, destination);
+    return image.Action == "test" ? Launch(destination) : 0;
+}
