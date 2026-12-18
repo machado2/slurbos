@@ -1,0 +1,84 @@
+module Host;
+
+// Private test builds, for a program that runs many tests at once. The
+// quick tier of the root build uses them:
+//
+//     slurb stage FOLDER PACKAGE ...
+//     slurb staged PACKAGE TARGET OUTPUT LIBRARIES
+//
+// The first builds every library the tests of the packages need, once,
+// and prints a line for each test target: the package, the target, a
+// folder for it under FOLDER and its libraries, with tabs between. The
+// second builds and runs one test from such a line. Each test keeps its
+// program, its runtime and its copies of the libraries in its own
+// folder, so the tests of a package can run at the same time. Whoever
+// made FOLDER removes it.
+
+// The libraries of a target as one word.
+string Pairs(in Table libraries) {
+    let mut pairs = Vector<string>();
+    let mut i = 0;
+    while (i < libraries.Keys.Count) {
+        pairs.Add($"{libraries.Keys[i]}={libraries.Values[i]}");
+        i += 1;
+    }
+    return pairs.Count > 0 ? Join(in pairs, ",") : "-";
+}
+
+int Planned(in Vector<string> words) {
+    let stage = Absolute(words[0].Copy());
+    MakeFolders(stage);
+    let mut graph = Graph(stage, false);
+    let mut i = 1;
+    while (i < words.Count) {
+        let path = Absolute(words[i].Copy());
+        i += 1;
+        let spec = Manifest(path);
+        foreach (unit in Targets(path, "", true, in spec)) {
+            let output = Combine(Combine(stage, Leaf(path)), unit.Name.Copy());
+            let mut closure = Closure();
+            let libraries = Dependencies(path, output, ref graph, in Vector<string>(), ref closure);
+            Print($"{path}\t{unit.Name}\t{output}\t{Pairs(in libraries)}\n");
+        }
+    }
+    return 0;
+}
+
+int Tested(in Vector<string> words) {
+    let path = Absolute(words[0].Copy());
+    let spec = Manifest(path);
+    let units = Targets(path, words[1].Copy(), true, in spec);
+    if (units.Count != 1) { fail Stop("no matching target"); }
+    let mut libraries = Table();
+    if (words[3] != "-") {
+        foreach (pair in Pieces(words[3].Copy(), 44)) { libraries.Set(Head(pair.Copy(), 61), Rest(pair.Copy(), 61)); }
+    }
+    let mut job = Job("test", Combine(Combine(Combine(path, "build"), "slurb"), ".cache"), Word(spec.Get("package"), "name"));
+    // The quick assembly costs a little speed in the test and saves most
+    // of the assembler's time where that is the larger part.
+    job.Quick = Windows();
+    let mut session = Session();
+    let status = CompileTarget(in units[0], Absolute(words[2].Copy()), in libraries, in job, ref session);
+    if (status != 0) {
+        Complain($"{units[0].Name}: test exited with {status}\n");
+        return 1;
+    }
+    return 0;
+}
+
+int StagedUsage() {
+    Complain("usage: slurb stage FOLDER PACKAGE ...\n       slurb staged PACKAGE TARGET OUTPUT LIBRARIES\n");
+    return 2;
+}
+
+public int StageTests(in Vector<string> words) {
+    if (words.Count < 2) { return StagedUsage(); }
+    let done = try Planned(in words);
+    return done catch (e) => Failed(e);
+}
+
+public int StagedTest(in Vector<string> words) {
+    if (words.Count != 4) { return StagedUsage(); }
+    let done = try Tested(in words);
+    return done catch (e) => Failed(e);
+}

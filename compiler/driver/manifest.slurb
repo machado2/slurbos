@@ -1,0 +1,116 @@
+module Host;
+
+string Unreadable(string file, AnyError error) {
+    return match error.As<TomlError>() {
+        Some(TomlError.Syntax(line)) => $"{file}:{line}: invalid manifest",
+        Some(TomlError.Duplicate(key)) => $"{file}: {key} is set twice",
+        None => $"{file}: unreadable manifest",
+    };
+}
+
+// The manifest of a package folder.
+public Json Manifest(string path) {
+    let file = Combine(path, "slurb.toml");
+    if (!Exists(file)) { fail Stop($"{file}: no package manifest"); }
+    let read = try ParseToml(in ReadFile(file));
+    let package = read catch (e) => { fail Stop(Unreadable(file, e)); };
+    let named = package.Has("package") && package.Get("package").Kind == 5 &&
+        Word(package.Get("package"), "name") != "" && Word(package.Get("package"), "version") != "";
+    if (!named) { fail Stop("package name and version are required"); }
+    return package;
+}
+
+// A text member, or nothing when it is absent or not a text.
+string Word(in Json table, string key) {
+    if (table.Kind != 5 || !table.Has(key) || table.Get(key).Kind != 3) { return ""; }
+    return table.Member(key);
+}
+
+bool TargetName(string name) {
+    let mut any = false;
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45)) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+bool LibraryWord(string name) {
+    let mut any = false;
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45 ||
+            b == 46 || b == 43)) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+// The sources and native libraries one table of a target names.
+void Gather(in Json part, string name, string folder, bool chosen, ref Target target) {
+    if (part.Has("sources")) {
+        let paths = part.Get("sources");
+        let mut valid = paths.Kind == 4;
+        foreach (p in paths.Items) { if (p.Kind != 3 || Suffix(p.Text()) != ".slurb") { valid = false; } }
+        if (!valid) { fail Stop($"{name}: expected .slurb sources"); }
+        if (chosen) { foreach (p in paths.Items) { target.Sources.Add(Spelled(Combine(folder, p.Text()))); } }
+    }
+    if (part.Has("native")) {
+        let libraries = part.Get("native");
+        let mut valid = libraries.Kind == 4;
+        foreach (l in libraries.Items) { if (l.Kind != 3 || !LibraryWord(l.Text())) { valid = false; } }
+        if (!valid) { fail Stop($"{name}: expected native library names"); }
+        if (chosen) { foreach (l in libraries.Items) { target.Libraries.Add(l.Text()); } }
+    }
+}
+
+// The targets to build: the one selected, the tests, or all of them. A
+// single source file is a program that uses the C library.
+public Vector<Target> Targets(string path, string selected, bool testing, in Json package) {
+    let mut targets = Vector<Target>();
+    if (!IsFolder(path)) {
+        if (selected != "") { fail Stop("--target requires a package"); }
+        let mut target = Target(Stem(path), "exe");
+        target.Sources.Add(path);
+        target.Libraries.Add("c");
+        targets.Add(target);
+        return targets;
+    }
+    if (!package.Has("target") || package.Get("target").Kind != 4) { fail Stop("the package has no targets"); }
+    let mut seen = Names();
+    foreach (table in package.Get("target").Items) {
+        let name = Word(in table, "name");
+        if (!TargetName(name) || !seen.Add(name)) { fail Stop($"invalid or duplicate target '{name}'"); }
+        let kind = Word(in table, "kind");
+        if (kind != "exe" && kind != "test" && kind != "dll") { fail Stop($"{name}: unsupported target kind {kind}"); }
+        if (table.Has("windowed") && (kind != "exe" || table.Get("windowed").Kind != 1)) {
+            fail Stop($"{name}: expected windowed to be a boolean on an executable target");
+        }
+        if (kind == "dll" && table.Has("entry")) { fail Stop($"{name}: a shared library omits entry"); }
+        if (selected != "" && name != selected) { continue; }
+        if (testing && kind != "test") { continue; }
+        // Add the host adapter to the shared sources before dependency
+        // scanning. The unused adapter never enters the symbol table.
+        let mut target = Target(name, kind);
+        target.Entry = Word(in table, "entry");
+        target.Windowed = table.Has("windowed") && table.Get("windowed").Bool();
+        Gather(in table, name, path, true, ref target);
+        if (table.Has("platform")) {
+            let platforms = table.Get("platform");
+            let mut valid = platforms.Kind == 5;
+            foreach (key in platforms.Keys) { if (key != "windows" && key != "linux") { valid = false; } }
+            if (!valid) { fail Stop($"{name}: expected windows or linux platform"); }
+            let mut p = 0;
+            while (p < platforms.Keys.Count) {
+                let part = platforms.Items[p];
+                let mut plain = part.Kind == 5;
+                foreach (key in part.Keys) { if (key != "native" && key != "sources") { plain = false; } }
+                if (!plain) { fail Stop($"{name}: expected platform sources and native libraries"); }
+                Gather(in part, name, path, platforms.Keys[p] == HostName(), ref target);
+                p += 1;
+            }
+        }
+        if (target.Sources.Count == 0) { fail Stop($"{name}: expected source paths"); }
+        targets.Add(target);
+    }
+    return targets;
+}

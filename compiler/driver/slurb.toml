@@ -6,7 +6,7 @@ version = "0.1.0"
 name = "slurb"
 kind = "exe"
 entry = "Host.Main"
-sources = ["../host/text.slurb", "../host/paths.slurb", "../host/sha256.slurb", "../host/json.slurb", "../host/toml.slurb", "toolchain.slurb", "reader.slurb", "resolve.slurb", "units.slurb", "source.slurb", "provider.slurb", "dwarf.slurb", "link.slurb", "compile.slurb", "main.slurb"]
+sources = ["../host/text.slurb", "../host/paths.slurb", "../host/sha256.slurb", "../host/json.slurb", "../host/toml.slurb", "../host/capture.slurb", "toolchain.slurb", "reader.slurb", "resolve.slurb", "units.slurb", "source.slurb", "provider.slurb", "dwarf.slurb", "link.slurb", "compile.slurb", "manifest.slurb", "abi.slurb", "staged.slurb", "main.slurb"]
 native = ["c"]
 [target.platform.windows]
 sources = ["../host/windows/host.slurb"]

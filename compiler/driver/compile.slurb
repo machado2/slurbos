@@ -59,7 +59,7 @@ void Visit(string home, in Vector<string> path, ref Vector<string> done, in Name
 }
 
 // Initialize a module after the modules it imports.
-Vector<string> Ordered(in Names inits, in Names modules, in Vector<Names> needs) {
+public Vector<string> Ordered(in Names inits, in Names modules, in Vector<Names> needs) {
     let mut done = Vector<string>();
     foreach (home in modules.Items) { Visit(home.Copy(), in Vector<string>(), ref done, in modules, in needs, in inits); }
     let mut order = Vector<string>();

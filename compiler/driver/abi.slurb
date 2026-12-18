@@ -1,0 +1,110 @@
+module Host;
+
+// Each name in a library's metadata with what is recorded for it.
+Table LibraryContracts(string path, string work) {
+    let provider = LoadProvider(path, work);
+    let mut found = Table();
+    let mut i = 0;
+    while (i < provider.Headers.Keys.Count) {
+        found.Set($"profile of {provider.Headers.Keys[i]}", BeforeLast(provider.Headers.Values[i].Copy(), 32));
+        i += 1;
+    }
+    // Private definitions also have compact link contracts. Their reachable
+    // layouts already participate in the shape of each public declaration.
+    let mut exported = Names();
+    foreach (unit in provider.Units) {
+        foreach (table in ["types", "functions", "data"]) {
+            foreach (item in unit.Get(table.Copy()).Items) {
+                if (item.Get("public").Bool()) { exported.Add(item.Member("name")); }
+            }
+        }
+    }
+    foreach (record in provider.Records) {
+        if (!record.StartsWith("+")) { continue; }
+        let name = Head(Tail(record.Copy(), 1), 32);
+        if (exported.Has(Head(name, (int)'/'))) { found.Set(name, Rest(Tail(record.Copy(), 1), 32)); }
+    }
+    foreach (symbol in provider.Open.Items) {
+        if (!found.Has(symbol.Copy())) { found.Set(symbol.Copy(), "public"); }
+    }
+    return found;
+}
+
+// What a new build of a library keeps, adds, changes and removes of the
+// contracts of an old one. The result is the number of contracts of the
+// old library that the new one does not keep.
+public int Compatibility(string old, string next, ref Vector<string> lines) {
+    let work = Scratch("abi-");
+    MakeFolders(Combine(work, "old"));
+    MakeFolders(Combine(work, "new"));
+    let read = try Compared(old, next, work);
+    RemoveTree(work);
+    let both = read.OrPropagate();
+    let before = both.Before;
+    let after = both.After;
+    let mut kept = 0;
+    foreach (name in before.Keys) {
+        if (after.Has(name.Copy()) && after.Or(name.Copy(), "") == before.Or(name.Copy(), "")) { kept += 1; }
+    }
+    lines.Add($"old      {Leaf(old)}");
+    lines.Add($"new      {Leaf(next)}");
+    lines.Add($"kept     {kept} contracts");
+    foreach (name in after.SortedKeys()) {
+        if (!before.Has(name.Copy())) { lines.Add($"added    {name} {after.Or(name.Copy(), "")}"); }
+    }
+    let mut broken = 0;
+    foreach (name in before.SortedKeys()) {
+        let was = before.Or(name.Copy(), "");
+        if (!after.Has(name.Copy())) {
+            lines.Add($"removed  {name} {was}");
+            broken += 1;
+        } else if (after.Or(name.Copy(), "") != was) {
+            lines.Add($"changed  {name} {was} -> {after.Or(name.Copy(), "")}");
+            broken += 1;
+        }
+    }
+    if (broken > 0) {
+        lines.Add($"verdict  incompatible: {broken} contracts of the old library are not kept");
+    } else {
+        lines.Add("verdict  compatible: programs built against the old library start with the new one");
+    }
+    return broken;
+}
+
+class Compared {
+    public Table Before;
+    public Table After;
+    public Compared(string old, string next, string work) {
+        Before = LibraryContracts(old, Combine(work, "old"));
+        After = LibraryContracts(next, Combine(work, "new"));
+    }
+}
+
+string AbiUsage() {
+    let first = "usage: slurb abi OLD NEW\n\nOLD and NEW are shared libraries built by the driver. Each carries the\n";
+    let second = "metadata its importers are checked against when a program starts: the ABI\nprofile of every module, the contract of every public function, method and\n";
+    let third = "value, the layout of every public type and the list of public names. The\nreport lists what NEW keeps, adds, changes and removes. A program built\n";
+    let fourth = "against OLD starts with NEW when everything it imports is kept, so added\ncontracts are compatible and a changed or removed one breaks the importers\n";
+    let fifth = "of that name. The exit status is 0 when NEW keeps every contract of OLD\nand 1 when it does not.\n";
+    return $"{first}{second}{third}{fourth}{fifth}";
+}
+
+// The abi command: report whether one build of a library can replace
+// another.
+public int Abi(in Vector<string> words) {
+    if (words.Count != 2) {
+        Complain(AbiUsage());
+        return 2;
+    }
+    let mut lines = Vector<string>();
+    let compared = try Compatibility(Absolute(words[0].Copy()), Absolute(words[1].Copy()), ref lines);
+    let mut failed = false;
+    let broken = compared catch (e) => {
+        Complain($"abi: {Reason(e)}\n");
+        failed = true;
+        0
+    };
+    if (failed) { return 2; }
+    Print($"{Join(in lines, "\n")}\n");
+    return broken > 0 ? 1 : 0;
+}
