@@ -1,0 +1,1115 @@
+module Host;
+
+// Checksums, the deflate format (RFC 1951) with its zlib (RFC 1950) and
+// gzip (RFC 1952) wrappers, and Base64. Everything works on whole byte
+// vectors. This file needs text.slurb, binary.slurb and the platform file.
+
+// Damaged or unsupported input. The message names the format first.
+public class PackError {
+    public string Message;
+    public PackError(string message) { Message = message; }
+}
+
+// Integers with the high byte first, as zlib, PNG and tar keep them.
+public long UnsignedBig(in Vector<byte> data, int at, int bytes) {
+    if (at < 0 || bytes < 1 || bytes > 8 || at + bytes > data.Count) { fail HostError.Memory; }
+    let mut value: long = 0;
+    let mut i = 0;
+    while (i < bytes) {
+        value = value * 256 + (long)data[at + i].Copy();
+        i += 1;
+    }
+    return value;
+}
+
+public void PutBig(ref Vector<byte> out, long value, int bytes) {
+    let mut shift = (bytes - 1) * 8;
+    while (shift >= 0) {
+        out.Add((byte)((value >> shift) & 255));
+        shift -= 8;
+    }
+}
+
+// The CRC-32 table stays in native memory for the life of the program.
+long Crc32Table() {
+    let mut table: long = 0;
+    unsafe { table = (long)calloc(256, 8); }
+    if (table == 0) { fail HostError.Memory; }
+    let mut n = 0;
+    while (n < 256) {
+        let mut c: long = n;
+        let mut k = 0;
+        while (k < 8) {
+            c = (c & 1) != 0 ? (0xedb88320 ^ (c >> 1)) : (c >> 1);
+            k += 1;
+        }
+        unsafe { *((long*)table + n) = c; }
+        n += 1;
+    }
+    return table;
+}
+
+static let crc32Table: long = Crc32Table();
+
+// Continue a CRC-32 over the bytes from first up to end. A new checksum
+// starts from 0.
+public long Crc32Part(long crc, in Vector<byte> data, int first, int end) {
+    if (first < 0 || end < first || end > data.Count) { fail HostError.Memory; }
+    let mut c = (crc & 0xffffffff) ^ 0xffffffff;
+    let mut i = first;
+    unsafe {
+        let table = (long*)crc32Table;
+        while (i < end) {
+            c = *(table + (int)((c ^ (long)data[i].Copy()) & 255)) ^ (c >> 8);
+            i += 1;
+        }
+    }
+    return c ^ 0xffffffff;
+}
+
+public long Crc32Next(long crc, in Vector<byte> data) => Crc32Part(crc, in data, 0, data.Count);
+public long Crc32(in Vector<byte> data) => Crc32Part(0, in data, 0, data.Count);
+
+// Continue an Adler-32 over the bytes from first up to end. A new
+// checksum starts from 1.
+public long Adler32Part(long adler, in Vector<byte> data, int first, int end) {
+    if (first < 0 || end < first || end > data.Count) { fail HostError.Memory; }
+    let mut a = adler & 65535;
+    let mut b = (adler >> 16) & 65535;
+    let mut i = first;
+    while (i < end) {
+        // The sums stay far inside a long between two reductions.
+        let stop = end - i > 4096 ? i + 4096 : end;
+        while (i < stop) {
+            a += (long)data[i].Copy();
+            b += a;
+            i += 1;
+        }
+        a = a % 65521;
+        b = b % 65521;
+    }
+    return (b << 16) | a;
+}
+
+public long Adler32Next(long adler, in Vector<byte> data) => Adler32Part(adler, in data, 0, data.Count);
+public long Adler32(in Vector<byte> data) => Adler32Part(1, in data, 0, data.Count);
+
+Vector<int> PackZeros(int count) {
+    let mut zeros = Vector<int>();
+    zeros.Reserve(count);
+    while (zeros.Count < count) { zeros.Add(0); }
+    return zeros;
+}
+
+// A code of some bits with its first bit last. Deflate sends Huffman
+// codes from their high bit, and everything else from the low bit.
+int PackReversed(int code, int bits) {
+    let mut from = code;
+    let mut to = 0;
+    let mut i = 0;
+    while (i < bits) {
+        to = (to << 1) | (from & 1);
+        from = from >> 1;
+        i += 1;
+    }
+    return to;
+}
+
+// What the length and distance symbols of deflate stand for: the first
+// value of each symbol and the count of extra bits that follow it.
+class DeflateRanges {
+    public Vector<int> LengthFirst;
+    public Vector<int> LengthMore;
+    public Vector<int> DistanceFirst;
+    public Vector<int> DistanceMore;
+    // The symbol of each length, and of each distance: distances up to
+    // 256 by themselves, the longer ones by their upper bits.
+    public Vector<int> LengthSymbol;
+    public Vector<int> DistanceSymbol;
+    public DeflateRanges() {
+        LengthFirst = Vector<int>(); LengthMore = Vector<int>();
+        DistanceFirst = Vector<int>(); DistanceMore = Vector<int>();
+        LengthSymbol = PackZeros(259);
+        DistanceSymbol = PackZeros(512);
+        let mut first = 3;
+        let mut i = 0;
+        while (i < 29) {
+            let more = i < 8 || i == 28 ? 0 : (i - 4) / 4;
+            if (i == 28) { first = 258; }
+            LengthFirst.Add(first);
+            LengthMore.Add(more);
+            let mut k = 0;
+            while (k < (1 << more) && first + k <= 258) { LengthSymbol.Set(first + k, i); k += 1; }
+            first += 1 << more;
+            i += 1;
+        }
+        // Length 258 has a symbol of its own.
+        LengthSymbol.Set(258, 28);
+        first = 1;
+        i = 0;
+        while (i < 30) {
+            let more = i < 2 ? 0 : (i - 2) / 2;
+            DistanceFirst.Add(first);
+            DistanceMore.Add(more);
+            let mut k = 0;
+            while (k < (1 << more)) {
+                let d = first + k - 1;
+                if (d < 256) { DistanceSymbol.Set(d, i); k += 1; }
+                else { DistanceSymbol.Set(256 + (d >> 7), i); k += 128; }
+            }
+            first += 1 << more;
+            i += 1;
+        }
+    }
+}
+
+// The bits of a deflate stream, the lowest bit of each byte first.
+// Loading runs ahead of use. Zeros stand in for bytes past the end, and
+// using one of those is the error.
+class InflateBits {
+    public long Hold;
+    public int Count;
+    public int At;
+    public int Past;
+    public InflateBits(int at) { Hold = 0; Count = 0; At = at; Past = 0; }
+    public mut void Load(in Vector<byte> data) {
+        while (Count <= 48) {
+            if (At < data.Count) { Hold = Hold | ((long)data[At].Copy() << Count); }
+            else { Past += 8; }
+            At += 1;
+            Count += 8;
+        }
+    }
+    public mut void Skip(int count) {
+        Hold = Hold >> count;
+        Count -= count;
+        if (Count < Past) { fail PackError("deflate: the stream ends early"); }
+    }
+    public mut int Take(in Vector<byte> data, int count) {
+        if (Count < count) { Load(in data); }
+        let value = (int)(Hold & (long)((1 << count) - 1));
+        Skip(count);
+        return value;
+    }
+    // The first byte of which no bit is used.
+    public int Position() => At - Count / 8;
+}
+
+// A canonical Huffman code for reading: a table under the next bits for
+// the short codes, and the counts and symbols in code order for the rest.
+class InflateCode {
+    Vector<int> quick;      // Size * 512 + symbol, or 0 where no short code fits.
+    Vector<int> counts;     // How many codes have each size.
+    Vector<int> symbols;    // By size, then by value.
+    int mask;
+    int longest;
+    // The sizes of count symbols start at first. A whole code leaves no
+    // bit pattern unused. Literal and distance codes may also be empty
+    // or hold a single one-bit code.
+    public InflateCode(in Vector<int> sizes, int first, int count, int reach, bool whole) {
+        counts = PackZeros(16);
+        longest = 0;
+        let mut i = 0;
+        while (i < count) {
+            let n = sizes[first + i].Copy();
+            counts.Set(n, counts[n].Copy() + 1);
+            if (n > longest) { longest = n; }
+            i += 1;
+        }
+        counts.Set(0, 0);
+        let mut left = 1;
+        let mut size = 1;
+        while (size <= 15) {
+            left = left * 2 - counts[size].Copy();
+            if (left < 0) { fail PackError("deflate: more codes than their sizes allow"); }
+            size += 1;
+        }
+        if (left > 0 && (whole || longest > 1)) { fail PackError("deflate: an incomplete code"); }
+        let mut starts = PackZeros(16);
+        let mut next = PackZeros(16);
+        let mut code = 0;
+        size = 1;
+        while (size <= 15) {
+            code = (code + counts[size - 1].Copy()) * 2;
+            next.Set(size, code);
+            starts.Set(size, starts[size - 1].Copy() + counts[size - 1].Copy());
+            size += 1;
+        }
+        let width = longest < reach ? longest : reach;
+        mask = (1 << width) - 1;
+        quick = PackZeros(1 << width);
+        symbols = PackZeros(count);
+        i = 0;
+        while (i < count) {
+            let n = sizes[first + i].Copy();
+            if (n > 0) {
+                let place = starts[n].Copy();
+                symbols.Set(place, i);
+                starts.Set(n, place + 1);
+                let own = next[n].Copy();
+                next.Set(n, own + 1);
+                if (n <= width) {
+                    let mut slot = PackReversed(own, n);
+                    while (slot <= mask) { quick.Set(slot, n * 512 + i); slot += 1 << n; }
+                }
+            }
+            i += 1;
+        }
+    }
+    public int Read(ref InflateBits bits, in Vector<byte> data) {
+        if (bits.Count < 15) { bits.Load(in data); }
+        let mut rest = (int)(bits.Hold & 32767);
+        let entry = quick[rest & mask].Copy();
+        if (entry != 0) {
+            bits.Skip(entry >> 9);
+            return entry & 511;
+        }
+        // Walk the code sizes: the codes of one size are consecutive.
+        let mut code = 0;
+        let mut first = 0;
+        let mut index = 0;
+        let mut size = 1;
+        while (size <= longest) {
+            code = code | (rest & 1);
+            rest = rest >> 1;
+            let n = counts[size].Copy();
+            if (code - n < first) {
+                bits.Skip(size);
+                return symbols[index + (code - first)].Copy();
+            }
+            index += n;
+            first = (first + n) * 2;
+            code = code * 2;
+            size += 1;
+        }
+        fail PackError("deflate: a code that the block does not define");
+    }
+}
+
+// The two codes of a block with fixed codes.
+Vector<int> DeflateFixedSizes() {
+    let mut sizes = Vector<int>();
+    sizes.Reserve(320);
+    while (sizes.Count < 288) {
+        let n = sizes.Count;
+        sizes.Add(n < 144 ? 8 : (n < 256 ? 9 : (n < 280 ? 7 : 8)));
+    }
+    while (sizes.Count < 320) { sizes.Add(5); }
+    return sizes;
+}
+
+// The code sizes at the head of a block with codes of its own:
+// literals and lengths first, then distances, in one vector. The result
+// is the count of literal and length symbols.
+int InflateSizes(ref InflateBits bits, in Vector<byte> data, ref Vector<int> sizes) {
+    let literals = bits.Take(in data, 5) + 257;
+    let distances = bits.Take(in data, 5) + 1;
+    let count = bits.Take(in data, 4) + 4;
+    if (literals > 286 || distances > 30) { fail PackError("deflate: too many symbols in a block"); }
+    let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    let mut small = PackZeros(19);
+    let mut i = 0;
+    while (i < count) {
+        small.Set(order[i].Copy(), bits.Take(in data, 3));
+        i += 1;
+    }
+    let alphabet = InflateCode(in small, 0, 19, 7, true);
+    let total = literals + distances;
+    while (sizes.Count < total) {
+        let symbol = alphabet.Read(ref bits, in data);
+        if (symbol < 16) { sizes.Add(symbol); }
+        else {
+            let mut size = 0;
+            let mut copies = 0;
+            if (symbol == 16) {
+                if (sizes.Count == 0) { fail PackError("deflate: a repeat with no size before it"); }
+                size = sizes[sizes.Count - 1].Copy();
+                copies = bits.Take(in data, 2) + 3;
+            } else if (symbol == 17) { copies = bits.Take(in data, 3) + 3; }
+            else { copies = bits.Take(in data, 7) + 11; }
+            if (copies > total - sizes.Count) { fail PackError("deflate: a repeat past the last symbol"); }
+            while (copies > 0) { sizes.Add(size); copies -= 1; }
+        }
+    }
+    if (sizes[256] == 0) { fail PackError("deflate: a block with no end code"); }
+    return literals;
+}
+
+// The symbols of one block up to its end code.
+void InflateSymbols(ref InflateBits bits, in Vector<byte> data, ref Vector<byte> out, in InflateCode literal,
+                    in InflateCode distance, in DeflateRanges ranges) {
+    while (true) {
+        let symbol = literal.Read(ref bits, in data);
+        if (symbol < 256) { out.Add((byte)symbol); }
+        else if (symbol == 256) { return; }
+        else {
+            if (symbol > 285) { fail PackError("deflate: a length symbol out of range"); }
+            let slot = symbol - 257;
+            let length = ranges.LengthFirst[slot].Copy() + bits.Take(in data, ranges.LengthMore[slot].Copy());
+            let far = distance.Read(ref bits, in data);
+            if (far > 29) { fail PackError("deflate: a distance symbol out of range"); }
+            let back = ranges.DistanceFirst[far].Copy() + bits.Take(in data, ranges.DistanceMore[far].Copy());
+            if (back > out.Count) { fail PackError("deflate: a distance before the first byte"); }
+            // A copy may overlap what it writes.
+            let mut from = out.Count - back;
+            let end = from + length;
+            while (from < end) {
+                let value = out[from].Copy();
+                out.Add(value);
+                from += 1;
+            }
+        }
+    }
+}
+
+// Decode the raw deflate stream that starts at a position into an empty
+// vector and give the position after its last byte.
+int InflateInto(in Vector<byte> data, int first, ref Vector<byte> out) {
+    if (first < 0 || first > data.Count) { fail HostError.Memory; }
+    let ranges = DeflateRanges();
+    let mut bits = InflateBits(first);
+    let mut last = false;
+    while (!last) {
+        last = bits.Take(in data, 1) == 1;
+        let kind = bits.Take(in data, 2);
+        if (kind == 3) { fail PackError("deflate: a block of an unknown kind"); }
+        if (kind == 0) {
+            bits.Skip(bits.Count & 7);
+            let size = bits.Take(in data, 16);
+            if (size + bits.Take(in data, 16) != 65535) { fail PackError("deflate: a stored block with a wrong length"); }
+            let mut at = bits.Position();
+            if (size > data.Count - at) { fail PackError("deflate: the stream ends early"); }
+            let end = at + size;
+            while (at < end) { out.Add(data[at].Copy()); at += 1; }
+            bits = InflateBits(end);
+        } else {
+            let mut sizes = Vector<int>();
+            let mut literals = 288;
+            let mut distances = 32;
+            if (kind == 1) { sizes = DeflateFixedSizes(); }
+            else {
+                literals = InflateSizes(ref bits, in data, ref sizes);
+                distances = sizes.Count - literals;
+            }
+            let literal = InflateCode(in sizes, 0, literals, 9, false);
+            let distance = InflateCode(in sizes, literals, distances, 6, false);
+            InflateSymbols(ref bits, in data, ref out, in literal, in distance, in ranges);
+        }
+    }
+    return bits.Position();
+}
+
+// Decode one raw deflate stream that starts at a position and give its
+// content. End receives the position after the stream.
+public Vector<byte> InflateAt(in Vector<byte> data, int first, ref int end) {
+    let mut out = Vector<byte>();
+    *end = InflateInto(in data, first, ref out);
+    return out;
+}
+
+// The content of a raw deflate stream that fills the whole vector.
+public Vector<byte> Inflate(in Vector<byte> data) {
+    let mut end = 0;
+    let out = InflateAt(in data, 0, ref end);
+    if (end != data.Count) { fail PackError("deflate: bytes follow the stream"); }
+    return out;
+}
+
+// The content of a zlib stream: two bytes of header, deflate, and the
+// Adler-32 of the content. Nothing may follow. As in zlib, a copy may
+// reach back further than the window the header states, up to 32768.
+public Vector<byte> ZlibDecompress(in Vector<byte> data) {
+    if (data.Count < 6) { fail PackError("zlib: the stream ends early"); }
+    let method = (int)data[0].Copy();
+    let flags = (int)data[1].Copy();
+    if ((method & 15) != 8 || method > 120 || (method * 256 + flags) % 31 != 0) { fail PackError("zlib: a wrong header"); }
+    if ((flags & 32) != 0) { fail PackError("zlib: a preset dictionary is not supported"); }
+    let mut out = Vector<byte>();
+    let end = InflateInto(in data, 2, ref out);
+    if (data.Count - end < 4) { fail PackError("zlib: the stream ends early"); }
+    if (UnsignedBig(in data, end, 4) != Adler32(in out)) { fail PackError("zlib: a wrong checksum"); }
+    if (end + 4 != data.Count) { fail PackError("zlib: bytes follow the stream"); }
+    return out;
+}
+
+// The content of a gzip file. Members that follow one another give one
+// content, and zero bytes may trail the last one.
+public Vector<byte> GzipDecompress(in Vector<byte> data) {
+    let mut out = Vector<byte>();
+    let mut at = 0;
+    while (true) {
+        if (data.Count - at < 18) { fail PackError("gzip: the file ends early"); }
+        if (data[at] != 31 || data[at + 1] != 139) { fail PackError("gzip: not a gzip file"); }
+        let flags = (int)data[at + 3].Copy();
+        if (data[at + 2] != 8 || (flags & 224) != 0) { fail PackError("gzip: an unknown method or flag"); }
+        at += 10;
+        if ((flags & 4) != 0) {
+            if (data.Count - at < 2) { fail PackError("gzip: the file ends early"); }
+            at += 2 + (int)Unsigned(in data, at, 2);
+        }
+        // The name, then the comment, each ended by a zero.
+        let mut texts = ((flags & 8) != 0 ? 1 : 0) + ((flags & 16) != 0 ? 1 : 0);
+        while (texts > 0) {
+            while (at < data.Count && data[at] != 0) { at += 1; }
+            at += 1;
+            texts -= 1;
+        }
+        if ((flags & 2) != 0) { at += 2; }
+        if (at > data.Count) { fail PackError("gzip: the file ends early"); }
+        let mut member = Vector<byte>();
+        let end = InflateInto(in data, at, ref member);
+        if (data.Count - end < 8) { fail PackError("gzip: the file ends early"); }
+        if (Unsigned(in data, end, 4) != Crc32(in member)) { fail PackError("gzip: a wrong checksum"); }
+        if (Unsigned(in data, end + 4, 4) != ((long)member.Count & 0xffffffff)) { fail PackError("gzip: a wrong length"); }
+        if (out.Count == 0) { out = member; }
+        else { PutAll(ref out, in member); }
+        at = end + 8;
+        while (at < data.Count && data[at] == 0) { at += 1; }
+        if (at == data.Count) { return out; }
+    }
+    fail PackError("gzip: the file ends early");
+}
+
+// Code sizes for symbols with the given use counts, none above a limit.
+// A symbol that is not used gets size 0. With one used symbol the code
+// is incomplete, so callers give at least two.
+Vector<int> DeflateCodeSizes(in Vector<int> uses, int limit) {
+    let mut weights = uses.Clone();
+    while (true) {
+        // The used symbols, lightest first.
+        let mut order = Vector<int>();
+        let mut i = 0;
+        while (i < weights.Count) {
+            if (weights[i] > 0) {
+                let weight = weights[i].Copy();
+                order.Add(i);
+                let mut at = order.Count - 1;
+                while (at > 0 && weights[order[at - 1].Copy()] > weight) {
+                    order.Set(at, order[at - 1].Copy());
+                    at -= 1;
+                }
+                order.Set(at, i);
+            }
+            i += 1;
+        }
+        let mut sizes = PackZeros(weights.Count);
+        let leaves = order.Count;
+        if (leaves == 0) { return sizes; }
+        if (leaves == 1) { sizes.Set(order[0].Copy(), 1); return sizes; }
+        // Join the two lightest nodes until one is left. Leaves and
+        // joined nodes each come in rising order, so two queues do.
+        let mut weight = Vector<int>();
+        let mut parent = PackZeros(2 * leaves - 1);
+        i = 0;
+        while (i < leaves) { weight.Add(weights[order[i].Copy()].Copy()); i += 1; }
+        let mut leaf = 0;
+        let mut joined = leaves;
+        while (weight.Count < 2 * leaves - 1) {
+            let mut sum = 0;
+            let mut picked = 0;
+            while (picked < 2) {
+                let mut node = joined;
+                if (leaf < leaves && (joined >= weight.Count || weight[leaf] <= weight[joined])) { node = leaf; leaf += 1; }
+                else { joined += 1; }
+                sum += weight[node].Copy();
+                parent.Set(node, weight.Count);
+                picked += 1;
+            }
+            weight.Add(sum);
+        }
+        let mut depth = PackZeros(2 * leaves - 1);
+        let mut deepest = 0;
+        i = 2 * leaves - 3;
+        while (i >= 0) {
+            let d = depth[parent[i].Copy()].Copy() + 1;
+            depth.Set(i, d);
+            if (i < leaves) {
+                sizes.Set(order[i].Copy(), d);
+                if (d > deepest) { deepest = d; }
+            }
+            i -= 1;
+        }
+        if (deepest <= limit) { return sizes; }
+        // Flatter weights give a shallower tree.
+        i = 0;
+        while (i < weights.Count) {
+            if (weights[i] > 0) { weights.Set(i, (weights[i].Copy() + 1) / 2); }
+            i += 1;
+        }
+    }
+    fail HostError.Memory;
+}
+
+// Add the codes that belong to the code sizes of count symbols from
+// first on, each with its first bit last so that it can be written from
+// the low bit.
+void DeflateCodesOfSizes(in Vector<int> sizes, int first, int count, ref Vector<int> codes) {
+    let mut counts = PackZeros(17);
+    let mut i = 0;
+    while (i < count) {
+        let n = sizes[first + i].Copy();
+        counts.Set(n, counts[n].Copy() + 1);
+        i += 1;
+    }
+    counts.Set(0, 0);
+    let mut next = PackZeros(17);
+    let mut code = 0;
+    let mut size = 1;
+    while (size <= 16) {
+        code = (code + counts[size - 1].Copy()) * 2;
+        next.Set(size, code);
+        size += 1;
+    }
+    i = 0;
+    while (i < count) {
+        let n = sizes[first + i].Copy();
+        if (n == 0) { codes.Add(0); }
+        else {
+            let own = next[n].Copy();
+            next.Set(n, own + 1);
+            codes.Add(PackReversed(own, n));
+        }
+        i += 1;
+    }
+}
+
+// A use count for a second symbol where fewer than two are used, so
+// that the code is complete.
+void DeflateTwoUsed(ref Vector<int> uses) {
+    let mut used = 0;
+    foreach (count in uses) { if (count > 0) { used += 1; } }
+    if (used < 2) { uses.Set(uses[0] > 0 ? 1 : 0, 1); }
+    if (used == 0) { uses.Set(1, 1); }
+}
+
+// Code sizes as the head of a block spells them: a size, or 16 to
+// repeat the size before, or 17 and 18 for runs of zeros. Each item is
+// the symbol plus 256 times the value of its extra bits.
+Vector<int> DeflateSizeRuns(in Vector<int> sizes) {
+    let mut runs = Vector<int>();
+    let mut i = 0;
+    while (i < sizes.Count) {
+        let size = sizes[i].Copy();
+        let mut run = 1;
+        while (i + run < sizes.Count && sizes[i + run] == size) { run += 1; }
+        i += run;
+        if (size == 0) {
+            while (run >= 11) {
+                let n = run < 138 ? run : 138;
+                runs.Add(18 + 256 * (n - 11));
+                run -= n;
+            }
+            if (run >= 3) { runs.Add(17 + 256 * (run - 3)); run = 0; }
+        } else {
+            runs.Add(size);
+            run -= 1;
+            while (run >= 3) {
+                let n = run < 6 ? run : 6;
+                runs.Add(16 + 256 * (n - 3));
+                run -= n;
+            }
+        }
+        while (run > 0) { runs.Add(size); run -= 1; }
+    }
+    return runs;
+}
+
+// The order in which the head of a block gives the sizes of its small code.
+Vector<int> DeflateSmallOrder() => [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+// The sizes of the small code for the runs of a block head.
+Vector<int> DeflateSmallSizes(in Vector<int> runs) {
+    let mut uses = PackZeros(19);
+    foreach (run in runs) {
+        let symbol = run.Copy() & 255;
+        uses.Set(symbol, uses[symbol].Copy() + 1);
+    }
+    DeflateTwoUsed(ref uses);
+    return DeflateCodeSizes(in uses, 7);
+}
+
+// How many sizes of the small code the head gives: at least four, and
+// no unused ones at the end of the order.
+int DeflateSmallCount(in Vector<int> small) {
+    let order = DeflateSmallOrder();
+    let mut count = 19;
+    while (count > 4 && small[order[count - 1].Copy()] == 0) { count -= 1; }
+    return count;
+}
+
+// The bits a block head takes.
+long DeflateHeadCost(in Vector<int> runs, in Vector<int> small) {
+    let mut bits: long = 14 + 3 * DeflateSmallCount(in small);
+    foreach (run in runs) {
+        let symbol = run.Copy() & 255;
+        bits += (long)small[symbol].Copy();
+        if (symbol == 16) { bits += 2; }
+        if (symbol == 17) { bits += 3; }
+        if (symbol == 18) { bits += 7; }
+    }
+    return bits;
+}
+
+// The bits that symbols take with the code sizes that start at first.
+long DeflateCodedCost(in Vector<int> uses, in Vector<int> sizes, int first) {
+    let mut bits: long = 0;
+    let mut i = 0;
+    while (i < uses.Count) {
+        if (uses[i] > 0) { bits += (long)uses[i].Copy() * (long)sizes[first + i].Copy(); }
+        i += 1;
+    }
+    return bits;
+}
+
+// The ways to compress, least effort first.
+public int StoredBlocks() => 0;     // No compression: the bytes in stored blocks.
+public int FixedCodes() => 1;       // Repeats found, written with the fixed codes.
+// Repeats found, and each block written the shortest way: with codes of
+// its own, with the fixed codes, or stored.
+public int DynamicCodes() => 2;
+
+// What goes around the deflate stream.
+public int RawStream() => 0;        // Nothing.
+public int ZlibStream() => 1;       // Two bytes before, the Adler-32 after.
+public int GzipStream() => 2;       // A header with no name and time zero, the CRC-32 and length after.
+
+// A compressor that takes its input in pieces. Sync ends the block at
+// hand on a byte boundary with an empty stored block, and later input
+// may still repeat earlier input. Finish gives the whole stream.
+public class Deflater {
+    int method;
+    int stream;
+    Vector<byte> input;
+    int done;               // The input before this is in blocks or tokens.
+    int blockFirst;         // The input before this is in blocks.
+    // Under the key of three bytes, one more than the last position they
+    // were seen at; under a position, the same for the time before.
+    Vector<int> head;
+    Vector<int> chain;
+    // A literal byte, or 256 + (length - 3) * 32768 + distance - 1.
+    Vector<int> tokens;
+    Vector<byte> out;
+    long hold;
+    int held;
+    bool ended;
+    // What the length and distance symbols stand for.
+    Vector<int> lengthFirst;
+    Vector<int> lengthMore;
+    Vector<int> lengthSymbol;
+    Vector<int> distanceFirst;
+    Vector<int> distanceMore;
+    Vector<int> distanceSymbol;
+
+    public Deflater(int way, int kind) {
+        if (way < 0 || way > 2 || kind < 0 || kind > 2) { fail PackError("deflate: an unknown method or stream kind"); }
+        method = way;
+        stream = kind;
+        input = Vector<byte>();
+        done = 0;
+        blockFirst = 0;
+        head = PackZeros(method == 0 ? 0 : 32768);
+        chain = PackZeros(method == 0 ? 0 : 32768);
+        tokens = Vector<int>();
+        out = Vector<byte>();
+        hold = 0; held = 0;
+        ended = false;
+        let ranges = DeflateRanges();
+        lengthFirst = ranges.LengthFirst.Clone();
+        lengthMore = ranges.LengthMore.Clone();
+        lengthSymbol = ranges.LengthSymbol.Clone();
+        distanceFirst = ranges.DistanceFirst.Clone();
+        distanceMore = ranges.DistanceMore.Clone();
+        distanceSymbol = ranges.DistanceSymbol.Clone();
+        if (stream == 1) {
+            out.Add((byte)120);
+            out.Add((byte)(method == 2 ? 156 : 1));
+        }
+        if (stream == 2) {
+            out.Add((byte)31); out.Add((byte)139); out.Add((byte)8);
+            while (out.Count < 8) { out.Add((byte)0); }
+            out.Add((byte)2); out.Add((byte)255);
+        }
+    }
+
+    // More input.
+    public mut void Add(in Vector<byte> data) {
+        if (ended) { fail PackError("deflate: input after the end"); }
+        input.Reserve(input.Count + data.Count);
+        foreach (b in data) { input.Add(b); }
+    }
+
+    // End the block at a byte boundary. A reader that has the stream up
+    // to here has all the input up to here.
+    public mut void Sync() {
+        Pack(false);
+        Bits(0, 3);
+        Align();
+        out.Add((byte)0); out.Add((byte)0); out.Add((byte)255); out.Add((byte)255);
+    }
+
+    // The last block and what the stream kind puts after it. The result
+    // is the whole stream from its first byte.
+    public mut Vector<byte> Finish() {
+        Pack(true);
+        Align();
+        ended = true;
+        let mut whole = Vector<byte>();
+        let mut i = 0;
+        whole.Reserve(out.Count + 8);
+        while (i < out.Count) { whole.Add(out[i].Copy()); i += 1; }
+        if (stream == 1) { PutBig(ref whole, Sum(false), 4); }
+        if (stream == 2) {
+            PutInteger(ref whole, Sum(true), 4);
+            PutInteger(ref whole, (long)input.Count & 0xffffffff, 4);
+        }
+        out = Vector<byte>();
+        return whole;
+    }
+
+    long Sum(bool crc) {
+        let mut i = 0;
+        if (crc) {
+            let mut c: long = 0xffffffff;
+            unsafe {
+                let table = (long*)crc32Table;
+                while (i < input.Count) {
+                    c = *(table + (int)((c ^ (long)input[i].Copy()) & 255)) ^ (c >> 8);
+                    i += 1;
+                }
+            }
+            return c ^ 0xffffffff;
+        }
+        let mut a: long = 1;
+        let mut b: long = 0;
+        while (i < input.Count) {
+            let stop = input.Count - i > 4096 ? i + 4096 : input.Count;
+            while (i < stop) {
+                a += (long)input[i].Copy();
+                b += a;
+                i += 1;
+            }
+            a = a % 65521;
+            b = b % 65521;
+        }
+        return (b << 16) | a;
+    }
+
+    mut void Bits(int value, int count) {
+        hold = hold | ((long)value << held);
+        held += count;
+        while (held >= 8) {
+            out.Add((byte)(hold & 255));
+            hold = hold >> 8;
+            held -= 8;
+        }
+    }
+
+    mut void Align() {
+        if (held > 0) {
+            out.Add((byte)(hold & 255));
+            hold = 0;
+            held = 0;
+        }
+    }
+
+    // Put the input that waits into blocks.
+    mut void Pack(bool last) {
+        if (ended) { fail PackError("deflate: the stream has ended"); }
+        let end = input.Count;
+        if (method == 0) { Stored(done, end, last); }
+        else {
+            Scan(end);
+            if (last || tokens.Count > 0) { Coded(last, end); }
+        }
+        done = end;
+        blockFirst = end;
+    }
+
+    // Stored blocks of the input from first up to end.
+    mut void Stored(int first, int end, bool last) {
+        let mut at = first;
+        if (at == end && !last) { return; }
+        while (true) {
+            let size = end - at < 65535 ? end - at : 65535;
+            Bits(last && at + size == end ? 1 : 0, 3);
+            Align();
+            out.Add((byte)(size & 255)); out.Add((byte)(size >> 8));
+            out.Add((byte)(255 - (size & 255))); out.Add((byte)(255 - (size >> 8)));
+            let stop = at + size;
+            while (at < stop) { out.Add(input[at].Copy()); at += 1; }
+            if (at == end) { return; }
+        }
+    }
+
+    // The symbol of a distance.
+    int Far(int distance) {
+        let d = distance - 1;
+        return d < 256 ? distanceSymbol[d].Copy() : distanceSymbol[256 + (d >> 7)].Copy();
+    }
+
+    int Key(int at) => (((int)input[at].Copy() << 10) ^ ((int)input[at + 1].Copy() << 5) ^ (int)input[at + 2].Copy()) & 32767;
+
+    // Remember a position under its three bytes.
+    mut void Note(int at, int end) {
+        if (end - at < 3) { return; }
+        let key = Key(at);
+        chain.Set(at & 32767, head[key].Copy());
+        head.Set(key, at + 1);
+    }
+
+    // The longest earlier copy of the bytes at a position, as
+    // length * 65536 + distance, or 0 when none is worth a length code.
+    int Longest(int at, int end) {
+        if (end - at < 3) { return 0; }
+        let most = end - at < 258 ? end - at : 258;
+        let mut candidate = head[Key(at)].Copy() - 1;
+        let mut best = 2;
+        let mut distance = 0;
+        let mut tries = 128;
+        while (candidate >= 0 && at - candidate <= 32768 && tries > 0) {
+            if (input[candidate + best] == input[at + best]) {
+                let mut same = 0;
+                while (same < most && input[candidate + same] == input[at + same]) { same += 1; }
+                if (same > best) {
+                    best = same;
+                    distance = at - candidate;
+                    if (same >= most || same >= 128) { break; }
+                    // A good copy is worth less searching for a better one.
+                    if (same >= 8 && tries > 32) { tries = 32; }
+                }
+            }
+            candidate = chain[candidate & 32767].Copy() - 1;
+            tries -= 1;
+        }
+        // Three bytes from far away cost more than three literals.
+        if (distance == 0 || (best == 3 && distance > 4096)) { return 0; }
+        return best * 65536 + distance;
+    }
+
+    // Turn the input up to end into tokens, and full token buffers
+    // into blocks.
+    mut void Scan(int end) {
+        let mut at = done;
+        while (at < end) {
+            let mut found = Longest(at, end);
+            Note(at, end);
+            // A longer copy one byte on wins over a short one here.
+            while (found != 0 && found < 16 * 65536 && at + 1 < end) {
+                let next = Longest(at + 1, end);
+                if ((next >> 16) <= (found >> 16)) { break; }
+                tokens.Add((int)input[at].Copy());
+                at += 1;
+                Note(at, end);
+                found = next;
+            }
+            if (found == 0) {
+                tokens.Add((int)input[at].Copy());
+                at += 1;
+            } else {
+                let length = found >> 16;
+                tokens.Add(256 + (length - 3) * 32768 + (found & 65535) - 1);
+                let stop = at + length;
+                at += 1;
+                while (at < stop) { Note(at, end); at += 1; }
+            }
+            if (tokens.Count >= 16384) { Coded(false, at); }
+        }
+    }
+
+    // One block of the tokens at hand, which may be none. They stand for
+    // the input from the end of the block before up to a position.
+    mut void Coded(bool last, int upTo) {
+        let mut sizes = DeflateFixedSizes();
+        let mut literals = 288;
+        let mut kind = 1;
+        let mut runs = Vector<int>();
+        let mut small = Vector<int>();
+        if (method == 2 && tokens.Count > 0) {
+            let mut uses = PackZeros(286);
+            let mut far = PackZeros(30);
+            uses.Set(256, 1);
+            // The bits after length and distance symbols cost the same
+            // with any code.
+            let mut more: long = 0;
+            let mut i = 0;
+            while (i < tokens.Count) {
+                let token = tokens[i].Copy();
+                if (token < 256) { uses.Set(token, uses[token].Copy() + 1); }
+                else {
+                    let slot = lengthSymbol[((token - 256) >> 15) + 3].Copy();
+                    let distance = Far(((token - 256) & 32767) + 1);
+                    uses.Set(257 + slot, uses[257 + slot].Copy() + 1);
+                    far.Set(distance, far[distance].Copy() + 1);
+                    more += (long)(lengthMore[slot].Copy() + distanceMore[distance].Copy());
+                }
+                i += 1;
+            }
+            let fixed = DeflateCodedCost(in uses, in sizes, 0) + DeflateCodedCost(in far, in sizes, 288);
+            DeflateTwoUsed(ref far);
+            let near = DeflateCodeSizes(in uses, 15);
+            let wide = DeflateCodeSizes(in far, 15);
+            let mut count = 286;
+            while (count > 257 && near[count - 1] == 0) { count -= 1; }
+            let mut distances = 30;
+            while (distances > 1 && wide[distances - 1] == 0) { distances -= 1; }
+            let mut own = Vector<int>();
+            i = 0;
+            while (i < count) { own.Add(near[i].Copy()); i += 1; }
+            i = 0;
+            while (i < distances) { own.Add(wide[i].Copy()); i += 1; }
+            runs = DeflateSizeRuns(in own);
+            small = DeflateSmallSizes(in runs);
+            let chosen = DeflateCodedCost(in uses, in own, 0) + DeflateCodedCost(in far, in own, count) + DeflateHeadCost(in runs, in small);
+            // Each block is written the shortest of the three ways.
+            let length = upTo - blockFirst;
+            let plain = (long)length * 8 + (long)(length / 65535 + 1) * 40;
+            if (plain < more + (chosen < fixed ? chosen : fixed)) {
+                Stored(blockFirst, upTo, last);
+                tokens = Vector<int>();
+                blockFirst = upTo;
+                return;
+            }
+            if (chosen < fixed) { kind = 2; sizes = own; literals = count; }
+        }
+        Bits(last ? 1 : 0, 1);
+        Bits(kind, 2);
+        if (kind == 2) { CodeHead(in sizes, literals, in runs, in small); }
+        let mut codes = Vector<int>();
+        DeflateCodesOfSizes(in sizes, 0, literals, ref codes);
+        DeflateCodesOfSizes(in sizes, literals, sizes.Count - literals, ref codes);
+        Symbols(in sizes, in codes, literals);
+        tokens = Vector<int>();
+        blockFirst = upTo;
+    }
+
+    // The head of a block with its own codes: the code sizes as runs,
+    // themselves in a small code.
+    mut void CodeHead(in Vector<int> sizes, int literals, in Vector<int> runs, in Vector<int> small) {
+        let mut codes = Vector<int>();
+        DeflateCodesOfSizes(in small, 0, 19, ref codes);
+        let count = DeflateSmallCount(in small);
+        let order = DeflateSmallOrder();
+        Bits(literals - 257, 5);
+        Bits(sizes.Count - literals - 1, 5);
+        Bits(count - 4, 4);
+        let mut i = 0;
+        while (i < count) {
+            Bits(small[order[i].Copy()].Copy(), 3);
+            i += 1;
+        }
+        foreach (run in runs) {
+            let symbol = run.Copy() & 255;
+            Bits(codes[symbol].Copy(), small[symbol].Copy());
+            if (symbol == 16) { Bits(run.Copy() >> 8, 2); }
+            if (symbol == 17) { Bits(run.Copy() >> 8, 3); }
+            if (symbol == 18) { Bits(run.Copy() >> 8, 7); }
+        }
+    }
+
+    // The tokens and the end code. The distance codes follow the
+    // literal and length codes in the two vectors.
+    mut void Symbols(in Vector<int> sizes, in Vector<int> codes, int literals) {
+        let mut i = 0;
+        while (i < tokens.Count) {
+            let token = tokens[i].Copy();
+            if (token < 256) { Bits(codes[token].Copy(), sizes[token].Copy()); }
+            else {
+                let length = ((token - 256) >> 15) + 3;
+                let distance = ((token - 256) & 32767) + 1;
+                let slot = lengthSymbol[length].Copy();
+                Bits(codes[257 + slot].Copy(), sizes[257 + slot].Copy());
+                Bits(length - lengthFirst[slot].Copy(), lengthMore[slot].Copy());
+                let far = Far(distance);
+                Bits(codes[literals + far].Copy(), sizes[literals + far].Copy());
+                Bits(distance - distanceFirst[far].Copy(), distanceMore[far].Copy());
+            }
+            i += 1;
+        }
+        Bits(codes[256].Copy(), sizes[256].Copy());
+    }
+}
+
+// Compress in one step with a method and a stream kind.
+public Vector<byte> Packed(in Vector<byte> data, int method, int stream) {
+    let mut packer = Deflater(method, stream);
+    packer.Add(in data);
+    return packer.Finish();
+}
+
+// A raw deflate stream of the bytes.
+public Vector<byte> Deflate(in Vector<byte> data, int method) => Packed(in data, method, RawStream());
+
+// A zlib stream of the bytes, by the usual method or a chosen one.
+public Vector<byte> ZlibCompress(in Vector<byte> data) => Packed(in data, DynamicCodes(), ZlibStream());
+public Vector<byte> ZlibCompressWith(in Vector<byte> data, int method) => Packed(in data, method, ZlibStream());
+
+// A gzip file of the bytes. It depends on the content only.
+public Vector<byte> GzipCompress(in Vector<byte> data) => Packed(in data, DynamicCodes(), GzipStream());
+
+// Base64 with the usual alphabet and padding, in one line.
+public Vector<byte> Base64Encode(in Vector<byte> data) {
+    let mut text = Vector<byte>();
+    text.Reserve((data.Count + 2) / 3 * 4);
+    let mut i = 0;
+    while (i < data.Count) {
+        let left = data.Count - i;
+        let mut group = (int)data[i].Copy() << 16;
+        if (left > 1) { group = group | ((int)data[i + 1].Copy() << 8); }
+        if (left > 2) { group = group | (int)data[i + 2].Copy(); }
+        let mut shift = 18;
+        while (shift >= 0) {
+            let six = (group >> shift) & 63;
+            if ((shift == 6 && left < 2) || (shift == 0 && left < 3)) { text.Add((byte)61); }
+            else if (six < 26) { text.Add((byte)(65 + six)); }
+            else if (six < 52) { text.Add((byte)(71 + six)); }
+            else if (six < 62) { text.Add((byte)(six - 4)); }
+            else { text.Add((byte)(six == 62 ? 43 : 47)); }
+            shift -= 6;
+        }
+        i += 3;
+    }
+    return text;
+}
+
+// The bytes that Base64 text stands for. The text holds only the
+// alphabet, in whole groups of four, with padding only at the end.
+public Vector<byte> Base64Decode(in Vector<byte> text) {
+    if (text.Count % 4 != 0) { fail PackError("base64: the text is not in groups of four"); }
+    let mut data = Vector<byte>();
+    data.Reserve(text.Count / 4 * 3);
+    let mut i = 0;
+    while (i < text.Count) {
+        let mut group = 0;
+        let mut padding = 0;
+        let mut k = 0;
+        while (k < 4) {
+            let c = (int)text[i + k].Copy();
+            let mut six = -1;
+            if (c >= 65 && c <= 90) { six = c - 65; }
+            else if (c >= 97 && c <= 122) { six = c - 71; }
+            else if (c >= 48 && c <= 57) { six = c + 4; }
+            else if (c == 43) { six = 62; }
+            else if (c == 47) { six = 63; }
+            else if (c == 61 && k >= 2 && i + 4 == text.Count) { six = 0; padding += 1; }
+            if (six < 0 || (padding > 0 && c != 61)) { fail PackError($"base64: a wrong character at {i + k}"); }
+            group = group * 64 + six;
+            k += 1;
+        }
+        data.Add((byte)(group >> 16));
+        if (padding < 2) { data.Add((byte)((group >> 8) & 255)); }
+        if (padding < 1) { data.Add((byte)(group & 255)); }
+        i += 4;
+    }
+    return data;
+}
+
+// The bytes without spaces, tabs and line ends, as Base64 text is
+// before it is decoded.
+public Vector<byte> Unspaced(in Vector<byte> text) {
+    let mut kept = Vector<byte>();
+    kept.Reserve(text.Count);
+    foreach (b in text) {
+        if (b != 32 && (b < 9 || b > 13)) { kept.Add(b); }
+    }
+    return kept;
+}

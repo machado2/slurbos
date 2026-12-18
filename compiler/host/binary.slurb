@@ -42,7 +42,9 @@ public void Overwrite(ref Vector<byte> data, int at, long value, int bytes) {
 }
 
 public void PutAll(ref Vector<byte> out, in Vector<byte> more) {
-    out.Reserve(out.Count + more.Count);
+    // Reserving the exact size for every small piece would copy the
+    // whole vector each time.
+    if (more.Count > out.Count) { out.Reserve(out.Count + more.Count); }
     foreach (b in more) { out.Add(b); }
 }
 

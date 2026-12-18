@@ -1,0 +1,863 @@
+module PackTest;
+import Host.PackError;
+import Host.Crc32;
+import Host.Crc32Next;
+import Host.Crc32Part;
+import Host.Adler32;
+import Host.Adler32Next;
+import Host.Adler32Part;
+import Host.UnsignedBig;
+import Host.PutBig;
+import Host.Inflate;
+import Host.InflateAt;
+import Host.ZlibDecompress;
+import Host.GzipDecompress;
+import Host.Deflater;
+import Host.StoredBlocks;
+import Host.FixedCodes;
+import Host.DynamicCodes;
+import Host.RawStream;
+import Host.ZlibStream;
+import Host.GzipStream;
+import Host.Packed;
+import Host.Deflate;
+import Host.ZlibCompress;
+import Host.ZlibCompressWith;
+import Host.GzipCompress;
+import Host.Base64Encode;
+import Host.Base64Decode;
+import Host.Unspaced;
+import Host.TarMember;
+import Host.TarWriter;
+import Host.TarList;
+import Host.TarContent;
+import Host.TarRead;
+import Host.TarFile;
+import Host.TarUnpack;
+import Host.ZipMember;
+import Host.ZipWriter;
+import Host.ZipList;
+import Host.ZipContent;
+import Host.ZipRead;
+import Host.ZipUnpack;
+import Host.PngPicture;
+import Host.PngPart;
+import Host.PngSignature;
+import Host.PngChunk;
+import Host.PngHeader;
+import Host.PngChunks;
+import Host.PngDecode;
+import Host.PngEncode;
+import Host.Bytes;
+import Host.Text;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Unsigned;
+import Host.PutAll;
+import Host.PutZeros;
+import Host.Cut;
+import Host.SameBytes;
+import Host.FindBytes;
+import Host.Combine;
+import Host.Parent;
+import Host.Exists;
+import Host.IsFolder;
+import Host.ProgramPath;
+import Host.Scratch;
+import Host.MakeFolders;
+import Host.RemoveTree;
+import Host.Micros;
+import Host.Windows;
+
+// The checks made and the ones that failed. A failure prints one line.
+class Report {
+    public int Checks;
+    public int Failures;
+    public string Times;
+    public Report() { Checks = 0; Failures = 0; Times = ""; }
+    public mut void Check(bool good, string what) {
+        Checks += 1;
+        if (!good) {
+            Failures += 1;
+            Print($"FAILED: {what}\n");
+        }
+    }
+}
+
+// The fixture files were written by Python's zlib, gzip, tarfile and
+// zipfile and by the PNG generator of the desktop checks. They sit in a
+// folder beside the manifest, above the built program.
+string Fixtures() {
+    let mut folder = Parent(ProgramPath());
+    while (true) {
+        let here = Combine(folder, "fixtures");
+        if (Exists(Combine(here, "sample.z6"))) { return here; }
+        let above = Parent(folder);
+        if (above == folder) { fail PackError("no fixtures folder above the test program"); }
+        folder = above;
+    }
+    fail PackError("no fixtures folder above the test program");
+}
+
+Vector<byte> Fixture(string name) => ReadFile(Combine(Fixtures(), name));
+
+// Bytes with no pattern that deflate can use.
+Vector<byte> Noise(int count, long from) {
+    let mut out = Vector<byte>();
+    out.Reserve(count);
+    let mut seed = from;
+    while (out.Count < count) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        out.Add((byte)((seed >> 16) & 255));
+    }
+    return out;
+}
+
+// Words in an order without pattern: text as tools write it.
+Vector<byte> Prose(int count, long from) {
+    let words = ["module", "import", "public", "return", "while", "Vector", "byte", "let", "mut", "the", "of", "and",
+                 "a", "to", "in", "is", "block", "length", "distance", "0x7fffffff", "checksum", "compiler/host/zlib.slurb"];
+    let mut spelled = Vector<Vector<byte>>();
+    foreach (word in words) { spelled.Add(Bytes(word.Copy())); }
+    let mut out = Vector<byte>();
+    out.Reserve(count + 32);
+    let mut seed = from;
+    while (out.Count < count) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        let pick = (int)((seed >> 12) % (long)spelled.Count);
+        PutAll(ref out, in spelled[pick]);
+        out.Add((byte)((seed >> 8) % 11 == 0 ? 10 : 32));
+    }
+    return Cut(in out, 0, count);
+}
+
+// About a megabyte of what archives hold: mostly text, some bytes
+// without pattern, some long runs.
+Vector<byte> Megabyte() {
+    let mut out = Vector<byte>();
+    out.Reserve(1048576 + 65536);
+    let mut part: long = 1;
+    while (out.Count < 1048576) {
+        let text = Prose(40000 + (int)part * 977, part);
+        PutAll(ref out, in text);
+        let noise = Noise(3000, part);
+        PutAll(ref out, in noise);
+        PutZeros(ref out, 5000);
+        part += 1;
+    }
+    return Cut(in out, 0, 1048576);
+}
+
+Vector<byte> Unpacked(in Vector<byte> packed, int stream) {
+    if (stream == RawStream()) { return Inflate(in packed); }
+    if (stream == ZlibStream()) { return ZlibDecompress(in packed); }
+    return GzipDecompress(in packed);
+}
+
+bool ZlibFails(in Vector<byte> data) {
+    let result = try ZlibDecompress(in data);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool InflateFails(in Vector<byte> data) {
+    let result = try Inflate(in data);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool GzipFails(in Vector<byte> data) {
+    let result = try GzipDecompress(in data);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool Base64Fails(string text) {
+    let result = try Base64Decode(in Bytes(text));
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool TarFails(in Vector<byte> data) {
+    let result = try TarList(in data);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool ZipFails(in Vector<byte> data, string name) {
+    let result = try ZipRead(in data, name);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool PngFails(in Vector<byte> data) {
+    let result = try PngDecode(in data);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+bool UnpackFails(in Vector<byte> archive, string folder, bool zip) {
+    if (zip) {
+        let result = try ZipUnpack(in archive, folder);
+        return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+    }
+    let result = try TarUnpack(in archive, folder);
+    return match result { Ok(_) => false, Err(e) => e.Is<PackError>() };
+}
+
+// The same bytes with one of them changed.
+Vector<byte> Flipped(in Vector<byte> data, int at) {
+    let mut copy = data.Clone();
+    copy.Set(at, (byte)((int)copy[at].Copy() ^ 1));
+    return copy;
+}
+
+void Checksums(ref Report report) {
+    let digits = Bytes("123456789");
+    let none = Vector<byte>();
+    report.Check(Crc32(in digits) == 0xcbf43926, "CRC-32 of the digits");
+    report.Check(Crc32(in none) == 0, "CRC-32 of nothing");
+    report.Check(Adler32(in digits) == 0x091e01de, "Adler-32 of the digits");
+    report.Check(Adler32(in none) == 1, "Adler-32 of nothing");
+    report.Check(Adler32(in Bytes("Wikipedia")) == 0x11e60398, "Adler-32 of a word");
+    report.Check(Crc32(in Bytes("The quick brown fox jumps over the lazy dog")) == 0x414fa339, "CRC-32 of a sentence");
+    let noise = Noise(1048576, 2026);
+    report.Check(Crc32(in noise) == 174336343, "CRC-32 of a megabyte");
+    report.Check(Adler32(in noise) == 3322201975, "Adler-32 of a megabyte");
+    let sample = Fixture("sample.bin");
+    report.Check(Crc32(in sample) == 1598027104 && Adler32(in sample) == 4288138863, "checksums of the sample file");
+    // In pieces.
+    let head = Cut(in noise, 0, 70001);
+    let tail = Cut(in noise, 70001, noise.Count);
+    report.Check(Crc32Next(Crc32(in head), in tail) == 174336343, "CRC-32 in two pieces");
+    report.Check(Adler32Next(Adler32(in head), in tail) == 3322201975, "Adler-32 in two pieces");
+    report.Check(Crc32Part(Crc32Part(0, in noise, 0, 5), in noise, 5, noise.Count) == 174336343, "CRC-32 of two ranges");
+    report.Check(Adler32Part(Adler32Part(1, in noise, 0, 5), in noise, 5, noise.Count) == 3322201975, "Adler-32 of two ranges");
+    report.Check(Crc32Next(0, in digits) == 0xcbf43926 && Adler32Next(1, in digits) == 0x091e01de, "checksums from their start values");
+    let mut big = Vector<byte>();
+    PutBig(ref big, 0x01020304, 4);
+    PutBig(ref big, 0xfffe, 2);
+    report.Check(big.Count == 6 && UnsignedBig(in big, 0, 4) == 0x01020304 && UnsignedBig(in big, 4, 2) == 0xfffe &&
+                 big[0] == 1 && big[3] == 4, "integers with the high byte first");
+}
+
+void Base64(ref Report report) {
+    let plain = ["", "f", "fo", "foo", "foob", "fooba", "foobar"];
+    let coded = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"];
+    let mut i = 0;
+    while (i < plain.Count) {
+        let bytes = Bytes(plain[i].Copy());
+        let text = Bytes(coded[i].Copy());
+        report.Check(SameBytes(in Base64Encode(in bytes), in text), $"Base64 of {plain[i]}");
+        report.Check(SameBytes(in Base64Decode(in text), in bytes), $"Base64 back to {plain[i]}");
+        i += 1;
+    }
+    let mut all = Vector<byte>();
+    i = 0;
+    while (i < 256) { all.Add((byte)i); i += 1; }
+    let text = Base64Encode(in all);
+    report.Check(text.Count == 344 && Text(in Cut(in text, 0, 8)) == "AAECAwQF" && Text(in Cut(in text, 336, 344)) == "/P3+/w==" &&
+                 SameBytes(in Base64Decode(in text), in all), "Base64 of every byte");
+    let noise = Noise(100001, 5);
+    report.Check(SameBytes(in Base64Decode(in Base64Encode(in noise)), in noise), "Base64 of many bytes and back");
+    // Python accepts unused bits that are not zero, and so does this.
+    report.Check(SameBytes(in Base64Decode(in Bytes("QR==")), in Bytes("A")), "Base64 with spare bits");
+    let wrong = ["QQ=", "Q===", "QQ==QQ==", "QQ=A", "Q Q=", "=QQQ", "QUJD\n", "QUJ", "QU-D", "QUJDQ"];
+    foreach (item in wrong) {
+        report.Check(Base64Fails(item.Copy()), $"Base64 refuses {item.Trim()}");
+    }
+    let lines = Bytes("QUJD\nREVG\r\n RUY=\t\n");
+    report.Check(Text(in Base64Decode(in Unspaced(in lines))) == "ABCDEFEF", "Base64 in lines");
+}
+
+// Streams that Python's zlib and gzip wrote.
+void Foreign(ref Report report) {
+    let sample = Fixture("sample.bin");
+    let names = ["sample.z6", "sample.z0", "sample.zfixed", "sample.zsmall", "sample.zsync"];
+    foreach (name in names) {
+        let packed = Fixture(name.Copy());
+        report.Check(SameBytes(in ZlibDecompress(in packed), in sample), $"decode {name}");
+    }
+    let raw = Fixture("sample.raw");
+    report.Check(SameBytes(in Inflate(in raw), in sample), "decode sample.raw");
+    // A stream inside other bytes, with the position after it.
+    let mut wrapped = Bytes("before");
+    PutAll(ref wrapped, in raw);
+    PutAll(ref wrapped, in Bytes("after"));
+    let mut end = 0;
+    let inner = InflateAt(in wrapped, 6, ref end);
+    report.Check(SameBytes(in inner, in sample) && end == 6 + raw.Count, "decode a stream inside other bytes");
+    report.Check(InflateFails(in wrapped), "refuse bytes before a raw stream");
+    let gz = Fixture("sample.gz");
+    report.Check(SameBytes(in GzipDecompress(in gz), in sample), "decode sample.gz");
+    let two = GzipDecompress(in Fixture("two.gz"));
+    let mut both = Cut(in sample, 0, 3000);
+    let mut i = sample.Count - 1;
+    while (both.Count < 6000) { both.Add(sample[i].Copy()); i -= 1; }
+    report.Check(SameBytes(in two, in both), "decode two gzip members with every header field");
+    report.Check(GzipFails(in Cut(in gz, 0, gz.Count - 1)) && GzipFails(in Flipped(in gz, gz.Count - 2)) &&
+                 GzipFails(in Flipped(in gz, gz.Count - 6)) && GzipFails(in Flipped(in gz, 0)) &&
+                 GzipFails(in Flipped(in gz, 200)) && GzipFails(in sample), "refuse damaged gzip files");
+    // One-bit codes and no distance code: valid, though zlib never writes it.
+    let zero = ZlibDecompress(in Fixture("zero.z"));
+    report.Check(zero.Count == 2 && zero[0] == 0 && zero[1] == 0, "decode a block with one-bit codes");
+    // Records of a length and a stream that is not valid.
+    let damaged = Fixture("damaged.bin");
+    let mut at = 0;
+    let mut number = 0;
+    while (at < damaged.Count) {
+        let size = (int)Unsigned(in damaged, at, 2);
+        report.Check(ZlibFails(in Cut(in damaged, at + 2, at + 2 + size)), $"refuse damaged stream {number}");
+        at += 2 + size;
+        number += 1;
+    }
+    report.Check(number == 21, "every damaged stream is read");
+    // Any single wrong byte is found, by the format or by the checksum.
+    let packed = Fixture("sample.z6");
+    at = 0;
+    while (at < packed.Count) {
+        report.Check(ZlibFails(in Flipped(in packed, at)), $"refuse sample.z6 with byte {at} changed");
+        at += 97;
+    }
+}
+
+// Compress and decompress one input every way, and compare sizes.
+void RoundTrips(ref Report report, in Vector<byte> data, string name) {
+    let mut sizes = Vector<int>();
+    let mut method = 0;
+    while (method < 3) {
+        let mut stream = 0;
+        while (stream < 3) {
+            let packed = Packed(in data, method, stream);
+            report.Check(SameBytes(in Unpacked(in packed, stream), in data), $"{name}: method {method}, stream kind {stream}");
+            if (stream == 0) { sizes.Add(packed.Count); }
+            stream += 1;
+        }
+        method += 1;
+    }
+    // Stored blocks add five bytes for each 65535. The usual method is
+    // never worse than the fixed codes, and no worse than stored blocks
+    // but for the five bytes of each of its shorter blocks.
+    report.Check(sizes[0] == data.Count + 5 * (data.Count / 65535 + (data.Count % 65535 == 0 && data.Count > 0 ? 0 : 1)),
+                 $"{name}: the size of stored blocks");
+    report.Check(sizes[2] <= sizes[1] && sizes[2] <= sizes[0] + 5 * (data.Count / 16384 + 1), $"{name}: the usual method gives the smallest stream");
+    // In pieces of odd sizes, with a sync between them.
+    method = 0;
+    while (method < 3) {
+        let mut packer = Deflater(method, ZlibStream());
+        let mut at = 0;
+        let mut step = 1;
+        while (at < data.Count) {
+            let end = data.Count - at < step ? data.Count : at + step;
+            packer.Add(in Cut(in data, at, end));
+            if (step % 2 == 1) { packer.Sync(); }
+            at = end;
+            step = step * 3 + 1;
+        }
+        let packed = packer.Finish();
+        report.Check(SameBytes(in ZlibDecompress(in packed), in data), $"{name}: method {method} in pieces");
+        method += 1;
+    }
+}
+
+void Compression(ref Report report) {
+    let none = Vector<byte>();
+    RoundTrips(ref report, in none, "nothing");
+    RoundTrips(ref report, in Bytes("a"), "one byte");
+    RoundTrips(ref report, in Bytes("hello, hello, hello world\n"), "a short line");
+    let mut runs = Vector<byte>();
+    PutZeros(ref runs, 100000);
+    let mut i = 0;
+    while (i < 60000) { runs.Add((byte)(65 + i % 7)); i += 1; }
+    RoundTrips(ref report, in runs, "runs");
+    let noise = Noise(150000, 99);
+    RoundTrips(ref report, in noise, "noise");
+    let prose = Prose(200000, 7);
+    RoundTrips(ref report, in prose, "prose");
+    RoundTrips(ref report, in Fixture("sample.bin"), "the sample file");
+    let few = Noise(65535, 3);
+    RoundTrips(ref report, in few, "one full stored block");
+    report.Check(Deflate(in runs, DynamicCodes()).Count < 700, "runs become small");
+    report.Check(Deflate(in prose, DynamicCodes()).Count < prose.Count / 3 &&
+                 Deflate(in prose, FixedCodes()).Count < prose.Count / 2, "prose becomes small");
+    report.Check(Deflate(in noise, DynamicCodes()).Count < noise.Count + 60, "noise does not grow");
+    // The first block is of the kind the method names.
+    report.Check((((int)ZlibCompressWith(in prose, StoredBlocks())[2].Copy() >> 1) & 3) == 0 &&
+                 (((int)ZlibCompressWith(in prose, FixedCodes())[2].Copy() >> 1) & 3) == 1 &&
+                 (((int)ZlibCompress(in prose)[2].Copy() >> 1) & 3) == 2, "the kind of the first block");
+    // The wrappers as Python writes them for nothing: zlib.compress(b"")
+    // and gzip with no name and time zero.
+    let zlib = ZlibCompress(in none);
+    report.Check(SameBytes(in zlib, in [(byte)120, 156, 3, 0, 0, 0, 0, 1]), "the zlib stream of nothing");
+    let gzip = GzipCompress(in none);
+    report.Check(SameBytes(in gzip, in [(byte)31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]), "the gzip file of nothing");
+    report.Check(ZlibCompressWith(in prose, StoredBlocks())[1] == 1 && ZlibCompress(in prose)[1] == 156, "the zlib header");
+
+    // A megabyte, with times.
+    let big = Megabyte();
+    let began = Micros();
+    let fixed = Deflate(in big, FixedCodes());
+    let one = Micros();
+    let dynamic = Deflate(in big, DynamicCodes());
+    let two = Micros();
+    let back = Inflate(in dynamic);
+    let three = Micros();
+    let stored = Deflate(in big, StoredBlocks());
+    report.Check(SameBytes(in back, in big) && SameBytes(in Inflate(in fixed), in big) && SameBytes(in Inflate(in stored), in big),
+                 "a megabyte by every method");
+    report.Check(dynamic.Count < fixed.Count && fixed.Count < big.Count / 2, "a megabyte becomes small");
+    report.Check(SameBytes(in GzipDecompress(in GzipCompress(in big)), in big), "a megabyte through gzip");
+    report.Times = $"a megabyte: {big.Count} to {dynamic.Count} bytes in {(two - one) / 1000} ms, to {fixed.Count} with fixed codes in {(one - began) / 1000} ms, back in {(three - two) / 1000} ms";
+}
+
+// What zlib.compressobj does with compress, flush(Z_SYNC_FLUSH),
+// compress and flush.
+void SyncFlush(ref Report report) {
+    let sample = Fixture("sample.bin");
+    let half = sample.Count / 2;
+    let first = Cut(in sample, 0, half);
+    let second = Cut(in sample, half, sample.Count);
+    let mark = [(byte)0, 0, 255, 255];
+    let mut method = 0;
+    while (method < 3) {
+        let mut packer = Deflater(method, ZlibStream());
+        packer.Add(in first);
+        packer.Sync();
+        packer.Add(in second);
+        let stream = packer.Finish();
+        report.Check(SameBytes(in ZlibDecompress(in stream), in sample), $"sync flush with method {method}");
+        // The stream up to the mark, with a last empty block and a
+        // checksum, is the first half: the mark is on a byte boundary.
+        let mut lone = Deflater(method, ZlibStream());
+        lone.Add(in first);
+        lone.Sync();
+        let whole = lone.Finish();
+        let mut cut = Cut(in whole, 0, whole.Count - (method == 0 ? 9 : 6));
+        report.Check(cut.Count >= 4 && FindBytes(in cut, in mark, cut.Count - 4) == cut.Count - 4 &&
+                     FindBytes(in stream, in cut, 0) == 0, $"the sync mark with method {method}");
+        PutAll(ref cut, in [(byte)1, 0, 0, 255, 255]);
+        PutBig(ref cut, Adler32(in first), 4);
+        report.Check(SameBytes(in ZlibDecompress(in cut), in first), $"the stream up to a sync with method {method}");
+        method += 1;
+    }
+    // A sync with nothing before it and two in a row are streams too.
+    let mut packer = Deflater(DynamicCodes(), RawStream());
+    packer.Sync();
+    packer.Add(in first);
+    packer.Sync();
+    packer.Sync();
+    let stream = packer.Finish();
+    report.Check(SameBytes(in Inflate(in stream), in first), "empty syncs");
+    // Input from before a sync is still found again after it.
+    let mut twice = Deflater(DynamicCodes(), RawStream());
+    twice.Add(in first);
+    twice.Sync();
+    twice.Add(in first);
+    let doubled = twice.Finish();
+    let mut both = first.Clone();
+    PutAll(ref both, in first);
+    report.Check(SameBytes(in Inflate(in doubled), in both) && doubled.Count < Deflate(in first, DynamicCodes()).Count + 300,
+                 "repeats across a sync");
+}
+
+string Repeated(string piece, int count) {
+    let mut text = "";
+    let mut i = 0;
+    while (i < count) { text = $"{text}{piece}"; i += 1; }
+    return text;
+}
+
+// The members of the archives that the fixtures hold: names, then
+// modes, then contents.
+Vector<string> MemberNames() => ["top.txt", "bin/tool", "empty", $"block/{Repeated("b", 94)}", "odd",
+    $"deep/{Repeated("n", 60)}/{Repeated("m", 70)}/long-name.txt", "café/日本.txt", Repeated("q", 101), "last"];
+
+Vector<int> MemberModes() => [420, 493, 384, 420, 420, 420, 416, 420, 493];
+
+Vector<byte> MemberContent(int index) {
+    let mut content = Vector<byte>();
+    if (index == 0) { return Bytes("first\n"); }
+    if (index == 1) { while (content.Count < 512) { content.Add((byte)(content.Count % 256)); } }
+    if (index == 3) { while (content.Count < 512) { content.Add((byte)120); } }
+    if (index == 4) { while (content.Count < 513) { content.Add((byte)121); } }
+    if (index == 5) { return Bytes("a long name\n"); }
+    if (index == 6) { return Bytes("café\n"); }
+    if (index == 7) { return Bytes("one over\n"); }
+    if (index == 8) { return Bytes("end"); }
+    return content;
+}
+
+// Whether the files of the members are below a folder as written.
+bool Unpacked9(string folder) {
+    let names = MemberNames();
+    let mut i = 0;
+    while (i < names.Count) {
+        let mut path = folder;
+        foreach (part in names[i].Split("/")) { path = Combine(path, part.Copy()); }
+        if (!Exists(path)) { return false; }
+        let content = ReadFile(path);
+        if (!SameBytes(in content, in MemberContent(i))) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+void Tar(ref Report report, string work) {
+    let names = MemberNames();
+    let modes = MemberModes();
+    let mut writer = TarWriter();
+    let mut i = 0;
+    while (i < names.Count) {
+        writer.Add(names[i].Copy(), modes[i].Copy(), in MemberContent(i));
+        i += 1;
+    }
+    let made = writer.Finish();
+    // Python's tarfile gives the same bytes for these members.
+    let pax = GzipDecompress(in Fixture("pax.tar.gz"));
+    report.Check(made.Count == pax.Count, "the length of a tar archive");
+    report.Check(SameBytes(in made, in pax), "a tar archive is what Python writes");
+    report.Check(made.Count % 10240 == 0, "a tar archive fills whole records");
+    let archives = ["pax.tar.gz", "gnu.tar.gz", "ustar.tar.gz"];
+    foreach (archive in archives) {
+        let data = TarFile(Combine(Fixtures(), archive.Copy()));
+        let members = TarList(in data);
+        // The other two start with a folder and end with a link, and
+        // the old format has no place for the longest plain name.
+        let extra = archive == "pax.tar.gz" ? 0 : 1;
+        let mut found = 0;
+        i = 0;
+        while (i < names.Count) {
+            if (extra == 1 && archive == "ustar.tar.gz" && i == 7) { i += 1; continue; }
+            let at = extra + found;
+            if (at < members.Count) {
+                let member = members[at];
+                report.Check(member.Name == names[i] && member.Mode == modes[i] && member.IsFile() && !member.IsFolder() &&
+                             SameBytes(in TarContent(in data, in member), in MemberContent(i)), $"{archive}: member {i}");
+                report.Check(SameBytes(in TarRead(in data, names[i].Copy()), in MemberContent(i)), $"{archive}: member {i} by name");
+            }
+            found += 1;
+            i += 1;
+        }
+        report.Check(members.Count == found + 2 * extra, $"{archive}: the count of members");
+        if (extra == 1 && members.Count > 1) {
+            let folder = members[0];
+            let link = members[members.Count - 1];
+            report.Check(folder.Name == "folder" && folder.IsFolder() && !folder.IsFile() && folder.Mode == 493 && folder.Size == 0,
+                         $"{archive}: a folder");
+            report.Check(link.Name == "link" && !link.IsFolder() && !link.IsFile() && link.Kind == 50, $"{archive}: a link");
+            report.Check(UnpackFails(in data, Combine(work, "refused"), false), $"{archive}: a link is not unpacked");
+        }
+    }
+    // Onto the disk and back.
+    let folder = Combine(work, "tar");
+    TarUnpack(in made, folder);
+    report.Check(Unpacked9(folder), "unpack a tar archive");
+    // Through gzip, as archives travel.
+    let packed = GzipCompress(in made);
+    report.Check(packed.Count < 2000 && SameBytes(in GzipDecompress(in packed), in made), "a tar archive through gzip");
+    WriteFile(Combine(work, "made.tar.gz"), in packed);
+    report.Check(SameBytes(in TarFile(Combine(work, "made.tar.gz")), in made), "read a tar file inside gzip");
+    // Damage and names that lead out of the folder.
+    report.Check(TarFails(in Flipped(in made, 3)) && TarFails(in Flipped(in made, 150)), "refuse a tar header with a wrong checksum");
+    report.Check(TarFails(in Cut(in made, 0, 515)) && TarFails(in Cut(in made, 0, 300)), "refuse a tar archive that ends early");
+    report.Check(TarList(in Cut(in made, 0, 1024)).Count == 1 && TarList(in Vector<byte>()).Count == 0, "a tar archive with no end blocks");
+    let wrong = ["../out.txt", "a/../../out.txt", "/root.txt", "a\\b.txt", "c:drive.txt"];
+    foreach (name in wrong) {
+        let mut bad = TarWriter();
+        bad.Add(name.Copy(), 420, in Bytes("no"));
+        report.Check(UnpackFails(in bad.Finish(), Combine(work, "escape"), false), $"tar: refuse to unpack {name}");
+    }
+    report.Check(!Exists(Combine(work, "out.txt")) && !Exists(Combine(work, "escape")), "nothing is written for refused names");
+}
+
+void Zip(ref Report report, string work) {
+    let names = MemberNames();
+    let modes = MemberModes();
+    let sample = Fixture("sample.bin");
+    // An archive that Python's zipfile wrote.
+    let python = Fixture("python.zip");
+    let listed = ZipList(in python);
+    report.Check(listed.Count == 12, "python.zip: the count of members");
+    let mut i = 0;
+    while (i < names.Count && i < listed.Count) {
+        let member = listed[i];
+        report.Check(member.Name == names[i] && member.Mode == 32768 + modes[i].Copy() && member.Method == 8 && !member.IsFolder() &&
+                     member.Size == (long)MemberContent(i).Count && SameBytes(in ZipContent(in python, in member), in MemberContent(i)),
+                     $"python.zip: member {i}");
+        report.Check(SameBytes(in ZipRead(in python, names[i].Copy()), in MemberContent(i)), $"python.zip: member {i} by name");
+        i += 1;
+    }
+    if (listed.Count == 12) {
+        report.Check(listed[9].Name == "stored.bin" && listed[9].Method == 0 && listed[9].PackedSize == 2000 &&
+                     SameBytes(in ZipContent(in python, in listed[9]), in Cut(in sample, 0, 2000)), "python.zip: a stored member");
+        report.Check(listed[10].Name == "folder/" && listed[10].IsFolder() && listed[10].Size == 0, "python.zip: a folder");
+        report.Check(listed[11].Name == "big.txt" && listed[11].PackedSize < listed[11].Size &&
+                     SameBytes(in ZipContent(in python, in listed[11]), in sample), "python.zip: a larger member");
+    }
+    // Without compression the writer gives the bytes Python gives.
+    let mut plain = ZipWriter();
+    let mut writer = ZipWriter();
+    i = 0;
+    while (i < names.Count) {
+        plain.AddStored(names[i].Copy(), modes[i].Copy(), in MemberContent(i));
+        writer.Add(names[i].Copy(), modes[i].Copy(), in MemberContent(i));
+        i += 1;
+    }
+    let stored = plain.Finish();
+    let expected = Fixture("stored.zip");
+    report.Check(stored.Count == expected.Count, "the length of a zip archive of stored members");
+    report.Check(SameBytes(in stored, in expected), "a zip archive of stored members is what Python writes");
+    writer.Add("big.txt", 420, in sample);
+    let made = writer.Finish();
+    let members = ZipList(in made);
+    report.Check(members.Count == 10 && made.Count < stored.Count + sample.Count / 2, "a zip archive with packed members");
+    i = 0;
+    while (i < names.Count && i < members.Count) {
+        let member = members[i];
+        report.Check(member.Name == names[i] && member.Mode == 32768 + modes[i].Copy() && member.Method == 8 &&
+                     SameBytes(in ZipContent(in made, in member), in MemberContent(i)), $"zip: member {i}");
+        i += 1;
+    }
+    report.Check(SameBytes(in ZipRead(in made, "big.txt"), in sample), "zip: a larger member");
+    // The time of every member is the first one zip can state, and the
+    // attributes hold a regular file's mode: 0o100644 << 16.
+    report.Check(Unsigned(in made, 10, 2) == 0 && Unsigned(in made, 12, 2) == 33, "zip: the time of a member");
+    let central = FindBytes(in made, in [(byte)80, 75, 1, 2], 0);
+    report.Check(central > 0 && Unsigned(in made, central + 38, 4) == 0x81a40000 && Unsigned(in made, central + 5, 1) == 3,
+                 "zip: the attributes of a member");
+    // Onto the disk and back.
+    let folder = Combine(work, "zip");
+    ZipUnpack(in made, folder);
+    report.Check(Unpacked9(folder) && SameBytes(in ReadFile(Combine(folder, "big.txt")), in sample), "unpack a zip archive");
+    ZipUnpack(in python, Combine(work, "python"));
+    report.Check(Unpacked9(Combine(work, "python")) && IsFolder(Combine(Combine(work, "python"), "folder")), "unpack python.zip");
+    // Damage.
+    let place = FindBytes(in made, in Bytes("first\n"), 0);
+    report.Check(place < 0 && ZipFails(in Flipped(in made, 30 + 7 + 2), "top.txt"), "refuse a zip member with a wrong byte");
+    report.Check(ZipFails(in Cut(in made, 0, made.Count - 1), "top.txt") && ZipFails(in Cut(in made, 0, 200), "top.txt") &&
+                 ZipFails(in made, "missing") && ZipFails(in sample, "top.txt"), "refuse a damaged zip archive");
+    let at = FindBytes(in stored, in Bytes("first\n"), 0);
+    report.Check(at > 0 && ZipFails(in Flipped(in stored, at), "top.txt") && !ZipFails(in stored, "top.txt"),
+                 "refuse a stored member with a wrong byte");
+    let mut bad = ZipWriter();
+    bad.Add("../out.txt", 420, in Bytes("no"));
+    report.Check(UnpackFails(in bad.Finish(), Combine(work, "escape"), true) && !Exists(Combine(work, "out.txt")), "zip: refuse to unpack a name that leaves the folder");
+}
+
+// A picture with a pattern in every channel.
+Vector<byte> Pattern(int width, int height, int channels) {
+    let mut pixels = Vector<byte>();
+    let mut i = 0;
+    while (i < width * height) {
+        pixels.Add((byte)(i * 7 % 256));
+        pixels.Add((byte)(i / width * 9 % 256));
+        pixels.Add((byte)((i * i) % 251));
+        if (channels == 4) { pixels.Add((byte)(255 - i * 3 % 256)); }
+        i += 1;
+    }
+    return pixels;
+}
+
+void Png(ref Report report) {
+    // Records of a length, a width, a height, a PNG file and its pixels:
+    // every colour type and depth, interlaced and not, every row filter.
+    let pictures = ZlibDecompress(in Fixture("pictures.z"));
+    let mut at = 0;
+    let mut number = 0;
+    while (at < pictures.Count) {
+        let size = (int)Unsigned(in pictures, at, 4);
+        let width = (int)Unsigned(in pictures, at + 4, 2);
+        let height = (int)Unsigned(in pictures, at + 6, 2);
+        let file = Cut(in pictures, at + 8, at + 8 + size);
+        let pixels = Cut(in pictures, at + 8 + size, at + 8 + size + width * height * 4);
+        let result = try PngDecode(in file);
+        let good = match result {
+            Ok(picture) => picture.Width == width && picture.Height == height && SameBytes(in picture.Pixels, in pixels),
+            Err(e) => false
+        };
+        let kind = (int)file[25].Copy();
+        let depth = (int)file[24].Copy();
+        report.Check(good, $"picture {number}: colour type {kind}, {depth} bits, {width} by {height}, interlace {file[28]}");
+        // The same file with one byte of its pixel data changed.
+        if (number % 5 == 0) { report.Check(PngFails(in Flipped(in file, size - 30)), $"picture {number} with a wrong byte"); }
+        at += 8 + size + width * height * 4;
+        number += 1;
+    }
+    report.Check(number == 75, "every picture is read");
+
+    // Write and read back.
+    let colours = Pattern(37, 21, 3);
+    let file = PngEncode(37, 21, in colours, 3);
+    let back = PngDecode(in file);
+    let mut same = back.Width == 37 && back.Height == 21 && back.Pixels.Count == 37 * 21 * 4;
+    let mut i = 0;
+    while (same && i < 37 * 21) {
+        same = back.Pixels[i * 4] == colours[i * 3] && back.Pixels[i * 4 + 1] == colours[i * 3 + 1] &&
+               back.Pixels[i * 4 + 2] == colours[i * 3 + 2] && back.Pixels[i * 4 + 3] == 255;
+        i += 1;
+    }
+    report.Check(same, "write a picture of three bytes a pixel and read it");
+    let clear = Pattern(64, 48, 4);
+    let second = PngEncode(64, 48, in clear, 4);
+    let again = PngDecode(in second);
+    report.Check(again.Width == 64 && again.Height == 48 && SameBytes(in again.Pixels, in clear), "write a picture with alpha and read it");
+    // The file is a signature and three chunks.
+    let chunks = PngChunks(in second, 8);
+    report.Check(SameBytes(in Cut(in second, 0, 8), in PngSignature()) && chunks.Count == 3 && chunks[0].Tag == "IHDR" &&
+                 chunks[1].Tag == "IDAT" && chunks[2].Tag == "IEND" && chunks[2].Data.Count == 0 &&
+                 SameBytes(in chunks[0].Data, in [(byte)0, 0, 0, 64, 0, 0, 0, 48, 8, 6, 0, 0, 0]), "the chunks of a written picture");
+    if (chunks.Count == 3) {
+        let rows = ZlibDecompress(in chunks[1].Data);
+        report.Check(rows.Count == 48 * (64 * 4 + 1) && rows[0] == 0 && rows[257] == 0 && rows[1] == clear[0], "the rows of a written picture");
+    }
+    let none = Vector<byte>();
+    report.Check(SameBytes(in PngChunk("IEND", in none), in [(byte)0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]), "the end chunk");
+    report.Check(SameBytes(in PngHeader(1, 1, 8, 0, 0), in [(byte)0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0, 58, 126, 155, 85]),
+                 "the header chunk");
+
+    // Files built chunk by chunk: one grey pixel, then the ways to spoil it.
+    let head = PngHeader(1, 1, 8, 0, 0);
+    let data = PngChunk("IDAT", in ZlibCompress(in [(byte)0, 77]));
+    let end = PngChunk("IEND", in none);
+    let text = PngChunk("tEXt", in Bytes("Key\u0000Value"));
+    let mut parts = Vector<Vector<byte>>();
+    parts.Add(head.Clone()); parts.Add(text.Clone()); parts.Add(data.Clone()); parts.Add(end.Clone());
+    let pixel = PngDecode(in Joined(in parts));
+    report.Check(pixel.Width == 1 && pixel.Height == 1 && SameBytes(in pixel.Pixels, in [(byte)77, 77, 77, 255]), "a picture built from chunks");
+    let good = Joined(in parts);
+    report.Check(PngFails(in Cut(in good, 0, good.Count - 1)) && PngFails(in Cut(in good, 1, good.Count)) && PngFails(in none),
+                 "refuse a picture that is cut");
+    let mut extra = good.Clone();
+    extra.Add((byte)0);
+    report.Check(PngFails(in extra), "refuse bytes after the end chunk");
+    let spoiled = [
+        [data.Clone(), head.Clone(), end.Clone()],
+        [head.Clone(), head.Clone(), data.Clone(), end.Clone()],
+        [head.Clone(), end.Clone()],
+        [head.Clone(), data.Clone()],
+        [head.Clone(), data.Clone(), end.Clone(), end.Clone()],
+        [head.Clone(), data.Clone(), text.Clone(), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("ABCD", in none), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("te0t", in none), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("test", in none), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("PLTE", in [(byte)1, 2, 3]), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("tRNS", in [(byte)1]), data.Clone(), end.Clone()],
+        [head.Clone(), data.Clone(), PngChunk("IEND", in [(byte)1])],
+        [PngHeader(1, 1, 8, 3, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 1, 8, 3, 0), PngChunk("PLTE", in [(byte)1, 2, 3]), data.Clone(), end.Clone()],
+        [PngHeader(0, 1, 8, 0, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 4294967295, 8, 0, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 1, 8, 5, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 1, 16, 3, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 1, 1, 2, 0), data.Clone(), end.Clone()],
+        [PngHeader(1, 1, 8, 0, 2), data.Clone(), end.Clone()],
+        [PngHeader(1, 2, 8, 0, 0), data.Clone(), end.Clone()],
+        [PngHeader(2, 1, 8, 0, 0), data.Clone(), end.Clone()],
+        [head.Clone(), PngChunk("IDAT", in ZlibCompress(in [(byte)5, 77])), end.Clone()],
+        [head.Clone(), PngChunk("IDAT", in ZlibCompress(in [(byte)0, 77, 0])), end.Clone()],
+        [head.Clone(), PngChunk("IDAT", in [(byte)0, 77]), end.Clone()]
+    ];
+    i = 0;
+    while (i < spoiled.Count) {
+        report.Check(PngFails(in Joined(in spoiled[i])), $"refuse spoiled picture {i}");
+        i += 1;
+    }
+    // A palette entry may be the only one, and a pixel must be inside it.
+    let palette = PngChunk("PLTE", in [(byte)10, 20, 30]);
+    let mut indexed = Vector<Vector<byte>>();
+    indexed.Add(PngHeader(1, 1, 8, 3, 0)); indexed.Add(palette.Clone());
+    indexed.Add(PngChunk("IDAT", in ZlibCompress(in [(byte)0, 0]))); indexed.Add(end.Clone());
+    let one = PngDecode(in Joined(in indexed));
+    report.Check(SameBytes(in one.Pixels, in [(byte)10, 20, 30, 255]), "a palette of one colour");
+    indexed.Set(2, data.Clone());
+    report.Check(PngFails(in Joined(in indexed)), "refuse a pixel outside the palette");
+    let failed = try PngEncode(2, 2, in colours, 3);
+    report.Check(match failed { Ok(_) => false, Err(e) => e.Is<PackError>() }, "refuse pixels that do not fill the picture");
+    let listing = try PngChunks(in Flipped(in good, 20), 8);
+    report.Check(match listing { Ok(_) => false, Err(e) => e.Is<PackError>() }, "refuse a chunk with a wrong checksum");
+}
+
+// A PNG file of chunks.
+Vector<byte> Joined(in Vector<Vector<byte>> chunks) {
+    let mut file = PngSignature();
+    foreach (chunk in chunks) { PutAll(ref file, in chunk); }
+    return file;
+}
+
+// Leave what the writers make in a folder, for a look with other tools.
+void Keep(string folder) {
+    MakeFolders(folder);
+    let sample = Fixture("sample.bin");
+    WriteFile(Combine(folder, "sample.stored.z"), in ZlibCompressWith(in sample, StoredBlocks()));
+    WriteFile(Combine(folder, "sample.fixed.z"), in ZlibCompressWith(in sample, FixedCodes()));
+    WriteFile(Combine(folder, "sample.z"), in ZlibCompress(in sample));
+    WriteFile(Combine(folder, "sample.gz"), in GzipCompress(in sample));
+    WriteFile(Combine(folder, "sample.deflate"), in Deflate(in sample, DynamicCodes()));
+    let mut packer = Deflater(DynamicCodes(), ZlibStream());
+    packer.Add(in Cut(in sample, 0, 5000));
+    packer.Sync();
+    packer.Add(in Cut(in sample, 5000, sample.Count));
+    WriteFile(Combine(folder, "sample.sync.z"), in packer.Finish());
+    let big = Megabyte();
+    WriteFile(Combine(folder, "megabyte.bin"), in big);
+    WriteFile(Combine(folder, "megabyte.gz"), in GzipCompress(in big));
+    WriteFile(Combine(folder, "megabyte.fixed.z"), in ZlibCompressWith(in big, FixedCodes()));
+    WriteFile(Combine(folder, "sample.b64"), in Base64Encode(in sample));
+    let names = MemberNames();
+    let modes = MemberModes();
+    let mut tar = TarWriter();
+    let mut zip = ZipWriter();
+    let mut i = 0;
+    while (i < names.Count) {
+        tar.Add(names[i].Copy(), modes[i].Copy(), in MemberContent(i));
+        zip.Add(names[i].Copy(), modes[i].Copy(), in MemberContent(i));
+        i += 1;
+    }
+    zip.Add("big.txt", 420, in sample);
+    let archive = tar.Finish();
+    WriteFile(Combine(folder, "made.tar"), in archive);
+    WriteFile(Combine(folder, "made.tar.gz"), in GzipCompress(in archive));
+    WriteFile(Combine(folder, "made.zip"), in zip.Finish());
+    let colours = Pattern(320, 144, 3);
+    WriteFile(Combine(folder, "colours.rgb"), in colours);
+    WriteFile(Combine(folder, "colours.png"), in PngEncode(320, 144, in colours, 3));
+    let clear = Pattern(64, 48, 4);
+    WriteFile(Combine(folder, "clear.rgba"), in clear);
+    WriteFile(Combine(folder, "clear.png"), in PngEncode(64, 48, in clear, 4));
+}
+
+// Run one part. An error that escapes it is a failure like any other.
+void RunPart(ref Report report, int part, string work) {
+    if (part == 0) { Checksums(ref report); }
+    if (part == 1) { Base64(ref report); }
+    if (part == 2) { Foreign(ref report); }
+    if (part == 3) { Compression(ref report); }
+    if (part == 4) { SyncFlush(ref report); }
+    if (part == 5) { Tar(ref report, work); }
+    if (part == 6) { Zip(ref report, work); }
+    if (part == 7) { Png(ref report); }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 2 && args[0] == "keep") {
+        Keep(args[1].Copy());
+        return 0;
+    }
+    let mut report = Report();
+    let work = Scratch("pack-test-");
+    let parts = ["checksums", "Base64", "streams from Python", "compression", "sync flush", "tar", "zip", "PNG"];
+    let mut part = 0;
+    while (part < parts.Count) {
+        let result = try RunPart(ref report, part, work);
+        let message = match result {
+            Ok(_) => "",
+            Err(e) => match e.As<PackError>() { Some(error) => error.Message, None => "an error" }
+        };
+        match result {
+            Ok(_) => {},
+            Err(e) => { report.Check(false, $"{parts[part]} stopped: {message}"); }
+        };
+        part += 1;
+    }
+    RemoveTree(work);
+    if (report.Failures > 0) {
+        Print($"pack: {report.Failures} of {report.Checks} checks failed\n");
+        return 1;
+    }
+    Print($"pack ok ({(Windows() ? "windows" : "linux")}, {report.Checks} checks; {report.Times})\n");
+    return 0;
+}

@@ -1,0 +1,439 @@
+// Exercise the seed through the shipped CLI, the native linker, and the
+// host runtime.
+module Conformance;
+import Host.Stop;
+import Host.Under;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Windows;
+import Host.Combine;
+import Host.Absolute;
+import Host.RemoveTree;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Join;
+import Host.Unsigned;
+import Host.Signed;
+import Host.Cut;
+import Host.PutAll;
+import Host.BytesAt;
+import Host.SameBytes;
+import Host.FindBytes;
+import Host.ZeroEnded;
+import Host.Json;
+import Host.Decode;
+import Host.SameJson;
+import Host.Outcome;
+import Host.Capture;
+import Host.Scratch;
+import Host.Complain;
+
+string SeedFolder() => Combine(Under("compiler/bootstrap/build"), HostName());
+string Seed() => Combine(SeedFolder(), $"slurb{Exe()}");
+string Runtime() => Combine(SeedFolder(), $"runtime{ObjectSuffix()}");
+string Sample() => Combine(SeedFolder(), $"program{Exe()}");
+string SampleSource() => Under("compiler/bootstrap/examples/choose.slurb");
+string Header() => "[OnUnhandled(Std.ReportUnhandled)]\nint Main() {\n";
+string Close() => "}";
+
+void Expect(bool held, string what) {
+    if (!held) { fail Stop(what); }
+}
+
+// Run a program that must end with the expected status and print nothing
+// on its output. The result is what it wrote to its error stream.
+string Ran(in Vector<string> command, string folder, int expected) {
+    let done = Capture(in command, folder, in Vector<byte>(), 30000);
+    if (done.Status != expected) {
+        fail Stop($"{Join(in command, " ")}: expected {expected}, got {done.Status}\n{done.Said()}\n{done.Complained()}");
+    }
+    Expect(done.Output.Count == 0, $"{Join(in command, " ")} printed {done.Said()}");
+    return done.Complained();
+}
+
+// One section of an object: its name, where its bytes are, and for COFF
+// its relocations and flags.
+class Part {
+    public string Name;
+    public int First;
+    public int Size;
+    public int Relocations;
+    public int Count;
+    public long Flags;
+    public Part(string name, int first, int size, int relocations, int count, long flags) {
+        Name = name; First = first; Size = size; Relocations = relocations; Count = count; Flags = flags;
+    }
+}
+
+Part Named(in Vector<Part> parts, string name) {
+    foreach (part in parts) {
+        if (part.Name == name) { return Part(name, part.First, part.Size, part.Relocations, part.Count, part.Flags); }
+    }
+    fail Stop($"no section {name}");
+}
+
+Vector<byte> Content(in Vector<byte> data, in Part part) => Cut(in data, part.First, part.First + part.Size);
+
+Vector<Part> CoffSections(in Vector<byte> data) {
+    let count = (int)Unsigned(in data, 2, 2);
+    let symbols = (int)Unsigned(in data, 8, 4);
+    let symbolCount = (int)Unsigned(in data, 12, 4);
+    Expect(Unsigned(in data, 0, 2) == 34404 && Unsigned(in data, 4, 4) == 0 && Unsigned(in data, 16, 2) == 0,
+        "COFF header");
+    let strings = symbols + symbolCount * 18;
+    Expect(strings + 4 <= data.Count, "COFF string table");
+    let length = (int)Unsigned(in data, strings, 4);
+    Expect(strings + length <= data.Count, "COFF string table length");
+    Expect(Unsigned(in data, symbols, 4) == 0 && Unsigned(in data, symbols + 4, 4) == 4, "COFF first symbol");
+    let mut name = Bytes("slurb_seed_Main");
+    name.Add((byte)0);
+    Expect(SameBytes(in Cut(in data, strings + 4, strings + length), in name), "COFF symbol name");
+    let mut parts = Vector<Part>();
+    let mut i = 0;
+    while (i < count) {
+        let at = 20 + 40 * i;
+        let size = (int)Unsigned(in data, at + 16, 4);
+        let first = (int)Unsigned(in data, at + 20, 4);
+        Expect(first + size <= data.Count, "COFF section extent");
+        let mut label = Cut(in data, at, at + 8);
+        while (label.Count > 0 && label[label.Count - 1] == 0) { _ = label.RemoveAt(label.Count - 1); }
+        parts.Add(Part(Text(in label), first, size, (int)Unsigned(in data, at + 24, 4),
+            (int)Unsigned(in data, at + 32, 2), Unsigned(in data, at + 36, 4)));
+        i += 1;
+    }
+    return parts;
+}
+
+Json Metadata(in Vector<byte> section) {
+    let size = (int)Unsigned(in section, 8, 8);
+    Expect(BytesAt(in section, 0, in Bytes("SLMD")) && Unsigned(in section, 4, 4) == 1, "metadata header");
+    Expect(size > 0 && section.Count == (16 + size + 7) / 8 * 8, "metadata length");
+    let mut i = 16 + size;
+    while (i < section.Count) {
+        Expect(section[i] == 0, "metadata padding");
+        i += 1;
+    }
+    return Decode(in Cut(in section, 16, 16 + size));
+}
+
+// The seed must refuse the source with the diagnostic, and leave an
+// existing object as it is.
+void RejectBytes(string root, in Vector<byte> source, string diagnostic) {
+    let path = Combine(root, "bad.slurb");
+    WriteFile(path, in source);
+    let object = Combine(root, "preserve.obj");
+    WriteFile(object, in Bytes("old object"));
+    let checked = Ran(in [Seed(), "check", path], root, 1);
+    Expect(checked.Contains(diagnostic), $"check: expected '{diagnostic}' in '{checked}'");
+    let emitted = Ran(in [Seed(), "emit", path, object], root, 1);
+    Expect(emitted.Contains(diagnostic), $"emit: expected '{diagnostic}' in '{emitted}'");
+    Expect(SameBytes(in ReadFile(object), in Bytes("old object")), "a refused source changed the object");
+}
+
+void RejectWhole(string root, string source, string diagnostic) {
+    RejectBytes(root, in Bytes(source), diagnostic);
+}
+
+void Reject(string root, string body, string diagnostic) {
+    RejectWhole(root, $"{Header()}{body}\n{Close()}", diagnostic);
+}
+
+string Repeated(string piece, int count) {
+    let mut data = Vector<byte>();
+    let bytes = Bytes(piece);
+    let mut i = 0;
+    while (i < count) {
+        foreach (b in bytes) { data.Add(b); }
+        i += 1;
+    }
+    return Text(in data);
+}
+
+Vector<byte> Raw(string prefix, in Vector<int> values) {
+    let mut data = Bytes(prefix);
+    foreach (value in values) { data.Add((byte)value); }
+    return data;
+}
+
+void CheckFrontend(string root) {
+    Reject(root, "let n = 1; n = 2; return n;", "immutable");
+    Reject(root, "let mut n = 1; n = false; return n;", "changes the local's type");
+    Reject(root, "if (1) { return 2; } return 0;", "condition must be bool");
+    Reject(root, "return false;", "Main must return int");
+    Reject(root, "let a = 0; let a = 1; return a;", "duplicate local");
+    Reject(root, "{ let t = 0; } return t;", "unknown local");
+    Reject(root, "return missing;", "unknown local");
+    Reject(root, "return true + false;", "requires int");
+    Reject(root, "return 1 == true;", "same type");
+    Reject(root, "return 2147483648;", "outside int range");
+    Reject(root, "return -2147483649;", "outside int range");
+    Reject(root, "if (true) { return 1; }", "every path");
+    Reject(root, "return 3", "expected ';'");
+    Reject(root, "/* comment", "unterminated block comment");
+    Reject(root, "let t = start Work(); return 0;", "reserved word");
+    Reject(root, "let value = !1; return 0;", "requires bool");
+    Reject(root, "let m = -true; return 0;", "requires int");
+    let mut locals = "";
+    let mut i = 0;
+    while (i < 257) {
+        locals = $"{locals}let n{i} = 0;";
+        i += 1;
+    }
+    Reject(root, $"{locals}return 0;", "local limit");
+    Reject(root, $"return {Repeated("(", 140)}1{Repeated(")", 140)};", "nesting limit");
+    RejectWhole(root, "int Main() { return 0; }", "expected '['");
+    RejectWhole(root, "[OnUnhandled(Std.ReportUnhandled)] async int Main() { return 0; }", "expected 'int'");
+    let again = "} int Again() { return 1; }";
+    RejectWhole(root, $"{Header()}return 0;\n{again}", "one Main");
+    RejectBytes(root, in [(byte)239, (byte)187, (byte)191, (byte)47, (byte)47, (byte)195, (byte)40], "byte 5: InvalidUtf8");
+    RejectBytes(root, in Raw("//", in [0]), "byte 2: unexpected NUL");
+    RejectBytes(root, in Raw("//", in [192, 128]), "byte 2: InvalidUtf8");
+    RejectBytes(root, in Raw("//", in [237, 160, 128]), "byte 2: InvalidUtf8");
+    RejectBytes(root, in Raw("//", in [244, 144, 128, 128]), "byte 2: InvalidUtf8");
+    RejectBytes(root, in Raw("//", in [226, 130]), "byte 2: InvalidUtf8");
+    RejectBytes(root, in Bytes(Repeated(" ", 1048577)), "source limit");
+    Expect(Ran(in [Seed()], root, 2).Contains("usage: slurb check SOURCE.slurb"), "usage without arguments");
+    foreach (name in ["x", "slurb", "wrong.txt", "bad.slur", "bad.slurb.bak", "bad.SLURB", "bad.sluxb"]) {
+        Expect(Ran(in [Seed(), "check", name.Copy()], root, 2).Contains("usage:"), $"usage for {name}");
+    }
+    Expect(Ran(in [Seed(), "emit", SampleSource(), "wrong.bin"], root, 2).Contains("usage:"), "usage for an output name");
+    Expect(Ran(in [Seed(), "check", "missing.slurb"], root, 1).Contains("cannot read"), "a missing source");
+    Expect(Ran(in [Seed(), "emit", SampleSource(), "missing/file.o"], root, 1).Contains("cannot publish"),
+        "an output folder that does not exist");
+    // A source of exactly the limit, with characters of two, three and
+    // four bytes in a comment and in its name.
+    let lambda = Text(in Raw("", in [206, 187]));
+    let others = Text(in Raw("", in [226, 130, 172, 240, 159, 154, 128]));
+    let mut wide = Bytes($"{Header()}// {lambda}{others}\nreturn 1;{Close()}");
+    while (wide.Count < 1048576) { wide.Add((byte)32); }
+    let path = Combine(root, $"unicode-{lambda}.slurb");
+    WriteFile(path, in wide);
+    _ = Ran(in [Seed(), "emit", path, Combine(root, $"unicode-{lambda}{ObjectSuffix()}")], root, 0);
+}
+
+// The object for Linux: its sections, its metadata, the same function
+// record as the other format, and the unwind record for Main.
+void CheckElf(string root, in Json main) {
+    let object = Combine(root, "program.o");
+    _ = Ran(in [Seed(), "emit", SampleSource(), object], root, 0);
+    let data = ReadFile(object);
+    _ = Ran(in [Seed(), "emit", SampleSource(), object], root, 0);
+    Expect(SameBytes(in ReadFile(object), in data), "the ELF object changes between runs");
+    Expect(BytesAt(in data, 0, in Raw("", in [127, 69, 76, 70, 2, 1, 1])), "ELF identification");
+    Expect(Unsigned(in data, 16, 2) == 1 && Unsigned(in data, 18, 2) == 62, "ELF kind and machine");
+    let offset = (int)Unsigned(in data, 40, 8);
+    let size = (int)Unsigned(in data, 58, 2);
+    let count = (int)Unsigned(in data, 60, 2);
+    let names = (int)Unsigned(in data, 62, 2);
+    Expect(size == 64, "ELF section header size");
+    let table = (int)Unsigned(in data, offset + size * names + 24, 8);
+    let mut parts = Vector<Part>();
+    let mut i = 0;
+    while (i < count) {
+        let at = offset + size * i;
+        let first = (int)Unsigned(in data, at + 24, 8);
+        let length = (int)Unsigned(in data, at + 32, 8);
+        Expect(first + length <= data.Count, "ELF section extent");
+        let name = ZeroEnded(in data, table + (int)Unsigned(in data, at, 4));
+        let flags = Unsigned(in data, at + 8, 8);
+        if (name == ".text") { Expect(flags == 6, ".text flags"); }
+        if (name == ".slmeta") { Expect(flags == 2, ".slmeta flags"); }
+        parts.Add(Part(name, first, length, 0, 0, flags));
+        i += 1;
+    }
+    let record = Metadata(in Content(in data, in Named(in parts, ".slmeta")));
+    Expect(record.Member("module") == "Sample" && record.Member("abi") == "slurb-seed-sysv64-1" &&
+        record.Member("target") == "linux-x86_64", "ELF metadata identity");
+    Expect(record.Get("functions").Size() == 1 && SameJson(record.Get("functions").At(0), in main),
+        "the function record differs between the object formats");
+    let mut symbol = Bytes("slurb_seed_Main");
+    symbol.Add((byte)0);
+    let strings = Named(in parts, ".strtab");
+    let found = FindBytes(in data, in symbol, strings.First);
+    Expect(found >= 0 && found + symbol.Count <= strings.First + strings.Size, "ELF symbol name");
+    Expect(Named(in parts, ".note.GNU-stack").Size == 0, "the stack note");
+    let text = Named(in parts, ".text");
+    let frame = Content(in data, in Named(in parts, ".eh_frame"));
+    let entry = (int)Unsigned(in frame, 0, 4) + 4;
+    Expect(Unsigned(in frame, entry + 4, 4) == (long)(entry + 4) && Unsigned(in frame, entry + 8, 4) == 0 &&
+        Unsigned(in frame, entry + 12, 4) == (long)text.Size, "the unwind entry");
+    let relocation = Content(in data, in Named(in parts, ".rela.eh_frame"));
+    Expect(relocation.Count == 24 && Unsigned(in relocation, 0, 8) == (long)(entry + 8) &&
+        Unsigned(in relocation, 8, 8) == 4294967298 && Signed(in relocation, 16, 8) == 0, "the unwind relocation");
+}
+
+// A static Linux program: no dynamic segment or interpreter, and a
+// read/write stack that is not executable.
+void CheckLinuxExecutable(string path) {
+    let data = ReadFile(path);
+    Expect(BytesAt(in data, 0, in Raw("", in [127, 69, 76, 70, 2, 1, 1])), $"{path}: ELF identification");
+    Expect(Unsigned(in data, 16, 2) == 2 && Unsigned(in data, 18, 2) == 62, $"{path}: ELF kind and machine");
+    let offset = (int)Unsigned(in data, 32, 8);
+    let size = (int)Unsigned(in data, 54, 2);
+    let count = (int)Unsigned(in data, 56, 2);
+    let mut stack = false;
+    let mut i = 0;
+    while (i < count) {
+        let kind = Unsigned(in data, offset + i * size, 4);
+        Expect(kind != 2 && kind != 3, $"{path}: a dynamic segment or an interpreter");
+        if (kind == 1685382481 && Unsigned(in data, offset + i * size + 4, 4) == 6) { stack = true; }
+        i += 1;
+    }
+    Expect(stack, $"{path}: no stack segment");
+}
+
+void CheckObject(string root) {
+    let object = Combine(root, "program.obj");
+    _ = Ran(in [Seed(), "check", SampleSource()], root, 0);
+    _ = Ran(in [Seed(), "emit", SampleSource(), object], root, 0);
+    let first = ReadFile(object);
+    _ = Ran(in [Seed(), "emit", SampleSource(), object], root, 0);
+    Expect(SameBytes(in ReadFile(object), in first), "the COFF object changes between runs");
+    let parts = CoffSections(in first);
+    let mut seen = Vector<string>();
+    foreach (part in parts) { seen.Add(part.Name.Copy()); }
+    Expect(parts.Count == 4, $"COFF sections {Join(in seen, " ")}");
+    let text = Named(in parts, ".text");
+    let tables = Named(in parts, ".pdata");
+    let unwind = Named(in parts, ".xdata");
+    let described = Named(in parts, ".slmeta");
+    Expect((text.Flags & 536870912) != 0, ".text is code");
+    Expect((described.Flags & 2147483648) == 0, ".slmeta is not writable");
+    Expect(tables.Count == 3, ".pdata relocations");
+    let expected = [0, 0, 3, 4, 0, 3, 8, 1, 3];
+    let mut i = 0;
+    while (i < 3) {
+        let at = tables.Relocations + 10 * i;
+        Expect(Unsigned(in first, at, 4) == (long)expected[3 * i] && Unsigned(in first, at + 4, 4) == (long)expected[3 * i + 1] &&
+            Unsigned(in first, at + 8, 2) == (long)expected[3 * i + 2], $".pdata relocation {i}");
+        i += 1;
+    }
+    Expect(tables.Size == 12 && Unsigned(in first, tables.First, 4) == 0 &&
+        Unsigned(in first, tables.First + 4, 4) == (long)text.Size && Unsigned(in first, tables.First + 8, 4) == 0,
+        ".pdata entry");
+    let record = Metadata(in Content(in first, in described));
+    Expect(record.Member("module") == "Sample" && record.Member("abi") == "slurb-seed-win64-1" &&
+        record.Member("target") == "windows-x86_64", "COFF metadata identity");
+    Expect(record.Get("functions").Size() == 1, "one function");
+    let main = record.Get("functions").At(0).Clone();
+    Expect(main.Member("name") == "Main" && main.Member("result") == "int" && !main.Get("suspends").Bool(), "Main's record");
+    Expect(main.Get("parameters").Kind == 4 && main.Get("parameters").Size() == 0 && !main.Get("requiresExecutor").Bool(),
+        "Main's parameters");
+    Expect(main.Member("native") == "slurb_seed_Main" && record.Get("imports").Kind == 4 &&
+        record.Get("imports").Size() == 0, "Main's symbol and imports");
+    let types = record.Get("types");
+    Expect(types.Size() == 2 && types.At(0).Member("name") == "int" && types.At(0).Get("size").Long() == 4 &&
+        types.At(0).Get("align").Long() == 4 && types.At(1).Member("name") == "bool" &&
+        types.At(1).Get("size").Long() == 1 && types.At(1).Get("align").Long() == 1, "the types");
+    let locals = main.Get("locals");
+    let names = ["price", "total", "discounted"];
+    let kinds = ["int", "int", "bool"];
+    let changes = [false, true, false];
+    Expect(locals.Size() == 3, "three locals");
+    i = 0;
+    while (i < 3) {
+        let local = locals.At(i);
+        Expect(local.Member("name") == names[i] && local.Member("type") == kinds[i] &&
+            local.Get("mutable").Bool() == changes[i], $"local {i}");
+        i += 1;
+    }
+    Expect(((int)first[unwind.First + 5] & 15) == 2, "the unwind codes of the sample");
+    CheckElf(root, in main);
+    if (Windows()) {
+        let program = ReadFile(Sample());
+        let header = (int)Unsigned(in program, 60, 4);
+        Expect(program[0] == 77 && program[1] == 90, "the sample is a PE program");
+        Expect(BytesAt(in program, header, in Raw("PE", in [0, 0])) && Unsigned(in program, header + 4, 2) == 34404 &&
+            Unsigned(in program, header + 24, 2) == 523, "the sample's PE header");
+    } else {
+        CheckLinuxExecutable(Seed());
+        CheckLinuxExecutable(Sample());
+    }
+    Expect(Ran(in [Sample()], root, 37) == "", "the sample's error stream");
+}
+
+// One program for the runtime: its body, and the exit status it ends
+// with or the place of the overflow it reports.
+void Runs(string root, string body, int status, string place, bool last) {
+    let source = Combine(root, "test input.slurb");
+    let mut data = Raw("", in [239, 187, 191]);
+    foreach (b in Bytes($"{Header()}{body}\n{Close()}\n")) {
+        if (b == 10) { data.Add((byte)13); }
+        data.Add(b);
+    }
+    WriteFile(source, in data);
+    let object = Combine(root, $"test{ObjectSuffix()}");
+    let program = Combine(root, $"test{Exe()}");
+    _ = Ran(in [Seed(), "emit", source, object], root, 0);
+    if (Windows() && last) {
+        let made = ReadFile(object);
+        let unwind = Named(in CoffSections(in made), ".xdata");
+        Expect(((int)made[unwind.First + 5] & 15) == 1, "the unwind codes of a large frame");
+    }
+    let mut link = Vector<string>();
+    foreach (word in ["ld", "-e", "_start", "-o", program, Runtime(), object]) { link.Add(word.Copy()); }
+    if (Windows()) {
+        link.Add("--subsystem");
+        link.Add("console");
+        link.Add(Combine(SeedFolder(), "kernel32.a"));
+    }
+    _ = Ran(in link, SeedFolder(), 0);
+    let message = Ran(in [program], root, place == "" ? status : 1);
+    if (place != "") {
+        let mut plain = Vector<byte>();
+        foreach (b in Bytes(message)) { if (b != 13) { plain.Add(b); } }
+        Expect(Text(in plain).Contains($"Overflow\n  at Main ({place})"), $"{body}: {message}");
+    } else {
+        Expect(message == "", $"{body}: {message}");
+    }
+}
+
+void CheckRuntime(string root) {
+    Runs(root, "return 7 * (8 - 3) + 12 - 4 - 2;", 41, "", false);
+    Runs(root, "let x = 7; { let x = x + 2; if (x != 9) { return 1; } } return x;", 7, "", false);
+    Runs(root, "let mut x = true; x = !x; if (x == false) { return 21; } else { return 3; }", 21, "", false);
+    Runs(root, "if (-2 >= 1) { return 1; } else { if (-3 <= -2) { return 11; } } return 0;", 11, "", false);
+    Runs(root, "if (false) { return 2147483647 + 1; } return 0;", 0, "", false);
+    Runs(root, "if (-2147483648 < 0) { return 77; } return 0;", 77, "", false);
+    Runs(root, "if (1 + 2 * 3 == 7) { return 91; } return 9;", 91, "", false);
+    Runs(root, "let mut x = 1; if (false) { x = 3; } else { x = 5; } return x;", 5, "", false);
+    Runs(root, "let mut x = 2; x = x * (x + 3) - (4 - x); return x;", 8, "", false);
+    Runs(root, "return 2147483647 + 1;", 1, "3:19", false);
+    Runs(root, "return -2147483648 - 1;", 1, "3:20", false);
+    Runs(root, "return 65536 * 65536;", 1, "3:14", false);
+    Runs(root, "let n = -2147483648;\nreturn -n;", 1, "4:8", false);
+    let mut many = "";
+    let mut i = 0;
+    while (i < 65) {
+        many = $"{many}let n{i} = {i};\n";
+        i += 1;
+    }
+    Runs(root, $"{many}return n64;", 64, "", true);
+}
+
+void Checks(string root) {
+    CheckFrontend(root);
+    CheckObject(root);
+    CheckRuntime(root);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let root = Scratch("slurb seed ");
+    let done = try Checks(root);
+    RemoveTree(root);
+    let mut failed = false;
+    done catch (e) => {
+        failed = true;
+        match e.As<Stop>() {
+            Some(stop) => Complain($"conformance: {stop.Message}\n"),
+            None => Complain("conformance: a tool or a file could not be used\n"),
+        };
+    };
+    if (failed) { return 1; }
+    Print("Checked source diagnostics, artifact metadata, unwind records, and native execution.\n");
+    return 0;
+}

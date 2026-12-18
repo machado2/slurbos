@@ -1,0 +1,502 @@
+module Host;
+
+// Tar and zip archives as byte vectors: writers that give the same bytes
+// for the same members on every host, and readers. This file needs
+// zlib.slurb, binary.slurb, text.slurb, paths.slurb and the platform file.
+
+// The text of a name in an archive, which must be UTF-8.
+string ArchiveName(in Vector<byte> data, int first, int end, string format) {
+    let text = try TextOf(in data, first, end);
+    return text catch (e) => { fail PackError($"{format}: a name that is not UTF-8"); };
+}
+
+// Where a member goes below a folder. A name may not lead out of it.
+string ArchivePath(string folder, string name, string format) {
+    let mut path = folder;
+    let mut parts = 0;
+    foreach (b in name.Utf8Bytes()) {
+        if (b == 92 || b == 58 || b == 0) { fail PackError($"{format}: a member name with a backslash, colon or zero: {name}"); }
+    }
+    if (name.StartsWith("/")) { fail PackError($"{format}: an absolute member name: {name}"); }
+    foreach (part in name.Split("/")) {
+        if (part == "..") { fail PackError($"{format}: a member name that leaves the folder: {name}"); }
+        if (part != "" && part != ".") {
+            path = Combine(path, part.Copy());
+            parts += 1;
+        }
+    }
+    return parts == 0 ? folder : path;
+}
+
+void ArchiveFile(string path, in Vector<byte> content, int mode) {
+    MakeFolders(Parent(path));
+    WriteFile(path, in content);
+    if ((mode & 64) != 0) { MarkExecutable(path); }
+}
+
+// One member of a tar archive.
+public class TarMember : Clone {
+    public string Name;
+    public int Mode;        // Permission bits, as 0o644 is 420 and 0o755 is 493.
+    public long Size;
+    public int Kind;        // The type byte of the header: 48 for a file, 53 for a folder.
+    public int At;          // Where the content starts in the archive.
+    public TarMember(string name, int mode, long size, int kind, int at) {
+        Name = name; Mode = mode; Size = size; Kind = kind; At = at;
+    }
+    public bool IsFile() => Kind == 48 || Kind == 0 || Kind == 55;
+    public bool IsFolder() => Kind == 53;
+}
+
+// A number as tar headers hold it: octal digits in a field that ends
+// with a zero byte.
+void TarOctal(ref Vector<byte> block, long value, int width) {
+    let mut shift = (width - 2) * 3;
+    if (value < 0 || (value >> (shift + 3)) != 0) { fail PackError("tar: a number too large for its field"); }
+    while (shift >= 0) {
+        block.Add((byte)(48 + ((value >> shift) & 7)));
+        shift -= 3;
+    }
+    block.Add((byte)0);
+}
+
+// A header block for a name of at most 100 bytes: owner 0, time 0, no
+// owner names, the ustar mark.
+Vector<byte> TarHeader(in Vector<byte> name, int mode, long size, int kind) {
+    let mut block = Vector<byte>();
+    block.Reserve(512);
+    PutAll(ref block, in name);
+    PutZeros(ref block, 100 - name.Count);
+    TarOctal(ref block, (long)(mode & 4095), 8);
+    TarOctal(ref block, 0, 8);
+    TarOctal(ref block, 0, 8);
+    TarOctal(ref block, size, 12);
+    TarOctal(ref block, 0, 12);
+    // The checksum counts its own field as spaces.
+    while (block.Count < 156) { block.Add((byte)32); }
+    block.Add((byte)kind);
+    PutZeros(ref block, 100);
+    Append(ref block, "ustar");
+    block.Add((byte)0);
+    Append(ref block, "00");
+    while (block.Count < 512) { block.Add((byte)0); }
+    let mut sum: long = 0;
+    foreach (b in block) { sum += (long)b; }
+    let mut shift = 15;
+    let mut at = 148;
+    while (shift >= 0) {
+        block.Set(at, (byte)(48 + ((sum >> shift) & 7)));
+        shift -= 3;
+        at += 1;
+    }
+    block.Set(154, (byte)0);
+    return block;
+}
+
+// One record of an extended header: its own length in digits, a
+// space, the key, an equals sign, the value and a line end.
+Vector<byte> PaxRecord(string key, in Vector<byte> value) {
+    let rest = Length(key) + value.Count + 3;
+    let mut whole = rest;
+    while (true) {
+        let next = rest + Length($"{whole}");
+        if (next == whole) { break; }
+        whole = next;
+    }
+    let mut record = Bytes($"{whole} {key}=");
+    PutAll(ref record, in value);
+    record.Add((byte)10);
+    return record;
+}
+
+// Writes a tar archive of regular files as Python's tarfile writes
+// them: time zero, owner 0 with no names, and an extended header before
+// a member whose name is longer than 100 bytes or not ASCII.
+public class TarWriter {
+    Vector<byte> out;
+    public TarWriter() { out = Vector<byte>(); }
+
+    mut void Put(in Vector<byte> bytes) {
+        out.Reserve(out.Count + bytes.Count + 512);
+        foreach (b in bytes) { out.Add(b); }
+        while (out.Count % 512 != 0) { out.Add((byte)0); }
+    }
+
+    // A file with a name, permission bits and content.
+    public mut void Add(string name, int mode, in Vector<byte> content) {
+        let whole = Bytes(name);
+        if (whole.Count == 0) { fail PackError("tar: a member with no name"); }
+        // The header field holds the start of the name in ASCII.
+        let mut brief = Vector<byte>();
+        let mut plain = true;
+        foreach (b in whole) {
+            if (b >= 128) { plain = false; }
+            if (brief.Count < 100 && (b < 128 || b >= 192)) { brief.Add(b < 128 ? b : (byte)63); }
+        }
+        if (!plain || whole.Count > 100) {
+            let record = PaxRecord("path", in whole);
+            let mark = Bytes("././@PaxHeader");
+            let extended = TarHeader(in mark, 0, (long)record.Count, 120);
+            Put(in extended);
+            Put(in record);
+        }
+        let header = TarHeader(in brief, mode, (long)content.Count, 48);
+        Put(in header);
+        Put(in content);
+    }
+
+    // The archive: the members, two empty blocks, and zeros up to a
+    // multiple of 10240 bytes.
+    public mut Vector<byte> Finish() {
+        let mut whole = out.Clone();
+        PutZeros(ref whole, 1024);
+        PutPadding(ref whole, 10240);
+        return whole;
+    }
+}
+
+// A number field of a tar header: octal digits, or with the high bit of
+// the first byte set a binary number.
+long TarNumber(in Vector<byte> archive, int at, int width) {
+    let mut value: long = 0;
+    let mut i = 0;
+    if (archive[at] >= 128) {
+        value = (long)archive[at].Copy() & 127;
+        i = 1;
+        while (i < width) {
+            if (value >= 0x7fffffffffff) { fail PackError("tar: a number too large"); }
+            value = value * 256 + (long)archive[at + i].Copy();
+            i += 1;
+        }
+        return value;
+    }
+    while (i < width && archive[at + i] == 32) { i += 1; }
+    while (i < width && archive[at + i] != 0 && archive[at + i] != 32) {
+        let digit = (int)archive[at + i].Copy() - 48;
+        if (digit < 0 || digit > 7) { fail PackError("tar: a number field with a wrong digit"); }
+        value = value * 8 + digit;
+        i += 1;
+    }
+    return value;
+}
+
+// The end of the text in a field: its first zero byte or its width.
+int TarFieldEnd(in Vector<byte> archive, int at, int width) {
+    let mut end = at;
+    while (end < at + width && archive[end] != 0) { end += 1; }
+    return end;
+}
+
+// The value of a key in the records of an extended header, or nothing.
+Vector<byte> PaxValue(in Vector<byte> archive, int first, int end, string key) {
+    let wanted = Bytes($"{key}=");
+    let mut found = Vector<byte>();
+    let mut at = first;
+    while (at < end && archive[at] != 0) {
+        let mut length = 0;
+        let mut i = at;
+        while (i < end && archive[i] >= 48 && archive[i] <= 57 && length < 100000000) {
+            length = length * 10 + ((int)archive[i].Copy() - 48);
+            i += 1;
+        }
+        if (i == at || i >= end || archive[i] != 32 || length < i + 2 - at || length > end - at) {
+            fail PackError("tar: a damaged extended header");
+        }
+        // A later record of the same key replaces an earlier one.
+        if (BytesAt(in archive, i + 1, in wanted)) { found = Cut(in archive, i + 1 + wanted.Count, at + length - 1); }
+        at += length;
+    }
+    return found;
+}
+
+// The members of a tar archive, in its order. Extended headers and GNU
+// long names give the names of the members that follow them.
+public Vector<TarMember> TarList(in Vector<byte> archive) {
+    let mut members = Vector<TarMember>();
+    let mut at = 0;
+    let mut longName = "";
+    let mut longSize: long = -1;
+    let ustar = Bytes("ustar");
+    while (at < archive.Count) {
+        if (archive.Count - at < 512) { fail PackError("tar: the archive ends inside a header"); }
+        let mut sum: long = 0;
+        let mut negative: long = 0;
+        let mut any = false;
+        let mut i = 0;
+        while (i < 512) {
+            let value = i >= 148 && i < 156 ? (long)32 : (long)archive[at + i].Copy();
+            if (archive[at + i] != 0) { any = true; }
+            sum += value;
+            negative += value < 128 ? value : value - 256;
+            i += 1;
+        }
+        // An empty block ends the archive.
+        if (!any) { return members; }
+        let stated = TarNumber(in archive, at + 148, 8);
+        if (stated != sum && stated != negative) { fail PackError($"tar: a header with a wrong checksum at {at}"); }
+        let mut size = TarNumber(in archive, at + 124, 12);
+        let mode = (int)(TarNumber(in archive, at + 100, 8) & 4095);
+        let kind = (int)archive[at + 156].Copy();
+        let content = at + 512;
+        if (size > (long)(archive.Count - content)) { fail PackError("tar: the archive ends inside a member"); }
+        let end = content + (int)size;
+        if (kind == 120) {
+            let path = PaxValue(in archive, content, end, "path");
+            if (path.Count > 0) { longName = ArchiveName(in path, 0, path.Count, "tar"); }
+            let length = PaxValue(in archive, content, end, "size");
+            if (length.Count > 0) { longSize = Number(ArchiveName(in length, 0, length.Count, "tar")); }
+        } else if (kind == 76) {
+            longName = ArchiveName(in archive, content, TarFieldEnd(in archive, content, (int)size), "tar");
+        } else if (kind != 103 && kind != 75) {
+            let mut name = ArchiveName(in archive, at, TarFieldEnd(in archive, at, 100), "tar");
+            let prefix = TarFieldEnd(in archive, at + 345, 155);
+            if (BytesAt(in archive, at + 257, in ustar) && prefix > at + 345) {
+                name = $"{ArchiveName(in archive, at + 345, prefix, "tar")}/{name}";
+            }
+            if (longName != "") { name = longName; }
+            // A folder is named without the slash that ends its name,
+            // and old archives mark a folder by that slash alone.
+            let mut found = kind;
+            if (name.EndsWith("/") && (kind == 53 || kind == 48 || kind == 0)) {
+                found = 53;
+                while (name.EndsWith("/") && name != "/") { name = Part(name, 0, Length(name) - 1); }
+            }
+            if (longSize >= 0) {
+                size = longSize;
+                if (size > (long)(archive.Count - content)) { fail PackError("tar: the archive ends inside a member"); }
+            }
+            members.Add(TarMember(name, mode, size, found, content));
+            longName = "";
+            longSize = -1;
+        }
+        // Content fills whole blocks. Only the last one may be cut short.
+        let blocks = (size + 511) / 512 * 512;
+        at = blocks > (long)(archive.Count - content) ? archive.Count : content + (int)blocks;
+    }
+    return members;
+}
+
+// The content of a member.
+public Vector<byte> TarContent(in Vector<byte> archive, in TarMember member) {
+    if (member.At < 0 || member.Size < 0 || member.Size > (long)(archive.Count - member.At)) {
+        fail PackError("tar: a member outside the archive");
+    }
+    return Cut(in archive, member.At, member.At + (int)member.Size);
+}
+
+// The content of the member with a name. The last one counts when a
+// name comes twice.
+public Vector<byte> TarRead(in Vector<byte> archive, string name) {
+    let members = TarList(in archive);
+    let mut i = members.Count - 1;
+    while (i >= 0) {
+        if (members[i].Name == name) { return TarContent(in archive, in members[i]); }
+        i -= 1;
+    }
+    fail PackError($"tar: no member named {name}");
+}
+
+// The bytes of a tar file, which may be inside gzip.
+public Vector<byte> TarFile(string path) {
+    let data = ReadFile(path);
+    if (data.Count >= 2 && data[0] == 31 && data[1] == 139) { return GzipDecompress(in data); }
+    return data;
+}
+
+// Write the files and folders of a tar archive below a folder. A file
+// with an owner's execute bit becomes executable. Anything else, such
+// as a link, is an error.
+public void TarUnpack(in Vector<byte> archive, string folder) {
+    let members = TarList(in archive);
+    foreach (member in members) {
+        let path = ArchivePath(folder, member.Name.Copy(), "tar");
+        if (member.IsFolder()) { MakeFolders(path); }
+        else if (member.IsFile()) {
+            if (path == folder) { fail PackError("tar: a file with no name"); }
+            let content = TarContent(in archive, in member);
+            ArchiveFile(path, in content, member.Mode);
+        } else { fail PackError($"tar: a member that is no file or folder: {member.Name}"); }
+    }
+}
+
+// One member of a zip archive.
+public class ZipMember : Clone {
+    public string Name;
+    public int Mode;        // Unix type and permission bits, 0 when the archive has none.
+    public long Size;
+    public long PackedSize;
+    public int Method;      // 0 stored, 8 deflated.
+    public long Crc;
+    public long At;         // Where the member's own header starts.
+    public ZipMember(string name, int mode, long size, long packedSize, int method, long crc, long at) {
+        Name = name; Mode = mode; Size = size; PackedSize = packedSize; Method = method; Crc = crc; At = at;
+    }
+    public bool IsFolder() => Name.EndsWith("/");
+}
+
+// Writes a zip archive. Every member has the time 1980-01-01 00:00 and
+// carries Unix permission bits, so the bytes depend on names, modes and
+// content only.
+public class ZipWriter {
+    Vector<byte> out;
+    Vector<byte> index;
+    int count;
+    public ZipWriter() { out = Vector<byte>(); index = Vector<byte>(); count = 0; }
+
+    // A deflated file with a name, permission bits and content.
+    public mut void Add(string name, int mode, in Vector<byte> content) {
+        let packed = Deflate(in content, DynamicCodes());
+        Member(name, mode, in content, in packed, 8);
+    }
+
+    // The same without compression.
+    public mut void AddStored(string name, int mode, in Vector<byte> content) {
+        Member(name, mode, in content, in content, 0);
+    }
+
+    mut void Member(string name, int mode, in Vector<byte> content, in Vector<byte> packed, int method) {
+        let spelled = Bytes(name);
+        if (spelled.Count == 0 || spelled.Count > 65535) { fail PackError("zip: a member name of a wrong length"); }
+        if (count == 65535) { fail PackError("zip: too many members"); }
+        // A name beyond ASCII is marked as UTF-8.
+        let mut flags = 0;
+        foreach (b in spelled) { if (b >= 128) { flags = 2048; } }
+        let crc = Crc32(in content);
+        let at = out.Count;
+        // What both headers share: the version needed, flags, method,
+        // time, date, checksum, sizes and name length.
+        let mut shared = Vector<byte>();
+        PutInteger(ref shared, 20, 2);
+        PutInteger(ref shared, flags, 2);
+        PutInteger(ref shared, method, 2);
+        PutInteger(ref shared, 0, 2);
+        PutInteger(ref shared, 33, 2);
+        PutInteger(ref shared, crc, 4);
+        PutInteger(ref shared, packed.Count, 4);
+        PutInteger(ref shared, content.Count, 4);
+        PutInteger(ref shared, spelled.Count, 2);
+        let mut own = Vector<byte>();
+        PutInteger(ref own, 0x04034b50, 4);
+        PutAll(ref own, in shared);
+        PutInteger(ref own, 0, 2);
+        PutAll(ref own, in spelled);
+        out.Reserve(out.Count + own.Count + packed.Count);
+        foreach (b in own) { out.Add(b); }
+        foreach (b in packed) { out.Add(b); }
+        // The entry of the central directory: made on Unix, a regular
+        // file unless the mode says otherwise.
+        let kind = (mode & 61440) == 0 ? 32768 : 0;
+        let mut entry = Vector<byte>();
+        PutInteger(ref entry, 0x02014b50, 4);
+        PutInteger(ref entry, 20 + 3 * 256, 2);
+        PutAll(ref entry, in shared);
+        PutInteger(ref entry, 0, 2);
+        PutInteger(ref entry, 0, 2);
+        PutInteger(ref entry, 0, 2);
+        PutInteger(ref entry, 0, 2);
+        PutInteger(ref entry, (long)((mode | kind) & 65535) << 16, 4);
+        PutInteger(ref entry, at, 4);
+        PutAll(ref entry, in spelled);
+        foreach (b in entry) { index.Add(b); }
+        count += 1;
+    }
+
+    // The archive: the members, then the central directory and its end.
+    public mut Vector<byte> Finish() {
+        let mut whole = out.Clone();
+        let at = whole.Count;
+        let entries = index.Clone();
+        PutAll(ref whole, in entries);
+        PutInteger(ref whole, 0x06054b50, 4);
+        PutInteger(ref whole, 0, 2);
+        PutInteger(ref whole, 0, 2);
+        PutInteger(ref whole, count, 2);
+        PutInteger(ref whole, count, 2);
+        PutInteger(ref whole, entries.Count, 4);
+        PutInteger(ref whole, at, 4);
+        PutInteger(ref whole, 0, 2);
+        return whole;
+    }
+}
+
+// The members of a zip archive, in the order of its central directory.
+public Vector<ZipMember> ZipList(in Vector<byte> archive) {
+    // The end record is the last thing but for a comment.
+    let mut end = archive.Count - 22;
+    let lowest = end > 65535 ? end - 65535 : 0;
+    while (end >= lowest && !(Unsigned(in archive, end, 4) == 0x06054b50 &&
+                              (int)Unsigned(in archive, end + 20, 2) == archive.Count - end - 22)) { end -= 1; }
+    if (end < lowest) { fail PackError("zip: no end of the central directory"); }
+    let count = (int)Unsigned(in archive, end + 10, 2);
+    let size = Unsigned(in archive, end + 12, 4);
+    let first = Unsigned(in archive, end + 16, 4);
+    if (count == 65535 || first == 0xffffffff || Unsigned(in archive, end + 4, 4) != 0) {
+        fail PackError("zip: an archive in parts or in the 64-bit form is not supported");
+    }
+    if (first + size > (long)end) { fail PackError("zip: a central directory outside the archive"); }
+    let mut members = Vector<ZipMember>();
+    let mut at = (int)first;
+    while (members.Count < count) {
+        if (end - at < 46 || Unsigned(in archive, at, 4) != 0x02014b50) { fail PackError("zip: a damaged central directory"); }
+        let name = (int)Unsigned(in archive, at + 28, 2);
+        let more = (int)Unsigned(in archive, at + 30, 2) + (int)Unsigned(in archive, at + 32, 2);
+        if (end - at < 46 + name + more) { fail PackError("zip: a damaged central directory"); }
+        members.Add(ZipMember(ArchiveName(in archive, at + 46, at + 46 + name, "zip"),
+                              (int)(Unsigned(in archive, at + 38, 4) >> 16),
+                              Unsigned(in archive, at + 24, 4), Unsigned(in archive, at + 20, 4),
+                              (int)Unsigned(in archive, at + 10, 2), Unsigned(in archive, at + 16, 4),
+                              Unsigned(in archive, at + 42, 4)));
+        at += 46 + name + more;
+    }
+    return members;
+}
+
+// The content of a member, with its length and checksum verified.
+public Vector<byte> ZipContent(in Vector<byte> archive, in ZipMember member) {
+    if (member.At < 0 || member.At > (long)(archive.Count - 30)) { fail PackError("zip: a member outside the archive"); }
+    let at = (int)member.At;
+    if (Unsigned(in archive, at, 4) != 0x04034b50) { fail PackError($"zip: no header where {member.Name} starts"); }
+    if ((Unsigned(in archive, at + 6, 2) & 1) != 0) { fail PackError($"zip: {member.Name} is encrypted"); }
+    let first = at + 30 + (int)Unsigned(in archive, at + 26, 2) + (int)Unsigned(in archive, at + 28, 2);
+    if (first > archive.Count || member.PackedSize > (long)(archive.Count - first)) {
+        fail PackError("zip: a member outside the archive");
+    }
+    let end = first + (int)member.PackedSize;
+    let mut content = Vector<byte>();
+    if (member.Method == 0) { content = Cut(in archive, first, end); }
+    else if (member.Method == 8) {
+        let mut stop = 0;
+        content = InflateAt(in archive, first, ref stop);
+        if (stop != end) { fail PackError($"zip: the packed length of {member.Name} is wrong"); }
+    } else { fail PackError($"zip: {member.Name} is packed by method {member.Method}, which is not supported"); }
+    if ((long)content.Count != member.Size) { fail PackError($"zip: the length of {member.Name} is wrong"); }
+    if (Crc32(in content) != member.Crc) { fail PackError($"zip: the checksum of {member.Name} is wrong"); }
+    return content;
+}
+
+// The content of the member with a name. The last one counts when a
+// name comes twice.
+public Vector<byte> ZipRead(in Vector<byte> archive, string name) {
+    let members = ZipList(in archive);
+    let mut i = members.Count - 1;
+    while (i >= 0) {
+        if (members[i].Name == name) { return ZipContent(in archive, in members[i]); }
+        i -= 1;
+    }
+    fail PackError($"zip: no member named {name}");
+}
+
+// Write the files and folders of a zip archive below a folder. A file
+// with an owner's execute bit becomes executable.
+public void ZipUnpack(in Vector<byte> archive, string folder) {
+    let members = ZipList(in archive);
+    foreach (member in members) {
+        let path = ArchivePath(folder, member.Name.Copy(), "zip");
+        if (member.IsFolder()) { MakeFolders(path); }
+        else {
+            if (path == folder) { fail PackError("zip: a file with no name"); }
+            let content = ZipContent(in archive, in member);
+            ArchiveFile(path, in content, member.Mode);
+        }
+    }
+}

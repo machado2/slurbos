@@ -1,0 +1,354 @@
+module Host;
+
+// PNG pictures: a decoder to red, green, blue and alpha bytes, an encoder
+// for 8-bit pictures, and the chunks that PNG files are made of. This
+// file needs zlib.slurb, binary.slurb, text.slurb and the platform file.
+
+// A picture as four bytes for each pixel: red, green, blue and alpha,
+// rows from the top.
+public class PngPicture {
+    public int Width;
+    public int Height;
+    public Vector<byte> Pixels;
+    public PngPicture(int width, int height, Vector<byte> pixels) { Width = width; Height = height; Pixels = pixels; }
+}
+
+// One chunk of a file: four letters and data.
+public class PngPart {
+    public string Tag;
+    public Vector<byte> Data;
+    public PngPart(string tag, Vector<byte> data) { Tag = tag; Data = data; }
+}
+
+// The eight bytes every PNG file starts with.
+public Vector<byte> PngSignature() => [(byte)137, 80, 78, 71, 13, 10, 26, 10];
+
+// A chunk as a file holds it: the length of the data, the tag, the data
+// and the CRC-32 of tag and data. The tag is four bytes, whatever they are.
+public Vector<byte> PngChunk(string tag, in Vector<byte> data) {
+    let letters = Bytes(tag);
+    if (letters.Count != 4) { fail PackError("png: a chunk tag is four bytes"); }
+    let mut chunk = Vector<byte>();
+    chunk.Reserve(data.Count + 12);
+    PutBig(ref chunk, (long)data.Count, 4);
+    PutAll(ref chunk, in letters);
+    PutAll(ref chunk, in data);
+    let check = Crc32Part(0, in chunk, 4, chunk.Count);
+    PutBig(ref chunk, check, 4);
+    return chunk;
+}
+
+// The IHDR chunk: sizes, bits for each sample, colour type (0 grey,
+// 2 colour, 3 palette, 4 grey with alpha, 6 colour with alpha) and
+// whether the rows are interlaced. Wrong values are written as given.
+public Vector<byte> PngHeader(long width, long height, int depth, int colour, int interlace) {
+    let mut data = Vector<byte>();
+    PutBig(ref data, width, 4);
+    PutBig(ref data, height, 4);
+    data.Add((byte)depth);
+    data.Add((byte)colour);
+    data.Add((byte)0);
+    data.Add((byte)0);
+    data.Add((byte)interlace);
+    return PngChunk("IHDR", in data);
+}
+
+// The chunks of a file from a position to its end, each with its
+// checksum verified. A PNG file has its first chunk at 8.
+public Vector<PngPart> PngChunks(in Vector<byte> file, int first) {
+    let mut chunks = Vector<PngPart>();
+    let mut at = first;
+    while (at < file.Count) {
+        if (file.Count - at < 12) { fail PackError($"png: the file ends inside a chunk at {at}"); }
+        let size = UnsignedBig(in file, at, 4);
+        if (size > (long)(file.Count - at - 12)) { fail PackError($"png: the file ends inside a chunk at {at}"); }
+        let end = at + 8 + (int)size;
+        let mut i = at + 4;
+        while (i < at + 8) {
+            if (file[i] >= 128) { fail PackError($"png: a chunk tag that is not text at {at}"); }
+            i += 1;
+        }
+        if (UnsignedBig(in file, end, 4) != Crc32Part(0, in file, at + 4, end)) {
+            fail PackError($"png: a chunk with a wrong checksum at {at}");
+        }
+        chunks.Add(PngPart(TextOf(in file, at + 4, at + 8), Cut(in file, at + 8, end)));
+        at = end + 4;
+    }
+    return chunks;
+}
+
+// What the header and the chunks before the pixels say about a picture.
+class PngShape {
+    public int Width;
+    public int Height;
+    public int Depth;
+    public int Colour;
+    public int Interlace;
+    public int Channels;
+    public Vector<byte> Palette;
+    public Vector<byte> Clear;      // The tRNS chunk, or nothing.
+    public PngShape(in Vector<byte> header) {
+        if (header.Count != 13) { fail PackError("png: a header of a wrong length"); }
+        let width = UnsignedBig(in header, 0, 4);
+        let height = UnsignedBig(in header, 4, 4);
+        Depth = (int)header[8].Copy();
+        Colour = (int)header[9].Copy();
+        Interlace = (int)header[12].Copy();
+        if (width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff) { fail PackError("png: a wrong width or height"); }
+        // Four bytes for each pixel, and eight in the widest row, fit an int.
+        if (width * height > 0x1fffffff || width > 0x0fffffff) { fail PackError("png: the picture is too large"); }
+        Width = (int)width;
+        Height = (int)height;
+        let deep = Depth == 8 || Depth == 16;
+        let shallow = Depth == 1 || Depth == 2 || Depth == 4 || Depth == 8;
+        Channels = 0;
+        if (Colour == 0 && (deep || shallow)) { Channels = 1; }
+        if (Colour == 2 && deep) { Channels = 3; }
+        if (Colour == 3 && shallow) { Channels = 1; }
+        if (Colour == 4 && deep) { Channels = 2; }
+        if (Colour == 6 && deep) { Channels = 4; }
+        if (Channels == 0) { fail PackError($"png: colour type {Colour} with {Depth} bits is not a PNG form"); }
+        if (header[10] != 0 || header[11] != 0 || Interlace > 1) { fail PackError("png: an unknown compression, filter or interlace method"); }
+        Palette = Vector<byte>();
+        Clear = Vector<byte>();
+    }
+    // The bytes of a row of some pixels, without its filter byte.
+    public int RowBytes(int pixels) => (int)(((long)pixels * (long)(Channels * Depth) + 7) / 8);
+}
+
+// Undo the filters of rows that start at a position. Each row has a
+// filter byte and then its bytes. Step is the bytes of one pixel.
+void PngUnfilter(ref Vector<byte> raw, int first, int rows, int width, int step) {
+    let mut row = 0;
+    let pitch = width + 1;
+    while (row < rows) {
+        let at = first + row * pitch + 1;
+        let kind = (int)raw[at - 1].Copy();
+        if (kind > 4) { fail PackError($"png: an unknown row filter {kind}"); }
+        let mut i = 0;
+        while (kind != 0 && i < width) {
+            let left = i >= step ? (int)raw[at + i - step].Copy() : 0;
+            let up = row > 0 ? (int)raw[at + i - pitch].Copy() : 0;
+            let mut guess = left;
+            if (kind == 2) { guess = up; }
+            if (kind == 3) { guess = (left + up) / 2; }
+            if (kind == 4) {
+                let corner = i >= step && row > 0 ? (int)raw[at + i - step - pitch].Copy() : 0;
+                // The neighbour nearest to left + up - corner, left first.
+                let p = left + up - corner;
+                let a = p > left ? p - left : left - p;
+                let b = p > up ? p - up : up - p;
+                let c = p > corner ? p - corner : corner - p;
+                guess = a <= b && a <= c ? left : (b <= c ? up : corner);
+            }
+            raw.Set(at + i, (byte)(((int)raw[at + i].Copy() + guess) & 255));
+            i += 1;
+        }
+        row += 1;
+    }
+}
+
+// One sample of a row whose bytes start at a position: the value as the
+// file has it, up to 65535.
+int PngSample(in Vector<byte> raw, int at, int index, int depth) {
+    if (depth == 8) { return (int)raw[at + index].Copy(); }
+    if (depth == 16) { return (int)raw[at + index * 2].Copy() * 256 + (int)raw[at + index * 2 + 1].Copy(); }
+    let bit = index * depth;
+    return ((int)raw[at + bit / 8].Copy() >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
+}
+
+// Put the pixels of unfiltered rows into the picture. The rows hold
+// every stepX-th pixel from firstX of every stepY-th line from firstY.
+void PngPlace(in PngShape shape, in Vector<byte> raw, int first, ref Vector<byte> pixels, in Vector<int> grid) {
+    let firstX = grid[0].Copy();
+    let firstY = grid[1].Copy();
+    let stepX = grid[2].Copy();
+    let stepY = grid[3].Copy();
+    let columns = (shape.Width - firstX + stepX - 1) / stepX;
+    let rows = (shape.Height - firstY + stepY - 1) / stepY;
+    let pitch = shape.RowBytes(columns) + 1;
+    let depth = shape.Depth;
+    let colour = shape.Colour;
+    let channels = shape.Channels;
+    let most = (1 << depth) - 1;
+    let keyed = shape.Clear.Count > 0 && (colour == 0 || colour == 2);
+    let mut row = 0;
+    while (row < rows) {
+        let at = first + row * pitch + 1;
+        let mut to = ((firstY + row * stepY) * shape.Width + firstX) * 4;
+        let mut column = 0;
+        while (column < columns) {
+            let one = PngSample(in raw, at, column * channels, depth);
+            let mut red = 0;
+            let mut green = 0;
+            let mut blue = 0;
+            let mut alpha = 255;
+            if (colour == 3) {
+                if (one * 3 >= shape.Palette.Count) { fail PackError("png: a pixel outside the palette"); }
+                red = (int)shape.Palette[one * 3].Copy();
+                green = (int)shape.Palette[one * 3 + 1].Copy();
+                blue = (int)shape.Palette[one * 3 + 2].Copy();
+                if (one < shape.Clear.Count) { alpha = (int)shape.Clear[one].Copy(); }
+            } else {
+                // Samples of any depth become bytes: 0 stays 0 and the
+                // highest value becomes 255.
+                red = (one * 255 + most / 2) / most;
+                green = red;
+                blue = red;
+                let mut two = one;
+                let mut three = one;
+                if (channels >= 3) {
+                    two = PngSample(in raw, at, column * channels + 1, depth);
+                    three = PngSample(in raw, at, column * channels + 2, depth);
+                    green = (two * 255 + most / 2) / most;
+                    blue = (three * 255 + most / 2) / most;
+                }
+                if (channels == 2 || channels == 4) {
+                    alpha = (PngSample(in raw, at, column * channels + channels - 1, depth) * 255 + most / 2) / most;
+                }
+                // One colour may stand for clear pixels.
+                if (keyed) {
+                    let same = (int)UnsignedBig(in shape.Clear, 0, 2) == one;
+                    if (same && (colour == 0 || ((int)UnsignedBig(in shape.Clear, 2, 2) == two &&
+                                                 (int)UnsignedBig(in shape.Clear, 4, 2) == three))) { alpha = 0; }
+                }
+            }
+            pixels.Set(to, (byte)red);
+            pixels.Set(to + 1, (byte)green);
+            pixels.Set(to + 2, (byte)blue);
+            pixels.Set(to + 3, (byte)alpha);
+            to += stepX * 4;
+            column += 1;
+        }
+        row += 1;
+    }
+}
+
+// The picture in a PNG file. Every form of the PNG standard is read:
+// 1 to 16 bits, grey, colour or palette, with or without alpha or a
+// clear colour, interlaced or not. Samples of 16 bits are rounded to 8.
+// Chunks must be in order with right checksums, and the packed pixels
+// must be exactly what the header asks for.
+public PngPicture PngDecode(in Vector<byte> file) {
+    let signature = PngSignature();
+    if (!BytesAt(in file, 0, in signature)) { fail PackError("png: not a PNG file"); }
+    let chunks = PngChunks(in file, 8);
+    if (chunks.Count == 0 || chunks[0].Tag != "IHDR") { fail PackError("png: the file does not start with a header"); }
+    let mut shape = PngShape(in chunks[0].Data);
+    let mut packed = Vector<byte>();
+    // 0 before the pixel data, 1 inside it, 2 after it, 3 after the end.
+    let mut stage = 0;
+    let mut palettes = 0;
+    let mut clears = 0;
+    let mut i = 1;
+    while (i < chunks.Count) {
+        let tag = chunks[i].Tag.Copy();
+        let size = chunks[i].Data.Count;
+        if (stage == 3) { fail PackError("png: a chunk after the end"); }
+        if (stage == 1 && tag != "IDAT") { stage = 2; }
+        if (tag == "IDAT") {
+            if (stage == 2) { fail PackError("png: pixel data in two places"); }
+            stage = 1;
+            PutAll(ref packed, in chunks[i].Data);
+        } else if (tag == "IEND") {
+            if (size != 0 || stage == 0) { fail PackError("png: a wrong end or no pixel data"); }
+            stage = 3;
+        } else if (tag == "IHDR") { fail PackError("png: a second header");
+        } else if (tag == "PLTE") {
+            palettes += 1;
+            if (stage != 0 || palettes > 1 || clears > 0 || size == 0 || size % 3 != 0 || size > 768 ||
+                shape.Colour == 0 || shape.Colour == 4 || (shape.Colour == 3 && size / 3 > (1 << shape.Depth))) {
+                fail PackError("png: a wrong or misplaced palette");
+            }
+            shape.Palette = chunks[i].Data.Clone();
+        } else if (tag == "tRNS") {
+            clears += 1;
+            let wanted = shape.Colour == 0 ? 2 : (shape.Colour == 2 ? 6 : -1);
+            if (stage != 0 || clears > 1 || shape.Colour == 4 || shape.Colour == 6 ||
+                (shape.Colour == 3 && (size == 0 || size > shape.Palette.Count / 3)) ||
+                (shape.Colour != 3 && size != wanted)) {
+                fail PackError("png: wrong or misplaced transparency");
+            }
+            shape.Clear = chunks[i].Data.Clone();
+        } else {
+            // A tag is four letters, the third a capital. A capital
+            // first letter marks a chunk that a reader must know.
+            let letters = Bytes(tag);
+            let mut k = 0;
+            while (k < 4) {
+                let letter = (int)letters[k].Copy() | 32;
+                if (letter < 97 || letter > 122) { fail PackError($"png: a wrong chunk tag {tag}"); }
+                k += 1;
+            }
+            if (letters[2] >= 97 || letters[0] < 97) { fail PackError($"png: an unknown chunk {tag}"); }
+        }
+        i += 1;
+    }
+    if (stage != 3) { fail PackError("png: the file has no end chunk"); }
+    if (shape.Colour == 3 && palettes == 0) { fail PackError("png: no palette"); }
+    let mut raw = ZlibDecompress(in packed);
+    // The parts of the picture: all of it, or seven passes of a grid of
+    // eight by eight. Each is first column, first line and their steps.
+    let mut passes = [0, 0, 1, 1];
+    if (shape.Interlace == 1) {
+        passes = [0, 0, 8, 8,  4, 0, 8, 8,  0, 4, 4, 8,  2, 0, 4, 4,  0, 2, 2, 4,  1, 0, 2, 2,  0, 1, 1, 2];
+    }
+    // The rows must be what the header asks for before any pixel gets
+    // its place.
+    let mut wanted: long = 0;
+    let mut pass = 0;
+    while (pass < passes.Count) {
+        let columns = (shape.Width - passes[pass].Copy() + passes[pass + 2].Copy() - 1) / passes[pass + 2].Copy();
+        let rows = (shape.Height - passes[pass + 1].Copy() + passes[pass + 3].Copy() - 1) / passes[pass + 3].Copy();
+        if (columns > 0 && rows > 0) { wanted += (long)rows * (long)(shape.RowBytes(columns) + 1); }
+        pass += 4;
+    }
+    if (wanted != (long)raw.Count) { fail PackError("png: too little or too much pixel data"); }
+    let step = (shape.Channels * shape.Depth + 7) / 8;
+    let mut pixels = Vector<byte>();
+    pixels.Reserve(shape.Width * shape.Height * 4);
+    while (pixels.Count < shape.Width * shape.Height * 4) { pixels.Add((byte)0); }
+    let mut at = 0;
+    pass = 0;
+    while (pass < passes.Count) {
+        let grid = [passes[pass].Copy(), passes[pass + 1].Copy(), passes[pass + 2].Copy(), passes[pass + 3].Copy()];
+        let columns = (shape.Width - grid[0].Copy() + grid[2].Copy() - 1) / grid[2].Copy();
+        let rows = (shape.Height - grid[1].Copy() + grid[3].Copy() - 1) / grid[3].Copy();
+        if (columns > 0 && rows > 0) {
+            let width = shape.RowBytes(columns);
+            PngUnfilter(ref raw, at, rows, width, step);
+            PngPlace(in shape, in raw, at, ref pixels, in grid);
+            at += rows * (width + 1);
+        }
+        pass += 4;
+    }
+    return PngPicture(shape.Width, shape.Height, pixels);
+}
+
+// A PNG file of 8-bit pixels with three bytes each (red, green, blue)
+// or four (and alpha), rows from the top. Rows are not filtered and the
+// pixel data is one chunk.
+public Vector<byte> PngEncode(int width, int height, in Vector<byte> pixels, int channels) {
+    if (channels != 3 && channels != 4) { fail PackError("png: pixels have three or four bytes"); }
+    if (width < 1 || height < 1 || (long)width * (long)height * (long)channels != (long)pixels.Count) {
+        fail PackError("png: the pixels do not fill the picture");
+    }
+    let mut raw = Vector<byte>();
+    raw.Reserve(pixels.Count + height);
+    let pitch = width * channels;
+    let mut at = 0;
+    while (at < pixels.Count) {
+        raw.Add((byte)0);
+        let end = at + pitch;
+        while (at < end) { raw.Add(pixels[at].Copy()); at += 1; }
+    }
+    let mut file = PngSignature();
+    let header = PngHeader((long)width, (long)height, 8, channels == 3 ? 2 : 6, 0);
+    let data = PngChunk("IDAT", in ZlibCompress(in raw));
+    let none = Vector<byte>();
+    let end = PngChunk("IEND", in none);
+    PutAll(ref file, in header);
+    PutAll(ref file, in data);
+    PutAll(ref file, in end);
+    return file;
+}

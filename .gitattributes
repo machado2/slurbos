@@ -24,3 +24,4 @@ kernel/tests/evidence/native/qualified/*.map text eol=lf
 *.def text eol=lf
 *.sh text eol=lf
 *.cmd text eol=crlf
+compiler/kit/tests/pack/fixtures/* -text
