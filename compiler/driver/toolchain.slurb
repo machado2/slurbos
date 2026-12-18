@@ -40,6 +40,13 @@ public string Compiler() {
     return chosen != "" ? chosen : Combine(Output(), $"stage3{Exe()}");
 }
 
+// The driver that builds packages: the one that started this program, or
+// the installed one.
+public string DriverProgram() {
+    let running = Variable("SLURB");
+    return running != "" ? running : Combine(Output(), $"slurb{Exe()}");
+}
+
 // Run a tool that must succeed. Its messages go where ours go.
 public void Tool(in Vector<string> command, string folder) {
     let status = Run(in command, folder, "", "", "", 0);

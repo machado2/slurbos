@@ -349,8 +349,6 @@ int Started(in Request request) {
     let mut command = Vector<string>();
     command.Add(request.Program);
     foreach (word in request.Words) { command.Add(word.Copy()); }
-    // A program that builds packages itself finds this driver here.
-    SetVariable("SLURB", ProgramPath());
     let status = try Run(in command, "", "", "", "", 0);
     return status catch (e) => Failed(e);
 }
@@ -360,6 +358,8 @@ int Main(Vector<string> args) {
     // With no arguments this is the compiler: a module on standard input,
     // assembly on standard output.
     if (args.Count == 0) { return Run(in [Compiler()], "", "", "", "", 0); }
+    // A program that builds packages itself finds this driver here.
+    SetVariable("SLURB", ProgramPath());
     let mut request = Request();
     let mut modes = 0;
     let mut i = 0;

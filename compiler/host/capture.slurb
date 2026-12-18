@@ -1,0 +1,71 @@
+module Host;
+
+// The folder for files that need not outlive this program.
+public string TempRoot() {
+    foreach (name in ["TMPDIR", "TEMP", "TMP"]) {
+        let folder = Variable(name.Copy());
+        if (folder != "" && IsFolder(folder)) { return folder; }
+    }
+    return Windows() ? "." : "/tmp";
+}
+
+// A new, empty folder of this program's own in the temporary folder.
+public string Scratch(string prefix) => TempFolder(TempRoot(), prefix);
+
+// What a program did: its exit status and all it wrote.
+public class Outcome {
+    public int Status;
+    public Vector<byte> Output;
+    public Vector<byte> Errors;
+    public Outcome(int status, Vector<byte> output, Vector<byte> errors) {
+        Status = status; Output = output; Errors = errors;
+    }
+    public bool Expired() => Status == -2147483648;
+    // Output and errors as text. Bytes that are not UTF-8 become "?".
+    public string Said() {
+        let data = Output.Clone();
+        return Lossy(in data);
+    }
+    public string Complained() {
+        let data = Errors.Clone();
+        return Lossy(in data);
+    }
+}
+
+// Text for a message from bytes that may not be UTF-8.
+public string Lossy(in Vector<byte> data) {
+    let exact = try Text(in data);
+    return exact catch (e) => {
+        let mut plain = Vector<byte>();
+        foreach (b in data) { plain.Add(b < 128 ? b : (byte)63); }
+        return Text(in plain);
+    };
+}
+
+// Run a program to its end with the given bytes as its input and keep
+// what it writes. A limit in milliseconds above zero stops it then.
+public Outcome Capture(in Vector<string> command, string folder, in Vector<byte> input, int limit) {
+    let work = Scratch("capture-");
+    let source = Combine(work, "in");
+    let said = Combine(work, "out");
+    let errors = Combine(work, "err");
+    WriteFile(source, in input);
+    let ran = try Run(in command, folder, source, said, errors, limit);
+    let status = ran catch (e) => {
+        RemoveTree(work);
+        fail e;
+    };
+    let outcome = Outcome(status, ReadFile(said), ReadFile(errors));
+    RemoveTree(work);
+    return outcome;
+}
+
+// The same with a variable of the environment set for that program only.
+public Outcome CaptureWith(in Vector<string> command, string folder, in Vector<byte> input, int limit,
+    string name, string value) {
+    let before = Variable(name);
+    SetVariable(name, value);
+    let ran = try Capture(in command, folder, in input, limit);
+    SetVariable(name, before);
+    return ran.OrPropagate();
+}

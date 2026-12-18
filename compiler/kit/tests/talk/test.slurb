@@ -1,0 +1,138 @@
+// Conversations with a started program and connections over local
+// sockets. The program started is this test itself in another role.
+module TalkTest;
+import Host.Conversation;
+import Host.Converse;
+import Host.Wire;
+import Host.Listener;
+import Host.Listen;
+import Host.Connect;
+import Host.ProgramPath;
+import Host.Bytes;
+import Host.Text;
+import Host.Micros;
+import Host.Expired;
+import Host.ReadInput;
+import Host.Outcome;
+import Host.Capture;
+import Host.CaptureWith;
+import Host.Lossy;
+import Host.Variable;
+
+int Check(bool passed, string label) {
+    if (!passed) { Print($"FAIL {label}\n"); return 1; }
+    return 0;
+}
+
+// The other role: answer each line of input in capitals, and leave with
+// status 7 at the line "bye". "sleep" answers nothing for a long time.
+// The end of the input leaves with status 3.
+int Echo() {
+    let mut line = Vector<byte>();
+    while (true) {
+        let data = ReadInput(4096);
+        if (data.Count == 0) { return 3; }
+        foreach (b in data) {
+            if (b != 10) {
+                line.Add(b >= 97 && b <= 122 ? (byte)(b - 32) : b);
+                continue;
+            }
+            let text = Text(in line);
+            line = Vector<byte>();
+            if (text == "BYE") { return 7; }
+            if (text == "SLEEP") { Timer.Sleep(60000); }
+            Print($"{text}\n");
+        }
+    }
+    return 0;
+}
+
+int Talks() {
+    let mut failed = 0;
+    let mut talk = Converse(in [ProgramPath(), "echo"], "", false);
+    talk.SendText("hello\n");
+    let first = Text(in talk.Receive(5000));
+    failed += Check(first.Trim() == "HELLO", $"first answer, got {first}");
+    let began = Micros();
+    let none = talk.Receive(200);
+    let waited = (Micros() - began) / 1000;
+    failed += Check(none.Count == 0 && !talk.Ended && waited >= 150 && waited < 2000, $"a quiet program, {waited} ms");
+    talk.SendText("one\ntwo\nbye\n");
+    let rest = Text(in talk.ReceiveAll(5000));
+    failed += Check(rest.Contains("ONE") && rest.Contains("TWO") && talk.Ended, $"last answers, got {rest}");
+    failed += Check(talk.Wait(5000) == 7, $"exit status {talk.Status}");
+
+    let mut closed = Converse(in [ProgramPath(), "echo"], "", false);
+    closed.CloseInput();
+    failed += Check(closed.Wait(5000) == 3, $"end of input, status {closed.Status}");
+
+    let mut stuck = Converse(in [ProgramPath(), "echo"], "", false);
+    stuck.SendText("sleep\n");
+    let started = Micros();
+    failed += Check(stuck.Wait(300) == Expired(), "a program that is stopped at the limit");
+    failed += Check((Micros() - started) / 1000 < 5000, "stopping takes no longer than the limit");
+    return failed;
+}
+
+int Captures() {
+    let mut failed = 0;
+    let done = Capture(in [ProgramPath(), "echo"], "", in Bytes("abc\nbye\n"), 5000);
+    failed += Check(done.Status == 7 && done.Said().Trim() == "ABC" && done.Errors.Count == 0, $"captured output, got {done.Said()}");
+    let slow = Capture(in [ProgramPath(), "echo"], "", in Bytes("sleep\n"), 300);
+    failed += Check(slow.Expired(), "a captured program stopped at the limit");
+    let told = CaptureWith(in [ProgramPath(), "variable"], "", in Vector<byte>(), 5000, "TALK_TEST_WORD", "given");
+    failed += Check(told.Said().Trim() == "given" && Variable("TALK_TEST_WORD") == "", $"a variable for one program, got {told.Said()}");
+    let mut odd = Bytes("a");
+    odd.Add((byte)255);
+    failed += Check(Lossy(in odd) == "a?", "text from bytes that are not UTF-8");
+    return failed;
+}
+
+void Reach(int port) {
+    let mut wire = Connect(port);
+    wire.Close();
+}
+
+int Wires() {
+    let mut failed = 0;
+    let port = 47000 + (int)(Micros() % 1000);
+    let mut listener = Listen(port);
+    let mut client = Connect(port);
+    let mut server = listener.Accept(5000);
+    client.Send(in Bytes("ping"));
+    let got = server.ReceiveExactly(4, 5000);
+    failed += Check(Text(in got) == "ping", "bytes arrive");
+    let began = Micros();
+    let none = client.Receive(16, 200);
+    let waited = (Micros() - began) / 1000;
+    failed += Check(none.Count == 0 && !client.Ended && waited >= 150 && waited < 2000, $"a quiet connection, {waited} ms");
+    let mut big = Vector<byte>();
+    let mut i = 0;
+    while (i < 300000) { big.Add((byte)(i % 251)); i += 1; }
+    server.Send(in big);
+    let back = client.ReceiveExactly(300000, 10000);
+    let mut same = back.Count == big.Count;
+    i = 0;
+    while (same && i < big.Count) { same = back[i] == big[i]; i += 1; }
+    failed += Check(same, $"a large message, {back.Count} bytes");
+    server.Close();
+    let last = client.Receive(16, 5000);
+    failed += Check(last.Count == 0 && client.Ended, "the other side closing");
+    let refused = try Reach(port + 1);
+    let mut connected = true;
+    refused catch (e) => { connected = false; };
+    failed += Check(!connected, "a port nobody listens on");
+    return failed;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "echo") { return Echo(); }
+    if (args.Count == 1 && args[0] == "variable") {
+        Print($"{Variable("TALK_TEST_WORD")}\n");
+        return 0;
+    }
+    let failed = Talks() + Wires() + Captures();
+    if (failed == 0) { Print("talk ok\n"); }
+    return failed == 0 ? 0 : 1;
+}

@@ -1,0 +1,346 @@
+module Host;
+
+extern "native" int _pipe(long descriptors, int size, int mode);
+extern "native" int _read(int descriptor, long data, int count);
+extern "native" int _close(int descriptor);
+extern "native" long _get_osfhandle(int descriptor);
+extern "native" int SetHandleInformation(long handle, int mask, int flags);
+extern "native" int PeekNamedPipe(long pipe, long data, int size, long taken, long available, long left);
+extern "native" int WSAStartup(int version, long data);
+extern "native" long socket(int family, int kind, int protocol);
+extern "native" int connect(long wire, long address, int size);
+extern "native" int bind(long wire, long address, int size);
+extern "native" int listen(long wire, int backlog);
+extern "native" long accept(long wire, long address, long size);
+extern "native" int send(long wire, long data, int count, int flags);
+extern "native" int recv(long wire, long data, int count, int flags);
+extern "native" int select(int count, long readers, long writers, long failed, long limit);
+extern "native" int closesocket(long wire);
+
+// Up to most bytes of this program's own input, waiting for the first.
+// Nothing comes back at the end of the input.
+public Vector<byte> ReadInput(int most) {
+    let mut data = Vector<byte>();
+    let buffer = Block(most);
+    unsafe {
+        let got = _read(0, buffer.Data, most);
+        let p = (byte*)buffer.Data;
+        let mut i = 0;
+        while (i < got) { data.Add(*(p + i)); i += 1; }
+    }
+    return data;
+}
+
+// A started program whose input and output are held by this one: send it
+// bytes, receive what it writes, and wait for it or stop it.
+public class Conversation : Drop {
+    long process;
+    int input;
+    int output;
+    // True once the program has closed its output and all of it was received.
+    public bool Ended;
+    public bool Done;
+    public int Status;
+    public Conversation(long handle, int toProgram, int fromProgram) {
+        process = handle; input = toProgram; output = fromProgram; Ended = false; Done = false; Status = 0;
+    }
+    public mut void Send(in Vector<byte> data) {
+        if (input < 0 || data.Count == 0) { return; }
+        let block = Block(data.Count);
+        unsafe {
+            let p = (byte*)block.Data;
+            let mut i = 0;
+            while (i < data.Count) { *(p + i) = data[i].Copy(); i += 1; }
+            let mut sent = 0;
+            while (sent < data.Count) {
+                let wrote = _write(input, block.Data + sent, data.Count - sent);
+                if (wrote <= 0) { fail HostError.File("the input of a program"); }
+                sent += wrote;
+            }
+        }
+    }
+    public mut void SendText(string text) {
+        let data = Bytes(text);
+        Send(in data);
+    }
+    // The program reads the end of its input after this.
+    public mut void CloseInput() {
+        if (input >= 0) { unsafe { _close(input); } }
+        input = -1;
+    }
+    // What the program has written and was not received yet. Waits up to
+    // the limit in milliseconds for the first byte. Nothing comes back
+    // when the time is up, or at the end of the output: Ended tells.
+    public mut Vector<byte> Receive(int limit) {
+        let mut data = Vector<byte>();
+        if (Ended) { return data; }
+        let end = Micros() + (long)limit * 1000;
+        let count = Block(4);
+        let buffer = Block(65536);
+        while (true) {
+            unsafe {
+                *((int*)count.Data) = 0;
+                if (PeekNamedPipe(_get_osfhandle(output), 0, 0, 0, count.Data, 0) == 0) {
+                    Ended = true;
+                    return data;
+                }
+                let waiting = *((int*)count.Data);
+                if (waiting > 0) {
+                    let got = _read(output, buffer.Data, waiting < 65536 ? waiting : 65536);
+                    if (got <= 0) { Ended = true; return data; }
+                    let p = (byte*)buffer.Data;
+                    let mut i = 0;
+                    while (i < got) { data.Add(*(p + i)); i += 1; }
+                    continue;
+                }
+            }
+            if (data.Count > 0 || Micros() >= end) { return data; }
+            Timer.Sleep(2);
+        }
+        return data;
+    }
+    // Everything up to the end of the output, or what came within the limit.
+    public mut Vector<byte> ReceiveAll(int limit) {
+        let mut all = Vector<byte>();
+        let end = Micros() + (long)limit * 1000;
+        while (!Ended) {
+            let left = (end - Micros()) / 1000;
+            if (left <= 0) { break; }
+            let part = Receive((int)left);
+            foreach (b in part) { all.Add(b); }
+        }
+        return all;
+    }
+    mut void Finish(int status) {
+        Status = status;
+        Done = true;
+        unsafe { CloseHandle(process); }
+        process = 0;
+    }
+    public mut bool Poll() {
+        if (Done) { return true; }
+        let code = Block(4);
+        unsafe {
+            if (WaitForSingleObject(process, 0) != 0) { return false; }
+            GetExitCodeProcess(process, code.Data);
+            Finish(*((int*)code.Data));
+        }
+        return true;
+    }
+    public mut void Stop() {
+        if (Done) { return; }
+        unsafe {
+            TerminateProcess(process, 1);
+            WaitForSingleObject(process, -1);
+        }
+        Finish(Expired());
+    }
+    // Wait for the end. A limit in milliseconds above zero stops a
+    // program that is still running then, and the status is Expired().
+    public mut int Wait(int limit) {
+        if (Done) { return Status; }
+        let code = Block(4);
+        unsafe {
+            if (WaitForSingleObject(process, limit > 0 ? limit : -1) == 0) {
+                GetExitCodeProcess(process, code.Data);
+                Finish(*((int*)code.Data));
+            }
+        }
+        Stop();
+        return Status;
+    }
+    mut void Drop() {
+        unsafe {
+            if (input >= 0) { _close(input); }
+            if (output >= 0) { _close(output); }
+            if (process != 0) { CloseHandle(process); }
+        }
+    }
+}
+
+// Start a program for a conversation. Its errors join its output when
+// asked, and otherwise go where this program's errors go.
+public Conversation Converse(in Vector<string> command, string folder, bool errors) {
+    let mut line = "";
+    foreach (part in command) { line = line == "" ? Quoted(part) : $"{line} {Quoted(part)}"; }
+    let text = Wide(line);
+    let place = Wide(folder == "" ? "." : folder);
+    let startup = Block(104);
+    let information = Block(24);
+    let down = Block(8);
+    let up = Block(8);
+    unsafe {
+        // Binary pipes. The ends this program keeps must not reach a child.
+        if (_pipe(down.Data, 65536, 32768) != 0 || _pipe(up.Data, 65536, 32768) != 0) {
+            fail HostError.Launch(command[0].Copy());
+        }
+        let theirInput = *((int*)down.Data);
+        let ourInput = *((int*)(down.Data + 4));
+        let ourOutput = *((int*)up.Data);
+        let theirOutput = *((int*)(up.Data + 4));
+        SetHandleInformation(_get_osfhandle(ourInput), 1, 0);
+        SetHandleInformation(_get_osfhandle(ourOutput), 1, 0);
+        *((int*)startup.Data) = 104;
+        *((int*)(startup.Data + 60)) = 256;
+        *((long*)(startup.Data + 80)) = _get_osfhandle(theirInput);
+        *((long*)(startup.Data + 88)) = _get_osfhandle(theirOutput);
+        *((long*)(startup.Data + 96)) = errors ? _get_osfhandle(theirOutput) : GetStdHandle(-12);
+        let mut home: long = 0;
+        if (folder != "") { home = place.Data; }
+        let started = CreateProcessW(0, text.Data, 0, 0, 1, 0, 0, home, startup.Data, information.Data);
+        _close(theirInput);
+        _close(theirOutput);
+        if (started == 0) {
+            _close(ourInput);
+            _close(ourOutput);
+            fail HostError.Launch(command[0].Copy());
+        }
+        CloseHandle(*((long*)(information.Data + 8)));
+        return Conversation(*((long*)information.Data), ourInput, ourOutput);
+    }
+}
+
+static let sockets: bool = StartSockets();
+
+bool StartSockets() {
+    let data = Block(512);
+    unsafe { return WSAStartup(514, data.Data) == 0; }
+}
+
+// An address of this machine: family, port in network order, 127.0.0.1.
+Block LocalAddress(int port) {
+    let address = Block(16);
+    unsafe {
+        let p = (byte*)address.Data;
+        *p = (byte)2;
+        *(p + 2) = (byte)(port >> 8);
+        *(p + 3) = (byte)(port & 255);
+        *(p + 4) = (byte)127;
+        *(p + 7) = (byte)1;
+    }
+    return address;
+}
+
+// True when the socket has something to read within the limit.
+bool Readable(long wire, int limit) {
+    let set = Block(16);
+    let time = Block(8);
+    unsafe {
+        *((int*)set.Data) = 1;
+        *((long*)(set.Data + 8)) = wire;
+        *((int*)time.Data) = limit / 1000;
+        *((int*)(time.Data + 4)) = limit % 1000 * 1000;
+        return select(0, set.Data, 0, 0, time.Data) > 0;
+    }
+}
+
+// A connected stream of bytes to a program on this machine.
+public class Wire : Drop {
+    long wire;
+    // True once the other side has closed.
+    public bool Ended;
+    public Wire(long handle) { wire = handle; Ended = false; }
+    public mut void Send(in Vector<byte> data) {
+        if (data.Count == 0) { return; }
+        let block = Block(data.Count);
+        unsafe {
+            let p = (byte*)block.Data;
+            let mut i = 0;
+            while (i < data.Count) { *(p + i) = data[i].Copy(); i += 1; }
+            let mut sent = 0;
+            while (sent < data.Count) {
+                let wrote = send(wire, block.Data + sent, data.Count - sent, 0);
+                if (wrote <= 0) { fail HostError.File("a connection"); }
+                sent += wrote;
+            }
+        }
+    }
+    // Up to most bytes that have arrived. Waits up to the limit in
+    // milliseconds for the first. Nothing comes back when the time is up
+    // or the other side has closed: Ended tells.
+    public mut Vector<byte> Receive(int most, int limit) {
+        let mut data = Vector<byte>();
+        if (Ended || most <= 0 || !Readable(wire, limit)) { return data; }
+        let buffer = Block(most);
+        unsafe {
+            let got = recv(wire, buffer.Data, most, 0);
+            if (got <= 0) { Ended = true; return data; }
+            let p = (byte*)buffer.Data;
+            let mut i = 0;
+            while (i < got) { data.Add(*(p + i)); i += 1; }
+        }
+        return data;
+    }
+    // Exactly count bytes, or fewer if the limit passes or the other side closes.
+    public mut Vector<byte> ReceiveExactly(int count, int limit) {
+        let mut all = Vector<byte>();
+        let end = Micros() + (long)limit * 1000;
+        while (all.Count < count && !Ended) {
+            let left = (end - Micros()) / 1000;
+            if (left <= 0) { break; }
+            let part = Receive(count - all.Count, (int)left);
+            foreach (b in part) { all.Add(b); }
+        }
+        return all;
+    }
+    public mut void Close() {
+        if (wire != -1) { unsafe { closesocket(wire); } }
+        wire = -1;
+        Ended = true;
+    }
+    mut void Drop() {
+        if (wire != -1) { unsafe { closesocket(wire); } }
+    }
+}
+
+// Connect to a TCP port of this machine.
+public Wire Connect(int port) {
+    if (!sockets) { fail HostError.File("the network"); }
+    let address = LocalAddress(port);
+    unsafe {
+        let wire = socket(2, 1, 0);
+        if (wire == -1) { fail HostError.File("the network"); }
+        if (connect(wire, address.Data, 16) != 0) {
+            closesocket(wire);
+            fail HostError.File($"port {port}");
+        }
+        return Wire(wire);
+    }
+}
+
+// Unix-domain sockets are a Linux matter here.
+public Wire ConnectLocal(string path) {
+    fail HostError.File(path);
+}
+
+// A TCP port of this machine that accepts connections.
+public class Listener : Drop {
+    long wire;
+    public Listener(long handle) { wire = handle; }
+    // The next connection, waiting up to the limit in milliseconds.
+    public mut Wire Accept(int limit) {
+        if (!Readable(wire, limit)) { fail HostError.File("a connection"); }
+        unsafe {
+            let other = accept(wire, 0, 0);
+            if (other == -1) { fail HostError.File("a connection"); }
+            return Wire(other);
+        }
+    }
+    mut void Drop() {
+        if (wire != -1) { unsafe { closesocket(wire); } }
+    }
+}
+
+public Listener Listen(int port) {
+    if (!sockets) { fail HostError.File("the network"); }
+    let address = LocalAddress(port);
+    unsafe {
+        let wire = socket(2, 1, 0);
+        if (wire == -1) { fail HostError.File("the network"); }
+        if (bind(wire, address.Data, 16) != 0 || listen(wire, 8) != 0) {
+            closesocket(wire);
+            fail HostError.File($"port {port}");
+        }
+        return Listener(wire);
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "talk"
+version = "0.1.0"
+
+[[target]]
+name = "talk"
+kind = "test"
+entry = "TalkTest.Main"
+sources = ["../../../host/text.slurb", "../../../host/paths.slurb", "../../../host/capture.slurb", "test.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../host/windows/host.slurb", "../../windows/talk.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../../host/linux/host.slurb", "../../linux/talk.slurb"]
