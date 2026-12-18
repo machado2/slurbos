@@ -1,0 +1,9 @@
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+    let op = C127();
+    let result = try Build();
+    let opt: C100? = Some(C100());
+    let value = match result { Ok(v) => v.Value(), Err(_) => -1 };
+    let other = opt?.Value() ?? -1;
+    Print($"{Use(in op)} {value} {other}\n");
+    return 0;
+}

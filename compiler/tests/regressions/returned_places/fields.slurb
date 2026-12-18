@@ -1,0 +1,14 @@
+module Fields;
+class Named {
+    public string Name;
+    public Named(string name) { Name = name; }
+    public in string Label() => Name;
+}
+in string Text(in Named n) => n.Name;
+void Use(int i) {
+    let n = Named($"item{i}");
+    let a = n.Label();
+    let b = Text(in n);
+    if (a.Copy() != b.Copy()) { panic("field mismatch"); }
+}
+[OnUnhandled(Std.ReportUnhandled)] int Main() { let mut i = 0; while (i < 100) { Use(i); i += 1; } return 0; }

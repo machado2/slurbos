@@ -1,0 +1,111 @@
+C3e Incomparable methods are ambiguous
+reject
+class A { public A() {} public int F(int x, int y, long z) => 1; public int F(long x, long y, int z) => 2; } @MAIN@ { let a = A(); return a.F(1,2,3); }
+
+C7a A loan may originate in either branch
+reject
+@MAIN@ { let mut a = [1]; let mut b = [2]; let mut r = a[0]; if (true) { r = b[0]; } b.Add(3); return r.Copy(); }
+
+C7b A loop may run zero times
+reject
+@MAIN@ { let mut a = [1]; let mut b = [2]; let mut r = a[0]; while (false) { r = b[0]; } a.Add(3); return r.Copy(); }
+
+C7c A live loan crosses a break
+reject
+@MAIN@ { let mut a = [1]; let mut b = [2]; let mut r = a[0]; while (true) { if (true) { r = b[0]; break; } break; } b.Add(3); return r.Copy(); }
+
+C7d Both branches replace the same loan
+accept
+@MAIN@ { let mut a = [1]; let mut b = [2]; let mut r = a[0]; if (true) { r = b[0]; } else { r = b[0]; } a.Add(3); return r.Copy(); }
+
+C7e Each back edge restores its owner
+accept
+@MAIN@ { let mut v = [1]; while (true) { let w = v; if (w.Count > 0) { v = [2]; continue; } break; } return 0; }
+
+C7f A continue skips reinitialization
+reject
+@MAIN@ { let mut v = [1]; while (true) { let w = v; if (w.Count > 0) { continue; } v = [2]; } return 0; }
+
+C7g A break carries a move to the exit
+reject
+@MAIN@ { let v = [1]; while (true) { let w = v; break; } return v.Count; }
+
+C7h A loop-carried loan invalidates an earlier mutation
+reject
+@MAIN@ { let a = [1]; let mut b = [2]; let mut r = a[0]; while (true) { b.Add(3); let n = r.Copy(); r = b[0]; } return 0; }
+
+C7i A loan ends within its iteration
+accept
+@MAIN@ { let mut a = [1]; while (a.Count < 5) { let r = a[0]; let n = r.Copy(); a.Add(n); } return 0; }
+
+C7j Both alternatives may consume the same owner
+accept
+@MAIN@ { let v = [1]; let w = true ? v : v; return w.Count; }
+
+C7k A failure bypasses reinitialization
+reject
+int Consume(Vector<int> v) => 1 / v.Count; @MAIN@ { let mut v = [1]; let z = try { let n = Consume(v); v = [2]; n }; return v.Count; }
+
+C7l A moved field cannot initialize itself
+reject
+class A { public Vector<int> V; public A() { V = [1]; } } @MAIN@ { let mut a = A(); let v: Vector<int> = a.V; a.V = a.V; return 0; }
+
+C7m An outer field must be restored on continue
+reject
+class A { public Vector<int> V; public A() { V = [1]; } } @MAIN@ { let mut a = A(); while (true) { let v: Vector<int> = a.V; continue; } return 0; }
+
+C7n A later iteration can invalidate a condition loan
+reject
+@MAIN@ { let a = [1]; let mut b = [2]; let mut r = a[0]; while (b.RemoveAt(0) > r.Copy()) { r = b[0]; } return 0; }
+
+C7o Interpolation keeps an element loan live
+reject
+@MAIN@ { let mut v = [1]; let r = v[0]; v.Add(2); Print($"{r.Copy()}"); return 0; }
+
+C7p An outer loan is dead before a loop
+accept
+@MAIN@ { let mut a = [1]; let r = a[0]; let n = r.Copy(); while (a.Count < 5) { a.Add(n); } return 0; }
+
+C7q A closure cannot take conflicting ref arguments
+reject
+int Sum(ref int a, ref int b) => *a + *b; @MAIN@ { let f = Sum; let mut n = 0; return f(ref n, ref n); }
+
+C7r An argument cannot move its receiver
+reject
+class A { public A() {} public int Read(A other) => 0; } @MAIN@ { let a = A(); return a.Read(a); }
+
+C7s A loan used only by the other branch is dead here
+accept
+@MAIN@ { let mut a = [1]; let r = a[0]; if (true) { a.Add(2); } else { return r.Copy(); } return 0; }
+
+C7t Literal text and escapes do not extend a loan
+accept
+@MAIN@ { let mut a = [1]; let n = a[0]; let x = n.Copy(); a.Add(x); Print($"n {{n}} {x}\n"); return 0; }
+
+C7u A loan origin can take two iterations to reach a use
+reject
+@MAIN@ { let a = [1]; let b = [2]; let mut c = [3]; let mut r = a[0]; let mut s = b[0]; while (true) { c.Add(0); let n = r.Copy(); r = s; s = c[0]; } return 0; }
+
+C7v A move on an inner break reaches the outer continue
+reject
+@MAIN@ { let mut v = [1]; while (true) { while (true) { let w = v; break; } continue; } return 0; }
+
+C7w Reinitialization after the inner break is sufficient
+accept
+@MAIN@ { let mut v = [1]; while (true) { while (true) { let w = v; break; } v = [2]; continue; } return 0; }
+
+C7x A failure preserves the previous loan origin
+reject
+@MAIN@ { let v = [1]; let a = [2]; let mut r = v[0]; let z = try { let x = 1/0; r = a[0]; x }; let w = v; return r.Copy(); }
+
+C3a Incomparable overloads are ambiguous
+reject
+int F(int x, int y, long z) => 1; int F(long x, long y, int z) => 2; @MAIN@ => F(1,2,3);
+
+C3b Borrowing mode alone cannot define an overload
+reject
+int F(int a) => 1; int F(in int a) => 2; @MAIN@ => F(1);
+
+C3c Public overloads by type are valid
+accept
+public int F(int a) => 1; public int F(long b) => 2; @MAIN@ => F(1)-1;

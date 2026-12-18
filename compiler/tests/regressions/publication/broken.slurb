@@ -1,0 +1,1 @@
+module Lib; public int Value(bool x) => 2;

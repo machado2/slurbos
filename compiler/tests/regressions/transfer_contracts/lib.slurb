@@ -1,0 +1,26 @@
+module Jobs;
+static let Ready: int = Initialize();
+int Initialize() { Print("init\n"); return 1; }
+int Use<T>(T item) => 7;
+public int Forward<A, B>(A ignored, B item) => Launch(item);
+[ThreadBound]
+class Panel { public int N; public Panel() { N = 4; } }
+public fn() -> int Create() { let p = Panel(); return () => p.N; }
+int Read<T>(in T item) => 9;
+public fn() -> int Capture<A,B>(A ignored, B item) => () => Read(in item);
+public int RunHere(fn() -> int f) => f();
+public int Submit(fn() -> int f) => RunAway(f);
+int RunAway(fn() -> int f) {
+    let h = Executor.Submit(f);
+    let result = wait h;
+    return result.OrPropagate();
+}
+public int Launch<T>(T value) {
+    let h = spawn Use(value);
+    let result = wait h;
+    return result.OrPropagate();
+}
+public class Worker<T> {
+    public Worker() {}
+    public int Run(T item) => Launch(item);
+}

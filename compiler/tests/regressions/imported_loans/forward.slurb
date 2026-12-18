@@ -1,0 +1,1 @@
+module App; import Lib.Forward; import Lib.Either; import Lib.Select; import Lib.Target; import Lib.Pick; [OnUnhandled(Std.ReportUnhandled)] int Main() { let mut x = 3; let mut y = 5; let r = Either(in x, in y, false); let forwarded = Forward(in r); y = 10; return forwarded.Copy(); }

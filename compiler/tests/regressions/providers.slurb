@@ -1,0 +1,281 @@
+// Probes of programs and the libraries they load: replaced, deferred and
+// missing providers, and what crosses the boundary between them.
+module ProviderProbes;
+import Host.Combine;
+import Host.Exists;
+import Host.RemoveFile;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Text;
+import Host.Bytes;
+import Host.Join;
+import Host.Cut;
+import Host.PutAll;
+import Host.Outcome;
+import Host.Json;
+import Regress.Suite;
+import Regress.Must;
+import Regress.Ran;
+import Regress.Tried;
+import Regress.RanWith;
+import Regress.Drive;
+import Regress.TryDrive;
+import Regress.DriveWithin;
+import Regress.Put;
+import Regress.Fixture;
+import Regress.Swap;
+import Regress.SwapBytes;
+import Regress.Package;
+import Regress.Program;
+import Regress.Library;
+import Regress.Is;
+import Regress.Holds;
+import Regress.Clip;
+import Regress.Stripped;
+import Regress.Shown;
+import Regress.Both;
+import Regress.Truth;
+import Regress.Section;
+import Regress.UnitOf;
+import Regress.Undecodable;
+import Regress.Named;
+import Regress.Plain;
+import Regress.Column;
+import Regress.Compared;
+import Regress.Verdict;
+
+public void ProviderSwap(ref Suite suite, string work) {
+    let provider = Package(work, "coords", in ["lib.slurb"], "dll", "");
+    let app = Package(work, "client", in ["app.slurb"], "exe", "coords");
+    let source = Fixture("provider_swap/lib.slurb");
+    Put(provider, "lib.slurb", source);
+    Put(app, "app.slurb", Fixture("provider_swap/app.slurb"));
+    Drive(app, in ["build"]);
+    let image = Program(app, "client");
+    let old = Library(app, "coords");
+    let fresh = Library(provider, "coords");
+    let blob = Section(work, old, "coords.slmeta");
+    let unit = UnitOf(in blob, "Lib");
+    let pair = Named(unit.Get("types"), "name", "Lib.Pair");
+    suite.Expect("C1c Typed metadata records field identities and offsets",
+        Column(pair.Get("fields"), "name") == "Left,Right" && Column(pair.Get("fields"), "offset") == "0,8" &&
+        unit.Member("package") == "coords" && unit.Get("functions").Size() > 0, Plain(pair.Get("fields")));
+    let mut malformed = Vector<Vector<byte>>();
+    malformed.Add(Cut(in blob, 0, blob.Count - 1));
+    let mut twice = blob.Clone();
+    PutAll(ref twice, in blob);
+    malformed.Add(twice);
+    let mut renamed = Bytes("BAD!");
+    PutAll(ref renamed, in Cut(in blob, 4, blob.Count));
+    malformed.Add(renamed);
+    malformed.Add(SwapBytes(in blob, "\"offset\":8", "\"offset\":0"));
+    let mut distinct = true;
+    let mut i = 0;
+    while (i < malformed.Count) {
+        Must(Undecodable(in malformed[i]), "malformed SLMD record was accepted");
+        let mut j = 0;
+        while (j < i) {
+            if (malformed[i] == malformed[j]) { distinct = false; }
+            j += 1;
+        }
+        i += 1;
+    }
+    suite.Expect("C1d Invalid SLMD records rejected", distinct, $"{malformed.Count}");
+    let marker = Combine(app, "marker.txt");
+    let baseline = Ran(app, in [image.Copy()]);
+    Must(Is(in baseline.Output, "11 22\n") && Exists(marker), "the client did not run with its library");
+    RemoveFile(marker);
+    Put(provider, "lib.slurb", Swap(source, "public int Left;\n    public int Right;", "public int Right;\n    public int Left;"));
+    Drive(provider, in ["build"]);
+    let report = Compared(app, old, fresh);
+    suite.Expect("C1a Reject reordered fields in ABI report",
+        report.Status == 1 && Holds(in report.Output, "verdict  incompatible"), Verdict(in report));
+    CopyFile(fresh, old);
+    let prior = Tried(app, in [image.Copy()]);
+    let initialized = Exists(marker);
+    Drive(app, in ["build"]);
+    let rebuilt = Ran(app, in [image.Copy()]);
+    suite.Expect("C1b Reject reordered fields before initialization",
+        prior.Status != 0 && !initialized && rebuilt.Output == baseline.Output,
+        $"old client {Shown(in prior.Output)}, init {Truth(initialized)}, rebuilt client {Shown(in rebuilt.Output)}");
+}
+
+// The client with so many arguments: each count takes another path to the
+// deferred library.
+Vector<string> Invocation(string image, int count) {
+    let mut command = Vector<string>();
+    command.Add(image);
+    let mut i = 0;
+    while (i < count) { command.Add("x"); i += 1; }
+    return command;
+}
+
+void DeferredReplacement(ref Suite suite, string name, string app, string image) {
+    let rejected = Tried(app, in Invocation(image, 3));
+    suite.Expect($"Deferred replacement rejected before initialization of {name}",
+        rejected.Status != 0 && Is(in rejected.Output, "main\n") && Holds(in rejected.Errors, "incompatible provider"),
+        $"({rejected.Status}, {Shown(in rejected.Output)}, {Shown(in Clip(in rejected.Errors, 140))})");
+}
+
+public void DeferredLibraries(ref Suite suite, string work) {
+    let leaf = Package(work, "seed", in ["lib.slurb"], "dll", "");
+    let lib = Package(work, "deferred", in ["lib.slurb"], "dll", "seed");
+    let app = Package(work, "lateclient", in ["app.slurb"], "exe", "deferred");
+    let manifest = Text(in ReadFile(Combine(app, "slurb.toml")));
+    Put(app, "slurb.toml", Swap(manifest, "target=\"deferred\"", "target=\"deferred\",load=\"lazy\""));
+    let base = Fixture("deferred_libraries/seed.slurb");
+    let api = Fixture("deferred_libraries/late.slurb");
+    Put(leaf, "lib.slurb", base);
+    Put(lib, "lib.slurb", api);
+    Put(app, "app.slurb", Fixture("deferred_libraries/app.slurb"));
+    Drive(app, in ["build"]);
+    let image = Program(app, "lateclient");
+    let direct = Library(app, "deferred");
+    let nested = Library(app, "seed");
+    let original = ReadFile(direct);
+    let answers = ["8 13\n", "joined 17\n", "18 28\n", "11 12 13\n"];
+    let mut n = 1;
+    while (n <= answers.Count) {
+        let wanted = $"main\nseed\nlate\n{answers[n - 1]}";
+        let mut result = RanWith(app, in Invocation(image, n), "count");
+        // The last case races two threads to the first use.
+        let mut round = 1;
+        while (round < (n == 4 ? 12 : 1) && Is(in result.Output, wanted) && Is(in result.Errors, "heap live 0\n")) {
+            result = RanWith(app, in Invocation(image, n), "count");
+            round += 1;
+        }
+        suite.Expect($"Deferred graph initialized once on first use, case {n}",
+            Is(in result.Output, wanted) && Is(in result.Errors, "heap live 0\n"), Both(in result));
+        n += 1;
+    }
+    RemoveFile(direct);
+    let unreached = Ran(app, in Invocation(image, 0));
+    suite.Expect("Unreached import does not open a missing library", Is(in unreached.Output, "main\n"),
+        Shown(in unreached.Output));
+    let missing = Tried(app, in Invocation(image, 1));
+    suite.Expect("Missing library rejected on a data access",
+        missing.Status != 0 && Is(in missing.Output, "main\n") && Holds(in missing.Errors, "missing provider"),
+        $"({missing.Status}, {Shown(in missing.Output)}, {Shown(in Clip(in missing.Errors, 120))})");
+    WriteFile(direct, in original);
+    Put(lib, "lib.slurb", Swap(api, "int Add(int n) => Factor + n", "int Add(bool n) => n ? 1 : 0"));
+    Drive(lib, in ["build"]);
+    CopyFile(Library(lib, "deferred"), direct);
+    DeferredReplacement(ref suite, "deferred", app, image);
+    WriteFile(direct, in original);
+    Put(leaf, "lib.slurb", Swap(base, "int SeedValue(int n) => N + n", "int SeedValue(bool n) => n ? N : 0"));
+    Drive(leaf, in ["build"]);
+    CopyFile(Library(leaf, "seed"), nested);
+    DeferredReplacement(ref suite, "seed", app, image);
+}
+
+public void ProviderTraceTables(ref Suite suite, string work) {
+    let app = Package(work, "traceclient", in ["app.slurb"], "exe", "");
+    let library = Fixture("provider_trace_tables/lib.slurb");
+    let call = Fixture("provider_trace_tables/call.txt");
+    let mut needs = Vector<string>();
+    let mut imports = Vector<string>();
+    let mut calls = Vector<string>();
+    let mut wanted = Vector<string>();
+    let mut i = 0;
+    while (i < 19) {
+        let name = $"mod{i}";
+        let root = Package(work, name, in ["lib.slurb"], "dll", "");
+        Put(root, "lib.slurb", Swap(library, "@I@", $"{i}"));
+        let mode = i % 2 == 0 ? "startup" : "lazy";
+        needs.Add(Join(in [name, "={path=\"../", name, "\",target=\"", name, "\",load=\"", mode, "\"}"], ""));
+        imports.Add($"import M{i}.Fail{i};");
+        calls.Add(Swap(call, "@I@", $"{i}"));
+        wanted.Add($"M{i}.Fail{i}");
+        i += 1;
+    }
+    let manifest = Text(in ReadFile(Combine(app, "slurb.toml")));
+    Put(app, "slurb.toml", $"{manifest}\n[dependencies]\n{Join(in needs, "\n")}\n");
+    let program = Swap(Fixture("provider_trace_tables/app.slurb"), "@IMPORTS@", Join(in imports, "\n"));
+    Put(app, "app.slurb", Swap(program, "@CALLS@", Join(in calls, "\n")));
+    DriveWithin(app, in ["build"], 180);
+    let result = RanWith(app, in [Program(app, "traceclient")], "count");
+    suite.Expect("Trace names survive more than sixteen mixed startup and deferred providers",
+        Is(in result.Output, Join(in wanted, "")) && Is(in result.Errors, "heap live 0\n"), Both(in result));
+}
+
+public void TaskResults(ref Suite suite, string work) {
+    let provider = Package(work, "results", in ["lib.slurb"], "dll", "");
+    let app = Package(work, "taskclient", in ["app.slurb"], "exe", "results");
+    Put(provider, "lib.slurb", Fixture("task_results/lib.slurb"));
+    Put(app, "app.slurb", Fixture("task_results/app.slurb"));
+    Drive(app, in ["build"]);
+    let result = RanWith(app, in [Program(app, "taskclient")], "count");
+    suite.Expect("Generic task results, waits and executor lifetime across libraries",
+        Is(in result.Output, "42\n") && Is(in result.Errors, "heap live 0\n"), Both(in result));
+}
+
+public void GenericErrors(ref Suite suite, string work) {
+    let provider = Package(work, "errors", in ["lib.slurb"], "dll", "");
+    let app = Package(work, "receiver", in ["app.slurb"], "exe", "errors");
+    Put(provider, "lib.slurb", Fixture("generic_errors/lib.slurb"));
+    Put(app, "app.slurb", Fixture("generic_errors/app.slurb"));
+    Drive(app, in ["build"]);
+    let caught = RanWith(app, in [Program(app, "receiver")], "count");
+    suite.Expect("Generic error identity and release across libraries",
+        Is(in caught.Output, "foreign local string hello enum\nFailureLib.Invalid<App.Tag>\n") &&
+        Is(in caught.Errors, "heap live 0\n"), Both(in caught));
+
+    // The expanded strings alone exceed a 4 MiB static pool.
+    Put(work, "growing.slurb", Fixture("generic_errors/growing.slurb"));
+    Drive(work, in ["build", "growing.slurb"]);
+    let result = RanWith(work, in [Program(work, "growing")], "count");
+    suite.Expect("Descriptor storage grows beyond a fixed pool",
+        Is(in result.Output, "ok\n") && Is(in result.Errors, "heap live 0\n"), Shown(in result.Errors));
+}
+
+// A failed command must leave the installed program and library as they were.
+void KeepsPackage(ref Suite suite, string command, string provider, string app) {
+    let image = Program(app, "consumer");
+    let lib = Library(app, "mathlib");
+    Put(provider, "lib.slurb", Fixture("publication/lib.slurb"));
+    Drive(app, in ["build"]);
+    Ran(app, in [image.Copy()]);
+    let program = ReadFile(image);
+    let library = ReadFile(lib);
+    if (command == "check") {
+        Put(provider, "lib.slurb", Fixture("publication/changed.slurb"));
+        Drive(app, in ["check"]);
+        suite.Expect("C2 Successful check leaves installed dependencies alone",
+            program == ReadFile(image) && library == ReadFile(lib) && !Exists(Library(provider, "mathlib")),
+            "published target and provider");
+    }
+    Put(provider, "lib.slurb", Fixture("publication/broken.slurb"));
+    let rejected = TryDrive(app, in [command]);
+    let same = program == ReadFile(image);
+    let changed = library != ReadFile(lib);
+    let prior = Tried(app, in [image.Copy()]);
+    suite.Expect($"C2 Keep working package after failed {command}",
+        rejected.Status == 1 && same && !changed && prior.Status == 0,
+        $"command exit {rejected.Status}, library changed {Truth(changed)}, old client exit {prior.Status} {Shown(in Stripped(in prior.Errors))}");
+}
+
+public void Publication(ref Suite suite, string work) {
+    let provider = Package(work, "mathlib", in ["lib.slurb"], "dll", "");
+    let app = Package(work, "consumer", in ["app.slurb"], "exe", "mathlib");
+    Put(app, "app.slurb", Fixture("publication/app.slurb"));
+    KeepsPackage(ref suite, "check", provider, app);
+    KeepsPackage(ref suite, "build", provider, app);
+}
+
+public void Overloads(ref Suite suite, string work) {
+    let provider = Package(work, "choices", in ["lib.slurb", "types.slurb"], "dll", "");
+    let types = Fixture("overloads/types.slurb");
+    Put(provider, "types.slurb", types);
+    let app = Package(work, "caller", in ["app.slurb"], "exe", "choices");
+    Put(provider, "lib.slurb", Fixture("overloads/lib.slurb"));
+    Put(app, "app.slurb", Fixture("overloads/app.slurb"));
+    Drive(app, in ["build"]);
+    let result = Tried(app, in [Program(app, "caller")]);
+    suite.Expect("C3d Cross-library overload selection", result.Status == 0, $"{result.Status}");
+    Put(provider, "types.slurb", Swap(types, "Red, Blue", "Blue, Red"));
+    Drive(provider, in ["build"]);
+    let report = Compared(work, Library(app, "choices"), Library(provider, "choices"));
+    suite.Expect("C1e Enum tag order in multi-module metadata",
+        report.Status == 1 && Holds(in report.Output, "Types.Tone/layout"), Verdict(in report));
+}

@@ -1,0 +1,22 @@
+module Moves;
+class Duo<T> {
+    public T A;
+    public T B;
+    public Duo(T a, T b) { A = a; B = b; }
+}
+class Tag : Drop {
+    public string Name;
+    public Tag(string n) { Name = n; }
+    mut void Drop() { Print($"drop {Name}\n"); }
+}
+T Take<T>(Duo<T> p, bool first) {
+    if (first) { return p.A; }
+    return p.B;
+}
+T Replace<T>(Duo<T> initial, T value) {
+    let mut p = initial;
+    let a: T = p.A;
+
+    return p.A;
+}
+[OnUnhandled(Std.ReportUnhandled)] int Main() => 0;

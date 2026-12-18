@@ -11,6 +11,7 @@ import Host.HostName;
 import Host.Exe;
 import Host.ObjectSuffix;
 import Host.Tool;
+import Host.DriverProgram;
 import Host.Listing;
 import Host.Contracts;
 import Host.Provided;
@@ -45,22 +46,14 @@ import Host.Variable;
 import Host.SetVariable;
 import Host.Complain;
 import Host.HostError;
-
-string SeedSources() => Under("compiler/bootstrap/src");
-string SeedOutput() => Combine(Under("compiler/bootstrap/build"), HostName());
-string Efi() => Under("build/uefi");
-string PlatformSources() => Under("kernel/platform");
-string CompilerSource() => Under("compiler/mvp/compiler.slurb");
-// The self-hosted compiler: a module on standard input, assembly out.
-string Slurb() => Combine(Output(), $"stage3{Exe()}");
-// The driver that builds packages with it.
-string Driver() => Combine(Output(), $"slurb{Exe()}");
-
-Vector<string> Command(in Vector<string> words) {
-    let mut command = Vector<string>();
-    foreach (word in words) { command.Add(word.Copy()); }
-    return command;
-}
+import Host.Child;
+import Host.Start;
+import Host.Pieces;
+import Host.Part;
+import Host.Length;
+import Host.Lossy;
+import Host.TempFolder;
+import Host.RemoveTree;
 
 // Seconds with three decimals.
 string Seconds(long micros) {
@@ -122,74 +115,6 @@ void Seed() {
     Print($"Built {seed} and {program}\n");
 }
 
-// Assemble a source of the tree for a target. The object lands in the
-// output folder of that target under the given name.
-string Assembled(string source, string name, string target, in Vector<string> defines) {
-    let folder = target == "uefi" ? Efi() : Output();
-    let output = Combine(folder, $"{name}{target == "linux" ? ".o" : ".obj"}");
-    let mut command = Command(in ["nasm", "-Werror", "--reproducible", "-f", target == "linux" ? "elf64" : "win64"]);
-    foreach (include in [SeedSources(), Under("compiler/mvp"), PlatformSources(), Parent(source), folder]) {
-        command.Add($"-I{include}/");
-    }
-    command.Add($"-DTARGET='{target}-x64'");
-    foreach (define in defines) { command.Add(define.Copy()); }
-    command.Add("-o");
-    command.Add(output);
-    command.Add(Leaf(source));
-    Tool(in command, Parent(source));
-    return output;
-}
-
-// Link freestanding objects into the kernel, a compiler stage or the UEFI
-// image, after checking every import against its one provider.
-void Link(string output, in Vector<string> objects, string target, bool validate) {
-    if (validate) { Contracts(in objects, target, in Vector<Provided>()); }
-    let mut command = Command(in ["ld", "-o", output, "-Map", Resuffixed(output, ".map")]);
-    if (target == "uefi") {
-        foreach (word in ["-mi386pep", "-e", "efi_main", "--subsystem", "10", "--image-base", "0x400000",
-            "--enable-reloc-section", "--disable-auto-import", "--no-insert-timestamp", "--dynamicbase",
-            "--high-entropy-va", "--nxcompat", "-s"]) { command.Add(word.Copy()); }
-    } else {
-        command.Add("-e");
-        command.Add("_start");
-        if (target == "windows") {
-            foreach (word in ["--subsystem", "console", "--no-insert-timestamp"]) { command.Add(word.Copy()); }
-        }
-    }
-    foreach (object in objects) { command.Add(object.Copy()); }
-    if (target == "windows") {
-        foreach (name in ["kernel32", "user32", "gdi32"]) { command.Add(Combine(SeedOutput(), $"{name}.a")); }
-    }
-    Tool(in command, "");
-}
-
-// Give a compiler one source and keep the assembly it writes.
-string Translated(string compiler, string source, string assembly) {
-    let errors = $"{assembly}.err";
-    let status = Run(in [compiler], "", source, assembly, errors, 30000);
-    if (status != 0) {
-        let said = try Text(in ReadFile(errors));
-        let message = said catch (e) => "unreadable compiler message";
-        RemoveFile(errors);
-        if (status == Expired()) { fail Stop($"{source}: the compiler took longer than 30 s"); }
-        fail Stop($"{source}:{message} (exit {status})");
-    }
-    RemoveFile(errors);
-    return assembly;
-}
-
-void HashNamed(ref Sha256 key, string path) {
-    key.AddText(Leaf(path));
-    key.Put((byte)0);
-    key.Add(in ReadFile(path));
-}
-
-string StampOf(string path) {
-    if (!Exists(path)) { return ""; }
-    let said = try Text(in ReadFile(path));
-    return said catch (e) => "";
-}
-
 // Put a program in place of one that may be running. Windows refuses to
 // replace the file of a running program but lets it take another name.
 void InstallProgram(string built, string target) {
@@ -204,16 +129,6 @@ void InstallProgram(string built, string target) {
         Replace(target, old);
         Replace(staged, target);
     };
-}
-
-// The files a folder holds directly, with their paths.
-Vector<string> FilesOf(string folder) {
-    let mut files = Vector<string>();
-    foreach (name in Sorted(folder)) {
-        let path = Combine(folder, name.Copy());
-        if (!IsFolder(path)) { files.Add(path); }
-    }
-    return files;
 }
 
 // The driver is a Slurb package. Build it with the compiler just made and
@@ -233,9 +148,7 @@ void RefreshDriver() {
     if (Exists(Driver()) && StampOf(stamp) == wanted) { return; }
     RemoveFile(stamp);
     // The driver that started this program builds its successor.
-    let running = Variable("SLURB");
-    let builder = running != "" ? running : Driver();
-    Tool(in [builder, "build", Under("compiler/driver")], "");
+    Tool(in [DriverProgram(), "build", Under("compiler/driver")], "");
     InstallProgram(Combine(Under("compiler/driver/build/slurb"), $"slurb{Exe()}"), Driver());
     WriteText(stamp, wanted);
 }
@@ -333,6 +246,7 @@ void Bootstrap(bool test, bool reuse) {
         timings.Add(Timing($"stage{i}", previous, object, Micros() - started));
         i += 1;
     }
+    // conformance: stages
     if (!SameFile(Combine(out, "stage2.asm"), Combine(out, "stage3.asm"))) { fail Stop("compiler bootstrap did not converge"); }
     if (!SameFile(Combine(out, $"compiler2{ObjectSuffix()}"), Combine(out, $"compiler3{ObjectSuffix()}"))) {
         fail Stop("compiler objects did not converge");
@@ -351,6 +265,164 @@ void Bootstrap(bool test, bool reuse) {
     Print($"Slurb stages 2 and 3 agree ({HostName()}).\n");
 }
 
+// One check of the quick tier: a name and the command that makes it.
+class Check {
+    public string Name;
+    public Vector<string> Command;
+    public Check(string name, Vector<string> command) { Name = name; Command = command; }
+}
+
+// A quick check must finish within this many seconds. Longer ones belong
+// to the full tier, which runs only on request.
+int QuickLimit() => 30;
+
+// The tests of the desktop libraries, each built in a folder of its own
+// from one private build of the libraries.
+void DesktopChecks(string stage, ref Vector<Check> checks) {
+    let listed = Listing(in [DriverProgram(), "stage", Combine(stage, "desktop"), Under("desktop/graphics"),
+        Under("desktop/gui"), Under("desktop/apps")], stage);
+    foreach (line in Lines(in listed)) {
+        let parts = Pieces(line.Trim(), 9);
+        if (parts.Count != 4) { continue; }
+        checks.Add(Check($"{Leaf(parts[0].Copy())} {parts[1]}",
+            [DriverProgram(), "staged", parts[0].Copy(), parts[1].Copy(), parts[2].Copy(), parts[3].Copy()]));
+    }
+}
+
+// The compiler's regression probes that are quick, one check each.
+void RegressionChecks(string stage, ref Vector<Check> checks) {
+    let suite = Under("compiler/tests/regressions");
+    Tool(in [DriverProgram(), "build", suite], "");
+    let program = Combine(Combine(suite, "build/slurb"), $"regressions{Exe()}");
+    foreach (line in Lines(in Listing(in [program, "--list"], stage))) {
+        let name = line.Trim();
+        if (name == "" || name.EndsWith(" slow")) { continue; }
+        checks.Add(Check($"regressions {name}", [program.Copy(), name]));
+    }
+}
+
+// The end of what a failed check wrote, for the report.
+string Evidence(string log) {
+    let data = ReadFile(log);
+    let mut end = data.Count;
+    while (end > 0 && (data[end - 1] == 10 || data[end - 1] == 13 || data[end - 1] == 32 || data[end - 1] == 9)) { end -= 1; }
+    let mut first = end > 4000 ? end - 4000 : 0;
+    // Not from the middle of a character.
+    while (first < end && data[first] >= 128 && data[first] < 192) { first += 1; }
+    let mut kept = Vector<byte>();
+    let mut i = first;
+    while (i < end) { kept.Add(data[i]); i += 1; }
+    return Lossy(in kept);
+}
+
+// Seconds with one decimal in five columns.
+string Tenths(long micros) {
+    let tenths = (micros + 50000) / 100000;
+    let text = $"{tenths / 10}.{tenths % 10}";
+    return Length(text) >= 5 ? text : $"{Part("     ", 0, 5 - Length(text))}{text}";
+}
+
+// Run the quick tier: independent checks side by side, each in its own
+// process and each stopped as a failure after QuickLimit() seconds.
+// Their lines come in the order of the list. Returns how many failed.
+int QuickChecks(in Vector<Check> checks, string stage) {
+    let began = Micros();
+    let total = checks.Count;
+    // Each check can start several tools. With six builds at once the
+    // compiler probes kept reaching the limit on a 12-thread host.
+    let half = Processors() / 2;
+    let workers = half > 3 ? 3 : half < 1 ? 1 : half;
+    let mut running = Vector<Child>();
+    let mut which = Vector<int>();
+    let mut started = Vector<long>();
+    let mut taken = Vector<long>();
+    let mut state = Vector<int>();
+    foreach (check in checks) { taken.Add(0); state.Add(0); }
+    let mut next = 0;
+    let mut reported = 0;
+    let mut failed = 0;
+    while (reported < total) {
+        while (running.Count < workers && next < total) {
+            let log = Combine(stage, $"check{next}.txt");
+            running.Add(Start(in checks[next].Command, Root(), "", log, log));
+            which.Add(next);
+            started.Add(Micros());
+            next += 1;
+        }
+        let mut still = Vector<Child>();
+        let mut theirs = Vector<int>();
+        let mut since = Vector<long>();
+        while (running.Count > 0) {
+            let mut child = running.RemoveAt(0);
+            let at = which.RemoveAt(0);
+            let from = started.RemoveAt(0);
+            let spent = Micros() - from;
+            let mut ended = child.Poll();
+            if (!ended && spent > (long)QuickLimit() * 1000000) {
+                child.Stop();
+                ended = true;
+            }
+            if (ended) {
+                // 1 passed, 2 failed, 3 took too long.
+                state.Set(at, child.Status == 0 ? 1 : child.Status == Expired() ? 3 : 2);
+                taken.Set(at, spent);
+            } else {
+                still.Add(child);
+                theirs.Add(at);
+                since.Add(from);
+            }
+        }
+        running = still;
+        which = theirs;
+        started = since;
+        while (reported < total && state[reported] != 0) {
+            let passed = state[reported] == 1;
+            Print($"{passed ? "ok  " : "FAIL"} {Tenths(taken[reported])} s  {checks[reported].Name}\n");
+            if (!passed) {
+                failed += 1;
+                if (state[reported] == 3) {
+                    Print($"took longer than {QuickLimit()} s; make it faster or move it to --full-test\n");
+                } else {
+                    Print($"{Evidence(Combine(stage, $"check{reported}.txt"))}\n");
+                }
+            }
+            reported += 1;
+        }
+        if (reported < total) { Timer.Sleep(20); }
+    }
+    let seconds = (Micros() - began + 500000) / 1000000;
+    Print($"{total - failed} of {total} quick checks passed in {seconds} s. --full-test runs every check.\n");
+    return failed;
+}
+
+int QuickTests() {
+    let stage = TempFolder(Output(), "quick-");
+    let mut checks = Vector<Check>();
+    let listed = try Listed(stage, ref checks);
+    listed catch (e) => {
+        Cleared(stage);
+        fail e;
+    };
+    let failed = QuickChecks(in checks, stage);
+    Cleared(stage);
+    return failed > 0 ? 1 : 0;
+}
+
+void Listed(string stage, ref Vector<Check> checks) {
+    DesktopChecks(stage, ref checks);
+    RegressionChecks(stage, ref checks);
+}
+
+// A stopped check may leave a tool holding a file for a moment.
+void Cleared(string folder) {
+    let mut tries = 0;
+    while (tries < 40 && Exists(folder)) {
+        let removed = try RemoveTree(folder);
+        removed catch (e) => { Timer.Sleep(250); };
+        tries += 1;
+    }
+}
+
 class Options {
     public bool Test;
     public bool Full;
@@ -365,9 +437,19 @@ int Work(in Options options) {
     MakeFolders(Output());
     if (options.Test && !options.Full) {
         Bootstrap(true, true);
-        return 0;
+        if (options.CompilerOnly) { return 0; }
+        _ = System(HostName());
+        Print($"{Shell()} {HashFile(Shell())}\n");
+        return QuickTests();
     }
     Bootstrap(options.Full, false);
+    if (options.CompilerOnly) { return 0; }
+    _ = System(HostName());
+    Print($"{Shell()} {HashFile(Shell())}\n");
+    if (!options.HostOnly) {
+        MakeFolders(Efi());
+        _ = System("uefi");
+    }
     return 0;
 }
 

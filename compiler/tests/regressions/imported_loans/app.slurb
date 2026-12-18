@@ -1,0 +1,12 @@
+module App; import Lib.Forward; import Lib.Either; import Lib.Select; import Lib.Target; import Lib.Pick; [OnUnhandled(Std.ReportUnhandled)] int Main() { let mut x = 3; let mut y = 5; 
+        let a = Either(in x, in y, true);
+        if (a.Copy() != 3) { return 1; }
+        let b = Pick(in x, in y, false);
+        if (b.Copy() != 5) { return 2; }
+        let c = Select(ref x, ref y, false);
+        *c = 7;
+        let d = Target(in x, ref y);
+        x = 6;
+        *d = *d + 1;
+        return x + y - 14;
+    }

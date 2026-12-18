@@ -1,0 +1,12 @@
+module Growing;
+int Grow<T>(int n) {
+    if (n == 0) { return 0; }
+    return 1 + Grow<Vector<T>>(n - 1);
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Grow<int>(1050) != 1050) { return 1; }
+    if (Grow<int>(1050) != 1050) { return 2; }
+    Print("ok\n");
+    return 0;
+}

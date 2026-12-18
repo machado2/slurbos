@@ -1,0 +1,5 @@
+module App;
+@IMPORTS@
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+@CALLS@
+return 0; }

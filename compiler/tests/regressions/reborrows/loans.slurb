@@ -1,0 +1,7 @@
+module Loans;
+in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
+void Touch(in int r, ref int v) { *v = 4; Print($"{r.Copy()}"); }
+ref int Forward(ref int a) => a;
+in int Read(in int a) => a;
+ref int Relay(ref int a) { let r = Forward(ref a); return Forward(ref r); }
+[OnUnhandled(Std.ReportUnhandled)] int Main() { let mut x = 1; let mut y = 2; let mut z = 3; @BODY@ return 0; }

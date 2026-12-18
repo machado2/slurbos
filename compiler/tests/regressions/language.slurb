@@ -1,0 +1,318 @@
+// Probes of the compiler alone and of single programs: its tables at
+// their limits, loans and moves the checker must accept or refuse, and
+// the heap of the runtime.
+module LanguageProbes;
+import Host.Under;
+import Host.Compiler;
+import Host.Combine;
+import Host.ReadFile;
+import Host.Text;
+import Host.Bytes;
+import Host.Append;
+import Host.Join;
+import Host.Lines;
+import Host.Picked;
+import Host.Tail;
+import Host.Identifier;
+import Host.Head;
+import Host.Rest;
+import Host.PutZeros;
+import Host.Lossy;
+import Host.Outcome;
+import Regress.Suite;
+import Regress.EntryPoint;
+import Regress.Must;
+import Regress.Launch;
+import Regress.Ran;
+import Regress.RanWith;
+import Regress.TriedWith;
+import Regress.Drive;
+import Regress.TryDrive;
+import Regress.Put;
+import Regress.Fixture;
+import Regress.Swap;
+import Regress.SwapBytes;
+import Regress.Trailing;
+import Regress.Package;
+import Regress.Program;
+import Regress.Is;
+import Regress.Holds;
+import Regress.Count;
+import Regress.Clip;
+import Regress.Ending;
+import Regress.Stripped;
+import Regress.Shown;
+import Regress.NumbersAfter;
+
+// Give the compiler a module on its input. It may refuse it.
+Outcome Compiled(string work, in Vector<byte> source, int seconds) =>
+    Launch(work, in [Compiler()], in source, false, seconds, "", "");
+
+void Row(ref Vector<byte> rows, in Vector<string> parts) {
+    if (rows.Count > 0) { rows.Add((byte)10); }
+    foreach (part in parts) { Append(ref rows, part.Copy()); }
+}
+
+Vector<byte> Joined(in Vector<byte> first, in Vector<byte> second) {
+    let mut all = first.Clone();
+    foreach (b in second) { all.Add(b); }
+    return all;
+}
+
+// The owners of the calls to Press by reference, in the order compiled.
+string PressCalls(in Vector<byte> assembly) {
+    let mut owners = Vector<string>();
+    foreach (line in Picked(in assembly, in ["sl_refcall "])) {
+        let call = Tail(line.Copy(), 11);
+        let owner = Head(call, (int)'.');
+        if (owner != "" && Identifier($"_{owner}") && Rest(call, (int)'.').StartsWith("Press,1")) { owners.Add(owner); }
+    }
+    return Join(in owners, ",");
+}
+
+void LateImports(ref Suite suite, string work) {
+    // The GUI utilities exposed this in the exports pass when two imports
+    // with the same short name were both beyond byte 46340.
+    let mut clash = Bytes("module L;\n");
+    let mut i = 0;
+    while (i < 50000) { clash.Add((byte)32); i += 1; }
+    Append(ref clash, "import One.Press;\nimport Two.Press;\n");
+    let header = "int Press(int value) ";
+    let size = Bytes(header).Count;
+    let contracts = $"#class One.Press {size}\n{header}#class Two.Press {size}\n{header}";
+    foreach (prefix in ["", "#exports\n", contracts.Copy(), $"{contracts}#exports\n"]) {
+        let result = Compiled(work, in Joined(in Bytes(prefix.Copy()), in clash), 60);
+        let said = Lines(in result.Errors);
+        let kind = $"{(prefix.StartsWith("#class") ? "typed " : "")}{(prefix.EndsWith("#exports\n") ? "exports" : "emit")}";
+        suite.Expect($"Late duplicate import {kind}",
+            result.Status == 1 && said.Count == 2 && said[0] == "3:12: duplicate function" &&
+            said[1] == "2:50012: note: previous declaration", Shown(in Clip(in result.Errors, 160)));
+    }
+    let split = SwapBytes(in clash, "import Two", "int A() { return Press(1); }\nmodule L;\nimport Two");
+    let mut source = Joined(in Bytes(contracts), in split);
+    Append(ref source, "int B() { return Press(2); }\n");
+    let result = Launch(work, in [Compiler()], in source, true, 60, "", "");
+    suite.Expect("Typed imports remain file-local", PressCalls(in result.Output) == "One,Two",
+        Shown(in Ending(in result.Output, 160)));
+}
+
+void DenseTables(ref Suite suite, string work) {
+    // The last methods and the last closure formerly overlapped unrelated
+    // type, module-storage and ownership tables. Exercise them together.
+    let mut source = Vector<byte>();
+    Row(ref source, in ["module Large;"]);
+    Row(ref source, in ["static let Sentinel: int = 17;"]);
+    let mut i = 0;
+    while (i < 128) {
+        Row(ref source, in [$"class C{i} ", "{ ", $"public C{i}() ", "{}"]);
+        let mut k = 0;
+        while (k < 23) { Row(ref source, in [$"public T Echo{k}<T>(T x) => x;"]); k += 1; }
+        Row(ref source, in ["}"]);
+        i += 1;
+    }
+    i = 0;
+    while (i < 1100) {
+        Row(ref source, in [$"int F{i}() ", "{ ", $"let f = () => {i}; return f(); ", "}"]);
+        i += 1;
+    }
+    while (i < 1870) { Row(ref source, in [$"int F{i}() => {i};"]); i += 1; }
+    Row(ref source, in ["int Forward<T>(T x) => F1869();"]);
+    Row(ref source, in [EntryPoint(), " { let c = C127(); return c.Echo22(Forward(Sentinel)) - F1099(); }"]);
+    let compiled = Compiled(work, in source, 100);
+    let functions = Count(in compiled.Output, "; md function ");
+    suite.Expect("Dense function, method and closure tables",
+        compiled.Status == 0 && functions == 1872 + 128 * 24 && Holds(in compiled.Output, "sl_Large.C127.Echo22") &&
+        Holds(in compiled.Output, "sl_Large.F1869"),
+        $"({compiled.Status}, {functions}, {Shown(in Clip(in compiled.Errors, 130))})");
+    let rejected = Compiled(work, in Joined(in source, in Bytes("\nint Extra() => 0;")), 60);
+    suite.Expect("Reject the first excess function",
+        rejected.Status == 1 && Holds(in rejected.Errors, "too many functions"), Shown(in Clip(in rejected.Errors, 130)));
+    let excess = Compiled(work, in Joined(in source, in Bytes("\nclass C128 { public C128() {} }")), 60);
+    suite.Expect("Reject the first excess class",
+        excess.Status == 1 && Holds(in excess.Errors, "class limit"), Shown(in Clip(in excess.Errors, 130)));
+}
+
+void WideClasses(ref Suite suite, string work) {
+    // Execute through the last method and its generic witness. Keep classes
+    // in the old parameter/result ranges alive across dynamic dispatch.
+    let package = Package(work, "wide", in ["wide.slurb"], "exe", "");
+    let mut source = Vector<byte>();
+    Row(ref source, in ["module App;"]);
+    Row(ref source, in ["interface Score { int Value(); }"]);
+    Row(ref source, in ["interface Apply<T> { T Read<U>(U item) where U : Score; }"]);
+    let mut i = 0;
+    while (i < 127) {
+        Row(ref source, in [$"class C{i} : Score ", "{ ", $"public C{i}() ", "{} ", $"public int Value() => {i}; ", "}"]);
+        i += 1;
+    }
+    Row(ref source, in ["class C127 : Apply<int> { public C127() {}"]);
+    i = 0;
+    while (i < 22) { Row(ref source, in [$"public int Pad{i}() => {i};"]); i += 1; }
+    Row(ref source, in ["public int Read<V>(V item) where V : Score => item.Value() + Pad21(); }"]);
+    Row(ref source, in ["int Use(in Apply<int> op) => op.Read(C32()) + op.Read(C40()) + op.Read(C64());"]);
+    Row(ref source, in ["C126 Build() => C126();"]);
+    Row(ref source, in [Fixture("compiler_tables/wide_entry.slurb")]);
+    Put(package, "wide.slurb", Text(in source));
+    Drive(package, in ["build"]);
+    let ran = Ran(package, in [Program(package, "wide")]);
+    suite.Expect("High class IDs preserve interface dispatch, results and options", Is(in ran.Output, "199 126 100\n"),
+        Shown(in Clip(in ran.Output, 100)));
+}
+
+public void CompilerTables(ref Suite suite, string work) {
+    LateImports(ref suite, work);
+    DenseTables(ref suite, work);
+    WideClasses(ref suite, work);
+}
+
+public void ReturnedPlaces(ref Suite suite, string work) {
+    Put(work, "fields.slurb", Fixture("returned_places/fields.slurb"));
+    Drive(work, in ["build", "fields.slurb"]);
+    let result = TriedWith(work, in [Program(work, "fields")], "count");
+    suite.Expect("Returning shared fields keeps no ownerless cells",
+        result.Status == 0 && Is(in result.Errors, "heap live 0\n"), Shown(in Clip(in result.Errors, 100)));
+    let bad = Fixture("returned_places/bad.slurb");
+    foreach (expression in ["\"constant\"", "n.Name.Copy()"]) {
+        Put(work, "fields.slurb", Swap(bad, "@EXPRESSION@", expression.Copy()));
+        let refused = TryDrive(work, in ["check", "fields.slurb"]);
+        suite.Expect($"Reject borrowed result from {expression}",
+            refused.Status == 1 && Holds(in refused.Errors, "borrowed return requires a place"),
+            Shown(in Clip(in refused.Errors, 140)));
+    }
+}
+
+// One use of a loan and whether the checker must accept it.
+class Borrow {
+    public string Label;
+    public bool Valid;
+    public string Body;
+    public Borrow(string label, bool valid, string body) { Label = label; Valid = valid; Body = body; }
+}
+
+public void Reborrows(ref Suite suite, string work) {
+    let program = Fixture("reborrows/loans.slurb");
+    let choose = "let r = Either(in x, in y, false); ";
+    let borrow = "let r = Relay(ref x); ";
+    let cases = [Borrow("First owner in a later argument", false, $"{choose}Touch(in r, ref x);"),
+        Borrow("Second owner in a later argument", false, $"{choose}Touch(in r, ref y);"),
+        Borrow("Independent owner in a later argument", true, $"{choose}Touch(in r, ref z);"),
+        Borrow("Active exclusive child", false, $"{borrow}let s = Forward(ref r); *r = 4; *s = 3;"),
+        Borrow("Last use of exclusive child", true, $"{borrow}let s = Forward(ref r); *s = 4; *r = 3;"),
+        Borrow("Shared child prevents write", false, $"{borrow}let s = Read(in r); *r = 4; let k = *s;"),
+        Borrow("Shared child permits read", true, $"{borrow}let s = Read(in r); let k = *r + *s;")];
+    foreach (item in cases) {
+        Put(work, "loans.slurb", Swap(program, "@BODY@", item.Body));
+        let result = TryDrive(work, in ["check", "loans.slurb"]);
+        suite.Expect(item.Label, result.Status == (item.Valid ? 0 : 1) &&
+            (item.Valid || Holds(in result.Errors, "conflicting live loan")), Shown(in Clip(in result.Errors, 160)));
+    }
+}
+
+public void GenericMoves(ref Suite suite, string work) {
+    Put(work, "move.slurb", Fixture("generic_moves/move.slurb"));
+    Drive(work, in ["build", "move.slurb"]);
+    let result = TriedWith(work, in [Program(work, "move")], "count");
+    suite.Expect("Generic field moves drop each owner once",
+        result.Status == 0 && Is(in result.Output, "drop a\ndrop c\ndrop d\nb e\nfoo1\ndrop e\ndrop b\n") &&
+        Is(in result.Errors, "heap live 0\n"),
+        $"({result.Status}, {Shown(in result.Output)}, {Shown(in Clip(in result.Errors, 150))})");
+    Put(work, "move.slurb", Fixture("generic_moves/twice.slurb"));
+    let refused = TryDrive(work, in ["check", "move.slurb"]);
+    suite.Expect("Generic field cannot move twice", refused.Status == 1 && Holds(in refused.Errors, "use after move"),
+        Shown(in Clip(in refused.Errors, 150)));
+}
+
+// The cases file holds a label, "accept" or "reject" and one line of
+// code for each case, with an empty line between cases.
+void CheckerCases(ref Suite suite, string work) {
+    let lines = Lines(in ReadFile(Under("compiler/tests/regressions/semantics/cases.txt")));
+    let mut at = 0;
+    while (at < lines.Count) {
+        if (lines[at] == "") { at += 1; continue; }
+        Must(at + 2 < lines.Count && (lines[at + 1] == "accept" || lines[at + 1] == "reject"), "semantics/cases.txt: incomplete case");
+        let label = lines[at].Copy();
+        let valid = lines[at + 1] == "accept";
+        let code = Swap(lines[at + 2].Copy(), "@MAIN@", EntryPoint());
+        at += 3;
+        Put(work, "demo.slurb", $"module Demo; {code}");
+        let result = TryDrive(work, in ["check", "demo.slurb"]);
+        suite.Expect(label, result.Status == (valid ? 0 : 1),
+            $"check exit {result.Status} {Trailing(Lossy(in Stripped(in result.Errors)), "demo.slurb")}");
+    }
+}
+
+// A name another file of the module imports, defined and used in one line each.
+class Local {
+    public string Name;
+    public string Definition;
+    public string Use;
+    public Local(string name, string definition, string use) { Name = name; Definition = definition; Use = use; }
+}
+
+public void Semantics(ref Suite suite, string work) {
+    CheckerCases(ref suite, work);
+    let text = Fixture("semantics/text.slurb");
+    foreach (method in ["Graphemes", "NormalizeNfc"]) {
+        Put(work, "demo.slurb", Swap(text, "@METHOD@", method.Copy()));
+        let result = TryDrive(work, in ["check", "demo.slurb"]);
+        suite.Expect($"C6 Table-free text diagnostic for {method}",
+            result.Status == 1 && Holds(in result.Errors, "no Unicode tables"), $"{result.Status}");
+    }
+    let app = Package(work, "scope", in ["imports.slurb", "main.slurb", "lib.slurb"], "exe", "");
+    Put(app, "imports.slurb", Fixture("semantics/imports.slurb"));
+    Put(app, "main.slurb", Fixture("semantics/main.slurb"));
+    Put(app, "lib.slurb", Fixture("semantics/lib.slurb"));
+    let sibling = TryDrive(app, in ["build"]);
+    suite.Expect("C4 A sibling file must import Add itself", sibling.Status == 1, $"build exit {sibling.Status}");
+    Put(app, "main.slurb", Fixture("semantics/imported.slurb"));
+    Drive(app, in ["build"]);
+    Ran(app, in [Program(app, "scope")]);
+    let locals = [Local("Pair", "public class Pair { public int A; public Pair(int a) { A=a; } }", "let p = Pair(3); return p.A;"),
+        Local("Num", "public static let Num: int = 3;", "return Num;"),
+        Local("Tone", "public enum Tone { Cold, Warm }", "let t: Tone = Tone.Cold; return 1;")];
+    foreach (item in locals) {
+        let directive = $"import Lib.{item.Name}; ";
+        Put(app, "lib.slurb", $"module Lib; {item.Definition}");
+        Put(app, "imports.slurb", $"module App; {directive}int X() => 2;");
+        Put(app, "main.slurb", Join(in ["module App; ", EntryPoint(), " { ", item.Use.Copy(), " }"], ""));
+        let rejected = TryDrive(app, in ["check"]);
+        Put(app, "main.slurb", Join(in ["module App; ", directive, EntryPoint(), " { ", item.Use.Copy(), " }"], ""));
+        Drive(app, in ["check"]);
+        suite.Expect($"C4 File-local import of {item.Name}",
+            rejected.Status == 1 && Holds(in rejected.Errors, "main.slurb"), $"{rejected.Status}");
+    }
+}
+
+public void Runtime(ref Suite suite, string work) {
+    Put(work, "split.slurb", Fixture("runtime/split.slurb"));
+    Drive(work, in ["build", "split.slurb"]);
+    let mut steady = true;
+    let mut counts = Vector<string>();
+    foreach (rounds in [3, 9, 1000]) {
+        let result = RanWith(work, in [Program(work, "split"), $"{rounds}"], "count");
+        let live = NumbersAfter(in result.Errors, "heap live ");
+        Must(live.Count > 0, "the runtime did not count its heap");
+        if (live[0] != 0) { steady = false; }
+        counts.Add($"{rounds}: {live[0]}");
+    }
+    suite.Expect("C5 SplitAtMut has steady live allocations", steady, Join(in ["{", Join(in counts, ", "), "}"], ""));
+}
+
+public void ExpandingHeap(ref Suite suite, string work) {
+    // Force several simultaneously live mappings and an individual size
+    // class above 64 MiB. Repeat to exercise discard and recommit.
+    let mut large = Vector<byte>();
+    large.Reserve(33554433);
+    large.Add((byte)65);
+    PutZeros(ref large, 33554431);
+    large.Add((byte)90);
+    File.WriteBytes(Combine(work, "large.bin"), large);
+    Put(work, "expand.slurb", Fixture("expanding_heap/expand.slurb"));
+    Drive(work, in ["build", "expand.slurb"]);
+    foreach (mode in ["", "count"]) {
+        let result = TriedWith(work, in [Program(work, "expand")], mode.Copy());
+        suite.Expect($"Growing heap {(mode == "" ? "reuse" : mode)}",
+            result.Status == 0 && Is(in result.Errors, mode == "" ? "" : "heap live 0\n"),
+            $"({result.Status}, {Shown(in Clip(in result.Errors, 120))})");
+    }
+}

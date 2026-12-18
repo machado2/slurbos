@@ -1,0 +1,6 @@
+module Lib;
+public in int Forward(in int a) => a;
+public in int Either(in int a, in int b, bool first) { if (first) { return a; } return b; }
+public ref int Select(ref int a, ref int b, bool first) { if (first) { return a; } return b; }
+public ref int Target(in int a, ref int b) => b;
+public in T Pick<T>(in T a, in T b, bool first) { if (first) { return a; } return b; }

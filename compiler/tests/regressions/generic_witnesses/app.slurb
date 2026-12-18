@@ -1,0 +1,20 @@
+module App;
+import Lib.Points; import Lib.Pair; import Lib.Calls; import Lib.Score; import Lib.Echo;
+import Lib.IntRead; import Lib.Convert; import Lib.ReadBoth;
+import Lib.Add; import Lib.Simple; import Lib.First; import Lib.Second; import Lib.Sum;
+int Direct(in Calls<string> c) => c.Add("hello", Points(8));
+int Reader(in IntRead r) => r.Read(0);
+int Converted(in Convert<string> c) => c.Echo("hi", 15);
+class Mine<T> : Convert<T> {
+    public Mine() {}
+    public B Echo<B>(T item, B value) => value;
+}
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let v = Pair<Points, string>(Points(9));
+    let n = Sum(in v, "z");
+    let r = ReadBoth();
+    let mine = Mine<string>();
+    Print($"{Add(in v)} {Direct(in v)} {n} {Simple(in v)} {Reader(in r)} {First(in r)} {Second(in r)} {Converted(in r)} {Second(in mine)}\n");
+    return 0;
+}

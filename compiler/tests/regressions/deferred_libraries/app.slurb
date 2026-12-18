@@ -1,0 +1,32 @@
+module App;
+import Late.Factor;
+import Late.Add;
+import Late.Identity;
+int Read(int n) => Add(n);
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    Print("main\n");
+    if (args.Count == 0) { return 0; }
+    if (args.Count == 1) { Print($"{Factor} {Add(5)}\n"); return 0; }
+    if (args.Count == 2) {
+        let a = start Identity<string>("joined");
+        let r = wait a;
+        Print($"{r.OrPropagate()} {Add(9)}\n");
+        return 0;
+    }
+    if (args.Count == 3) {
+        let a = start Read(10);
+        let b = start Read(20);
+        let x = wait a;
+        let y = wait b;
+        Print($"{x.OrPropagate()} {y.OrPropagate()}\n");
+        return 0;
+    }
+    let a = spawn Read(3);
+    let b = spawn Read(4);
+    let z = Add(5);
+    let x = wait a;
+    let y = wait b;
+    Print($"{x.OrPropagate()} {y.OrPropagate()} {z}\n");
+    return 0;
+}

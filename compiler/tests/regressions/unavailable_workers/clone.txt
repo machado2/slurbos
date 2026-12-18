@@ -1,0 +1,14 @@
+; Synthetic EAGAIN once, then exercise normal recovery.
+section .data
+..@test_@LABEL@: db 1
+section .text
+    xor eax,eax
+    xchg al,[rel ..@test_@LABEL@]
+    test al,al
+    jz .real_clone
+    mov rax,-11
+    jmp .cloned
+.real_clone:
+    mov eax,56
+    system
+.cloned:

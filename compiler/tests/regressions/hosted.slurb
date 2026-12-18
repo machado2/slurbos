@@ -1,0 +1,175 @@
+// Probes below the language: a runtime whose first threads cannot be
+// created, sessions of the hosted kernel, and kernel entries linked
+// against the kernel's own objects.
+module SystemProbes;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Compiler;
+import Host.DriverProgram;
+import Host.Tool;
+import Host.Combine;
+import Host.Leaf;
+import Host.CreateFolder;
+import Host.MakeFolders;
+import Host.MarkExecutable;
+import Host.CopyFile;
+import Host.Sorted;
+import Host.ReadFile;
+import Host.TextOf;
+import Host.Bytes;
+import Host.Join;
+import Host.Lines;
+import Host.Outcome;
+import Build.Core;
+import Build.Hosted;
+import Build.Shell;
+import Build.SeedSources;
+import Build.PlatformSources;
+import Build.Translated;
+import Build.Link;
+import Regress.Suite;
+import Regress.Must;
+import Regress.Launch;
+import Regress.Tried;
+import Regress.Put;
+import Regress.Fixture;
+import Regress.Swap;
+import Regress.Program;
+import Regress.Is;
+import Regress.Find;
+import Regress.Holds;
+import Regress.Excerpt;
+import Regress.Stripped;
+import Regress.Shown;
+import Regress.Both;
+import Regress.NumbersAfter;
+
+// An include of the runtime with the thread creation after a label made
+// to fail once, then to go on as it is written.
+string FailingOnce(string name, string label) {
+    let body = ReadFile(Under($"compiler/runtime/{name}"));
+    let call = "    mov eax,56\n    system";
+    let begin = Find(in body, $"{label}:\n", 0);
+    Must(begin >= 0, $"{name}: no {label}");
+    let at = Find(in body, call, begin);
+    Must(at >= 0, $"{name}: {label} creates no thread");
+    let lines = Lines(in ReadFile(Under("compiler/tests/regressions/unavailable_workers/clone.txt")));
+    let replacement = Swap(Join(in lines, "\n"), "@LABEL@", label);
+    return $"{TextOf(in body, 0, at)}{replacement}{TextOf(in body, at + Bytes(call).Count, body.Count)}";
+}
+
+// The driver finds what it assembles above its own program. A copy of it
+// in a tree of its own assembles that tree's runtime.
+string PrivateDriver(string tree) {
+    foreach (folder in ["compiler/mvp", "compiler/bootstrap/src", "compiler/runtime"]) {
+        let mut target = tree;
+        foreach (part in folder.Split("/")) { target = Combine(target, part); }
+        MakeFolders(target);
+        foreach (name in Sorted(Under(folder.Copy()))) {
+            if (!name.EndsWith(".asm") && !name.EndsWith(".inc")) { continue; }
+            if (folder == "compiler/runtime" && name == "pool.inc") { Put(target, "pool.inc", FailingOnce("pool.inc", "pool_create")); }
+            else if (folder == "compiler/runtime" && name == "tasks.inc") { Put(target, "tasks.inc", FailingOnce("tasks.inc", "start_worker")); }
+            else { CopyFile(Combine(Under(folder.Copy()), name.Copy()), Combine(target, name.Copy())); }
+        }
+    }
+    let bin = Combine(tree, "bin");
+    MakeFolders(bin);
+    let driver = Combine(bin, Leaf(DriverProgram()));
+    CopyFile(DriverProgram(), driver);
+    MarkExecutable(driver);
+    return driver;
+}
+
+// Assemble a private runtime with the first thread creation forced to
+// fail in each pool. Leave the system and the normal runtime untouched.
+public void UnavailableWorkers(ref Suite suite, string work) {
+    Put(work, "unavailable.slurb", Fixture("unavailable_workers/unavailable.slurb"));
+    Put(work, "input", "test");
+    let driver = PrivateDriver(Combine(work, "tree"));
+    Launch(work, in [driver, "build", "unavailable.slurb"], in Vector<byte>(), true, 60, "SLURB_COMPILER", Compiler());
+    let result = Launch(work, in [Program(work, "unavailable")], in Vector<byte>(), true, 15, "SLURB_HEAP", "count");
+    suite.Expect("Recovery after root and I/O worker creation failures",
+        Is(in result.Output, "1 2 3 4 5\n") && Is(in result.Errors, "heap live 0\n"), Both(in result));
+}
+
+// What the hosted kernel prints for the lines typed at its shell.
+Vector<byte> Session(string work, string lines) {
+    let ran = Launch(work, in [Shell()], in Bytes($"{lines}\nhalt\n"), true, 60, "", "");
+    return ran.Output.Clone();
+}
+
+void KeepsFile(ref Suite suite, string work, string name, string command) {
+    let transcript = Session(work, $"write {name} note\ncat {name}\n{command}\ncat {name}");
+    let after = Excerpt(in transcript, $"> cat {name}\n", "\n> ");
+    suite.Expect($"K1 {command} preserves a pre-existing file named {name}", Is(in after, "note"), Shown(in after));
+}
+
+public void ShellTests(ref Suite suite, string work) {
+    KeepsFile(ref suite, work, "cap", "handles");
+    KeepsFile(ref suite, work, "ledger", "ledger");
+    let pages = Session(work, "stats\nserve\ncall 5\nstats\npages\nstats\ncall 7\nstop\nstats\npages\nstats");
+    let counts = NumbersAfter(in pages, "pages free ");
+    let mut shown = Vector<string>();
+    foreach (count in counts) { shown.Add($"{count}"); }
+    suite.Expect("K2 Page probe preserves ownership with a resident service",
+        counts.Count == 5 && counts[0] == counts[3] && counts[3] == counts[4] && counts[1] == counts[2] &&
+        Holds(in pages, "total 12\n"), $"[{Join(in shown, ", ")}]");
+    let resolved = Session(work, "write hello SLX1this_is_an_ordinary_file_with_32_or_more_characters\nwhich hello\nrun hello");
+    let booted = Holds(in resolved, "which hello\nboot\n");
+    suite.Expect("K3 which and run resolve the same program",
+        (booted && Holds(in resolved, "Hello, world!\n")) || (!booted && Holds(in resolved, "not executable\n")),
+        Shown(in Excerpt(in resolved, "> which hello\n", "\n> halt")));
+}
+
+// Assemble a compiled kernel module in the folder that holds its assembly.
+string Assembled(string folder, string name) {
+    let output = Combine(folder, $"{name}{ObjectSuffix()}");
+    let mut command = Vector<string>();
+    foreach (word in ["nasm", "-Werror", "--reproducible", "-f", HostName() == "linux" ? "elf64" : "win64"]) { command.Add(word.Copy()); }
+    foreach (include in [SeedSources(), Under("compiler/mvp"), PlatformSources(), folder.Copy()]) { command.Add($"-I{include}/"); }
+    command.Add($"-DTARGET='{HostName()}-x64'");
+    command.Add("-o");
+    command.Add(output);
+    command.Add($"{name}.asm");
+    Tool(in command, folder);
+    return output;
+}
+
+// Link temporary KernelMain replacements against the objects of the
+// hosted kernel. The two probes touch only the private RAM disk and the
+// test process's own channels.
+public void CoreTests(ref Suite suite, string work) {
+    let objects = Combine(work, "objects");
+    Must(CreateFolder(objects), $"{objects}: cannot create the folder");
+    let core = Core();
+    let mut names = Vector<string>();
+    names.Add("platform");
+    names.Add("hostproc");
+    foreach (name in Hosted()) { names.Add(name.Copy()); }
+    names.Add("twinend");
+    let mut i = 0;
+    while (i < core.Count - 1) { names.Add(core[i].Copy()); i += 1; }
+    names.Add("digest");
+    names.Add("hello");
+    let mut others = Vector<string>();
+    foreach (name in names) {
+        let file = $"{name}{ObjectSuffix()}";
+        CopyFile(Combine(Output(), file), Combine(objects, file));
+        others.Add(Combine(objects, file));
+    }
+    foreach (probe in ["channel_close", "scrub"]) {
+        let name = probe.Copy();
+        Put(objects, $"{name}.slurb", Fixture($"core_tests/{name}.slurb"));
+        Translated(Compiler(), Combine(objects, $"{name}.slurb"), Combine(objects, $"{name}.asm"));
+        let mut linked = others.Clone();
+        linked.Add(Assembled(objects, name.Copy()));
+        let image = Combine(objects, $"{name}{Exe()}");
+        Link(image, in linked, HostName(), true);
+        let result = Tried(work, in [image.Copy()]);
+        suite.Expect(name == "channel_close" ? "K4 Sender exit wakes receiver" : "K5 Scrub isolates damaged bytes",
+            result.Status == 0, $"exit {result.Status} {Shown(in Stripped(in result.Output))}");
+    }
+}

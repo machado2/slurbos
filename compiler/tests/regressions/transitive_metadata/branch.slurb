@@ -1,0 +1,2 @@
+module Branch; import Leaf.Item;
+public class Twig<T> { public Item<T> Child; public Twig(T v) { Child = Item<T>(v); } }

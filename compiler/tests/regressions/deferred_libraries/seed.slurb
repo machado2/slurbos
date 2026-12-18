@@ -1,0 +1,4 @@
+module Seed;
+static let N: int = First();
+int First() { Print("seed\n"); return 7; }
+public int SeedValue(int n) => N + n;

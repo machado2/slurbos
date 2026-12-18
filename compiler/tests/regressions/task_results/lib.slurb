@@ -1,0 +1,8 @@
+module Provider;
+public T Identity<T>(T x) { Task.Yield(); return x; }
+public Vector<T> Pack<T>(T x) {
+    let mut v = Vector<T>();
+    v.Add(x);
+    return v;
+}
+public Thread<Vector<int>> Go(int n) => spawn Pack(n);

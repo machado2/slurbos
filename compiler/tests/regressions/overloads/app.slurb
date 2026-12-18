@@ -1,0 +1,1 @@
+module App; import Lib.F; [OnUnhandled(Std.ReportUnhandled)] int Main() { let n: long = 4; return F(n) + F(1) - 3; }

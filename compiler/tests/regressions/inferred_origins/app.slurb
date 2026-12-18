@@ -1,0 +1,14 @@
+module App;
+import Lib.Either;
+import Lib.Pick;
+import Lib.Second;
+import Lib.Forward;
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+    let mut x = 3; let mut y = 5; let mut z = 7;
+    let a = Either(in x, in y, in z, false); y = 6;
+    let one = *a; let b = Forward(in x, in y, in z); x = 9;
+    let c = Pick(in x, in y);
+    let value = one + *b + *c;
+    let d = Second(ref y, ref z); y = 11; *d = 8;
+    return value + y + z - 41;
+}

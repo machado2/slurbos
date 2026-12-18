@@ -1,0 +1,6 @@
+module Late;
+import Seed.SeedValue;
+public static let Factor: int = Prepare();
+int Prepare() { Task.Yield(); Print("late\n"); return SeedValue(1); }
+public int Add(int n) => Factor + n;
+public T Identity<T>(T n) { Task.Yield(); return n; }

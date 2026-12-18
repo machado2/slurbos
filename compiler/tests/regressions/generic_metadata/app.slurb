@@ -1,0 +1,9 @@
+module App;
+import Lib.Source; import Lib.Adapter; import Lib.Choose; import Lib.Probe; import Lib.Nested;
+class Feed : Source<int> { public Feed() {} public int Read() => 7; }
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+    let adapter = Adapter();
+    Assert(Choose(1, 2) + Probe(in Feed()) == adapter.Read());
+    Assert(Nested("x") == "Vector<string>");
+    return 0;
+}

@@ -1,0 +1,433 @@
+// What every probe of the regression suite shares: the record of its
+// expectations, programs run in a folder, temporary packages, the texts
+// kept beside the suite, and the metadata of built libraries.
+module Regress;
+import Host.Stop;
+import Host.Under;
+import Host.HostName;
+import Host.Exe;
+import Host.DriverProgram;
+import Host.Windows;
+import Host.Combine;
+import Host.CreateFolder;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.Text;
+import Host.TextOf;
+import Host.Bytes;
+import Host.Append;
+import Host.Join;
+import Host.Lines;
+import Host.Table;
+import Host.BytesAt;
+import Host.Cut;
+import Host.Outcome;
+import Host.Capture;
+import Host.CaptureWith;
+import Host.Json;
+import Host.Encode;
+import Host.DecodeUnits;
+import Host.EncodeUnit;
+import Host.Shapes;
+
+// The expectations of a run, counted as they are printed.
+public class Suite {
+    public int Total;
+    public Vector<string> Failures;
+    public Suite() { Total = 0; Failures = Vector<string>(); }
+    public mut void Expect(string label, bool passed, string evidence) {
+        Total += 1;
+        if (!passed) { Failures.Add(label); }
+        Print($"{(passed ? "PASS" : "FAIL")}  {label}  {evidence}\n");
+    }
+}
+
+// The entry every embedded program declares.
+public string EntryPoint() => "[OnUnhandled(Std.ReportUnhandled)] int Main()";
+
+// A condition of the suite itself. Its failure is not a regression.
+public void Must(bool ok, string message) {
+    if (!ok) { fail Stop(message); }
+}
+
+Outcome Captured(in Vector<string> command, string folder, in Vector<byte> input, int limit, string name, string value) {
+    if (name == "") { return Capture(in command, folder, in input, limit); }
+    return CaptureWith(in command, folder, in input, limit, name, value);
+}
+
+// Run a program in a folder with the bytes as its input and keep what it
+// writes. A name sets one variable of its environment. A program that
+// must pass and fails, or one that outlives its seconds, stops the suite.
+public Outcome Launch(string folder, in Vector<string> command, in Vector<byte> input, bool must, int seconds,
+    string name, string value) {
+    let ran = Captured(in command, folder, in input, seconds * 1000, name, value);
+    if (ran.Expired()) { fail Stop($"{Join(in command, " ")}: took longer than {seconds} s"); }
+    if (must && ran.Status != 0) {
+        fail Stop($"{Join(in command, " ")}: exit {ran.Status}\n{ran.Complained()}{ran.Said()}");
+    }
+    return ran;
+}
+
+public Outcome Ran(string folder, in Vector<string> command) =>
+    Launch(folder, in command, in Vector<byte>(), true, 60, "", "");
+
+public Outcome Tried(string folder, in Vector<string> command) =>
+    Launch(folder, in command, in Vector<byte>(), false, 60, "", "");
+
+// The same with the heap mode of the runtime chosen for that program.
+public Outcome RanWith(string folder, in Vector<string> command, string heap) =>
+    Launch(folder, in command, in Vector<byte>(), true, 60, "SLURB_HEAP", heap);
+
+public Outcome TriedWith(string folder, in Vector<string> command, string heap) =>
+    Launch(folder, in command, in Vector<byte>(), false, 60, "SLURB_HEAP", heap);
+
+Vector<string> DriverCommand(in Vector<string> words) {
+    let mut command = Vector<string>();
+    command.Add(DriverProgram());
+    foreach (word in words) { command.Add(word.Copy()); }
+    return command;
+}
+
+// The compiler driver in a package folder: it must succeed, or it may fail.
+public Outcome Drive(string folder, in Vector<string> words) => Ran(folder, in DriverCommand(in words));
+
+public Outcome TryDrive(string folder, in Vector<string> words) => Tried(folder, in DriverCommand(in words));
+
+// A build that may take longer than most.
+public Outcome DriveWithin(string folder, in Vector<string> words, int seconds) =>
+    Launch(folder, in DriverCommand(in words), in Vector<byte>(), true, seconds, "", "");
+
+// Write a text as a file of a folder.
+public void Put(string folder, string name, string text) {
+    WriteText(Combine(folder, name), text);
+}
+
+// A text kept beside the suite, named from the suite's folder.
+public string Fixture(string name) => Text(in ReadFile(Under($"compiler/tests/regressions/{name}")));
+
+Vector<byte> Exchanged(in Vector<byte> data, string old, string with, int most) {
+    let mark = Bytes(old);
+    let mut out = Vector<byte>();
+    let mut at = 0;
+    let mut done = 0;
+    while (at < data.Count) {
+        if ((most == 0 || done < most) && BytesAt(in data, at, in mark)) {
+            Append(ref out, with);
+            at += mark.Count;
+            done += 1;
+        } else {
+            out.Add(data[at].Copy());
+            at += 1;
+        }
+    }
+    // A variant that changes nothing would test the original again.
+    if (done == 0) { fail Stop($"nothing to replace: {old}"); }
+    return out;
+}
+
+// The text with every occurrence of a part replaced, or only the first.
+// The part must occur.
+public string Swap(string text, string old, string with) => Text(in Exchanged(in Bytes(text), old, with, 0));
+
+public string SwapFirst(string text, string old, string with) => Text(in Exchanged(in Bytes(text), old, with, 1));
+
+// The same for bytes that need not be text.
+public Vector<byte> SwapBytes(in Vector<byte> data, string old, string with) => Exchanged(in data, old, with, 0);
+
+// The text before the first occurrence of a mark, the text after it, and
+// the text from it on. The mark must occur.
+int Mark(in Vector<byte> data, string mark) {
+    let at = Find(in data, mark, 0);
+    if (at < 0) { fail Stop($"a text lacks {mark}"); }
+    return at;
+}
+
+public string Until(string text, string mark) {
+    let data = Bytes(text);
+    return TextOf(in data, 0, Mark(in data, mark));
+}
+
+public string Past(string text, string mark) {
+    let data = Bytes(text);
+    return TextOf(in data, Mark(in data, mark) + Bytes(mark).Count, data.Count);
+}
+
+public string From(string text, string mark) {
+    let data = Bytes(text);
+    return TextOf(in data, Mark(in data, mark), data.Count);
+}
+
+// The text after the last occurrence of a mark, or all of it.
+public string Trailing(string text, string mark) {
+    let data = Bytes(text);
+    let mut first = 0;
+    let mut at = Find(in data, mark, 0);
+    while (at >= 0) {
+        first = at + Bytes(mark).Count;
+        at = Find(in data, mark, first);
+    }
+    return TextOf(in data, first, data.Count);
+}
+
+// A sample of the conformance suite.
+public string Sample(string name) => Text(in ReadFile(Under($"compiler/tests/conformance/{name}.slurb")));
+
+// A new package folder with one target of its own name. A dependency is
+// the sibling package of that name and its library target.
+public string Package(string parent, string name, in Vector<string> sources, string kind, string dependency) {
+    let folder = Combine(parent, name);
+    Must(CreateFolder(folder), $"{folder}: cannot create the package folder");
+    let mut quoted = Vector<string>();
+    foreach (source in sources) { quoted.Add($"'{source}'"); }
+    let mut needs = "";
+    if (dependency != "") {
+        needs = Join(in ["[dependencies]\n", dependency, "={path=\"../", dependency, "\",target=\"", dependency, "\"}\n"], "");
+    }
+    let entry = kind == "exe" ? "entry=\"App.Main\"\n" : "";
+    let head = $"[package]\nname=\"{name}\"\nversion=\"0.1.0\"\n{needs}";
+    Put(folder, "slurb.toml", $"{head}[[target]]\nname=\"{name}\"\nkind=\"{kind}\"\nsources=[{Join(in quoted, ", ")}]\n{entry}");
+    return folder;
+}
+
+string Installed(string package) => Combine(Combine(package, "build"), "slurb");
+
+// Where the driver puts a package's program and a library.
+public string Program(string package, string name) => Combine(Installed(package), $"{name}{Exe()}");
+
+public string Library(string package, string name) =>
+    Combine(Installed(package), Windows() ? $"{name}.dll" : $"lib{name}.so");
+
+// Whether the bytes are exactly a text.
+public bool Is(in Vector<byte> data, string text) => data == Bytes(text);
+
+// Where a text first appears in the bytes at or after a position, or -1.
+public int Find(in Vector<byte> data, string text, int from) {
+    let mark = Bytes(text);
+    if (mark.Count == 0) { return from; }
+    let first = mark[0].Copy();
+    let mut at = from;
+    while (at + mark.Count <= data.Count) {
+        if (data[at] == first && BytesAt(in data, at, in mark)) { return at; }
+        at += 1;
+    }
+    return -1;
+}
+
+public bool Holds(in Vector<byte> data, string text) => Find(in data, text, 0) >= 0;
+
+// How often a text appears, counting no byte twice.
+public int Count(in Vector<byte> data, string text) {
+    let size = Bytes(text).Count;
+    let mut count = 0;
+    let mut at = Find(in data, text, 0);
+    while (at >= 0) {
+        count += 1;
+        at = Find(in data, text, at + size);
+    }
+    return count;
+}
+
+// The first bytes, at most so many.
+public Vector<byte> Clip(in Vector<byte> data, int most) => Cut(in data, 0, data.Count < most ? data.Count : most);
+
+// The last bytes, at most so many.
+public Vector<byte> Ending(in Vector<byte> data, int most) => Cut(in data, data.Count < most ? 0 : data.Count - most, data.Count);
+
+// The bytes after the last occurrence of one text, up to the next
+// occurrence of another. Without the first they start at the beginning,
+// and without the second they run to the end.
+public Vector<byte> Excerpt(in Vector<byte> data, string after, string before) {
+    let mut first = 0;
+    let mut at = Find(in data, after, 0);
+    while (at >= 0) {
+        first = at + Bytes(after).Count;
+        at = Find(in data, after, first);
+    }
+    let end = Find(in data, before, first);
+    return Cut(in data, first, end < 0 ? data.Count : end);
+}
+
+// The bytes without the blanks and line ends at either end.
+public Vector<byte> Stripped(in Vector<byte> data) {
+    let mut first = 0;
+    let mut end = data.Count;
+    while (first < end && (data[first] == 32 || (data[first] >= 9 && data[first] <= 13))) { first += 1; }
+    while (end > first && (data[end - 1] == 32 || (data[end - 1] >= 9 && data[end - 1] <= 13))) { end -= 1; }
+    return Cut(in data, first, end);
+}
+
+void Escaped(ref Vector<byte> out, int value) {
+    let digits = Bytes("0123456789abcdef");
+    Append(ref out, "\\x");
+    out.Add(digits[value / 16].Copy());
+    out.Add(digits[value % 16].Copy());
+}
+
+// Bytes as evidence: printable ones as they are and escapes for the rest,
+// between quotes after a b.
+public string Shown(in Vector<byte> data) {
+    let mut single = false;
+    let mut paired = false;
+    foreach (b in data) {
+        if (b == 39) { single = true; }
+        if (b == 34) { paired = true; }
+    }
+    let quote = single && !paired ? 34 : 39;
+    let mut out = Vector<byte>();
+    out.Add((byte)98);
+    out.Add((byte)quote);
+    foreach (b in data) {
+        let c = (int)b;
+        if (c == 92 || c == quote) { out.Add((byte)92); out.Add(b); }
+        else if (c == 10) { Append(ref out, "\\n"); }
+        else if (c == 13) { Append(ref out, "\\r"); }
+        else if (c == 9) { Append(ref out, "\\t"); }
+        else if (c >= 32 && c < 127) { out.Add(b); }
+        else { Escaped(ref out, c); }
+    }
+    out.Add((byte)quote);
+    return Text(in out);
+}
+
+// A truth value as evidence.
+public string Truth(bool value) => value ? "True" : "False";
+
+public string ShownText(string text) => Shown(in Bytes(text));
+
+// What a program wrote to both streams.
+public string Both(in Outcome ran) => $"({Shown(in ran.Output)}, {Shown(in ran.Errors)})";
+
+// The numbers that follow each occurrence of a text.
+public Vector<long> NumbersAfter(in Vector<byte> data, string text) {
+    let size = Bytes(text).Count;
+    let mut found = Vector<long>();
+    let mut at = Find(in data, text, 0);
+    while (at >= 0) {
+        let mut i = at + size;
+        let mut value: long = 0;
+        while (i < data.Count && data[i] >= 48 && data[i] <= 57) {
+            value = value * 10 + ((long)data[i].Copy() - 48);
+            i += 1;
+        }
+        if (i > at + size) { found.Add(value); }
+        at = Find(in data, text, i > at + size ? i : at + 1);
+    }
+    return found;
+}
+
+// The metadata section of a library image.
+public Vector<byte> Section(string work, string library, string name) {
+    let section = Combine(work, name);
+    Ran(work, in ["objcopy", "-O", "binary", "-j", ".slmeta", library, section]);
+    return ReadFile(section);
+}
+
+// The unit of one module among those a metadata section holds.
+public Json UnitOf(in Vector<byte> blob, string home) {
+    foreach (unit in DecodeUnits(in blob, HostName())) {
+        if (unit.Member("module") == home) { return unit.Clone(); }
+    }
+    fail Stop($"no unit of module {home}");
+}
+
+void Decoding(in Vector<byte> blob) {
+    let units = DecodeUnits(in blob, HostName());
+}
+
+void Encoding(in Json record) {
+    let bytes = EncodeUnit(in record, HostName());
+}
+
+// Whether a section is refused as malformed. Any other failure is the
+// suite's own.
+public bool Undecodable(in Vector<byte> blob) {
+    let read = try Decoding(in blob);
+    let mut refused = false;
+    read catch (e) => {
+        if (!e.Is<Stop>()) { fail e; }
+        refused = true;
+    };
+    return refused;
+}
+
+// Whether a unit is refused as inconsistent when it is written.
+public bool Unencodable(in Json record) {
+    let made = try Encoding(in record);
+    let mut refused = false;
+    made catch (e) => {
+        if (!e.Is<Stop>()) { fail e; }
+        refused = true;
+    };
+    return refused;
+}
+
+// Where the record with a given text member is in a list.
+public int Position(in Json list, string key, string value) {
+    let mut i = 0;
+    while (i < list.Size()) {
+        if (list.At(i).Member(key) == value) { return i; }
+        i += 1;
+    }
+    fail Stop($"no record with {key} {value}");
+}
+
+public Json Named(in Json list, string key, string value) => list.At(Position(in list, key, value)).Clone();
+
+// A value as evidence: a text as it is, anything else as JSON.
+public string Plain(in Json value) => value.Kind == 3 ? value.Text() : Text(in Encode(in value));
+
+// One member of every record of a list, with commas between.
+public string Column(in Json list, string key) {
+    let mut values = Vector<string>();
+    foreach (item in list.Items) { values.Add(Plain(item.Get(key))); }
+    return Join(in values, ",");
+}
+
+// A value in the notation of the evidence: a text between quotes.
+string Noted(in Json value) => value.Kind == 3 ? $"'{value.Text()}'" : Text(in Encode(in value));
+
+// Two members of every record of a list as pairs. With chosen, only the
+// records whose member of that name is true.
+public string Mapping(in Json list, string key, string value, string chosen) {
+    let mut pairs = Vector<string>();
+    foreach (item in list.Items) {
+        if (chosen == "" || item.Get(chosen).Bool()) { pairs.Add($"{Noted(item.Get(key))}: {Noted(item.Get(value))}"); }
+    }
+    return Join(in ["{", Join(in pairs, ", "), "}"], "");
+}
+
+// The texts of a list with commas between.
+public string Texts(in Json list) {
+    let mut values = Vector<string>();
+    foreach (item in list.Items) { values.Add(item.Text()); }
+    return Join(in values, ",");
+}
+
+// A copy of a unit with one member of one record of a table replaced.
+public Json Altered(in Json unit, string table, int index, string key, Json value) {
+    let mut copy = unit.Clone();
+    copy.GetMut(table).Items.GetMut(index).Set(key, value);
+    return copy;
+}
+
+// A copy of a unit with one member of a function's record replaced.
+public Json WithFunction(in Json unit, string name, string key, Json value) =>
+    Altered(in unit, "functions", Position(unit.Get("functions"), "name", name), key, value);
+
+// The representation a unit exports under a name.
+public string Shape(in Json unit, string name) {
+    let shapes = Shapes(in unit, in Table(), false);
+    Must(shapes.Has(name), $"no shape {name}");
+    return shapes.Or(name, "");
+}
+
+// Whether one build of a library can replace another: the driver's
+// report of what the new one keeps, adds, changes and removes, with
+// status 1 when it does not keep every contract of the old one.
+public Outcome Compared(string folder, string old, string fresh) => TryDrive(folder, in ["abi", old, fresh]);
+
+// The last line of such a report as evidence, or nothing without a report.
+public string Verdict(in Outcome report) {
+    let lines = Lines(in report.Output);
+    return lines.Count > 0 ? ShownText(lines[lines.Count - 1].Copy()) : "";
+}

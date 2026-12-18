@@ -1,0 +1,1 @@
+module App; import Lib.Forward; import Lib.Either; import Lib.Select; import Lib.Target; import Lib.Pick; [OnUnhandled(Std.ReportUnhandled)] int Main() { let mut x = 3; let mut y = 5; let r = @CALL@; @OWNER@ = 1; return r.Copy(); }

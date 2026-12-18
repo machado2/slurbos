@@ -1,0 +1,10 @@
+module Lib;
+static let Marker: int = Prepare();
+int Prepare() { File.WriteText("origin-init", "ok"); return 1; }
+public in int Either(in int a, in int b, in int c, bool first) {
+    if (first) { return a; }
+    return c;
+}
+public in T Pick<T>(in T a, in T b) => a;
+public ref int Second(ref int a, ref int b) => b;
+public in int Forward(in int a, in int b, in int c) => Either(in c, in a, in b, false);

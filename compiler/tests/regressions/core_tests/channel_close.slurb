@@ -1,0 +1,27 @@
+module Kernel;
+import Processes.NextJob;
+import Processes.Spawn;
+import Processes.Grant;
+import Processes.Run;
+import Processes.Collect;
+import Processes.Create;
+import Processes.Unpin;
+int KernelMain() {
+    let job = NextJob();
+    let channel = Create();
+    let reader = Spawn(13,job);
+    let sender = Spawn(0,job);
+    if (channel < 0 || reader < 0 || sender < 0) { return 1; }
+    Grant(reader,2,2,1,channel);
+    Grant(sender,1,1,2,0);
+    Grant(sender,2,2,2,channel);
+    Unpin(channel);
+    let jobStatus = Run(job,0);
+    let writerStatus = Collect(sender);
+    let readStatus = Collect(reader);
+    if (writerStatus != 0) { Print("sender failed\n"); return 2; }
+    if (readStatus == -5 && jobStatus == -5) { Print("reader marked stalled after sender exited\n"); return 3; }
+    if (readStatus != 0 || jobStatus != 0) { return 4; }
+    Print("clean end of channel\n");
+    return 0;
+}

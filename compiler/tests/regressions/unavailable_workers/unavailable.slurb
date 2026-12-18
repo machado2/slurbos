@@ -1,0 +1,25 @@
+module App;
+int Submit(int n) {
+    let data = [n];
+    let t = Executor.Submit(() => data[0] + 0);
+    let r = wait t;
+    return r.OrPropagate();
+}
+int ReadFile() {
+    let value = File.ReadText("input");
+    return value.Count;
+}
+int Tick() => 3;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let failed = try Submit(7);
+    let a = failed catch (e) => e.Is<IoError>() ? 1 : 0;
+    let tick = start Tick();
+    let attempt = try ReadFile();
+    let b = attempt catch (e) => e.Is<IoError>() ? 2 : 0;
+    let retryRead = try ReadFile();
+    let done = wait tick;
+    let good = retryRead.OrPropagate();
+    Print($"{a} {b} {done.OrPropagate()} {good} {Submit(5)}\n");
+    return 0;
+}

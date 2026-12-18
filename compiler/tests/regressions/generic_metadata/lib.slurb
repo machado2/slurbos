@@ -1,0 +1,25 @@
+module Lib;
+static let Scale: int = Prepare();
+int Prepare() { File.WriteText("marker.txt", "init"); return 1; }
+int Unused(int x) => x;
+public interface Source<T> { T Read(); }
+public class Adapter : Source<int> {
+    public Adapter() {}
+    public int Read() => 7;
+}
+public class Node<T> {
+    public Vector<Node<T>> Children;
+    public T Item;
+    public Node(T value) { Item = value; Children = Vector<Node<T>>(); }
+}
+public class Holder<T> where T : Source<int> {
+    public T Item;
+    public Holder(T value) { Item = value; }
+}
+public int Choose<T,U>(T x, U y) where T : Clone => 3;
+public int Probe<T>(in T value) where T : Source<int> => 4;
+string Describe<T>(in T value) => typeOf<T>();
+public string Nested<T>(T value) {
+    let values = [value];
+    return Describe(in values);
+}

@@ -1,0 +1,15 @@
+module App;
+import Jobs.Forward;
+import Jobs.Worker;
+import Jobs.Create;
+import Jobs.Capture;
+import Jobs.Submit;
+import Jobs.RunHere;
+[ThreadBound]
+class Window { public Window() {} }
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let w = Worker<int>();
+    Print($"{Forward(Window(), 5)} {w.Run(6)} {RunHere(Create())} {Submit(() => 2)} {Submit(Capture(Window(), 3))} {RunHere(Capture(4, Window()))}\n");
+    return 0;
+}

@@ -1,0 +1,2 @@
+module Tree; import Leaf.Item; import Branch.Twig;
+public class Root<T> { public Twig<T> Left; public Root(T v) { Left = Twig<T>(v); } }

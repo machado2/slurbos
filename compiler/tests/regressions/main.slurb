@@ -1,0 +1,156 @@
+// Focused regression checks from a built tree, using only temporary test
+// data. They exercise the local compiler, its runtime and the hosted
+// kernel:
+//
+//     slurb run compiler/tests/regressions [--list | probe ...]
+//
+// The exit status is 1 for observed regressions and for a failure of the
+// suite itself, which is reported with its cause.
+module Regressions;
+import Host.Stop;
+import Host.HostError;
+import Host.JsonError;
+import Host.HostName;
+import Host.Exe;
+import Host.Output;
+import Host.Compiler;
+import Host.Combine;
+import Host.Absolute;
+import Host.Exists;
+import Host.CreateFolder;
+import Host.RemoveTree;
+import Host.Scratch;
+import Host.Sort;
+import Host.Join;
+import Host.Complain;
+import Regress.Suite;
+import ProviderProbes.ProviderSwap;
+import ProviderProbes.DeferredLibraries;
+import ProviderProbes.ProviderTraceTables;
+import ProviderProbes.TaskResults;
+import ProviderProbes.GenericErrors;
+import ProviderProbes.Publication;
+import ProviderProbes.Overloads;
+import ContractProbes.GenericMetadata;
+import ContractProbes.TransferContracts;
+import ContractProbes.GenericWitnesses;
+import ContractProbes.BoundInference;
+import ContractProbes.ImportedMethodOrigins;
+import ContractProbes.InferredOrigins;
+import ContractProbes.ImportedLoans;
+import ContractProbes.TransitiveMetadata;
+import LanguageProbes.CompilerTables;
+import LanguageProbes.ReturnedPlaces;
+import LanguageProbes.Reborrows;
+import LanguageProbes.GenericMoves;
+import LanguageProbes.Semantics;
+import LanguageProbes.Runtime;
+import LanguageProbes.ExpandingHeap;
+import SystemProbes.UnavailableWorkers;
+import SystemProbes.ShellTests;
+import SystemProbes.CoreTests;
+
+// Every probe, in the order they run.
+Vector<string> Probes() => ["provider_swap", "deferred_libraries", "provider_trace_tables", "generic_metadata",
+    "generic_errors", "compiler_tables", "unavailable_workers", "task_results", "imported_loans", "inferred_origins",
+    "imported_method_origins", "transfer_contracts", "bound_inference", "generic_witnesses", "transitive_metadata",
+    "publication", "returned_places", "reborrows", "generic_moves", "semantics", "overloads", "runtime",
+    "expanding_heap", "shell_tests", "core_tests"];
+
+// Probes that take longer than a quick check may. They run with the full tier.
+bool Slow(string name) => name == "provider_trace_tables" || name == "semantics" || name == "transfer_contracts";
+
+void Probe(string name, ref Suite suite, string work) {
+    if (name == "provider_swap") { ProviderSwap(ref suite, work); }
+    else if (name == "deferred_libraries") { DeferredLibraries(ref suite, work); }
+    else if (name == "provider_trace_tables") { ProviderTraceTables(ref suite, work); }
+    else if (name == "generic_errors") { GenericErrors(ref suite, work); }
+    else if (name == "task_results") { TaskResults(ref suite, work); }
+    else if (name == "publication") { Publication(ref suite, work); }
+    else if (name == "overloads") { Overloads(ref suite, work); }
+    else if (name == "generic_metadata") { GenericMetadata(ref suite, work); }
+    else if (name == "transfer_contracts") { TransferContracts(ref suite, work); }
+    else if (name == "generic_witnesses") { GenericWitnesses(ref suite, work); }
+    else if (name == "bound_inference") { BoundInference(ref suite, work); }
+    else if (name == "imported_method_origins") { ImportedMethodOrigins(ref suite, work); }
+    else if (name == "inferred_origins") { InferredOrigins(ref suite, work); }
+    else if (name == "imported_loans") { ImportedLoans(ref suite, work); }
+    else if (name == "transitive_metadata") { TransitiveMetadata(ref suite, work); }
+    else if (name == "compiler_tables") { CompilerTables(ref suite, work); }
+    else if (name == "returned_places") { ReturnedPlaces(ref suite, work); }
+    else if (name == "reborrows") { Reborrows(ref suite, work); }
+    else if (name == "generic_moves") { GenericMoves(ref suite, work); }
+    else if (name == "semantics") { Semantics(ref suite, work); }
+    else if (name == "runtime") { Runtime(ref suite, work); }
+    else if (name == "expanding_heap") { ExpandingHeap(ref suite, work); }
+    else if (name == "unavailable_workers") { UnavailableWorkers(ref suite, work); }
+    else if (name == "shell_tests") { ShellTests(ref suite, work); }
+    else if (name == "core_tests") { CoreTests(ref suite, work); }
+    else { fail Stop($"{name}: no such probe"); }
+}
+
+bool Listed(in Vector<string> names, string wanted) {
+    foreach (name in names) { if (name == wanted) { return true; } }
+    return false;
+}
+
+void Each(in Vector<string> named, ref Suite suite, string work) {
+    foreach (name in Probes()) {
+        if (named.Count > 0 && !Listed(in named, name.Copy())) { continue; }
+        let project = Combine(work, name.Copy());
+        if (!CreateFolder(project)) { fail Stop($"{project}: cannot create the folder"); }
+        Probe(name.Copy(), ref suite, project);
+    }
+}
+
+// The cause of a failure of the suite itself.
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a program printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => match error.As<JsonError>() {
+                Some(JsonError.Missing(key)) => $"a record has no member {key}",
+                Some(_) => "a record is not what a probe expects",
+                None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+            },
+        },
+    };
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "--list") {
+        foreach (name in Probes()) { Print(Slow(name.Copy()) ? $"{name} slow\n" : $"{name}\n"); }
+        return 0;
+    }
+    if (!Exists(Combine(Output(), $"slurbos{Exe()}")) || !Exists(Compiler())) {
+        Complain("Run slurb run . --host-only from the SlurbOS source root first.\n");
+        return 1;
+    }
+    Print($"Host {HostName()}\n");
+    // Name probes to run only those.
+    let mut unknown = Vector<string>();
+    foreach (name in args) {
+        if (!Listed(in Probes(), name.Copy()) && !Listed(in unknown, name.Copy())) { unknown.Add(name.Copy()); }
+    }
+    if (unknown.Count > 0) {
+        Sort(ref unknown);
+        Complain($"unknown probes: {Join(in unknown, ", ")}\n");
+        return 1;
+    }
+    let work = Absolute(Scratch("regress-"));
+    let mut suite = Suite();
+    let done = try Each(in args, ref suite, work);
+    RemoveTree(work);
+    done catch (e) => {
+        Complain($"regressions: {Reason(e)}\n");
+        fail e;
+    };
+    Print($"{suite.Failures.Count} of {suite.Total} focused regression checks failed.\n");
+    return suite.Failures.Count > 0 ? 1 : 0;
+}

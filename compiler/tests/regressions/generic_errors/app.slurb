@@ -1,0 +1,24 @@
+module App;
+import FailureLib.Invalid;
+import FailureLib.Failed;
+import FailureLib.NameConflict;
+import FailureLib.Reject;
+import FailureLib.Missing;
+import FailureLib.Identify;
+class Tag { public Tag() {} }
+string Explain(AnyError error) {
+    if (error.Is<Invalid<Tag>>()) { return "local"; }
+    if (error.Is<Failed<string>>()) { return "enum"; }
+    let projected = error.As<Invalid<string>>();
+    return match projected {
+        Some(item) => $"string {item.Value}",
+        None => "foreign",
+    };
+}
+string Check(Result<int> result) => match result { Ok(_) => "unexpected", Err(error) => Explain(error) };
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Print($"{Check(try NameConflict())} {Check(try Reject(Tag()))} {Check(try Reject("hello"))} {Check(try Missing("bad"))}\n");
+    Print($"{Identify(Tag())}\n");
+    return 0;
+}

@@ -1,0 +1,574 @@
+// The kernel, its programs and the boot volume, for the local host and
+// for x64 UEFI. The root build program and the kernel's tests use this.
+module Build;
+import Host.Stop;
+import Host.Root;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Compiler;
+import Host.Tool;
+import Host.Contracts;
+import Host.Provided;
+import Host.Windows;
+import Host.Run;
+import Host.Expired;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Stem;
+import Host.Suffix;
+import Host.Resuffixed;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.RemoveFile;
+import Host.Replace;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Text;
+import Host.TextOf;
+import Host.Bytes;
+import Host.Lines;
+import Host.Words;
+import Host.Number;
+import Host.Names;
+import Host.Sha256;
+import Host.PutInteger;
+import Host.PutAll;
+import Host.PutName;
+
+public string SeedSources() => Under("compiler/bootstrap/src");
+public string SeedOutput() => Combine(Under("compiler/bootstrap/build"), HostName());
+public string Efi() => Under("build/uefi");
+public string PlatformSources() => Under("kernel/platform");
+public string CompilerSource() => Under("compiler/mvp/compiler.slurb");
+// The self-hosted compiler: a module on standard input, assembly out.
+public string Slurb() => Combine(Output(), $"stage3{Exe()}");
+// The driver that builds packages with it.
+public string Driver() => Combine(Output(), $"slurb{Exe()}");
+
+public Vector<string> Command(in Vector<string> words) {
+    let mut command = Vector<string>();
+    foreach (word in words) { command.Add(word.Copy()); }
+    return command;
+}
+
+// Assemble a source of the tree for a target. The object lands in the
+// output folder of that target under the given name.
+public string Assembled(string source, string name, string target, in Vector<string> defines) {
+    let folder = target == "uefi" ? Efi() : Output();
+    let output = Combine(folder, $"{name}{target == "linux" ? ".o" : ".obj"}");
+    let mut command = Command(in ["nasm", "-Werror", "--reproducible", "-f", target == "linux" ? "elf64" : "win64"]);
+    foreach (include in [SeedSources(), Under("compiler/mvp"), PlatformSources(), Parent(source), folder]) {
+        command.Add($"-I{include}/");
+    }
+    command.Add($"-DTARGET='{target}-x64'");
+    foreach (define in defines) { command.Add(define.Copy()); }
+    command.Add("-o");
+    command.Add(output);
+    command.Add(Leaf(source));
+    Tool(in command, Parent(source));
+    return output;
+}
+
+// Link freestanding objects into the kernel, a compiler stage or the UEFI
+// image, after checking every import against its one provider.
+public void Link(string output, in Vector<string> objects, string target, bool validate) {
+    if (validate) { Contracts(in objects, target, in Vector<Provided>()); }
+    let mut command = Command(in ["ld", "-o", output, "-Map", Resuffixed(output, ".map")]);
+    if (target == "uefi") {
+        foreach (word in ["-mi386pep", "-e", "efi_main", "--subsystem", "10", "--image-base", "0x400000",
+            "--enable-reloc-section", "--disable-auto-import", "--no-insert-timestamp", "--dynamicbase",
+            "--high-entropy-va", "--nxcompat", "-s"]) { command.Add(word.Copy()); }
+    } else {
+        command.Add("-e");
+        command.Add("_start");
+        if (target == "windows") {
+            foreach (word in ["--subsystem", "console", "--no-insert-timestamp"]) { command.Add(word.Copy()); }
+        }
+    }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    if (target == "windows") {
+        foreach (name in ["kernel32", "user32", "gdi32"]) { command.Add(Combine(SeedOutput(), $"{name}.a")); }
+    }
+    Tool(in command, "");
+}
+
+// Give a compiler one source and keep the assembly it writes.
+public string Translated(string compiler, string source, string assembly) {
+    let errors = $"{assembly}.err";
+    let status = Run(in [compiler], "", source, assembly, errors, 30000);
+    if (status != 0) {
+        let said = try Text(in ReadFile(errors));
+        let message = said catch (e) => "unreadable compiler message";
+        RemoveFile(errors);
+        if (status == Expired()) { fail Stop($"{source}: the compiler took longer than 30 s"); }
+        fail Stop($"{source}:{message} (exit {status})");
+    }
+    RemoveFile(errors);
+    return assembly;
+}
+
+public void HashNamed(ref Sha256 key, string path) {
+    key.AddText(Leaf(path));
+    key.Put((byte)0);
+    key.Add(in ReadFile(path));
+}
+
+public string StampOf(string path) {
+    if (!Exists(path)) { return ""; }
+    let said = try Text(in ReadFile(path));
+    return said catch (e) => "";
+}
+
+// The files a folder holds directly, with their paths.
+public Vector<string> FilesOf(string folder) {
+    let mut files = Vector<string>();
+    foreach (name in Sorted(folder)) {
+        let path = Combine(folder, name.Copy());
+        if (!IsFolder(path)) { files.Add(path); }
+    }
+    return files;
+}
+
+
+public string Shell() => Combine(Output(), $"slurbos{Exe()}");
+
+// A program of the boot volume: its entry (none for a machine-code
+// probe) and the most stack and heap pages it may come to hold.
+public class Program {
+    public string Name;
+    public string Entry;
+    public int Stack;
+    public int Heap;
+    public Program(string name, string entry, int stack, int heap) {
+        Name = name; Entry = entry; Stack = stack; Heap = heap;
+    }
+}
+
+void Listed(ref Vector<Program> list, string name, string entry, int stack, int heap) {
+    list.Add(Program(name, entry, stack, heap));
+}
+
+// The boot volume in program order.
+public Vector<Program> Programs() {
+    let mut list = Vector<Program>();
+    Listed(ref list, "hello", "Hello.Main", 4, 0);
+    Listed(ref list, "crash", "", 1, 0);
+    Listed(ref list, "malformed", "", 1, 0);
+    Listed(ref list, "guard", "", 16, 0);
+    Listed(ref list, "digest", "Digest.Compute", 4, 0);
+    Listed(ref list, "ping", "Ping.Main", 4, 0);
+    Listed(ref list, "adder", "Adder.Main", 4, 0);
+    Listed(ref list, "spin", "Spin.Main", 4, 0);
+    Listed(ref list, "wave", "Wave.Main", 4, 0);
+    Listed(ref list, "reader", "Reader.Main", 4, 0);
+    Listed(ref list, "keep", "", 1, 0);
+    Listed(ref list, "grow", "Grower.Main", 4, 2048);
+    Listed(ref list, "deep", "Deep.Main", 16, 0);
+    Listed(ref list, "counter", "Counter.Main", 4, 0);
+    Listed(ref list, "caller", "Caller.Main", 4, 0);
+    Listed(ref list, "transfer", "Transfer.Main", 4, 0);
+    Listed(ref list, "memcheck", "MemCheck.Main", 8, 128);
+    Listed(ref list, "waitcheck", "WaitCheck.Main", 4, 0);
+    Listed(ref list, "bank", "LedgerWorker.Main", 4, 0);
+    Listed(ref list, "shell", "Shell.Main", 16, 192);
+    Listed(ref list, "upper", "Upper.Main", 4, 0);
+    Listed(ref list, "iocheck", "IoCheck.Main", 4, 4);
+    Listed(ref list, "picture", "Picture.Main", 4, 800);
+    Listed(ref list, "paint", "Paint.Main", 4, 800);
+    Listed(ref list, "ticker", "Ticker.Main", 4, 0);
+    Listed(ref list, "form", "Form.Main", 4, 800);
+    Listed(ref list, "compositor", "Compositor.Main", 8, 4096);
+    Listed(ref list, "formwindow", "Form.Window", 4, 400);
+    Listed(ref list, "tally", "Tally.Window", 4, 300);
+    Listed(ref list, "layers", "Layers.Main", 4, 900);
+    Listed(ref list, "wincheck", "WinCheck.Main", 8, 320);
+    Listed(ref list, "sketch", "Sketch.Main", 8, 1152);
+    return list;
+}
+
+// The source a program comes from: some start at another entry of a
+// program's source.
+public string UnitOf(string name) => name == "formwindow" ? "form" : name;
+
+// Programs built with the toolkit in programs/toolkit, and its font.
+public bool UsesToolkit(string name) =>
+    name == "form" || name == "compositor" || name == "tally" || name == "layers" || name == "wincheck" || name == "sketch";
+
+public Vector<string> Core() => Command(in ["console", "breaks", "memory", "virtual", "pager", "views", "storage",
+    "components", "libraries", "applications", "access", "seals", "accounts", "vault", "settings", "releases",
+    "portable", "loader", "waits", "queues", "processes", "jobs", "broker", "recovery", "preferences", "tty",
+    "channel", "ledger", "assembler", "tools", "session", "startup", "kernel"]);
+
+public Vector<string> Hosted() => Command(in ["ping", "adder", "spin", "wave", "reader", "grow", "deep", "counter",
+    "caller", "transfer", "memcheck", "waitcheck", "bank", "shell", "upper", "iocheck", "picture", "paint", "ticker",
+    "form", "compositor", "tally", "layers", "wincheck", "sketch"]);
+
+string TwoHex(int value) {
+    let digits = Bytes("0123456789abcdef");
+    let mut pair = Vector<byte>();
+    pair.Add(digits[value >> 4 & 15].Copy());
+    pair.Add(digits[value & 15].Copy());
+    return Text(in pair);
+}
+
+// The toolkit's font as the string it reads: two hex digits for each of
+// the sixteen rows of each printable ASCII character, the leftmost pixel
+// in the high bit. See programs/toolkit/font.txt.
+public string Font() {
+    let mut glyphs = Vector<Vector<int>>();
+    let mut code = 0;
+    while (code < 127) { glyphs.Add(Vector<int>()); code += 1; }
+    let mut named = Names();
+    code = -1;
+    foreach (line in Lines(in ReadFile(Under("programs/toolkit/font.txt")))) {
+        if (line.StartsWith(";")) { continue; }
+        if (line.StartsWith("=")) {
+            let words = Words(line.Copy());
+            let number = words.Count > 1 ? Number(words[1].Copy()) : -1;
+            if (number < 32 || number > 126) { fail Stop("font: every printable character needs thirteen rows"); }
+            code = (int)number;
+            named.Add($"{code}");
+            glyphs.Set(code, Vector<int>());
+            continue;
+        }
+        let dots = line.Utf8Bytes();
+        let mut row = 0;
+        let mut valid = code >= 0 && dots.Count <= 8;
+        let mut i = 0;
+        while (valid && i < dots.Count) {
+            if (dots[i] == 35) { row += 128 >> i; }
+            else if (dots[i] != 46) { valid = false; }
+            i += 1;
+        }
+        if (!valid) { fail Stop($"font: bad row '{line}'"); }
+        let mut rows = glyphs[code].Clone();
+        rows.Add(row);
+        glyphs.Set(code, rows);
+    }
+    let mut text = Vector<byte>();
+    code = 32;
+    while (code < 127) {
+        if (!named.Has($"{code}") || glyphs[code].Count != 13) {
+            fail Stop("font: every printable character needs thirteen rows");
+        }
+        text.Add((byte)48); text.Add((byte)48); text.Add((byte)48); text.Add((byte)48);
+        foreach (row in glyphs[code]) {
+            foreach (b in TwoHex(row).Utf8Bytes()) { text.Add(b); }
+        }
+        text.Add((byte)48); text.Add((byte)48);
+        code += 1;
+    }
+    return Text(in text);
+}
+
+// The lines of a source as its text divides at line ends, the text after
+// the last one included.
+Vector<string> SourceLines(string path) {
+    let data = ReadFile(path);
+    let mut lines = Vector<string>();
+    let mut first = 0;
+    let mut i = 0;
+    while (i <= data.Count) {
+        if (i == data.Count || data[i] == 10) {
+            let end = i > first && data[i - 1] == 13 ? i - 1 : i;
+            lines.Add(TextOf(in data, first, end));
+            first = i + 1;
+        }
+        i += 1;
+    }
+    return lines;
+}
+
+// The sources of a folder, in the order of their names.
+Vector<string> SourcesOf(string folder) {
+    let mut sources = Vector<string>();
+    foreach (name in Sorted(folder)) {
+        if (Suffix(name.Copy()) == ".slurb") { sources.Add(Combine(folder, name.Copy())); }
+    }
+    return sources;
+}
+
+// Translate and assemble one freestanding module for a target.
+public string Module(string source, string name, string target) {
+    let folder = target == "uefi" ? Efi() : Output();
+    // The freestanding linker accepts a single Slurb unit per program, so
+    // the parts of a program go into one file with their imports first.
+    let mut parts = Vector<string>();
+    if (name == "shell" || name == "compositor" || name == "sketch") {
+        parts = SourcesOf(Combine(Parent(source), name));
+    }
+    if (name == "sketch") { parts.Add(Under("desktop/shared/brush.slurb")); }
+    if (UsesToolkit(name)) {
+        foreach (part in SourcesOf(Under("programs/toolkit"))) { parts.Add(part.Copy()); }
+    }
+    let mut input = source;
+    if (parts.Count > 0) {
+        let mut lines = SourceLines(source);
+        foreach (part in parts) {
+            foreach (line in SourceLines(part.Copy())) { lines.Add(line.Copy()); }
+        }
+        if (UsesToolkit(name)) { lines.Add($"string UiFont() => \"{Font()}\";"); }
+        let mut imports = Names();
+        let mut joined = Vector<byte>();
+        foreach (line in lines) {
+            if (line.StartsWith("import ")) { imports.Add(line.Copy()); }
+        }
+        foreach (b in lines[0].Utf8Bytes()) { joined.Add(b); }
+        joined.Add((byte)10);
+        foreach (line in imports.Items) {
+            foreach (b in line.Utf8Bytes()) { joined.Add(b); }
+            joined.Add((byte)10);
+        }
+        foreach (line in lines) {
+            if (line.StartsWith("import ") || line.StartsWith("module ")) { continue; }
+            foreach (b in line.Utf8Bytes()) { joined.Add(b); }
+            joined.Add((byte)10);
+        }
+        input = Combine(folder, $"{name}.slurb");
+        WriteFile(input, in joined);
+    }
+    let assembly = Translated(Compiler(), input, Combine(folder, $"{name}.asm"));
+    return Assembled(assembly, name, target, in Vector<string>());
+}
+
+// A flat image behind the header the kernel's loader checks: the magic,
+// the total length, the entry, the image length, the page limits, two
+// 16-bit sums over all of that and the image, and a reserved word.
+public Vector<byte> Executable(in Vector<byte> image, int stack, int heap) {
+    if (image.Count == 0 || image.Count > 4194304 - 32) { fail Stop("SLX image and header must fit a 4 MiB file"); }
+    let mut fields = Vector<byte>();
+    PutInteger(ref fields, (long)(32 + image.Count), 4);
+    PutInteger(ref fields, 0, 4);
+    PutInteger(ref fields, (long)image.Count, 4);
+    PutInteger(ref fields, (long)stack, 4);
+    PutInteger(ref fields, (long)heap, 4);
+    let mut a = 1;
+    let mut b = 0;
+    foreach (value in fields) {
+        a = (a + (int)value) % 65521;
+        b = (b + a) % 65521;
+    }
+    foreach (value in image) {
+        a = (a + (int)value) % 65521;
+        b = (b + a) % 65521;
+    }
+    let mut file = Bytes("SLX1");
+    file.Reserve(32 + image.Count);
+    PutAll(ref file, in fields);
+    PutInteger(ref file, (long)a, 2);
+    PutInteger(ref file, (long)b, 2);
+    PutInteger(ref file, 0, 4);
+    PutAll(ref file, in image);
+    return file;
+}
+
+bool Wordy(int b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+
+// True when the assembly names r12 or one of its parts as a whole word.
+bool NamesR12(in Vector<byte> text) {
+    let mut i = 0;
+    while (i + 3 <= text.Count) {
+        if (text[i] == 114 && text[i + 1] == 49 && text[i + 2] == 50 && (i == 0 || !Wordy((int)text[i - 1].Copy()))) {
+            let next = i + 3 < text.Count ? (int)text[i + 3].Copy() : 0;
+            if (!Wordy(next)) { return true; }
+            let after = i + 4 < text.Count ? (int)text[i + 4].Copy() : 0;
+            if ((next == 98 || next == 119 || next == 100) && !Wordy(after)) { return true; }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// One position-independent compiler image shared by both kernels.
+public Vector<byte> NativeCompiler() {
+    let adapter = Combine(PlatformSources(), "x86_64/compiler.asm");
+    let source = Combine(Output(), "stage3.asm");
+    // The flat adapter holds its private workspace base in r12 across
+    // generated calls. Reject an incompatible backend before boot.
+    let assembly = ReadFile(source);
+    if (NamesR12(in assembly)) { fail Stop("the compiler image requires r12 for its workspace"); }
+    let cache = Combine(Output(), "compiler.bin");
+    let stamp = Combine(Output(), "compiler.sha256");
+    let mut digest = Sha256();
+    digest.Add(in assembly);
+    foreach (path in [adapter, Under("compiler/mvp/profile.inc"), Combine(SeedSources(), "decimal.inc"),
+        Combine(SeedSources(), "diagnostic.inc")]) {
+        digest.Add(in ReadFile(path.Copy()));
+    }
+    let wanted = digest.Hex();
+    if (!Exists(cache) || StampOf(stamp) != wanted) {
+        let temporary = Combine(Output(), "compiler.tmp");
+        Tool(in ["nasm", "-Werror", "-f", "bin", "-I", $"{Under("compiler/mvp")}/", "-I", $"{SeedSources()}/",
+            "-I", $"{Output()}/", "-DTARGET='user-x64'", "-o", temporary, adapter], "");
+        Replace(temporary, cache);
+        WriteText(stamp, wanted);
+    }
+    return ReadFile(cache);
+}
+
+// The system calls a module's assembly names, in order: every
+// User.X, Console.X and Channel.X that starts a word.
+Vector<string> SystemCalls(in Vector<byte> text) {
+    let mut calls = Names();
+    let prefixes = Command(in ["User.", "Console.", "Channel."]);
+    let mut i = 0;
+    while (i < text.Count) {
+        let c = text[i].Copy();
+        if ((c == 85 || c == 67) && (i == 0 || !Wordy((int)text[i - 1].Copy()))) {
+            foreach (prefix in prefixes) {
+                let wanted = prefix.Utf8Bytes();
+                let mut same = i + wanted.Count <= text.Count;
+                let mut k = 0;
+                while (same && k < wanted.Count) {
+                    same = text[i + k] == wanted[k];
+                    k += 1;
+                }
+                if (!same) { continue; }
+                let first = i + wanted.Count;
+                let mut end = first;
+                while (end < text.Count && Wordy((int)text[end].Copy())) { end += 1; }
+                if (end > first) { calls.Add(TextOf(in text, first, end)); }
+            }
+        }
+        i += 1;
+    }
+    return calls.Sorted();
+}
+
+// The files of a boot volume in order.
+public class Volume {
+    public Vector<string> Labels;
+    public Vector<Vector<byte>> Files;
+    public Volume() { Labels = Vector<string>(); Files = Vector<Vector<byte>>(); }
+    public mut void Add(string name, Vector<byte> data) {
+        Labels.Add(name);
+        Files.Add(data);
+    }
+}
+
+// Assemble every program as a flat image for the process address space
+// and pack the executables, with a directory of names, into the boot
+// volume the kernel embeds.
+public void BuildVolume(string folder) {
+    let native = Combine(PlatformSources(), "x86_64");
+    Tool(in ["nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", $"{SeedSources()}/", "-o", Combine(folder, "kit.bin"),
+        Combine(native, "compiler.asm")], "");
+    Tool(in ["nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", $"{PlatformSources()}/", "-o",
+        Combine(folder, "userkit.bin"), Combine(native, "user.asm")], "");
+    let mut volume = Volume();
+    foreach (program in Programs()) {
+        let name = program.Name.Copy();
+        let binary = Combine(folder, $"{name}.bin");
+        if (program.Entry != "") {
+            // An image carries the stubs of the calls its module makes.
+            let unit = UnitOf(name);
+            let mut command = Command(in ["nasm", "-Werror", "-f", "bin", "-I", $"{Under("compiler/mvp")}/", "-I",
+                $"{PlatformSources()}/", "-DTARGET='user-x64'", $"-DENTRY=sl_{program.Entry}", $"-DSOURCE='{unit}.asm'"]);
+            foreach (call in SystemCalls(in ReadFile(Combine(folder, $"{unit}.asm")))) { command.Add($"-DUSE_{call}"); }
+            command.Add("-o");
+            command.Add(binary);
+            command.Add(Combine(native, "user.asm"));
+            Tool(in command, folder);
+        } else {
+            Tool(in ["nasm", "-Werror", "-f", "bin", $"-DPROBE={name}", "-o", binary, Combine(native, "probes.asm")], folder);
+        }
+        volume.Add(name, Executable(in ReadFile(binary), program.Stack, program.Heap));
+    }
+    FinishVolume(folder, ref volume);
+}
+
+// Add the compiler and write the volume with its directory.
+public void FinishVolume(string folder, ref Volume volume) {
+    // The compiler is the same program on both targets. The hosted
+    // adapter has an immutable twin and never executes bytes from disk.
+    volume.Add("slc", Executable(in NativeCompiler(), 16, 0));
+    let mut offset = 8 + 24 * volume.Labels.Count;
+    let mut pack = Bytes("SLPK");
+    PutInteger(ref pack, (long)volume.Labels.Count, 4);
+    let mut i = 0;
+    while (i < volume.Labels.Count) {
+        PutName(ref pack, volume.Labels[i].Copy(), 16);
+        PutInteger(ref pack, (long)offset, 4);
+        PutInteger(ref pack, (long)volume.Files[i].Count, 4);
+        offset += volume.Files[i].Count;
+        i += 1;
+    }
+    foreach (file in volume.Files) { PutAll(ref pack, in file); }
+    WriteFile(Combine(folder, "programs.pak"), in pack);
+}
+
+// Link order shared by the normal and diagnostic hosted adapters.
+public Vector<string> HostedOrder() {
+    let core = Core();
+    let mut order = Command(in ["platform", core[0].Copy(), "hostproc"]);
+    foreach (name in Hosted()) { order.Add(name.Copy()); }
+    order.Add("twinend");
+    let mut i = 1;
+    while (i < core.Count - 1) { order.Add(core[i].Copy()); i += 1; }
+    order.Add("digest");
+    order.Add(core[core.Count - 1].Copy());
+    order.Add("hello");
+    return order;
+}
+
+// Build the kernel for a target: "uefi" or the local host. The result is
+// the objects of the link in order.
+public Vector<string> System(string target) {
+    let guest = target == "uefi";
+    let adapter = Combine(Combine(PlatformSources(), guest ? "x86_64" : target), "entry.asm");
+    // User programs. Every kernel embeds them as executables in its boot
+    // volume and loads them the same way. The guest runs what it loaded in
+    // ring 3. A host has no such boundary: it links each program too and
+    // runs that twin as a coroutine, except the machine-code probes, which
+    // only a fault can stop.
+    let mut names = Vector<string>();
+    let mut built = Vector<string>();
+    foreach (program in Programs()) {
+        let name = program.Name.Copy();
+        if (program.Entry == "" || UnitOf(name) != name) { continue; }
+        names.Add(name);
+        built.Add(Module(Under($"programs/{name}.slurb"), name, target));
+    }
+    BuildVolume(guest ? Efi() : Output());
+    // Hosted order: platform, console, the core with its process support,
+    // the shell and last the greeting, which link tests replace.
+    names.Add("platform");
+    built.Add(Assembled(adapter, "platform", target, in Vector<string>()));
+    let mut objects = Vector<string>();
+    if (guest) {
+        objects.Add(built[built.Count - 1].Copy());
+        objects.Add(Module(Combine(Parent(adapter), "devices.slurb"), "devices", target));
+    }
+    let core = Core();
+    foreach (name in core) {
+        let object = Module(Under($"kernel/core/{name}.slurb"), name.Copy(), target);
+        if (guest && name == core[core.Count - 1]) { objects.Add(Unit(in names, in built, "digest")); }
+        names.Add(name.Copy());
+        built.Add(object.Copy());
+        if (guest) { objects.Add(object); }
+    }
+    if (!guest) {
+        foreach (unit in ["hostproc", "twinend"]) {
+            names.Add(unit.Copy());
+            built.Add(Assembled(Combine(PlatformSources(), $"{unit}.asm"), unit.Copy(), target, in Vector<string>()));
+        }
+        foreach (name in HostedOrder()) { objects.Add(Unit(in names, in built, name.Copy())); }
+    }
+    Link(guest ? Combine(Efi(), "BOOTX64.EFI") : Shell(), in objects, target, true);
+    return objects;
+}
+
+string Unit(in Vector<string> names, in Vector<string> built, string name) {
+    let mut i = 0;
+    while (i < names.Count) {
+        if (names[i] == name) { return built[i].Copy(); }
+        i += 1;
+    }
+    fail Stop($"no object named {name}");
+}

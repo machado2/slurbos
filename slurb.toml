@@ -9,7 +9,8 @@ version = "0.1.0"
 name = "build"
 kind = "exe"
 entry = "Build.Main"
-sources = ["compiler/host/text.slurb", "compiler/host/paths.slurb", "compiler/host/sha256.slurb", "compiler/driver/toolchain.slurb", "build.slurb"]
+sources = ["compiler/host/text.slurb", "compiler/host/paths.slurb", "compiler/host/sha256.slurb", "compiler/host/binary.slurb", "compiler/host/capture.slurb",
+    "compiler/driver/toolchain.slurb", "kernel/image/system.slurb", "build.slurb"]
 native = ["c"]
 [target.platform.windows]
 sources = ["compiler/host/windows/host.slurb"]

@@ -1,0 +1,1 @@
+module Types; public enum Tone { Red, Blue }

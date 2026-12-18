@@ -1,0 +1,8 @@
+module Lib;
+static let Scale: int = Prepare();
+int Prepare() { File.WriteText("marker.txt", "init"); return 1; }
+public class Pair {
+    public int Left;
+    public int Right;
+    public Pair(int a, int b) { Left = a; Right = b; }
+}

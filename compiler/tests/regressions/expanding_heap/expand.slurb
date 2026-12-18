@@ -1,0 +1,18 @@
+module Expand;
+int Check() {
+    let first = File.ReadBytes("large.bin");
+    let second = File.ReadBytes("large.bin");
+    if (first.Count != 33554433 || second.Count != first.Count) { return 1; }
+    if (first[0] != (byte)65 || first[33554432] != (byte)90) { return 2; }
+    if (second[0] != (byte)65 || second[4194304] != (byte)0 || second[33554432] != (byte)90) { return 3; }
+    return 0;
+}
+[OnUnhandled(Std.ReportUnhandled)] int Main() {
+    let mut i = 0;
+    while (i < 3) {
+        let result = Check();
+        if (result != 0) { return result; }
+        i += 1;
+    }
+    return 0;
+}

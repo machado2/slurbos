@@ -1,0 +1,18 @@
+module App;
+import Provider.Identity;
+import Provider.Pack;
+import Provider.Go;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let a = start Pack(17);
+    let r = wait a;
+    let v = r.OrPropagate();
+    let b = spawn Identity<Vector<int>>(v);
+    let rb = wait b;
+    let v2 = rb.OrPropagate();
+    let c = Go(25);
+    let rc = wait c;
+    let v3 = rc.OrPropagate();
+    Print($"{v2[0] + v3[0]}\n");
+    return 0;
+}
