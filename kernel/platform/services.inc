@@ -26,9 +26,11 @@ disk_sleeps: dd 0
 disk_timeouts: dd 0
 ; 0 whole disk or none, 1 partition of a system disk, 2 that is unusable.
 volume_state: dd 0
+; 1 if the disk was installed to open the desktop after a start.
+start_mode: dd 0
 api DiskField,1
     mov ecx,[ARG1]
-    cmp ecx,7
+    cmp ecx,8
     ja invalid
     lea rax,[directory_blocks]
     mov eax,[rax+rcx*4]

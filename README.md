@@ -49,6 +49,8 @@ python kernel/image/disk.py
 
 Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
 
+A new system disk opens the [desktop](desktop/README.md#open-apps-in-one-session) by itself after a start. Press Esc on the empty desktop to reach the shell. There, `startup` shows what opens after a start, and the operator changes it with `startup shell` or `startup desktop`. To create a disk that waits at the shell, add `--start shell`. A disk created before this option keeps starting in the shell until you choose otherwise.
+
 Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect page counts. To try private file mappings, run `echo original > sample`, `run memcheck sample` and `cat sample`.
 
 Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.

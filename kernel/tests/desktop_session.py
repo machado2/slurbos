@@ -6,9 +6,11 @@ import screen
 from vnc import Vnc
 
 
-def exercise(folder, send, capture, port, wait_for, mark, second=False):
+def exercise(folder, send, capture, port, wait_for, mark, second=False, system=False):
+    """A system disk opens the desktop by itself until the operator chooses the shell."""
     log = folder / "COM1.log"
-    wait_for(log, mark + b"> ", 120)
+    opened = system and not second
+    wait_for(log, mark if opened else mark + b"> ", 120)
 
     def command(text):
         start = log.stat().st_size
@@ -64,10 +66,17 @@ def exercise(folder, send, capture, port, wait_for, mark, second=False):
         reply = command("cat keyboard.cfg")
         assert reply == b"cat keyboard.cfg\n" + value + b"\n> ", reply
 
-    free = command("pages")
-    preference(b"SLK1-02" if second else b"not found")
+    def opening(line, reply):
+        assert command(line) == line.encode() + b"\nstarts in the " + reply + b"\n> "
+
+    if not opened:
+        free = command("pages")
+        preference(b"SLK1-02" if second else b"not found")
+    if second and system:
+        opening("startup", b"shell")
     start = log.stat().st_size
-    send("desktop")
+    if not opened:
+        send("desktop")
     device = Vnc(port)
     try:
         move((511, 383), (512, 384), (3, 3))
@@ -148,7 +157,15 @@ def exercise(folder, send, capture, port, wait_for, mark, second=False):
     finally:
         device.close()
     preference(b"SLK1-02")
-    assert command("pages") == free
+    if opened:
+        # No prompt came before the desktop, so there is no earlier page
+        # count to compare. The next start must wait at the shell.
+        out = log.read_bytes()
+        assert b"> " not in out[out.index(mark):out.index(b"desktop 0\n")], out[:400]
+        opening("startup", b"desktop")
+        opening("startup shell", b"shell")
+    else:
+        assert command("pages") == free
     send("halt")
     wait_for(log, b"halted\n", 10)
     print(f"VMware desktop launch, split, float, edge snap, close, relaunch and page recovery passed. Evidence in {folder}")

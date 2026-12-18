@@ -11,6 +11,8 @@ signature_len equ $-disk_signature
 geometry_signature: db "SlurbOS scratch disk v4",0
 swap_signature: db "SlurbOS swap v1",0
 swap_signature_len equ $-swap_signature
+start_signature: db "SlurbOS start 1",0
+start_signature_len equ $-start_signature
 paging_signature: db "SlurbOS paging disk v1",0
 paging_signature_len equ $-paging_signature
 section .text
@@ -79,6 +81,7 @@ disk_init:
     dec eax
     mov [directory_blocks],ecx
     mov [data_sectors],eax
+    call start_marker
 .mounted:
     mov byte [disk_mode],1
     cmp dword [disk_limit],0
@@ -125,6 +128,25 @@ disk_init:
     xor eax,eax
     mov ecx,34*64                      ; sector zero and a partition table
     rep stosq
+    ret
+
+; The installer's choice of what opens after a start, with its complement.
+; The kernel only reads it. The operator's own choice is a file record.
+start_marker:
+    lea rdi,[ram_disk+96]
+    lea rsi,[start_signature]
+    mov ecx,start_signature_len
+    repe cmpsb
+    jne .done
+    mov eax,[rdi]
+    cmp eax,1
+    ja .done
+    mov edx,eax
+    not edx
+    cmp [rdi+4],edx
+    jne .done
+    mov [start_mode],eax
+.done:
     ret
 
 ; eax = first sector outside the filesystem. The marker also

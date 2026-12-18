@@ -2,6 +2,7 @@ module Startup;
 import Platform.Byte;
 import Platform.Clock;
 import Platform.DiskField;
+import Platform.DiskMode;
 import Platform.Fetch;
 import Platform.Info;
 import Platform.Power;
@@ -12,6 +13,8 @@ import Platform.Write;
 import Accounts.Sealing;
 import Breaks.Restart;
 import Console.Print;
+import Preferences.ChooseStart;
+import Preferences.StartChoice;
 import Session.ResetHome;
 import Storage.AdvanceModify;
 import Storage.ChangePhase;
@@ -37,6 +40,16 @@ int Greet() {
     if (Sealing() == 3) { return Print("locked, cannot read the accounts on this disk\n"); }
     return 0;
 }
+
+// What opens after a start: 1 the shell, 2 the desktop. The operator's
+// saved choice comes before the one the disk was installed with.
+int Planned() {
+    let choice = StartChoice();
+    if (choice == 1 || choice == 2) { return choice; }
+    return DiskField(8) == 1 ? 2 : 1;
+}
+// A machine whose accounts cannot be used stays at the shell, which says why.
+int Opens() => Sealing() < 2 && Planned() == 2 ? 1 : 0;
 
 int Number(int value) {
     if (value > 9) { Number(value / 10); }
@@ -125,6 +138,18 @@ int Mend() {
     }
     Print("the repair did not succeed\n");
     return 1;
+}
+
+int Report() => Print(Planned() == 2 ? "starts in the desktop\n" : "starts in the shell\n");
+// The word is at the start of the arena.
+int Opening(int n) {
+    let mode = Is(n, "shell") == 1 ? 1 : (Is(n, "desktop") == 1 ? 2 : 0);
+    if (mode == 0) { return Print("use startup shell or startup desktop\n"); }
+    let result = ChooseStart(mode);
+    if (result == -6) { return Print("the disk is busy, try again\n"); }
+    if (result != 0) { return Print("could not save the choice\n"); }
+    if (DiskMode() != 1) { Print("no disk, so this lasts only until the restart\n"); }
+    return Report();
 }
 
 // Returns 0 to go on to the shell, 1 to stop the kernel and 2 at the end

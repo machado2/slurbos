@@ -175,6 +175,8 @@ The [loader](kernel/platform/x86_64/origin.inc) asks the firmware which partitio
 
 The [startup code](kernel/core/startup.slurb) mounts the volume, loads the accounts and starts the shell as the first user process. A shell that stops costs one command. The kernel starts a new one with the session of the last completed command. The recovery console opens after three failures in a row, when the volume is missing or when its directory is damaged.
 
+The image tool records what a disk opens after a start in a marker at byte 96 of the volume's first sector. The kernel only reads that sector. The operator's `startup shell` or `startup desktop` is saved as a 12-byte private record beside the [sign-in profile](kernel/core/preferences.slurb), published like any other file change, and it comes before the marker. `python kernel/image/disk.py --start shell` or `--start desktop` replaces the marker of an existing disk with the VM turned off. The desktop then opens before the first prompt, with the sign-in screen if the machine is locked, and leaving it continues at the shell. It does not open after the recovery console, or when the accounts on the disk cannot be used, because the shell explains that. On a volume in memory the choice lasts until the restart.
+
 | Recovery command | Behavior |
 | --- | --- |
 | `status` | Explain the failure. No file names are shown. |

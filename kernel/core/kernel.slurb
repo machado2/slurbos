@@ -128,9 +128,12 @@ import Session.Arg;
 import Session.ArgSize;
 import Session.Arguments;
 import Platform.Write;
+import Startup.Opening;
 import Startup.Feed;
 import Startup.Greet;
+import Startup.Opens;
 import Startup.Recover;
+import Startup.Report;
 import Startup.Shutdown;
 import Startup.Trouble;
 
@@ -329,6 +332,8 @@ int Unsaved() => Print("access ended for now, but the disk was not updated, try 
 
 int Dispatch(int op, int length) {
     if (op == 0) { return 0; }
+    if (op == 6) { return Report(); }
+    if (op == 7) { return Opening(length); }
     if (op == 10) {  // trace
         let mut age = 8;
         while (age > 0) {
@@ -898,7 +903,11 @@ int KernelMain() {
         let outcome = Recover(Trouble(), 0);
         if (outcome != 0) { return outcome - 1; }
         cr = Feed();
-    } else { Greet(); }
+    } else {
+        Greet();
+        // Leaving the desktop continues at the shell.
+        if (Opens() == 1) { Dispatch(70, 0); Scrub(); }
+    }
     while (true) {
         // A rename can leave an approval to write once the disk is idle.
         CommitApprovals();

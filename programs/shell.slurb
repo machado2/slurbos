@@ -96,7 +96,7 @@ int Command(int length) {
         return FileHelp();
     }
     if (Matches(length, "help all") == 1) {
-        Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace poweroff reboot\n");
+        Print("help echo mem hello halt pages vmstat swap [pages] memcheck pagecheck clock cores isolate service stats trace poweroff reboot startup [shell|desktop]\n");
         Print("account waits waitchain timers iostat ioaccount bench ipcbench\n");
         Print("ledger balance deposit N [CLIENT REQUEST]\ntasks handles fair ram queues affinity [FILE]\n");
         Print("programs run NAME [INPUT [OUTPUT]] runrw NAME FILE install NAME [DEST] which NAME loader heap fill deep\n");
@@ -235,6 +235,8 @@ int Command(int length) {
     if (Matches(length, "workspace preview") == 1) { return Request(63, 0, 11); }
     if (length > 18 && Matches(18, "workspace preview ") == 1) { return ToolRequest(69, 18, length); }
     if (Matches(length, "desktop") == 1) { return 70; }
+    if (Matches(length, "startup") == 1) { return 6; }
+    if (length > 8 && Matches(8, "startup ") == 1) { return Request(7, 8, length - 8); }
     if (Matches(length, "windows") == 1) { return 63; }
     if (Matches(length, "windows check") == 1) { return Request(63, 8, 5); }
     Interactive(length);

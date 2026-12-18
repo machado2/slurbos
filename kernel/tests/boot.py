@@ -1317,7 +1317,8 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
     vmx = folder / "SlurbOS.vmx"
     if system:
         # The kernel and the volume share one disk. No optical drive.
-        system_disk.create(folder, system, disk_mib)
+        # The desktop session's disk is installed to open the desktop.
+        system_disk.create(folder, system, disk_mib, extra == "desktop")
     else:
         shutil.copyfile(VMX, vmx)
 
@@ -1429,7 +1430,7 @@ def vmware(folder, extra, disk, smp, disk_mib=128, paging=False, interrupt=False
                 signin.exercise(folder, send, capture, VNC_PORT, wait_for, MARK)
             elif extra == "desktop":
                 import desktop_session
-                desktop_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1)
+                desktop_session.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, i == 1, bool(system))
             elif extra in ("workspace", "preview"):
                 import workspace
                 workspace.exercise(folder, send, capture, VNC_PORT, wait_for, MARK, extra == "preview")

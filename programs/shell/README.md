@@ -34,7 +34,7 @@ remove A.bak
 source backup.slurb
 ```
 
-The last line recreates `A.bak` and prints `first`. Type `halt` to exit, or `poweroff` or `reboot` in a virtual machine. The hosted shell and a diskless guest use a private RAM filesystem. They have no access to the host's files. Check `disk` before relying on persistence. The marked test disk can retain files across reboots. History, variables and the working directory last for one boot.
+The last line recreates `A.bak` and prints `first`. Type `halt` to exit, or `poweroff` or `reboot` in a virtual machine. `startup` shows whether a start opens the shell or the desktop. The operator changes it with `startup shell` or `startup desktop`. The hosted shell and a diskless guest use a private RAM filesystem. They have no access to the host's files. Check `disk` before relying on persistence. The marked test disk can retain files across reboots. History, variables and the working directory last for one boot.
 
 ## Words and values
 

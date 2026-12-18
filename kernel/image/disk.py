@@ -3,6 +3,10 @@
 A new disk gets a GUID partition table, an EFI system partition with the
 kernel and an empty SlurbOS volume. Running the tool again replaces only
 the kernel. The volume, its accounts and its files are left alone.
+
+A new disk opens the desktop after a start. --start changes that default.
+In SlurbOS the operator's own `startup shell` or `startup desktop` comes
+before it.
 """
 import argparse
 from pathlib import Path
@@ -36,14 +40,19 @@ def swap_marker(start, pages=SWAP_PAGES):
     return b"SlurbOS swap v1\0" + struct.pack("<IIII", start, pages * 8, start ^ 0xffffffff, (pages * 8) ^ 0xffffffff)
 
 
-def volume(mib):
+def start_marker(desktop):
+    """The marker at byte 96 of a volume: what opens after a start."""
+    return b"SlurbOS start 1\0" + struct.pack("<II", int(desktop), int(desktop) ^ 0xffffffff)
+
+
+def volume(mib, desktop=False):
     """First sector and total length of an empty v4 volume with its swap."""
     if mib not in (64, 128, 256):
         raise ValueError("a system volume has 64, 128 or 256 MiB")
     sectors, headers = mib * 2048, min(4096, mib * 16)
     first = b"SlurbOS scratch disk v4\0" + struct.pack(
         "<IIII", sectors, headers, sectors ^ 0xffffffff, headers ^ 0xffffffff)
-    first = first.ljust(64, b"\0") + swap_marker(sectors)
+    first = first.ljust(64, b"\0") + swap_marker(sectors) + start_marker(desktop)
     return first.ljust(SECTOR, b"\0"), sectors + SWAP_PAGES * 8
 
 
@@ -92,10 +101,10 @@ def boot_partition(executable):
     return iso.esp(executable, ESP_START)
 
 
-def create(folder, executable, mib=128):
+def create(folder, executable, mib=128, desktop=False):
     """Write a new disk and machine. An existing file is never replaced."""
     esp = boot_partition(executable)
-    first, length = volume(mib)
+    first, length = volume(mib, desktop)
     end = VOLUME_START + length
     sectors = (end + 33 + 2047) // 2048 * 2048
     front, back = table(sectors, (
@@ -112,8 +121,11 @@ def create(folder, executable, mib=128):
             file.write(text)
 
 
-def update(folder, executable):
-    """Replace the kernel on a disk which this tool created."""
+def update(folder, executable, desktop=None):
+    """Replace the kernel on a disk which this tool created.
+
+    Given a default for what opens after a start, replace that as well.
+    """
     esp = boot_partition(executable)
     if any(folder.glob("*.lck")):
         raise ValueError("the virtual machine is running, turn it off first")
@@ -129,8 +141,14 @@ def update(folder, executable):
                 found[0][0] != ESP_TYPE.bytes_le or found[1][0] != VOLUME_TYPE.bytes_le or
                 found[0][2:] != (ESP_START, ESP_START + len(esp) // SECTOR - 1) or found[1][2] != VOLUME_START):
             raise ValueError("this is not a SlurbOS system disk")
+        file.seek(VOLUME_START * SECTOR)
+        if desktop is not None and file.read(24) != b"SlurbOS scratch disk v4\0":
+            raise ValueError("the volume on this disk is not usable")
         file.seek(ESP_START * SECTOR)
         file.write(esp)
+        if desktop is not None:
+            file.seek(VOLUME_START * SECTOR + 96)
+            file.write(start_marker(desktop))
 
 
 def main():
@@ -138,16 +156,20 @@ def main():
     parser.add_argument("folder", nargs="?", type=Path, default=ROOT / "build/system")
     parser.add_argument("--efi", type=Path, default=ROOT / "build/uefi/BOOTX64.EFI", help="kernel to install")
     parser.add_argument("--mib", type=int, choices=(64, 128, 256), default=128, help="volume size of a new disk")
+    parser.add_argument("--start", choices=("desktop", "shell"),
+                        help="what opens after a start (a new disk opens the desktop)")
     args = parser.parse_args()
     if not args.efi.is_file():
         parser.error(f"missing {args.efi}, run build.py first")
     executable = args.efi.read_bytes()
     try:
         if (args.folder / FLAT).exists():
-            update(args.folder, executable)
+            update(args.folder, executable, args.start and args.start == "desktop")
             print(f"Updated the kernel in {args.folder / FLAT}. Files and accounts were not touched.")
+            if args.start:
+                print(f"It now opens the {args.start} after a start, unless startup in SlurbOS chose otherwise.")
         else:
-            create(args.folder, executable, args.mib)
+            create(args.folder, executable, args.mib, args.start != "shell")
             print(f"Created {args.folder / MACHINE}")
     except (ValueError, FileExistsError) as error:
         sys.exit(f"error: {error}")

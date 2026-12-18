@@ -136,7 +136,7 @@ For a shared installation, see [launching Draw with user permissions](permission
 
 ### Open apps in one session
 
-Enter `desktop` in SlurbOS. On the first UEFI launch, [choose your keyboard](text.md#choose-a-keyboard-in-slurbos). Try a word and press Enter to apply, or Esc to skip. Later, press K in Apps to change it.
+Enter `desktop` in SlurbOS. A [system disk](../README.md#boot-from-a-system-disk) opens it by itself after a start. On the first UEFI launch, [choose your keyboard](text.md#choose-a-keyboard-in-slurbos). Try a word and press Enter to apply, or Esc to skip. Later, press K in Apps to change it.
 
 Open an app by clicking its name, pressing its number or using Up, Down and Enter. The UEFI guest offers Draw, the 3D viewer and Coffee with its counter. Ctrl+G then F, E, T, P or A opens [Files, Text, Terminal, Permissions or Tasks](desk/README.md). Use Ctrl+G then N to [review notifications](desk/README.md#review-notifications). Press Ctrl+G then S for [Settings](desk/README.md#adjust-the-desktop), or Ctrl+Shift+R for [captions and keyboard review](reader/README.md). With accounts enabled, use Ctrl+G then L to lock or Q to sign out. The hosted OS offers the smaller drawing app, Tally and the order form. The programs start only when selected.
 

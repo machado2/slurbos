@@ -732,6 +732,21 @@ def startup():
             b"retry\nunknown recovery command\nrecovery> repair\nunknown recovery command\nrecovery> help\n"
             b"status    explain what went wrong\nram       continue with an empty temporary volume\n"
             b"reboot    poweroff    halt\nrecovery> ram\n> disk\nram\n> halt\nhalted\n", exe=exe)
+    # The operator chooses what opens after a start. A volume in memory
+    # keeps the choice only until then.
+    temporary = b"no disk, so this lasts only until the restart\n"
+    shell, desktop = b"starts in the shell\n", b"starts in the desktop\n"
+    session(b"startup\nstartup desktop\nstartup\nstartup desktop\nstartup shell\nstartup both\nhalt\n",
+            b"SlurbOS kernel\n> startup\n" + shell + b"> startup desktop\n" + temporary + desktop +
+            b"> startup\n" + desktop + b"> startup desktop\n" + temporary + desktop +
+            b"> startup shell\n" + temporary + shell + b"> startup both\nuse startup shell or startup desktop\n"
+            b"> halt\nhalted\n")
+    # A disk installed to open the desktop does so before the first prompt,
+    # until the operator chooses the shell.
+    exe = variant("opening", [("startup", "DiskField(8) == 1 ? 2 : 1", "DiskField(8) == 0 ? 2 : 1")])
+    session(b"k 27\nk 27\nstartup\nstartup shell\nstartup\nhalt\n",
+            b"SlurbOS kernel\ndesktop 0\n> startup\n" + desktop + b"> startup shell\n" + temporary + shell +
+            b"> startup\n" + shell + b"> halt\nhalted\n", exe=exe, timeout=15)
 
 
 def damaged_volume():
