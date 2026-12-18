@@ -1,0 +1,77 @@
+module Host;
+
+extern "native" long _wfopen(long path, long mode);
+extern "native" int _fseeki64(long file, long offset, int origin);
+extern "native" ulong fread(long data, ulong size, ulong count, long file);
+extern "native" ulong fwrite(long data, ulong size, ulong count, long file);
+extern "native" int fclose(long file);
+extern "native" int _fileno(long file);
+extern "native" int _chsize_s(int descriptor, long length);
+extern "native" int rand_s(long value);
+
+long OpenedAt(string path, string mode, long offset) {
+    let name = Wide(path);
+    let how = Wide(mode);
+    unsafe {
+        let file = _wfopen(name.Data, how.Data);
+        if (file == 0) { fail HostError.File(path); }
+        if (_fseeki64(file, offset, 0) != 0) {
+            fclose(file);
+            fail HostError.File(path);
+        }
+        return file;
+    }
+}
+
+// A new file of zeros with the given length. The file must not exist.
+public void CreateSized(string path, long length) {
+    if (Exists(path)) { fail HostError.File(path); }
+    let file = OpenedAt(path, "wb", 0);
+    unsafe {
+        let sized = _chsize_s(_fileno(file), length);
+        if (fclose(file) != 0 || sized != 0) { fail HostError.File(path); }
+    }
+}
+
+// Replace bytes of an existing file from an offset on.
+public void WriteAt(string path, long offset, in Vector<byte> data) {
+    let block = Block(data.Count);
+    let file = OpenedAt(path, "r+b", offset);
+    unsafe {
+        let p = (byte*)block.Data;
+        let mut i = 0;
+        while (i < data.Count) { *(p + i) = data[i].Copy(); i += 1; }
+        let wrote = fwrite(block.Data, 1, (ulong)data.Count, file);
+        if (fclose(file) != 0 || wrote != (ulong)data.Count) { fail HostError.File(path); }
+    }
+}
+
+// Up to count bytes of a file from an offset on.
+public Vector<byte> ReadAt(string path, long offset, int count) {
+    let mut data = Vector<byte>();
+    let block = Block(count);
+    let file = OpenedAt(path, "rb", offset);
+    unsafe {
+        let got = (int)fread(block.Data, 1, (ulong)count, file);
+        fclose(file);
+        let p = (byte*)block.Data;
+        let mut i = 0;
+        while (i < got) { data.Add(*(p + i)); i += 1; }
+    }
+    return data;
+}
+
+// Bytes nobody can predict, from the system.
+public Vector<byte> RandomBytes(int count) {
+    let mut data = Vector<byte>();
+    let word = Block(4);
+    while (data.Count < count) {
+        unsafe {
+            if (rand_s(word.Data) != 0) { fail HostError.Memory; }
+            let p = (byte*)word.Data;
+            let mut i = 0;
+            while (i < 4 && data.Count < count) { data.Add(*(p + i)); i += 1; }
+        }
+    }
+    return data;
+}

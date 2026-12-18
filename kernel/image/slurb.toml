@@ -1,0 +1,19 @@
+# Tools for SlurbOS images. Start one with the driver, for example:
+#
+#     build/<host>/slurb run kernel/image [folder] [--start desktop|shell]
+[package]
+name = "image"
+version = "0.1.0"
+
+[[target]]
+name = "disk"
+kind = "exe"
+entry = "Disk.Main"
+sources = ["../../compiler/host/text.slurb", "../../compiler/host/paths.slurb", "../../compiler/host/sha256.slurb",
+    "../../compiler/host/binary.slurb", "../../compiler/driver/toolchain.slurb", "iso.slurb", "disk.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../compiler/host/windows/host.slurb", "../../compiler/kit/windows/files.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../compiler/host/linux/host.slurb", "../../compiler/kit/linux/files.slurb"]

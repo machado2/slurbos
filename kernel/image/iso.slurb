@@ -1,0 +1,316 @@
+// A deterministic ISO 9660 image with one EFI El Torito entry and a
+// FAT16 EFI system partition that holds the kernel.
+module Iso;
+import Host.Stop;
+import Host.Under;
+import Host.Combine;
+import Host.Exists;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Unsigned;
+import Host.Overwrite;
+import Host.PutInteger;
+import Host.PutAll;
+import Host.PutZeros;
+import Host.Cut;
+import Host.FindBytes;
+
+// Bytes of an ISO sector, the first sector of the partition image, and
+// the 512-byte sectors of that image, one sector per cluster.
+public int IsoSector() => 2048;
+public int EspSector() => 24;
+public int EspSectors() => 32768;
+// 256 two-byte entries per sector.
+int FatSectors() => (EspSectors() + 255) / 256;
+
+Vector<byte> Zeros(int count) {
+    let mut data = Vector<byte>();
+    data.Reserve(count);
+    PutZeros(ref data, count);
+    return data;
+}
+
+void Place(ref Vector<byte> data, int at, in Vector<byte> part) {
+    let mut i = 0;
+    while (i < part.Count) {
+        data.Set(at + i, part[i].Copy());
+        i += 1;
+    }
+}
+
+void PlaceText(ref Vector<byte> data, int at, string text) {
+    Place(ref data, at, in Bytes(text));
+}
+
+// One section of a PE image: where it loads and the bytes the file holds.
+class Section {
+    public long Address;
+    public int First;
+    public int End;
+    public bool Found;
+    public Section(long address, int first, int end, bool found) {
+        Address = address; First = first; End = end; Found = found;
+    }
+}
+
+Section SectionOf(in Vector<byte> data, int table, int count, string name) {
+    let mut wanted = Bytes(name);
+    while (wanted.Count < 8) { wanted.Add((byte)0); }
+    let mut found = Section(0, 0, 0, false);
+    let mut i = 0;
+    while (i < count) {
+        let at = table + i * 40;
+        let mut same = true;
+        let mut k = 0;
+        while (k < 8) {
+            if (data[at + k] != wanted[k]) { same = false; }
+            k += 1;
+        }
+        if (same) {
+            let first = Unsigned(in data, at + 20, 4);
+            let mut end = first + Unsigned(in data, at + 8, 4);
+            if (end > (long)data.Count) { end = (long)data.Count; }
+            found = Section(Unsigned(in data, at + 12, 4), (int)first, first < end ? (int)end : (int)first, true);
+        }
+        i += 1;
+    }
+    if (!found.Found) { fail Stop($"the EFI image has no {name} section"); }
+    return found;
+}
+
+// Stop unless the image is an AMD64 EFI application of this tree: with
+// an entry in its code, relocations, freestanding metadata and no imports.
+public void CheckEfi(in Vector<byte> data) {
+    if (data.Count < 64) { fail Stop("expected AMD64 PE32+"); }
+    let pe = (int)Unsigned(in data, 60, 4);
+    if (pe < 0 || pe + 24 + 128 > data.Count) { fail Stop("expected AMD64 PE32+"); }
+    let count = (int)Unsigned(in data, pe + 6, 2);
+    let size = (int)Unsigned(in data, pe + 20, 2);
+    let optional = pe + 24;
+    let signed = data[pe] == 80 && data[pe + 1] == 69 && data[pe + 2] == 0 && data[pe + 3] == 0;
+    if (!signed || Unsigned(in data, pe + 4, 2) != 34404 || data[optional] != 11 || data[optional + 1] != 2) {
+        fail Stop("expected AMD64 PE32+");
+    }
+    let entry = Unsigned(in data, optional + 16, 4);
+    if (Unsigned(in data, optional + 68, 2) != 10 || entry == 0) {
+        fail Stop("expected EFI application with an entry point");
+    }
+    let table = optional + size;
+    if (table + count * 40 > data.Count) { fail Stop("expected AMD64 PE32+"); }
+    let text = SectionOf(in data, table, count, ".text");
+    let relocations = SectionOf(in data, table, count, ".reloc");
+    if (entry < text.Address || entry >= text.Address + (long)(text.End - text.First) || relocations.End == relocations.First) {
+        fail Stop("invalid entry or missing relocations");
+    }
+    let metadata = SectionOf(in data, table, count, ".slmeta");
+    let mark = FindBytes(in data, in Bytes("SLM1 uefi-x64"), metadata.First);
+    if (mark < 0 || mark + 13 > metadata.End) { fail Stop("missing freestanding metadata"); }
+    // GNU PE ld can leave an empty, zero-filled import directory.
+    let imports = Unsigned(in data, optional + 120, 4);
+    let length = Unsigned(in data, optional + 124, 4);
+    if (imports != 0 || length != 0) {
+        let named = SectionOf(in data, table, count, ".idata");
+        let mut empty = named.Address == imports && length <= (long)(named.End - named.First);
+        let mut i = named.First;
+        while (empty && i < named.End) {
+            if (data[i] != 0) { empty = false; }
+            i += 1;
+        }
+        if (!empty) { fail Stop("EFI image has imports"); }
+    }
+}
+
+// An entry of a FAT directory: a folder, or a file when it has a length.
+void Item(ref Vector<byte> disk, int at, string name, int cluster, int length) {
+    let mut label = Bytes(name);
+    while (label.Count < 11) { label.Add((byte)32); }
+    Place(ref disk, at, in label);
+    disk.Set(at + 11, (byte)(length != 0 ? 32 : 16));
+    Overwrite(ref disk, at + 24, (long)((46 << 9) | (12 << 5) | 12), 2);
+    Overwrite(ref disk, at + 26, (long)cluster, 2);
+    Overwrite(ref disk, at + 28, (long)length, 4);
+}
+
+// A FAT16 volume with the kernel as EFI/BOOT/BOOTX64.EFI. A partition
+// records the sectors that precede it.
+public Vector<byte> Esp(in Vector<byte> executable, long hidden) {
+    let total = EspSectors() * 512;
+    let fat = FatSectors();
+    let root = (1 + 2 * fat) * 512;
+    let base = root + 32 * 512;
+    let blocks = (executable.Count + 511) / 512;
+    if (base + (blocks + 2) * 512 > total) { fail Stop("BOOTX64.EFI exceeds FAT image"); }
+    let mut disk = Vector<byte>();
+    disk.Reserve(total);
+    PutZeros(ref disk, base + 1024);
+    disk.Set(0, (byte)235); disk.Set(1, (byte)60); disk.Set(2, (byte)144);
+    PlaceText(ref disk, 3, "SLURBOS ");
+    Overwrite(ref disk, 11, 512, 2);
+    Overwrite(ref disk, 13, 1, 1);
+    Overwrite(ref disk, 14, 1, 2);
+    Overwrite(ref disk, 16, 2, 1);
+    Overwrite(ref disk, 17, 512, 2);
+    Overwrite(ref disk, 19, (long)EspSectors(), 2);
+    Overwrite(ref disk, 21, 248, 1);
+    Overwrite(ref disk, 22, (long)fat, 2);
+    Overwrite(ref disk, 24, 32, 2);
+    Overwrite(ref disk, 26, 64, 2);
+    Overwrite(ref disk, 28, hidden, 4);
+    Overwrite(ref disk, 36, 128, 1);
+    Overwrite(ref disk, 38, 41, 1);
+    Overwrite(ref disk, 39, 1397511506, 4);
+    PlaceText(ref disk, 43, "SLURBOS    ");
+    PlaceText(ref disk, 54, "FAT16   ");
+    disk.Set(510, (byte)85); disk.Set(511, (byte)170);
+    // Two reserved entries, the three folders, then the file's clusters
+    // in a row.
+    let mut chain = Vector<byte>();
+    PutInteger(ref chain, 65528, 2);
+    PutInteger(ref chain, 65535, 2);
+    PutInteger(ref chain, 65535, 2);
+    PutInteger(ref chain, 65535, 2);
+    let mut next = 5;
+    while (next < 4 + blocks) {
+        PutInteger(ref chain, (long)next, 2);
+        next += 1;
+    }
+    PutInteger(ref chain, 65535, 2);
+    Place(ref disk, 512, in chain);
+    Place(ref disk, (1 + fat) * 512, in chain);
+    Item(ref disk, root, "EFI", 2, 0);
+    Item(ref disk, base, ".", 2, 0);
+    Item(ref disk, base + 32, "..", 0, 0);
+    Item(ref disk, base + 64, "BOOT", 3, 0);
+    Item(ref disk, base + 512, ".", 3, 0);
+    Item(ref disk, base + 512 + 32, "..", 2, 0);
+    Item(ref disk, base + 512 + 64, "BOOTX64 EFI", 4, executable.Count);
+    PutAll(ref disk, in executable);
+    let rest = total - disk.Count;
+    PutZeros(ref disk, rest);
+    return disk;
+}
+
+// A number in both byte orders, as ISO 9660 records it.
+void PutBoth(ref Vector<byte> out, long value, int bytes) {
+    PutInteger(ref out, value, bytes);
+    let mut i = bytes - 1;
+    while (i >= 0) {
+        out.Add((byte)(value >> (8 * i) & 255));
+        i -= 1;
+    }
+}
+
+Vector<byte> DirectoryRecord(in Vector<byte> label, int sector, int size, int flags) {
+    let length = 33 + label.Count + (label.Count % 2 == 0 ? 1 : 0);
+    let mut record = Vector<byte>();
+    record.Add((byte)length);
+    record.Add((byte)0);
+    PutBoth(ref record, (long)sector, 4);
+    PutBoth(ref record, (long)size, 4);
+    foreach (value in [126, 12, 12, 0, 0, 0, 0, flags, 0, 0]) { record.Add((byte)value); }
+    PutBoth(ref record, 1, 2);
+    record.Add((byte)label.Count);
+    PutAll(ref record, in label);
+    let rest = length - record.Count;
+    PutZeros(ref record, rest);
+    return record;
+}
+
+Vector<byte> OneByte(int value) {
+    let mut data = Vector<byte>();
+    data.Add((byte)value);
+    return data;
+}
+
+// Write efi.img and SlurbOS.iso in the folder that holds BOOTX64.EFI,
+// and the machine descriptions beside them. The result is the ISO's path.
+public string BuildIso(string folder) {
+    let executable = ReadFile(Combine(folder, "BOOTX64.EFI"));
+    CheckEfi(in executable);
+    let fat = Esp(in executable, 0);
+    WriteFile(Combine(folder, "efi.img"), in fat);
+    let sector = IsoSector();
+    let total = EspSector() + fat.Count / sector + 150;
+    let mut image = Vector<byte>();
+    image.Reserve(total * sector);
+    PutZeros(ref image, EspSector() * sector);
+    // The primary volume, the boot record and the end of the descriptors.
+    let kinds = [1, 0, 255];
+    let mut n = 0;
+    while (n < 3) {
+        image.Set((16 + n) * sector, (byte)kinds[n]);
+        PlaceText(ref image, (16 + n) * sector + 1, "CD001");
+        image.Set((16 + n) * sector + 6, (byte)1);
+        n += 1;
+    }
+    let volume = 16 * sector;
+    let mut i = 8;
+    while (i < 72) { image.Set(volume + i, (byte)32); i += 1; }
+    PlaceText(ref image, volume + 8, "SLURBOS");
+    PlaceText(ref image, volume + 40, "SLURBOS");
+    let mut numbers = Vector<byte>();
+    PutBoth(ref numbers, (long)total, 4);
+    Place(ref image, volume + 80, in numbers);
+    numbers = Vector<byte>();
+    PutBoth(ref numbers, 1, 2);
+    PutBoth(ref numbers, 1, 2);
+    PutBoth(ref numbers, (long)sector, 2);
+    PutBoth(ref numbers, 10, 4);
+    Place(ref image, volume + 120, in numbers);
+    Overwrite(ref image, volume + 140, 19, 4);
+    image.Set(volume + 151, (byte)20);
+    let root = DirectoryRecord(in OneByte(0), 21, sector, 2);
+    Place(ref image, volume + 156, in root);
+    i = 190;
+    while (i < 813) { image.Set(volume + i, (byte)32); i += 1; }
+    let date = "2026121200000000";
+    PlaceText(ref image, volume + 813, date);
+    PlaceText(ref image, volume + 830, date);
+    PlaceText(ref image, volume + 847, "0000000000000000");
+    PlaceText(ref image, volume + 864, date);
+    image.Set(volume + 881, (byte)1);
+    // The path table in both byte orders.
+    image.Set(19 * sector, (byte)1);
+    Overwrite(ref image, 19 * sector + 2, 21, 4);
+    Overwrite(ref image, 19 * sector + 6, 1, 2);
+    image.Set(20 * sector, (byte)1);
+    image.Set(20 * sector + 5, (byte)21);
+    image.Set(20 * sector + 7, (byte)1);
+    let mut files = root.Clone();
+    PutAll(ref files, in DirectoryRecord(in OneByte(1), 21, sector, 2));
+    PutAll(ref files, in DirectoryRecord(in Bytes("EFI.IMG;1"), EspSector(), fat.Count, 0));
+    Place(ref image, 21 * sector, in files);
+    PlaceText(ref image, 17 * sector + 7, "EL TORITO SPECIFICATION");
+    Overwrite(ref image, 17 * sector + 71, 22, 4);
+    // The boot catalog: a validation entry whose words sum to zero, and
+    // the partition image as the one EFI entry.
+    let catalog = 22 * sector;
+    image.Set(catalog, (byte)1);
+    image.Set(catalog + 1, (byte)239);
+    image.Set(catalog + 30, (byte)85);
+    image.Set(catalog + 31, (byte)170);
+    let mut sum: long = 0;
+    i = 0;
+    while (i < 16) {
+        sum += Unsigned(in image, catalog + 2 * i, 2);
+        i += 1;
+    }
+    Overwrite(ref image, catalog + 28, (65536 - sum % 65536) % 65536, 2);
+    image.Set(catalog + 32, (byte)136);
+    Overwrite(ref image, catalog + 38, (long)EspSectors(), 2);
+    Overwrite(ref image, catalog + 40, (long)EspSector(), 4);
+    PutAll(ref image, in fat);
+    let rest = total * sector - image.Count;
+    PutZeros(ref image, rest);
+    let path = Combine(folder, "SlurbOS.iso");
+    WriteFile(path, in image);
+    // Hypervisors update registered machine settings: keep theirs.
+    foreach (name in ["SlurbOS.vmx", "SlurbOS.vbox"]) {
+        let config = Combine(folder, name.Copy());
+        if (!Exists(config)) { CopyFile(Under($"kernel/image/{name}"), config); }
+    }
+    return path;
+}

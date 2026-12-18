@@ -1,0 +1,425 @@
+// Create or update a SlurbOS system disk for VMware:
+//
+//     build/<host>/slurb run kernel/image [folder] [--efi kernel] [--mib 64|128|256] [--start desktop|shell]
+//
+// A new disk gets a GUID partition table, an EFI system partition with the
+// kernel and an empty SlurbOS volume. Running the tool again replaces only
+// the kernel. The volume, its accounts and its files are left alone.
+//
+// A new disk opens the desktop after a start. --start changes that default.
+// In SlurbOS the operator's own `startup shell` or `startup desktop` comes
+// before it.
+module Disk;
+import Iso.CheckEfi;
+import Iso.Esp;
+import Host.Stop;
+import Host.Under;
+import Host.Combine;
+import Host.Exists;
+import Host.IsFolder;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Lines;
+import Host.Number;
+import Host.Unsigned;
+import Host.Overwrite;
+import Host.PutInteger;
+import Host.PutAll;
+import Host.PutZeros;
+import Host.Cut;
+import Host.SameBytes;
+import Host.BytesAt;
+import Host.CreateSized;
+import Host.WriteAt;
+import Host.ReadAt;
+import Host.RandomBytes;
+import Host.Complain;
+import Host.HostError;
+
+long Sector() => 512;
+int Entries() => 128;
+long EspStart() => 2048;
+// 1 MiB steps, after a 16 MiB system partition.
+long VolumeStart() => 36864;
+int SwapPages() => 256;
+string EspType() => "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+// See partition.inc.
+string VolumeType() => "e8135226-2403-42cd-89a3-445d5b058270";
+string MachineFile() => "SlurbOS.vmx";
+string DiskFile() => "SlurbOS.vmdk";
+string FlatFile() => "SlurbOS-flat.vmdk";
+
+long Inverse(long value) => 4294967295 - value;
+
+long Crc(in Vector<byte> data) {
+    let poly: long = 3988292384;
+    let mut sum: long = 4294967295;
+    foreach (value in data) {
+        sum = sum ^ (long)value;
+        let mut bit = 0;
+        while (bit < 8) {
+            sum = (sum & 1) != 0 ? (sum >> 1) ^ poly : sum >> 1;
+            bit += 1;
+        }
+    }
+    return Inverse(sum);
+}
+
+// An identifier as a partition table stores it: its first three groups
+// with the low byte first.
+Vector<byte> Stored(in Vector<byte> plain) {
+    let mut stored = Vector<byte>();
+    let mut i = 0;
+    while (i < 16) {
+        // The first group of four turns around, then two groups of two.
+        let at = i < 4 ? 3 - i : i < 6 ? 9 - i : i < 8 ? 13 - i : i;
+        stored.Add(plain[at].Copy());
+        i += 1;
+    }
+    return stored;
+}
+
+Vector<byte> Identifier(string text) {
+    let mut plain = Vector<byte>();
+    let mut high = -1;
+    foreach (c in text.Utf8Bytes()) {
+        let digit = c >= 48 && c <= 57 ? (int)c - 48 : c >= 97 && c <= 102 ? (int)c - 87 : -1;
+        if (digit < 0) { continue; }
+        if (high < 0) { high = digit; continue; }
+        plain.Add((byte)(high * 16 + digit));
+        high = -1;
+    }
+    return Stored(in plain);
+}
+
+// A new identifier nobody else has.
+Vector<byte> NewIdentifier() {
+    let mut plain = RandomBytes(16);
+    let version = plain[6].Copy();
+    let variant = plain[8].Copy();
+    plain.Set(6, (byte)((int)version & 15 | 64));
+    plain.Set(8, (byte)((int)variant & 63 | 128));
+    return Stored(in plain);
+}
+
+void PutPadded(ref Vector<byte> out, in Vector<byte> data, int length) {
+    PutAll(ref out, in data);
+    let rest = length - data.Count;
+    PutZeros(ref out, rest);
+}
+
+// The marker at byte 64 of a volume which assigns sectors to paging.
+Vector<byte> SwapMarker(long first, int pages) {
+    if (pages < 1 || pages > 8192) { fail Stop("invalid swap extent"); }
+    let mut marker = Bytes("SlurbOS swap v1");
+    marker.Add((byte)0);
+    PutInteger(ref marker, first, 4);
+    PutInteger(ref marker, (long)(pages * 8), 4);
+    PutInteger(ref marker, Inverse(first), 4);
+    PutInteger(ref marker, Inverse((long)(pages * 8)), 4);
+    return marker;
+}
+
+// The marker at byte 96 of a volume: what opens after a start.
+Vector<byte> StartMarker(bool desktop) {
+    let mut marker = Bytes("SlurbOS start 1");
+    marker.Add((byte)0);
+    PutInteger(ref marker, desktop ? 1 : 0, 4);
+    PutInteger(ref marker, Inverse(desktop ? 1 : 0), 4);
+    return marker;
+}
+
+Vector<byte> VolumeMark() {
+    let mut mark = Bytes("SlurbOS scratch disk v4");
+    mark.Add((byte)0);
+    return mark;
+}
+
+// Sectors of an empty volume of that many MiB, its swap included.
+long VolumeLength(int mib) => (long)mib * 2048 + (long)(SwapPages() * 8);
+
+// The first sector of an empty v4 volume with its swap.
+Vector<byte> VolumeStartSector(int mib, bool desktop) {
+    if (mib != 64 && mib != 128 && mib != 256) { fail Stop("a system volume has 64, 128 or 256 MiB"); }
+    let sectors = (long)mib * 2048;
+    let headers: long = mib * 16 < 4096 ? (long)(mib * 16) : 4096;
+    let mut first = VolumeMark();
+    PutInteger(ref first, sectors, 4);
+    PutInteger(ref first, headers, 4);
+    PutInteger(ref first, Inverse(sectors), 4);
+    PutInteger(ref first, Inverse(headers), 4);
+    PutZeros(ref first, 24);
+    PutAll(ref first, in SwapMarker(sectors, SwapPages()));
+    PutAll(ref first, in StartMarker(desktop));
+    let rest = (int)Sector() - first.Count;
+    PutZeros(ref first, rest);
+    return first;
+}
+
+class Partition {
+    public Vector<byte> Kind;
+    public Vector<byte> Unique;
+    public long First;
+    public long Last;
+    public string Name;
+    public Partition(Vector<byte> kind, Vector<byte> unique, long first, long last, string name) {
+        Kind = kind; Unique = unique; First = first; Last = last; Name = name;
+    }
+}
+
+Vector<byte> EntriesOf(in Vector<Partition> partitions) {
+    let mut entries = Vector<byte>();
+    foreach (partition in partitions) {
+        PutAll(ref entries, in partition.Kind);
+        PutAll(ref entries, in partition.Unique);
+        PutInteger(ref entries, partition.First, 8);
+        PutInteger(ref entries, partition.Last, 8);
+        PutInteger(ref entries, 0, 8);
+        // The name in UTF-16, low byte first.
+        let mut name = Vector<byte>();
+        foreach (c in partition.Name.Utf8Bytes()) {
+            name.Add(c);
+            name.Add((byte)0);
+        }
+        PutPadded(ref entries, in name, 72);
+    }
+    let rest = Entries() * 128 - entries.Count;
+    PutZeros(ref entries, rest);
+    return entries;
+}
+
+// A table header in its sector: where it is, where the other one is and
+// where its entries start.
+Vector<byte> Header(long here, long other, long table, long sectors, in Vector<byte> disk, in Vector<byte> entries) {
+    let mut data = Bytes("EFI PART");
+    PutInteger(ref data, 65536, 4);
+    PutInteger(ref data, 92, 4);
+    PutInteger(ref data, 0, 4);
+    PutInteger(ref data, 0, 4);
+    PutInteger(ref data, here, 8);
+    PutInteger(ref data, other, 8);
+    PutInteger(ref data, 34, 8);
+    PutInteger(ref data, sectors - 34, 8);
+    PutAll(ref data, in disk);
+    PutInteger(ref data, table, 8);
+    PutInteger(ref data, (long)Entries(), 4);
+    PutInteger(ref data, 128, 4);
+    PutInteger(ref data, Crc(in entries), 4);
+    let sum = Crc(in data);
+    Overwrite(ref data, 16, sum, 4);
+    PutZeros(ref data, (int)Sector() - 92);
+    return data;
+}
+
+// Protective MBR, primary table and entries.
+Vector<byte> Front(long sectors, in Vector<byte> disk, in Vector<byte> entries) {
+    let mut front = Vector<byte>();
+    PutZeros(ref front, (int)Sector());
+    front.Set(448, (byte)2);
+    front.Set(450, (byte)238);
+    front.Set(451, (byte)255); front.Set(452, (byte)255); front.Set(453, (byte)255);
+    Overwrite(ref front, 454, 1, 4);
+    Overwrite(ref front, 458, sectors - 1, 4);
+    front.Set(510, (byte)85); front.Set(511, (byte)170);
+    PutAll(ref front, in Header(1, sectors - 1, 2, sectors, in disk, in entries));
+    PutAll(ref front, in entries);
+    return front;
+}
+
+// The backup entries and table at the end of the disk.
+Vector<byte> Back(long sectors, in Vector<byte> disk, in Vector<byte> entries) {
+    let mut back = entries.Clone();
+    PutAll(ref back, in Header(sectors - 1, 1, sectors - 33, sectors, in disk, in entries));
+    return back;
+}
+
+string Descriptor(string flat, long sectors) {
+    let lines = ["# Disk DescriptorFile", "version=1", "CID=12345678", "parentCID=ffffffff",
+        "createType=\"monolithicFlat\"", $"RW {sectors} FLAT \"{flat}\" 0", "ddb.adapterType = \"ide\"",
+        $"ddb.geometry.cylinders = \"{sectors / (16 * 63)}\"", "ddb.geometry.heads = \"16\"",
+        "ddb.geometry.sectors = \"63\""];
+    let mut text = "";
+    foreach (line in lines) { text = $"{text}{line}\n"; }
+    return text;
+}
+
+bool Wordy(int b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+
+// True when the line sets something of that name.
+bool Sets(string line, string name) {
+    if (!line.StartsWith(name)) { return false; }
+    let bytes = line.Utf8Bytes();
+    let length = name.Utf8Bytes().Count;
+    return bytes.Count == length || !Wordy((int)bytes[length]);
+}
+
+// The reference machine without its optical drive.
+string Machine() {
+    let mut config = "";
+    foreach (line in Lines(in ReadFile(Under("kernel/image/SlurbOS.vmx")))) {
+        if (Sets(line.Copy(), "ide1:0") || Sets(line.Copy(), "bios.bootOrder")) { continue; }
+        config = $"{config}{line}\n";
+    }
+    return $"{config}\nbios.bootOrder = \"hdd\"\nide0:0.present = \"TRUE\"\nide0:0.deviceType = \"disk\"\nide0:0.fileName = \"{DiskFile()}\"\n";
+}
+
+Vector<byte> BootPartition(in Vector<byte> executable) {
+    CheckEfi(in executable);
+    return Esp(in executable, EspStart());
+}
+
+// Write a new disk and machine. An existing file is never replaced.
+void Create(string folder, in Vector<byte> executable, int mib, bool desktop) {
+    let esp = BootPartition(in executable);
+    let first = VolumeStartSector(mib, desktop);
+    let end = VolumeStart() + VolumeLength(mib);
+    let sectors = (end + 33 + 2047) / 2048 * 2048;
+    let mut partitions = Vector<Partition>();
+    partitions.Add(Partition(Identifier(EspType()), NewIdentifier(), EspStart(),
+        EspStart() + (long)esp.Count / Sector() - 1, "SlurbOS boot"));
+    partitions.Add(Partition(Identifier(VolumeType()), NewIdentifier(), VolumeStart(), end - 1, "SlurbOS volume"));
+    let entries = EntriesOf(in partitions);
+    let disk = NewIdentifier();
+    MakeFolders(folder);
+    // Check all three first, so that a refusal leaves nothing behind.
+    foreach (name in [FlatFile(), DiskFile(), MachineFile()]) {
+        if (Exists(Combine(folder, name.Copy()))) { fail Stop($"{Combine(folder, name.Copy())} already exists"); }
+    }
+    let flat = Combine(folder, FlatFile());
+    CreateSized(flat, sectors * Sector());
+    WriteAt(flat, 0, in Front(sectors, in disk, in entries));
+    WriteAt(flat, EspStart() * Sector(), in esp);
+    WriteAt(flat, VolumeStart() * Sector(), in first);
+    WriteAt(flat, (sectors - 33) * Sector(), in Back(sectors, in disk, in entries));
+    WriteFile(Combine(folder, DiskFile()), in Bytes(Descriptor(FlatFile(), sectors)));
+    WriteFile(Combine(folder, MachineFile()), in Bytes(Machine()));
+}
+
+// Replace the kernel on a disk which this tool created. Given a default
+// for what opens after a start (1 for the desktop, 0 for the shell, -1
+// for none), replace that as well.
+void Update(string folder, in Vector<byte> executable, int desktop) {
+    let esp = BootPartition(in executable);
+    // VMware locks the disk only while the machine is on. The lock on the
+    // machine file also exists while it is merely open in a window.
+    if (Exists(Combine(folder, $"{DiskFile()}.lck"))) { fail Stop("the virtual machine is running, turn it off first"); }
+    let flat = Combine(folder, FlatFile());
+    let front = ReadAt(flat, 0, 34 * (int)Sector());
+    if (front.Count != 34 * (int)Sector()) { fail Stop("this is not a SlurbOS system disk"); }
+    let mut header = Cut(in front, 512, 604);
+    let check = Unsigned(in header, 16, 4);
+    Overwrite(ref header, 16, 0, 4);
+    let entries = Cut(in front, 1024, front.Count);
+    let last = EspStart() + (long)esp.Count / Sector() - 1;
+    let ours = BytesAt(in header, 0, in Bytes("EFI PART")) && Crc(in header) == check &&
+        Crc(in entries) == Unsigned(in header, 88, 4) &&
+        BytesAt(in entries, 0, in Identifier(EspType())) && BytesAt(in entries, 128, in Identifier(VolumeType())) &&
+        Unsigned(in entries, 32, 8) == EspStart() && Unsigned(in entries, 40, 8) == last &&
+        Unsigned(in entries, 128 + 32, 8) == VolumeStart();
+    if (!ours) { fail Stop("this is not a SlurbOS system disk"); }
+    if (desktop >= 0 && !SameBytes(in ReadAt(flat, VolumeStart() * Sector(), 24), in VolumeMark())) {
+        fail Stop("the volume on this disk is not usable");
+    }
+    WriteAt(flat, EspStart() * Sector(), in esp);
+    if (desktop >= 0) { WriteAt(flat, VolumeStart() * Sector() + 96, in StartMarker(desktop == 1)); }
+}
+
+class Request {
+    public string Folder;
+    public string Efi;
+    public int Mib;
+    public string Start;
+    public Request() {
+        Folder = Under("build/system"); Efi = Under("build/uefi/BOOTX64.EFI"); Mib = 128; Start = "";
+    }
+}
+
+string Usage() =>
+    "usage: slurb run kernel/image [folder] [--efi kernel] [--mib 64|128|256] [--start desktop|shell]\n";
+
+int Refused(string message) {
+    Complain($"{Usage()}disk: error: {message}\n");
+    return 2;
+}
+
+void Work(in Request request) {
+    let executable = ReadFile(request.Efi.Copy());
+    let folder = request.Folder.Copy();
+    if (Exists(Combine(folder, FlatFile()))) {
+        Update(folder, in executable, request.Start == "" ? -1 : request.Start == "desktop" ? 1 : 0);
+        Print($"Updated the kernel in {Combine(folder, FlatFile())}. Files and accounts were not touched.\n");
+        if (request.Start != "") {
+            Print($"It now opens the {request.Start} after a start, unless startup in SlurbOS chose otherwise.\n");
+        }
+    } else {
+        Create(folder, in executable, request.Mib, request.Start != "shell");
+        Print($"Created {Combine(folder, MachineFile())}\n");
+    }
+}
+
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(other) => "the system refused a request",
+            None => "cannot read or write a file",
+        },
+    };
+}
+
+int Failed(AnyError error) {
+    Complain($"error: {Reason(error)}\n");
+    return 1;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let mut request = Request();
+    let mut placed = false;
+    let mut i = 0;
+    while (i < args.Count) {
+        let mut word = args[i].Copy();
+        let mut value = "";
+        let mut given = false;
+        if (word.StartsWith("--") && word.Contains("=")) {
+            value = word.After("=");
+            word = word.Before("=");
+            given = true;
+        }
+        if (word == "--efi" || word == "--mib" || word == "--start") {
+            if (!given) {
+                if (i + 1 >= args.Count) { return Refused($"argument {word}: expected one argument"); }
+                i += 1;
+                value = args[i].Copy();
+            }
+            if (word == "--efi") { request.Efi = value; }
+            else if (word == "--mib") {
+                if (value != "64" && value != "128" && value != "256") {
+                    return Refused($"argument --mib: invalid choice: '{value}' (choose from 64, 128, 256)");
+                }
+                request.Mib = (int)Number(value);
+            } else {
+                if (value != "desktop" && value != "shell") {
+                    return Refused($"argument --start: invalid choice: '{value}' (choose from desktop, shell)");
+                }
+                request.Start = value;
+            }
+        } else if (word.StartsWith("-") || placed) {
+            return Refused($"unrecognized arguments: {word}");
+        } else {
+            request.Folder = word;
+            placed = true;
+        }
+        i += 1;
+    }
+    if (!Exists(request.Efi.Copy()) || IsFolder(request.Efi.Copy())) {
+        return Refused($"missing {request.Efi}, build the system first");
+    }
+    let done = try Work(in request);
+    done catch (e) => { return Failed(e); };
+    return 0;
+}
