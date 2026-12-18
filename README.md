@@ -47,7 +47,7 @@ To keep files and accounts, let SlurbOS start from its own virtual disk. After a
 python kernel/image/disk.py
 ```
 
-Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
+Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. To keep the machine somewhere else, add the folder to the command, as in `python kernel/image/disk.py C:\VM\SlurbOS`, and use the same folder for later updates. The tool creates its files only in a folder that has none of them yet, and it updates a machine that is merely open in a VMware window. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
 
 A new system disk opens the [desktop](desktop/README.md#open-apps-in-one-session) by itself after a start. Press Esc on the empty desktop to reach the shell. There, `startup` shows what opens after a start, and the operator changes it with `startup shell` or `startup desktop`. To create a disk that waits at the shell, add `--start shell`. A disk created before this option keeps starting in the shell until you choose otherwise.
 

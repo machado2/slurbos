@@ -111,6 +111,10 @@ def create(folder, executable, mib=128, desktop=False):
         (ESP_TYPE, uuid.uuid4(), ESP_START, ESP_START + len(esp) // SECTOR - 1, "SlurbOS boot"),
         (VOLUME_TYPE, uuid.uuid4(), VOLUME_START, end - 1, "SlurbOS volume")), uuid.uuid4())
     folder.mkdir(parents=True, exist_ok=True)
+    for name in (FLAT, DISK, MACHINE):
+        # Check all three first, so that a refusal leaves nothing behind.
+        if (folder / name).exists():
+            raise FileExistsError(f"{folder / name} already exists")
     with (folder / FLAT).open("xb") as file:
         file.truncate(sectors * SECTOR)
         for position, data in ((0, front), (ESP_START, esp), (VOLUME_START, first), (sectors - 33, back)):
@@ -127,7 +131,9 @@ def update(folder, executable, desktop=None):
     Given a default for what opens after a start, replace that as well.
     """
     esp = boot_partition(executable)
-    if any(folder.glob("*.lck")):
+    # VMware locks the disk only while the machine is on. The lock on the
+    # machine file also exists while it is merely open in a window.
+    if (folder / (DISK + ".lck")).exists():
         raise ValueError("the virtual machine is running, turn it off first")
     with (folder / FLAT).open("r+b") as file:
         front = file.read(34 * SECTOR)
