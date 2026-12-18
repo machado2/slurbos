@@ -1,0 +1,1028 @@
+module PatternTest;
+import Host.Pattern;
+import Host.Found;
+import Host.PatternError;
+import Host.FullMatch;
+import Host.Search;
+import Host.FindAll;
+import Host.Replaced;
+import Host.EscapedPattern;
+import Host.TextOf;
+import Host.Bytes;
+import Host.Head;
+
+// The expected values are what Python's `re` gives for the same pattern
+// and input: bytes patterns for the kinds in capitals, text patterns
+// with the ASCII flag for the others. In an input %HH stands for a byte.
+
+byte Digit(int value) => (byte)(value < 10 ? 48 + value : 55 + value);
+
+int Hex(int c) => c >= 65 ? c - 55 : c - 48;
+
+// Bytes as text: printable ASCII as it is, every other byte and the
+// percent sign as %HH.
+string Shown(in Vector<byte> data) {
+    let mut out = Vector<byte>();
+    foreach (b in data) {
+        let c = (int)b;
+        if (c >= 32 && c < 127 && c != 37) { out.Add((byte)c); }
+        else { out.Add((byte)37); out.Add(Digit(c / 16)); out.Add(Digit(c % 16)); }
+    }
+    return TextOf(in out, 0, out.Count);
+}
+
+// The bytes that a text with %HH marks stands for.
+Vector<byte> Raw(string spec) {
+    let data = Bytes(spec);
+    let mut out = Vector<byte>();
+    let mut i = 0;
+    while (i < data.Count) {
+        if (data[i] == 37) {
+            out.Add((byte)(Hex((int)data[i + 1].Copy()) * 16 + Hex((int)data[i + 2].Copy())));
+            i += 3;
+        } else {
+            out.Add(data[i].Copy());
+            i += 1;
+        }
+    }
+    return out;
+}
+
+// A match as "start-end" and then each group as " [start-end:bytes]",
+// or " [~]" for a group that took no part.
+string Described(in Found found) {
+    if (!found.Matched) { return "none"; }
+    let mut text = $"{found.Start}-{found.End}";
+    let mut group = 1;
+    while (group <= found.Groups()) {
+        if (found.Has(group)) {
+            let part = found.Bytes(group);
+            text = $"{text} [{found.StartOf(group)}-{found.EndOf(group)}:{Shown(in part)}]";
+        } else {
+            text = $"{text} [~]";
+        }
+        group += 1;
+    }
+    return text;
+}
+
+string Every(in Vector<Found> all) {
+    let mut text = "";
+    let mut i = 0;
+    while (i < all.Count) {
+        let one = Described(all[i]);
+        text = i == 0 ? one : $"{text} ; {one}";
+        i += 1;
+    }
+    return text;
+}
+
+string Angles(in Vector<Vector<byte>> parts) {
+    let mut text = "";
+    foreach (part in parts) { text = $"{text}<{Shown(in part)}>"; }
+    return text;
+}
+
+string AnglesOf(in Vector<string> parts) {
+    let mut text = "";
+    foreach (part in parts) {
+        let bytes = Bytes(part.Copy());
+        text = $"{text}<{Shown(in bytes)}>";
+    }
+    return text;
+}
+
+// One operation of a pattern on an input. The kind is s search, m match,
+// f full match, a all matches, l find all, r replace, p split; a capital
+// letter takes the byte form.
+string Probe(string kind, string pattern, string flags, string input, int at, string extra) {
+    let compiled = Pattern(pattern, flags);
+    let data = Raw(input);
+    if (kind == "S") { let found = compiled.SearchBytes(in data, at); return Described(in found); }
+    if (kind == "M") { let found = compiled.MatchBytes(in data, at); return Described(in found); }
+    if (kind == "F") { let found = compiled.FullMatchBytes(in data); return Described(in found); }
+    if (kind == "A") { let all = compiled.AllBytes(in data); return Every(in all); }
+    if (kind == "L") { let all = compiled.FindAllBytes(in data); return AnglesOf(in all); }
+    if (kind == "R") {
+        let form = Bytes(extra);
+        let out = compiled.ReplaceBytes(in data, in form);
+        return Shown(in out);
+    }
+    if (kind == "P") { let parts = compiled.SplitBytes(in data); return Angles(in parts); }
+    let text = TextOf(in data, 0, data.Count);
+    if (kind == "s") { let found = compiled.Search(text, at); return Described(in found); }
+    if (kind == "m") { let found = compiled.Match(text, at); return Described(in found); }
+    if (kind == "f") { let found = compiled.FullMatch(text); return Described(in found); }
+    if (kind == "a") { let all = compiled.All(text); return Every(in all); }
+    if (kind == "l") { let all = compiled.FindAll(text); return AnglesOf(in all); }
+    if (kind == "r") {
+        let out = Bytes(compiled.Replace(text, extra));
+        return Shown(in out);
+    }
+    let parts = compiled.Split(text);
+    return AnglesOf(in parts);
+}
+
+string Capital(string kind) {
+    return kind == "s" ? "S" : (kind == "m" ? "M" : (kind == "f" ? "F" : (kind == "a" ? "A" : (kind == "l" ? "L" : (kind == "r" ? "R" : "P")))));
+}
+
+string Outcome(AnyError error) => error.Is<PatternError>() ? "error" : "crash";
+
+class Score {
+    public int Run;
+    public int Failed;
+    public Score() { Run = 0; Failed = 0; }
+
+    public mut void Same(string name, string actual, string expected) {
+        Run += 1;
+        if (actual != expected) {
+            Failed += 1;
+            Print($"FAILED {name}: expected {expected}, got {actual}\n");
+        }
+    }
+
+    // A kind with a plus sign after it runs the text form and then the
+    // byte form, which agree on ASCII input.
+    public mut void Case(string kind, string pattern, string flags, string input, int at, string extra, string expected) {
+        let first = Head(kind, 43);
+        let result = try Probe(first, pattern, flags, input, at, extra);
+        let actual = result catch (e) => Outcome(e);
+        let shown = Bytes(input);
+        let name = $"/{pattern}/{flags} on \"{Shown(in shown)}\" at {at} with \"{extra}\"";
+        Same($"{first} {name}", actual, expected);
+        if (kind.EndsWith("+")) {
+            let second = Capital(first);
+            let other = try Probe(second, pattern, flags, input, at, extra);
+            let bytes = other catch (e) => Outcome(e);
+            Same($"{second} {name}", bytes, expected);
+        }
+    }
+}
+
+// Literals, and search, match and full match.
+void Literals(ref Score score) {
+    score.Case("s+", "abc", "", "xxabcxx", 0, "", "2-5");
+    score.Case("s+", "abc", "", "xxabxcx", 0, "", "none");
+    score.Case("s+", "abc", "", "abcabc", 1, "", "3-6");
+    score.Case("s+", "", "", "abc", 0, "", "0-0");
+    score.Case("s+", "", "", "abc", 3, "", "3-3");
+    score.Case("s+", "a", "", "abc", 3, "", "none");
+    score.Case("m+", "abc", "", "abcd", 0, "", "0-3");
+    score.Case("m+", "abc", "", "xabcd", 0, "", "none");
+    score.Case("m+", "abc", "", "xabcd", 1, "", "1-4");
+    score.Case("m+", "", "", "", 0, "", "0-0");
+    score.Case("f+", "abc", "", "abc", 0, "", "0-3");
+    score.Case("f+", "abc", "", "abcd", 0, "", "none");
+    score.Case("f+", "a|ab", "", "ab", 0, "", "0-2");
+    score.Case("f+", "a*?", "", "aaa", 0, "", "0-3");
+    score.Case("f+", "(a|ab)(c|bcd)(d*)", "", "abcd", 0, "", "0-4 [0-1:a] [1-4:bcd] [4-4:]");
+    score.Case("f+", "", "", "", 0, "", "0-0");
+    score.Case("f+", "", "", "a", 0, "", "none");
+}
+
+// The dot, with and without the s flag.
+void Dots(ref Score score) {
+    score.Case("s+", "a.c", "", "abc", 0, "", "0-3");
+    score.Case("s+", "a.c", "", "a\nc", 0, "", "none");
+    score.Case("s+", "a.c", "s", "a\nc", 0, "", "0-3");
+    score.Case("s+", "a.c", "", "a%0Dc", 0, "", "0-3");
+    score.Case("l+", ".", "", "a\nb\n", 0, "", "<a><b>");
+    score.Case("l+", ".+", "", "one\ntwo\n\nthree", 0, "", "<one><two><three>");
+    score.Case("l+", ".+", "s", "one\ntwo\n\nthree", 0, "", "<one%0Atwo%0A%0Athree>");
+}
+
+// The class escapes.
+void Classes(ref Score score) {
+    score.Case("l+", "\\d", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<1><9><0>");
+    score.Case("l+", "\\D", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< ><a><_><B><-><%09><%0A><%0D><%0B><%0C><!><Z><z>");
+    score.Case("l+", "\\w", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<a><1><_><B><9><Z><z><0>");
+    score.Case("l+", "\\W", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< ><-><%09><%0A><%0D><%0B><%0C><!>");
+    score.Case("l+", "\\s", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< ><%09><%0A><%0D><%0B><%0C>");
+    score.Case("l+", "\\S", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<a><1><_><B><-><9><!><Z><z><0>");
+    score.Case("l+", "\\d+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<1><9><0>");
+    score.Case("l+", "\\D+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< a><_B-%09%0A><%0D%0B%0C!Zz>");
+    score.Case("l+", "\\w+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<a1_B><9><Zz0>");
+    score.Case("l+", "\\W+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< ><-%09%0A><%0D%0B%0C!>");
+    score.Case("l+", "\\s+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "< ><%09%0A><%0D%0B%0C>");
+    score.Case("l+", "\\S+", "", " a1_B-%09\n9%0D%0B%0C!Zz0", 0, "", "<a1_B-><9><!Zz0>");
+    score.Case("a+", "\\d+", "", "a12b345", 0, "", "1-3 ; 4-7");
+    score.Case("s+", "\\w+@\\w+\\.com", "", "to: ana@home.com.", 0, "", "4-16");
+}
+
+// Word boundaries.
+void Boundaries(ref Score score) {
+    score.Case("l+", "\\b\\w+\\b", "", "one two-three  four_5", 0, "", "<one><two><three><four_5>");
+    score.Case("a+", "\\b", "", "ab cd", 0, "", "0-0 ; 2-2 ; 3-3 ; 5-5");
+    score.Case("a+", "\\B", "", "ab cd", 0, "", "1-1 ; 4-4");
+    score.Case("r+", "\\b", "", "ab cd, e", 0, "|", "|ab| |cd|, |e|");
+    score.Case("r+", "\\B", "", "ab cd, e", 0, "|", "a|b c|d,| e");
+    score.Case("s+", "\\br12(?:b|w|d)?\\b", "", "mov r12d, 1", 0, "", "4-8");
+    score.Case("s+", "\\br12(?:b|w|d)?\\b", "", "mov xr12, r12x", 0, "", "none");
+    score.Case("s+", "\\Bb", "", "ab b", 0, "", "1-2");
+    score.Case("s+", "a\\b", "", "ab a", 0, "", "3-4");
+    score.Case("a+", "\\b", "", "", 0, "", "");
+    score.Case("a+", "\\b", "", "a", 0, "", "0-0 ; 1-1");
+}
+
+// Escapes for single bytes.
+void Escapes(ref Score score) {
+    score.Case("s+", "a\\nb", "", "xa\nb", 0, "", "1-4");
+    score.Case("s+", "\\t\\r\\f\\v\\a\\0", "", "x%09%0D%0C%0B%07%00y", 0, "", "1-7");
+    score.Case("s+", "\\x41\\x62\\x7a", "", "xAbz", 0, "", "1-4");
+    score.Case("s+", "\\\\", "", "a\\b", 0, "", "1-2");
+    score.Case("s+", "\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\-\\/\\ \\\"\\'\\#\\&\\~\\,\\:\\;\\<\\>\\=\\!\\@\\%\\_", "", ".*+?()[]{}|^$-/ \"'#&~,:;<>=!@%25_", 0, "", "0-31");
+    score.Case("s+", "\\0", "", "a%00b", 0, "", "1-2");
+    score.Case("s+", "\\07", "", "a%07b", 0, "", "1-2");
+    score.Case("s+", "\\012", "", "a\nb", 0, "", "1-2");
+    score.Case("s+", "a\\\nb", "", "a\nb", 0, "", "0-3");
+}
+
+// Sets with ranges, negation and escapes.
+void Sets(ref Score score) {
+    score.Case("l+", "[abc]", "", "xaybzc", 0, "", "<a><b><c>");
+    score.Case("l+", "[a-c]+", "", "abcdcba", 0, "", "<abc><cba>");
+    score.Case("l+", "[^a-c]+", "", "abcdefcba", 0, "", "<def>");
+    score.Case("l+", "[]a]+", "", "x]a]y", 0, "", "<]a]>");
+    score.Case("l+", "[^]a]+", "", "x]a]y", 0, "", "<x><y>");
+    score.Case("l+", "[a\\-c]+", "", "abc-a", 0, "", "<a><c-a>");
+    score.Case("l+", "[a-]+", "", "abc-a", 0, "", "<a><-a>");
+    score.Case("l+", "[-a]+", "", "abc-a", 0, "", "<a><-a>");
+    score.Case("l+", "[\\d\\s]+", "", "a1 2b3", 0, "", "<1 2><3>");
+    score.Case("l+", "[^\\d]+", "", "a1 2b3", 0, "", "<a>< ><b>");
+    score.Case("l+", "[\\]]+", "", "a]]b", 0, "", "<]]>");
+    score.Case("l+", "[\\\\]+", "", "a\\\\b", 0, "", "<\\\\>");
+    score.Case("l+", "[.*+?(){}|^$]+", "", "a.*+?(){}|^$b", 0, "", "<.*+?(){}|^$>");
+    score.Case("l+", "[\\x41-\\x43]+", "", "xABCDx", 0, "", "<ABC>");
+    score.Case("l+", "[\\n\\t]", "", "a\nb%09c", 0, "", "<%0A><%09>");
+    score.Case("l+", "[\\b]", "", "a%08b", 0, "", "<%08>");
+    score.Case("l+", "[a-zA-Z_][a-zA-Z0-9_]*", "", "x1 _y 9z A_b", 0, "", "<x1><_y><z><A_b>");
+    score.Case("l+", "[\\W]+", "", "ab, cd!", 0, "", "<, ><!>");
+    score.Case("l+", "[^\\W\\d]+", "", "ab12_cd", 0, "", "<ab><_cd>");
+    score.Case("l+", "[\\D5]+", "", "a5b6c55", 0, "", "<a5b><c55>");
+    score.Case("l+", "[\\w.+-]+", "", "lib-1.2+x y", 0, "", "<lib-1.2+x><y>");
+    score.Case("l+", "[^,]+", "", "a,b,,c", 0, "", "<a><b><c>");
+    score.Case("l+", "[a^]+", "", "a^b^", 0, "", "<a^><^>");
+    score.Case("l+", "[[]+", "", "a[[b", 0, "", "<[[>");
+    score.Case("l+", "[a-c-e]+", "", "abc-de", 0, "", "<abc-><e>");
+    score.Case("l+", "[+--]+", "", "a+,-.b", 0, "", "<+,->");
+    score.Case("l+", "[\\0-\\x1f]+", "", "a%00%01%1Fb ", 0, "", "<%00%01%1F>");
+    score.Case("l+", "[\\s\\S]+", "", "a\nb", 0, "", "<a%0Ab>");
+    score.Case("f+", "[0-9a-f]{64}", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0, "", "0-64");
+    score.Case("f+", "[0-9a-f]{64}", "", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85", 0, "", "none");
+}
+
+// Anchors, with and without the m flag.
+void Anchors(ref Score score) {
+    score.Case("s+", "^abc", "", "abcabc", 0, "", "0-3");
+    score.Case("s+", "^abc", "", "xabc", 0, "", "none");
+    score.Case("s+", "^abc", "", "x\nabc", 0, "", "none");
+    score.Case("s+", "^abc", "m", "x\nabc", 0, "", "2-5");
+    score.Case("s+", "^b", "", "ab", 1, "", "none");
+    score.Case("s+", "^b", "m", "a\nb", 1, "", "2-3");
+    score.Case("s+", "abc$", "", "abcabc", 0, "", "3-6");
+    score.Case("s+", "abc$", "", "abc\n", 0, "", "0-3");
+    score.Case("s+", "abc$", "", "abc\n\n", 0, "", "none");
+    score.Case("s+", "abc$", "", "abc\nx", 0, "", "none");
+    score.Case("s+", "abc$", "m", "abc\nx", 0, "", "0-3");
+    score.Case("a+", "$", "", "a\n", 0, "", "1-1 ; 2-2");
+    score.Case("a+", "$", "m", "a\nb\n", 0, "", "1-1 ; 3-3 ; 4-4");
+    score.Case("a+", "^", "", "a\nb\n", 0, "", "0-0");
+    score.Case("a+", "^", "m", "a\nb\n", 0, "", "0-0 ; 2-2 ; 4-4");
+    score.Case("s+", "^$", "", "", 0, "", "0-0");
+    score.Case("s+", "^$", "", "\n", 0, "", "0-0");
+    score.Case("a+", "^$", "m", "a\n\nb\n", 0, "", "2-2 ; 5-5");
+    score.Case("s+", "\\Aabc", "", "abc", 0, "", "0-3");
+    score.Case("s+", "\\Aabc", "m", "x\nabc", 0, "", "none");
+    score.Case("s+", "abc\\Z", "", "abc", 0, "", "0-3");
+    score.Case("s+", "abc\\Z", "", "abc\n", 0, "", "none");
+    score.Case("s+", "abc\\Z", "m", "abc\nabc", 0, "", "4-7");
+    score.Case("l+", "^\\w+$", "m", "one\ntwo words\nthree\n", 0, "", "<one><three>");
+    score.Case("l+", "^\\w+$", "", "one\ntwo words\nthree\n", 0, "", "");
+    score.Case("l+", "(?m)^sl_import (\\w+)\\.", "", "sl_import User.Show,2\n sl_import No.X\nsl_import Console.Write,1\n", 0, "", "<User><Console>");
+    score.Case("l+", "^10$", "m", "9\n10\n11\n", 0, "", "<10>");
+    score.Case("s+", "a^b", "m", "a\nb", 0, "", "none");
+    score.Case("s+", "a$\\nb", "m", "a\nb", 0, "", "0-3");
+    score.Case("s+", "a\\n^b", "m", "a\nb", 0, "", "0-3");
+    score.Case("s+", "(?:^|,)b", "", "a,b", 0, "", "1-3");
+    score.Case("s+", "x|^b", "m", "ab\nb", 0, "", "3-4");
+}
+
+// Groups, and groups that take no part.
+void Groups(ref Score score) {
+    score.Case("s+", "(a)(b)?c", "", "xac", 0, "", "1-3 [1-2:a] [~]");
+    score.Case("s+", "(a)(b)?c", "", "xabc", 0, "", "1-4 [1-2:a] [2-3:b]");
+    score.Case("s+", "((a)(b))", "", "ab", 0, "", "0-2 [0-2:ab] [0-1:a] [1-2:b]");
+    score.Case("s+", "(?:a)(b)", "", "ab", 0, "", "0-2 [1-2:b]");
+    score.Case("s+", "(a)|(b)", "", "b", 0, "", "0-1 [~] [0-1:b]");
+    score.Case("s+", "(a)|(b)", "", "a", 0, "", "0-1 [0-1:a] [~]");
+    score.Case("s+", "(?:(a)|(b))*", "", "ab", 0, "", "0-2 [0-1:a] [1-2:b]");
+    score.Case("s+", "(?:(a)|(b))*", "", "ba", 0, "", "0-2 [1-2:a] [0-1:b]");
+    score.Case("s+", "(?:(a)|b)*", "", "ab", 0, "", "0-2 [0-1:a]");
+    score.Case("s+", "(a|b)*", "", "abab", 0, "", "0-4 [3-4:b]");
+    score.Case("s+", "(a)*", "", "b", 0, "", "0-0 [~]");
+    score.Case("s+", "(a)+", "", "aaa", 0, "", "0-3 [2-3:a]");
+    score.Case("s+", "(a+|b+)*c", "", "aabbbac", 0, "", "0-7 [5-6:a]");
+    score.Case("s+", "(?P<year>\\d{4})-(?P<month>\\d\\d)", "", "on 2026-12-18", 0, "", "3-10 [3-7:2026] [8-10:12]");
+    score.Case("s+", "()", "", "a", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(())()", "", "a", 0, "", "0-0 [0-0:] [0-0:] [0-0:]");
+    score.Case("s+", "(a(b(c)?)?)?d", "", "abd", 0, "", "0-3 [0-2:ab] [1-2:b] [~]");
+    score.Case("s+", "(a(b(c)?)?)?d", "", "d", 0, "", "0-1 [~] [~] [~]");
+    score.Case("s+", "(\\d+):(\\d+):", "", "12:345: message", 0, "", "0-7 [0-2:12] [3-6:345]");
+    score.Case("s+", "((((((((((a))))))))))\\10", "", "aa", 0, "", "0-2 [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a] [0-1:a]");
+    score.Case("s+", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)\\11", "", "abcdefghijkk", 0, "", "0-12 [0-1:a] [1-2:b] [2-3:c] [3-4:d] [4-5:e] [5-6:f] [6-7:g] [7-8:h] [8-9:i] [9-10:j] [10-11:k]");
+    score.Case("s+", "(?#a comment)a(?#another)b", "", "ab", 0, "", "0-2");
+}
+
+// Backreferences.
+void References(ref Score score) {
+    score.Case("s+", "(\\w)\\1", "", "abccd", 0, "", "2-4 [2-3:c]");
+    score.Case("s+", "(\\w+) \\1", "", "one two two three", 0, "", "4-11 [4-7:two]");
+    score.Case("s+", "(?P<q>['\"]).*?(?P=q)", "", "say \"it's\" now", 0, "", "4-10 [4-5:\"]");
+    score.Case("s+", "(a)?\\1b", "", "b", 0, "", "none");
+    score.Case("s+", "(a)?\\1b", "", "aab", 0, "", "0-3 [0-1:a]");
+    score.Case("s+", "(a*)b\\1", "", "aabaaa", 0, "", "0-5 [0-2:aa]");
+    score.Case("s+", "(a|b)\\1", "", "abba", 0, "", "1-3 [1-2:b]");
+    score.Case("s+", "request (\\d+) for \\d+ ticks\\nrequest \\1 waited", "", "request 12 for 3 ticks\nrequest 12 waited", 0, "", "0-40 [8-10:12]");
+    score.Case("s+", "request (\\d+) for \\d+ ticks\\nrequest \\1 waited", "", "request 12 for 3 ticks\nrequest 13 waited", 0, "", "none");
+    score.Case("s+", "(a)\\1", "i", "aA", 0, "", "0-2 [0-1:a]");
+    score.Case("s+", "(a)\\1", "i", "ab", 0, "", "none");
+    score.Case("s+", "(.)\\1+", "", "abbbbc", 0, "", "1-5 [1-2:b]");
+    score.Case("s+", "(a)\\1{2}", "", "aaaa", 0, "", "0-3 [0-1:a]");
+}
+
+// Alternation: the first branch that leads to a match wins.
+void Choices(ref Score score) {
+    score.Case("s+", "a|ab", "", "ab", 0, "", "0-1");
+    score.Case("s+", "ab|a", "", "ab", 0, "", "0-2");
+    score.Case("s+", "a(|b)c", "", "ac", 0, "", "0-2 [1-1:]");
+    score.Case("s+", "a(|b)c", "", "abc", 0, "", "0-3 [1-2:b]");
+    score.Case("s+", "|a", "", "a", 0, "", "0-0");
+    score.Case("s+", "a|", "", "b", 0, "", "0-0");
+    score.Case("s+", "one|two|three", "", "a three two", 0, "", "2-7");
+    score.Case("l+", "nothing|unsharer|glue_\\d+", "", "glue_12 nothing glue_ unsharer", 0, "", "<glue_12><nothing><unsharer>");
+    score.Case("f+", "sl_(?:nothing|unsharer|unerrorer|glue_\\d+)", "", "sl_glue_7", 0, "", "0-9");
+    score.Case("f+", "sl_(?:nothing|unsharer|unerrorer|glue_\\d+)", "", "sl_glue_", 0, "", "none");
+    score.Case("f+", "(0|[123]{1,8})(>[235])?", "", "0", 0, "", "0-1 [0-1:0] [~]");
+    score.Case("f+", "(0|[123]{1,8})(>[235])?", "", "1231>5", 0, "", "0-6 [0-4:1231] [4-6:>5]");
+    score.Case("f+", "(0|[123]{1,8})(>[235])?", "", "123123123", 0, "", "none");
+    score.Case("s+", "(1 cpu|2 cpus|4 cpus|8 cpus)", "", "pair 3 ticks on 4 cpus, 1 given", 0, "", "16-22 [16-22:4 cpus]");
+    score.Case("l+", "\\r\\n?|\\n", "", "a%0D\nb%0Dc\nd", 0, "", "<%0D%0A><%0D><%0A>");
+    score.Case("a+", "\\r\\n?|\\n", "", "a%0D\nb%0Dc\nd", 0, "", "1-3 ; 4-5 ; 6-7");
+    score.Case("s+", "a|b|", "", "c", 0, "", "0-0");
+    score.Case("s+", "(a|ab|abc)$", "", "abc", 0, "", "0-3 [0-3:abc]");
+    score.Case("s+", "(a|ab)(bc|c)?$", "", "abc", 0, "", "0-3 [0-1:a] [1-3:bc]");
+}
+
+// Greedy and lazy quantifiers.
+void Quantifiers(ref Score score) {
+    score.Case("s+", "a*", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a*b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a*)(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a+", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a+b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a+)(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a?", "", "aaaa", 0, "", "0-1");
+    score.Case("s+", "a?b", "", "aaaab", 0, "", "3-5");
+    score.Case("s+", "(a?)(a*)", "", "aaaa", 0, "", "0-4 [0-1:a] [1-4:aaa]");
+    score.Case("s+", "a{2}", "", "aaaa", 0, "", "0-2");
+    score.Case("s+", "a{2}b", "", "aaaab", 0, "", "2-5");
+    score.Case("s+", "(a{2})(a*)", "", "aaaa", 0, "", "0-4 [0-2:aa] [2-4:aa]");
+    score.Case("s+", "a{2,}", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a{2,}b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a{2,})(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a{2,3}", "", "aaaa", 0, "", "0-3");
+    score.Case("s+", "a{2,3}b", "", "aaaab", 0, "", "1-5");
+    score.Case("s+", "(a{2,3})(a*)", "", "aaaa", 0, "", "0-4 [0-3:aaa] [3-4:a]");
+    score.Case("s+", "a{,2}", "", "aaaa", 0, "", "0-2");
+    score.Case("s+", "a{,2}b", "", "aaaab", 0, "", "2-5");
+    score.Case("s+", "(a{,2})(a*)", "", "aaaa", 0, "", "0-4 [0-2:aa] [2-4:aa]");
+    score.Case("s+", "a{0}", "", "aaaa", 0, "", "0-0");
+    score.Case("s+", "a{0}b", "", "aaaab", 0, "", "4-5");
+    score.Case("s+", "(a{0})(a*)", "", "aaaa", 0, "", "0-4 [0-0:] [0-4:aaaa]");
+    score.Case("s+", "a{0,}", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a{0,}b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a{0,})(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a{,}", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a{,}b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a{,})(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a{5}", "", "aaaa", 0, "", "none");
+    score.Case("s+", "a{5}b", "", "aaaab", 0, "", "none");
+    score.Case("s+", "(a{5})(a*)", "", "aaaa", 0, "", "none");
+    score.Case("s+", "a{5,}", "", "aaaa", 0, "", "none");
+    score.Case("s+", "a{5,}b", "", "aaaab", 0, "", "none");
+    score.Case("s+", "(a{5,})(a*)", "", "aaaa", 0, "", "none");
+    score.Case("s+", "a{4,9}", "", "aaaa", 0, "", "0-4");
+    score.Case("s+", "a{4,9}b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a{4,9})(a*)", "", "aaaa", 0, "", "0-4 [0-4:aaaa] [4-4:]");
+    score.Case("s+", "a*?", "", "aaaa", 0, "", "0-0");
+    score.Case("s+", "a*?b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a*?)(a*)", "", "aaaa", 0, "", "0-4 [0-0:] [0-4:aaaa]");
+    score.Case("s+", "a+?", "", "aaaa", 0, "", "0-1");
+    score.Case("s+", "a+?b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a+?)(a*)", "", "aaaa", 0, "", "0-4 [0-1:a] [1-4:aaa]");
+    score.Case("s+", "a??", "", "aaaa", 0, "", "0-0");
+    score.Case("s+", "a??b", "", "aaaab", 0, "", "3-5");
+    score.Case("s+", "(a??)(a*)", "", "aaaa", 0, "", "0-4 [0-0:] [0-4:aaaa]");
+    score.Case("s+", "a{2}?", "", "aaaa", 0, "", "0-2");
+    score.Case("s+", "a{2}?b", "", "aaaab", 0, "", "2-5");
+    score.Case("s+", "(a{2}?)(a*)", "", "aaaa", 0, "", "0-4 [0-2:aa] [2-4:aa]");
+    score.Case("s+", "a{2,}?", "", "aaaa", 0, "", "0-2");
+    score.Case("s+", "a{2,}?b", "", "aaaab", 0, "", "0-5");
+    score.Case("s+", "(a{2,}?)(a*)", "", "aaaa", 0, "", "0-4 [0-2:aa] [2-4:aa]");
+    score.Case("s+", "a{2,3}?", "", "aaaa", 0, "", "0-2");
+    score.Case("s+", "a{2,3}?b", "", "aaaab", 0, "", "1-5");
+    score.Case("s+", "(a{2,3}?)(a*)", "", "aaaa", 0, "", "0-4 [0-2:aa] [2-4:aa]");
+    score.Case("s+", "a{,2}?", "", "aaaa", 0, "", "0-0");
+    score.Case("s+", "a{,2}?b", "", "aaaab", 0, "", "2-5");
+    score.Case("s+", "(a{,2}?)(a*)", "", "aaaa", 0, "", "0-4 [0-0:] [0-4:aaaa]");
+}
+
+void Quantifiers2(ref Score score) {
+    score.Case("s+", "(ab){2,3}", "", "ababababab", 0, "", "0-6 [4-6:ab]");
+    score.Case("s+", "(ab){2,3}?", "", "ababababab", 0, "", "0-4 [2-4:ab]");
+    score.Case("s+", "(ab){2,}", "", "ababababa", 0, "", "0-8 [6-8:ab]");
+    score.Case("s+", "(ab){2}c", "", "abababc", 0, "", "2-7 [4-6:ab]");
+    score.Case("s+", "(?:ab){0}c", "", "abc", 0, "", "2-3");
+    score.Case("s+", "(ab)*?c", "", "ababc", 0, "", "0-5 [2-4:ab]");
+    score.Case("s+", "(a|b)+?", "", "ab", 0, "", "0-1 [0-1:a]");
+    score.Case("s+", "(a|b)+?c", "", "abc", 0, "", "0-3 [1-2:b]");
+    score.Case("s+", "x{", "", "ax{b", 0, "", "1-3");
+    score.Case("s+", "x{1", "", "ax{1b", 0, "", "1-4");
+    score.Case("s+", "x{1,", "", "ax{1,b", 0, "", "1-5");
+    score.Case("s+", "x{a}", "", "ax{a}b", 0, "", "1-5");
+    score.Case("s+", "x{}", "", "ax{}b", 0, "", "1-4");
+    score.Case("s+", "x{1,2}{", "", "xx{", 0, "", "0-3");
+    score.Case("s+", "a{2}b", "", "aaab", 0, "", "1-4");
+    score.Case("s+", ".*?b", "", "aabab", 0, "", "0-3");
+    score.Case("s+", ".*b", "", "aabab", 0, "", "0-5");
+    score.Case("s+", "(a*)*", "", "b", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(a*)+", "", "b", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(a*)*", "", "aa", 0, "", "0-2 [2-2:]");
+    score.Case("s+", "(a*)+", "", "aa", 0, "", "0-2 [2-2:]");
+    score.Case("s+", "(a|)+", "", "aab", 0, "", "0-2 [2-2:]");
+    score.Case("s+", "(a*?)*", "", "aa", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(a*?)*b", "", "aab", 0, "", "0-3 [2-2:]");
+    score.Case("s+", "(?:a?)*?b", "", "aab", 0, "", "0-3");
+    score.Case("s+", "(a+)+b", "", "aaaaaaaaab", 0, "", "0-10 [0-9:aaaaaaaaa]");
+    score.Case("s+", "(a+)+b", "", "aaaaaaaaac", 0, "", "none");
+    score.Case("s+", "(a*)*b", "", "aaaaaaac", 0, "", "none");
+    score.Case("s+", "(?:a|b)*c", "", "ababab", 0, "", "none");
+    score.Case("s+", "(|a)*", "", "aa", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(|a)+", "", "aa", 0, "", "0-0 [0-0:]");
+    score.Case("s+", "(a|b)*?c", "", "abac", 0, "", "0-4 [2-3:a]");
+    score.Case("s+", "(?:)*a", "", "a", 0, "", "0-1");
+    score.Case("s+", "(?:){3}a", "", "a", 0, "", "0-1");
+    score.Case("s+", "(?:a*){2,3}b", "", "aab", 0, "", "0-3");
+    score.Case("s+", "(a?){3}", "", "aa", 0, "", "0-2 [2-2:]");
+    score.Case("s+", "(a?){2,4}?b", "", "aab", 0, "", "0-3 [1-2:a]");
+    score.Case("s+", "(?:a{2}){2}", "", "aaaaa", 0, "", "0-4");
+    score.Case("f+", "\\d{1,3}(?:\\.\\d{1,3}){3}", "", "192.168.0.1", 0, "", "0-11");
+    score.Case("f+", "\\d{1,3}(?:\\.\\d{1,3}){3}", "", "192.168.0", 0, "", "none");
+    score.Case("f+", "[A-Za-z_][A-Za-z0-9_]{0,30}", "", "a_name", 0, "", "0-6");
+    score.Case("f+", "[A-Za-z_][A-Za-z0-9_]{0,30}", "", "a_name_of_more_than_thirty_one_characters", 0, "", "none");
+    score.Case("f+", "slurb-reader(?:-[A-Za-z0-9_-]{1,64})?", "", "slurb-reader-en_GB", 0, "", "0-18");
+    score.Case("f+", "slurb-reader(?:-[A-Za-z0-9_-]{1,64})?", "", "slurb-reader-", 0, "", "none");
+    score.Case("s+", "E\\d{3}_V", "", "E012_V", 0, "", "0-6");
+    score.Case("s+", "[1-9]\\d* FUNC\\s+GLOBAL\\s+DEFAULT\\s+\\d+ sl_main$", "m", " 12: 0 64 FUNC    GLOBAL DEFAULT   14 sl_main\n", 0, "", "7-45");
+    score.Case("s+", "<.+>", "", "a <b> <c> d", 0, "", "2-9");
+    score.Case("s+", "<.+?>", "", "a <b> <c> d", 0, "", "2-5");
+    score.Case("s+", "<.*?>", "", "a <> d", 0, "", "2-4");
+    score.Case("s+", "a.{2,4}?c", "", "axxcxxc", 0, "", "0-4");
+    score.Case("s+", "a.{2,4}c", "", "axxcxxc", 0, "", "0-4");
+    score.Case("s+", "a[^c]{2,}?c", "", "axxxc", 0, "", "0-5");
+    score.Case("s+", "\\s*", "", "   a", 0, "", "0-3");
+    score.Case("s+", "(\\s*)(\\S*)(\\s*)", "", "  ab  ", 0, "", "0-6 [0-2:  ] [2-4:ab] [4-6:  ]");
+    score.Case("s+", "x*y*z*", "", "", 0, "", "0-0");
+}
+
+// A round of a loop beyond the least that takes nothing is the last one.
+void EmptyRounds(ref Score score) {
+    score.Case("m+", "(a{0,}?){,2}c", "", "ac", 0, "", "0-2 [1-1:]");
+    score.Case("m+", "(a*?){,2}c", "", "ac", 0, "", "0-2 [1-1:]");
+    score.Case("m+", "(a*?){1,3}c", "", "aac", 0, "", "0-3 [1-2:a]");
+    score.Case("m+", "(a*?){2,3}?c", "", "aac", 0, "", "0-3 [0-2:aa]");
+    score.Case("s+", "(a|){1,3}b", "", "aab", 0, "", "0-3 [2-2:]");
+    score.Case("s+", "(a??){2,4}b", "", "aab", 0, "", "0-3 [1-2:a]");
+    score.Case("s+", "(a?){,3}", "", "a", 0, "", "0-1 [1-1:]");
+    score.Case("s+", "(?:(a)|){,2}?b", "", "ab", 0, "", "0-2 [0-1:a]");
+    score.Case("a+", "(b??|c){0,}\\B(c*?){,2}", "", "Bca", 0, "", "1-1 [1-1:] [1-1:] ; 1-2 [1-1:] [2-2:] ; 2-2 [2-2:] [2-2:]");
+    score.Case("a+", "(a)|b", "", "ab", 0, "", "0-1 [0-1:a] ; 1-2 [~]");
+}
+
+// Lookahead.
+void Lookaheads(ref Score score) {
+    score.Case("s+", "a(?=b)", "", "acab", 0, "", "2-3");
+    score.Case("s+", "a(?!b)", "", "abac", 0, "", "2-3");
+    score.Case("s+", "(?=(a+))a*b", "", "aaab", 0, "", "0-4 [0-3:aaa]");
+    score.Case("s+", "(?!.*x)\\w+", "", "ab xa b", 0, "", "4-5");
+    score.Case("l+", "\\w+(?=,)", "", "a, bc, d", 0, "", "<a><bc>");
+    score.Case("l+", "^(?!foo).*$", "m", "foo1\nbar\nfood\nbaz", 0, "", "<bar><baz>");
+    score.Case("s+", "(?=a(?!b))a.", "", "abac", 0, "", "2-4");
+    score.Case("s+", "(?:(?=(a))a|ab)b", "", "ab", 0, "", "0-2 [0-1:a]");
+    score.Case("s+", "(?:(?=(a))ac|ab)", "", "ab", 0, "", "0-2 [~]");
+    score.Case("s+", "(?:(?!(a)b)a|x)c", "", "ac", 0, "", "0-2 [~]");
+    score.Case("s+", "a(?=(b|c))(?=c)", "", "abac", 0, "", "2-3 [3-4:c]");
+    score.Case("s+", "(?!)", "", "a", 0, "", "none");
+    score.Case("s+", "(?=)", "", "a", 0, "", "0-0");
+    score.Case("s+", "(?=a)*a", "", "a", 0, "", "0-1");
+    score.Case("s+", "(?!a)+b", "", "b", 0, "", "0-1");
+    score.Case("s+", "q(?!u)", "", "queue iraq", 0, "", "9-10");
+    score.Case("s+", "(?=.*\\d)(?=.*[a-z])\\w{4,}", "", "abcd ab1d", 0, "", "0-4");
+    score.Case("s+", "foo(?=bar)bar", "", "foobar", 0, "", "0-6");
+    score.Case("s+", "(?=(\\w+))\\1:", "", "abc:", 0, "", "0-4 [0-3:abc]");
+    score.Case("s+", "((?=a)a)+", "", "aab", 0, "", "0-2 [1-2:a]");
+    score.Case("r+", "(?=b)", "", "abcb", 0, "-", "a-bc-b");
+    score.Case("s+", "a(?!\\d{2})\\d", "", "a12 a1x", 0, "", "4-6");
+    score.Case("s+", "^(?!.*(\\w)\\1)\\w+$", "", "abcd", 0, "", "0-4 [~]");
+    score.Case("s+", "^(?!.*(\\w)\\1)\\w+$", "", "abbd", 0, "", "none");
+}
+
+// Flags as an argument, at the start of the pattern and for one group.
+void Flags(ref Score score) {
+    score.Case("s+", "abc", "i", "xABCx", 0, "", "1-4");
+    score.Case("s+", "ABC", "i", "xabcx", 0, "", "1-4");
+    score.Case("s+", "abc", "", "xABCx", 0, "", "none");
+    score.Case("l+", "[a-c]+", "i", "aBcDCbA", 0, "", "<aBc><CbA>");
+    score.Case("l+", "[^a-c]+", "i", "aBcDCbAxY", 0, "", "<D><xY>");
+    score.Case("s+", "[^a]", "i", "A", 0, "", "none");
+    score.Case("s+", "[^A]", "i", "a", 0, "", "none");
+    score.Case("s+", "(?i)hello", "", "Say HeLLo", 0, "", "4-9");
+    score.Case("s+", "(?i:a)b", "", "Ab AB", 0, "", "0-2");
+    score.Case("s+", "(?i:a)b", "", "AB", 0, "", "none");
+    score.Case("s+", "(?-i:a)b", "i", "AB aB", 0, "", "3-5");
+    score.Case("s+", "(?-i:a)b", "i", "Ab", 0, "", "none");
+    score.Case("s+", "a(?i:b|c)d", "", "aBd aCD aCd", 0, "", "0-3");
+    score.Case("s+", "\\x41", "i", "a", 0, "", "0-1");
+    score.Case("s+", "[k-m]", "i", "L", 0, "", "0-1");
+    score.Case("s+", "[@-\\[]", "i", "a", 0, "", "0-1");
+    score.Case("s+", "a1_", "i", "A1_", 0, "", "0-3");
+    score.Case("s+", "z{2}", "i", "zZ", 0, "", "0-2");
+    score.Case("s+", "(?s).*", "", "a\nb", 0, "", "0-3");
+    score.Case("s+", "(?ms)^a.*?^b", "", "x\na1\na2\nb", 0, "", "2-9");
+    score.Case("s+", "(?s:.)b", "", "\nb", 0, "", "0-2");
+    score.Case("s+", "(?s:a.)(.)", "", "a\n\n", 0, "", "none");
+    score.Case("s+", "(?m:^)b", "", "a\nb", 0, "", "2-3");
+    score.Case("s+", "(?-s:.)", "s", "\n", 0, "", "none");
+    score.Case("s+", "(?im)^b$", "", "a\nB\n", 0, "", "2-3");
+    score.Case("s+", "(?i)(?m)^b$", "", "a\nB\n", 0, "", "2-3");
+    score.Case("s+", "(?a)\\w", "", "x", 0, "", "0-1");
+    score.Case("l+", "^```slurb\\n(.*?)^```$", "ms", "text\n```slurb\nlet a = 1;\nlet b;\n```\nmore\n```slurb\nx\n```\n", 0, "", "<let a = 1;%0Alet b;%0A><x%0A>");
+    score.Case("s+", "A.B", "IS", "a\nb", 0, "", "0-3");
+}
+
+// All matches, find all, and where empty matches may be.
+void AllMatches(ref Score score) {
+    score.Case("a+", "x*", "", "axxb", 0, "", "0-0 ; 1-3 ; 3-3 ; 4-4");
+    score.Case("a+", "", "", "abc", 0, "", "0-0 ; 1-1 ; 2-2 ; 3-3");
+    score.Case("a+", "a|", "", "baab", 0, "", "0-0 ; 1-2 ; 2-3 ; 3-3 ; 4-4");
+    score.Case("a+", "x*|a", "", "a", 0, "", "0-0 ; 0-1 ; 1-1");
+    score.Case("a+", "\\d*", "", "12a3", 0, "", "0-2 ; 2-2 ; 3-4 ; 4-4");
+    score.Case("a+", "(a)?", "", "ba", 0, "", "0-0 [~] ; 1-2 [1-2:a] ; 2-2 [~]");
+    score.Case("a+", "a*?", "", "aa", 0, "", "0-0 ; 0-1 ; 1-1 ; 1-2 ; 2-2");
+    score.Case("a+", "(?=a)", "", "aa", 0, "", "0-0 ; 1-1");
+    score.Case("a+", "\\w+", "", "", 0, "", "");
+    score.Case("a+", "a", "", "aaa", 0, "", "0-1 ; 1-2 ; 2-3");
+    score.Case("a+", "aa", "", "aaaaa", 0, "", "0-2 ; 2-4");
+    score.Case("l+", "(\\d+) pages free\\n", "", "12 pages free\nx\n7 pages free\n", 0, "", "<12><7>");
+    score.Case("l+", "(a)(b)", "", "ab ab", 0, "", "<ab><ab>");
+    score.Case("l+", "a(b)?", "", "a ab", 0, "", "<><b>");
+    score.Case("l+", "\\b(?:User|Console|Channel)\\.(\\w+)", "", "User.Show(1); xUser.No; Channel.Send; Console.Write", 0, "", "<Show><Send><Write>");
+    score.Case("a+", "(\\S+) (\\d+) ", "", "; md function a.b 12 x\n; md function c 3 y", 0, "", "14-21 [14-17:a.b] [18-20:12] ; 37-41 [37-38:c] [39-40:3]");
+    score.Case("l+", "db \"User\\.(\\w+),(\\d+)\",0", "", "db \"User.Show,2\",0\ndb \"User.Hide,10\",0\n", 0, "", "<db \"User.Show,2\",0><db \"User.Hide,10\",0>");
+}
+
+// Replace, with group references and with replacements that are not well formed.
+void Replacements(ref Score score) {
+    score.Case("r+", "a", "", "banana", 0, "o", "bonono");
+    score.Case("r+", "(a)(n)", "", "banana", 0, "\\2\\1", "bnanaa");
+    score.Case("r+", "(a)(n)", "", "banana", 0, "[\\g<1>\\g<2>]", "b[an][an]a");
+    score.Case("r+", "(?P<x>a)", "", "banana", 0, "<\\g<x>>", "b<a>n<a>n<a>");
+    score.Case("r+", "an", "", "banana", 0, "[\\g<0>]", "b[an][an]a");
+    score.Case("r+", "(a)|(b)", "", "abc", 0, "[\\1\\2]", "[a][b]c");
+    score.Case("r+", "a", "", "banana", 0, "\\n\\t\\r\\\\\\a\\f\\v\\b", "b%0A%09%0D\\%07%0C%0B%08n%0A%09%0D\\%07%0C%0B%08n%0A%09%0D\\%07%0C%0B%08");
+    score.Case("r+", "a", "", "banana", 0, "\\.\\-", "b\\.\\-n\\.\\-n\\.\\-");
+    score.Case("r+", "x*", "", "abxd", 0, "-", "-a-b--d-");
+    score.Case("r+", "", "", "abc", 0, "-", "-a-b-c-");
+    score.Case("r+", "a*", "", "baac", 0, "X", "XbXXcX");
+    score.Case("r+", "nothing", "", "banana", 0, "o", "banana");
+    score.Case("r+", "(a)", "", "banana", 0, "\\g<1>0", "ba0na0na0");
+    score.Case("r+", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)", "", "abcdefghij", 0, "\\10\\1", "ja");
+    score.Case("r+", "^sl_(?:ref\\.|async\\.|names\\.)?", "", "sl_ref.Main", 0, "", "Main");
+    score.Case("r+", "^sl_(?:ref\\.|async\\.|names\\.)?", "", "sl_Main", 0, "", "Main");
+    score.Case("r+", "memsize = \"[0-9]+\"", "", "a\nmemsize = \"512\"\nb", 0, "memsize = \"2048\"", "a%0Amemsize = \"2048\"%0Ab");
+    score.Case("r+", "(?m)^(ide1:0|bios\\.bootOrder)\\b.*\\n", "", "a = 1\nide1:0.present = \"TRUE\"\nbios.bootOrder = \"hdd\"\nb = 2\n", 0, "", "a = 1%0Ab = 2%0A");
+    score.Case("r+", "\\s+", "", " a  b \n c", 0, " ", " a b c");
+    score.Case("r+", "(\\w+)=(\\w+)", "", "a=1, b=2", 0, "\\2=\\1", "1=a, 2=b");
+    score.Case("r+", "$", "m", "a\nb\n", 0, "!", "a!%0Ab!%0A!");
+    score.Case("r+", "^", "m", "a\nb\n", 0, "> ", "> a%0A> b%0A> ");
+    score.Case("r+", "a", "", "banana", 0, "\\0\\01\\0012", "b%00%01%012n%00%01%012n%00%01%012");
+    score.Case("r+", "a", "", "banana", 0, "\\2", "error");
+    score.Case("r+", "a", "", "banana", 0, "\\q", "error");
+    score.Case("r+", "a", "", "banana", 0, "\\g<nope>", "error");
+    score.Case("r+", "a", "", "banana", 0, "\\g<1", "error");
+    score.Case("r+", "a", "", "banana", 0, "\\g1", "error");
+    score.Case("r+", "a", "", "banana", 0, "\\g<>", "error");
+    score.Case("r+", "a", "", "banana", 0, "tail\\", "error");
+    score.Case("r+", "(a)", "", "banana", 0, "\\g<2>", "error");
+}
+
+// Split.
+void Splits(ref Score score) {
+    score.Case("p+", ",", "", "a,b,,c", 0, "", "<a><b><><c>");
+    score.Case("p+", ",", "", ",a,", 0, "", "<><a><>");
+    score.Case("p+", ",", "", "abc", 0, "", "<abc>");
+    score.Case("p+", ",", "", "", 0, "", "<>");
+    score.Case("p+", "\\s+", "", " one  two%09three\n", 0, "", "<><one><two><three><>");
+    score.Case("p+", "(,)", "", "a,b,c", 0, "", "<a><,><b><,><c>");
+    score.Case("p+", "(a)|(b)", "", "xaybz", 0, "", "<x><a><><y><><b><z>");
+    score.Case("p+", "x*", "", "axbc", 0, "", "<><a><><b><c><>");
+    score.Case("p+", "", "", "abc", 0, "", "<><a><b><c><>");
+    score.Case("p+", "\\b", "", "ab cd", 0, "", "<><ab>< ><cd><>");
+    score.Case("p+", ", *", "", "a, b,c,   d", 0, "", "<a><b><c><d>");
+    score.Case("p+", "(?m)^", "", "a\nb\nc", 0, "", "<><a%0A><b%0A><c>");
+    score.Case("p+", "\\r\\n?|\\n", "", "a%0D\nb%0Dc\nd", 0, "", "<a><b><c><d>");
+}
+
+// Bytes from 128 up are ordinary bytes in the byte forms.
+void HighBytes(ref Score score) {
+    score.Case("S", "\\xff+", "", "a%FF%FF%FFb", 0, "", "1-4");
+    score.Case("A", "[\\x80-\\xff]+", "", "a%FF%FE%80b%E9c", 0, "", "1-4 ; 5-6");
+    score.Case("A", "[^\\x00-\\x7f]", "", "a%FF%FE%80b%E9c", 0, "", "1-2 ; 2-3 ; 3-4 ; 5-6");
+    score.Case("A", ".", "", "a%FF%FE%80b%E9c", 0, "", "0-1 ; 1-2 ; 2-3 ; 3-4 ; 4-5 ; 5-6 ; 6-7");
+    score.Case("L", "\\w+", "", "a%FF%FE%80b%E9c", 0, "", "<a><b><c>");
+    score.Case("A", "\\W+", "", "a%FF%FE%80b%E9c", 0, "", "1-4 ; 5-6");
+    score.Case("A", "\\S+", "", "a%FF%FE%80b%E9c", 0, "", "0-7");
+    score.Case("A", "\\D", "", "a%FF%FE%80b%E9c", 0, "", "0-1 ; 1-2 ; 2-3 ; 3-4 ; 4-5 ; 5-6 ; 6-7");
+    score.Case("A", "[^a]+", "", "a%FF%FE%80b%E9c", 0, "", "1-7");
+    score.Case("S", "a.c", "", "xa%E9c", 0, "", "1-4");
+    score.Case("S", "a.c", "", "xa%C3%A9c", 0, "", "none");
+    score.Case("S", "a..c", "", "xa%C3%A9c", 0, "", "1-5");
+    score.Case("A", ".", "", "%C3%A9", 0, "", "0-1 ; 1-2");
+    score.Case("R", "x*", "", "%C3%A9", 0, "-", "-%C3-%A9-");
+    score.Case("P", "", "", "%C3%A9", 0, "", "<><%C3><%A9><>");
+    score.Case("S", "\\xe9", "i", "%C9%E9", 0, "", "1-2");
+    score.Case("S", "\\xc9", "i", "%E9", 0, "", "none");
+    score.Case("S", "\\b", "", "%E9a", 0, "", "1-1");
+    score.Case("S", "a\\b", "", "a%E9", 0, "", "0-1");
+    score.Case("S", "(\\xff)\\1", "", "%FF%FF", 0, "", "0-2 [0-1:%FF]");
+    score.Case("S", "\\x00+", "", "a%00%00b", 0, "", "1-3");
+    score.Case("S", "[\\x00]", "", "a%00b", 0, "", "1-2");
+    score.Case("R", "\\xff", "", "a%FFb", 0, "\\\\xff", "a\\xffb");
+    score.Case("S", "\\xc3\\xa9+", "", "%C3%A9%A9", 0, "", "0-3");
+    score.Case("F", "[\\x00-\\xff]*", "", "%00%01%02%03%04%05%06%07%08%09\n%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F !\"#$%25&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~%7F%80%81%82%83%84%85%86%87%88%89%8A%8B%8C%8D%8E%8F%90%91%92%93%94%95%96%97%98%99%9A%9B%9C%9D%9E%9F%A0%A1%A2%A3%A4%A5%A6%A7%A8%A9%AA%AB%AC%AD%AE%AF%B0%B1%B2%B3%B4%B5%B6%B7%B8%B9%BA%BB%BC%BD%BE%BF%C0%C1%C2%C3%C4%C5%C6%C7%C8%C9%CA%CB%CC%CD%CE%CF%D0%D1%D2%D3%D4%D5%D6%D7%D8%D9%DA%DB%DC%DD%DE%DF%E0%E1%E2%E3%E4%E5%E6%E7%E8%E9%EA%EB%EC%ED%EE%EF%F0%F1%F2%F3%F4%F5%F6%F7%F8%F9%FA%FB%FC%FD%FE%FF", 0, "", "0-256");
+    score.Case("S", ".*\\xff", "s", "ab\n%FF%FFc", 0, "", "0-5");
+    score.Case("A", "(?m)^\\xff$", "", "%FF\n%FE\n%FF", 0, "", "0-1 ; 4-5");
+}
+
+// In text a character of several bytes is one item, and offsets count bytes.
+void Characters(ref Score score) {
+    score.Case("s", "a.b", "", "a%C3%A9b", 0, "", "0-4");
+    score.Case("s", "a..b", "", "a%C3%A9b", 0, "", "none");
+    score.Case("l", ".", "", "a%C3%A9%F0%9F%98%BA%E4%B8%AD!", 0, "", "<a><%C3%A9><%F0%9F%98%BA><%E4%B8%AD><!>");
+    score.Case("a", ".", "", "%C3%A9%C3%A8", 0, "", "0-2 ; 2-4");
+    score.Case("l", "[^a]+", "", "a%C3%A9%C3%A8ab%E4%B8%AD", 0, "", "<%C3%A9%C3%A8><b%E4%B8%AD>");
+    score.Case("s", "é+", "", "x%C3%A9%C3%A9%C3%A9y", 0, "", "1-7");
+    score.Case("s", "é?b", "", "%C3%A9b", 0, "", "0-3");
+    score.Case("s", "é{2}", "", "%C3%A9%C3%A9%C3%A9", 0, "", "0-4");
+    score.Case("s", "é*?b", "", "%C3%A9%C3%A9b", 0, "", "0-5");
+    score.Case("s", "(é|è)+", "", "a%C3%A8%C3%A9%C3%A8b", 0, "", "1-7 [5-7:%C3%A8]");
+    score.Case("s", "中文", "", "a%E4%B8%AD%E6%96%87b", 0, "", "1-7");
+    score.Case("s", ".{2}", "", "%C3%A9%C3%A8x", 0, "", "0-4");
+    score.Case("s", ".{2}?x", "", "%C3%A9%C3%A8%C3%A9x", 0, "", "2-7");
+    score.Case("s", "(.*)(.)x", "", "%C3%A9%C3%A8%C3%A9x", 0, "", "0-7 [0-4:%C3%A9%C3%A8] [4-6:%C3%A9]");
+    score.Case("s", "(.*?)(.)x", "", "%C3%A9%C3%A8%C3%A9x", 0, "", "0-7 [0-4:%C3%A9%C3%A8] [4-6:%C3%A9]");
+    score.Case("s", "(.+)é", "", "%C3%A9%C3%A8%C3%A9%C3%A8", 0, "", "0-6 [0-4:%C3%A9%C3%A8]");
+    score.Case("r", "x*", "", "%C3%A9", 0, "-", "-%C3%A9-");
+    score.Case("r", "", "", "a%C3%A9%F0%9F%98%BA", 0, "|", "|a|%C3%A9|%F0%9F%98%BA|");
+    score.Case("p", "", "", "%C3%A9%C3%A8", 0, "", "<><%C3%A9><%C3%A8><>");
+    score.Case("a", "", "", "%C3%A9", 0, "", "0-0 ; 2-2");
+    score.Case("l", "\\W+", "", "a%C3%A9%C3%A8 b", 0, "", "<%C3%A9%C3%A8 >");
+    score.Case("l", "\\w+", "", "a%C3%A9%C3%A8 b", 0, "", "<a><b>");
+    score.Case("l", "\\S+", "", "a%C3%A9 %C3%A8b", 0, "", "<a%C3%A9><%C3%A8b>");
+    score.Case("l", "\\D+", "", "1%C3%A9%C3%A82", 0, "", "<%C3%A9%C3%A8>");
+    score.Case("a", "\\b", "", "%C3%A9a%C3%A9", 0, "", "2-2 ; 3-3");
+    score.Case("s", "b", "", "%C3%A9b%C3%A9b", 3, "", "5-6");
+    score.Case("m", "b", "", "%C3%A9b", 2, "", "2-3");
+    score.Case("s", "É", "i", "%C3%A9", 0, "", "none");
+    score.Case("s", "éB", "i", "%C3%A9b", 0, "", "0-3");
+    score.Case("s", "(.)\\1", "", "a%C3%A9%C3%A9b", 0, "", "1-5 [1-3:%C3%A9]");
+    score.Case("r", "(.)", "", "a%C3%A9", 0, "\\1\\1", "aa%C3%A9%C3%A9");
+    score.Case("r", "é", "", "caf%C3%A9", 0, "e", "cafe");
+    score.Case("r", "e", "", "cafe", 0, "é", "caf%C3%A9");
+    score.Case("s", "^.$", "", "%C3%A9", 0, "", "0-2");
+    score.Case("s", "[^\\n]*$", "", "a\n%C3%A9%C3%A8", 0, "", "2-6");
+    score.Case("f", ".*", "", "%C3%A9%E4%B8%AD%F0%9F%98%BA", 0, "", "0-9");
+    score.Case("s", "(?=(.))", "", "%C3%A9", 0, "", "0-0 [0-2:%C3%A9]");
+    score.Case("s", "(?!é).", "", "%C3%A9%C3%A8", 0, "", "2-4");
+    score.Case("l", "(?:#|//) conformance: ([a-z-]+)", "", "// conformance: loan-rules %E2%80%94 note\n# conformance: async\n", 0, "", "<loan-rules><async>");
+}
+
+// Patterns that are not well formed.
+void Malformed(ref Score score) {
+    score.Case("s", "(", "", "", 0, "", "error");
+    score.Case("s", ")", "", "", 0, "", "error");
+    score.Case("s", "a)", "", "", 0, "", "error");
+    score.Case("s", "(a", "", "", 0, "", "error");
+    score.Case("s", "((a)", "", "", 0, "", "error");
+    score.Case("s", "[a", "", "", 0, "", "error");
+    score.Case("s", "[", "", "", 0, "", "error");
+    score.Case("s", "[^", "", "", 0, "", "error");
+    score.Case("s", "[]", "", "", 0, "", "error");
+    score.Case("s", "*a", "", "", 0, "", "error");
+    score.Case("s", "+", "", "", 0, "", "error");
+    score.Case("s", "?", "", "", 0, "", "error");
+    score.Case("s", "a**", "", "", 0, "", "error");
+    score.Case("s", "a{2}{3}", "", "", 0, "", "error");
+    score.Case("s", "a*{2}", "", "", 0, "", "error");
+    score.Case("s", "a{3,2}", "", "", 0, "", "error");
+    score.Case("s", "\\", "", "", 0, "", "error");
+    score.Case("s", "[z-a]", "", "", 0, "", "error");
+    score.Case("s", "[a-\\d]", "", "", 0, "", "error");
+    score.Case("s", "[\\d-a]", "", "", 0, "", "error");
+    score.Case("s", "\\q", "", "", 0, "", "error");
+    score.Case("s", "\\y", "", "", 0, "", "error");
+    score.Case("s", "(?P<n>a)(?P<n>b)", "", "", 0, "", "error");
+    score.Case("s", "(?P=x)", "", "", 0, "", "error");
+    score.Case("s", "(?P<>a)", "", "", 0, "", "error");
+    score.Case("s", "(?P<n", "", "", 0, "", "error");
+    score.Case("s", "(?Pa)", "", "", 0, "", "error");
+    score.Case("s", "\\2(a)", "", "", 0, "", "error");
+    score.Case("s", "(a)\\2", "", "", 0, "", "error");
+    score.Case("s", "(?z)", "", "", 0, "", "error");
+    score.Case("s", "(?i", "", "", 0, "", "error");
+    score.Case("s", "(?", "", "", 0, "", "error");
+    score.Case("s", "a(?i)b", "", "", 0, "", "error");
+    score.Case("s", "\\x4", "", "", 0, "", "error");
+    score.Case("s", "\\xg1", "", "", 0, "", "error");
+    score.Case("s", "[\\x4]", "", "", 0, "", "error");
+    score.Case("s", "(?#", "", "", 0, "", "error");
+    score.Case("s", "^*", "", "", 0, "", "error");
+    score.Case("s", "$+", "", "", 0, "", "error");
+    score.Case("s", "\\b?", "", "", 0, "", "error");
+    score.Case("s", "\\A{2}", "", "", 0, "", "error");
+    score.Case("s", "{1}", "", "", 0, "", "error");
+    score.Case("s", "a|*", "", "", 0, "", "error");
+    score.Case("s", "(*)", "", "", 0, "", "error");
+    score.Case("s", "(?:+)", "", "", 0, "", "error");
+    score.Case("s", "[\\q]", "", "", 0, "", "error");
+    score.Case("s", "[a\\", "", "", 0, "", "error");
+    score.Case("s", "x{2,1}", "", "", 0, "", "error");
+    score.Case("s", "(?P<n>a)(?P=m)", "", "", 0, "", "error");
+    score.Case("s", "(?i-)", "", "", 0, "", "error");
+    score.Case("s", "a(?x)", "", "", 0, "", "error");
+    score.Case("s", "\\1", "", "", 0, "", "error");
+    score.Case("s", "(?<=a)b", "", "", 0, "", "error");
+    score.Case("s", "(?<!a)b", "", "", 0, "", "error");
+    score.Case("s", "[é]", "", "", 0, "", "error");
+    score.Case("s", "[^é]", "", "", 0, "", "error");
+    score.Case("s", "[a-é]", "", "", 0, "", "error");
+    score.Case("s", "a*+", "", "", 0, "", "error");
+    score.Case("s", "a++", "", "", 0, "", "error");
+    score.Case("s", "a?+", "", "", 0, "", "error");
+}
+
+void Malformed2(ref Score score) {
+    score.Case("s", "(?>a)", "", "", 0, "", "error");
+    score.Case("s", "(?x)a b", "", "", 0, "", "error");
+    score.Case("s", "a", "q", "", 0, "", "error");
+    score.Case("s", "a", "x", "", 0, "", "error");
+}
+
+// What a failed operation reports.
+string Complaint(AnyError error) {
+    return match error.As<PatternError>() {
+        Some(PatternError.Syntax(message, offset)) => $"syntax at {offset}: {message}",
+        Some(PatternError.Group(number)) => $"group {number}",
+        None => "crash",
+    };
+}
+
+string Compiled(string pattern) {
+    let compiled = Pattern(pattern, "");
+    return $"{compiled.Groups()} groups";
+}
+
+void Results(ref Score score) {
+    let dated = Pattern("(?P<year>\\d{4})-(?P<month>\\d\\d)(-(?P<day>\\d\\d))?", "");
+    score.Same("groups", $"{dated.Groups()}", "4");
+    score.Same("names", $"{dated.GroupNumber("year")} {dated.GroupNumber("month")} {dated.GroupNumber("day")} {dated.GroupNumber("hour")}", "1 2 4 -1");
+    let found = dated.Search("on 2026-12 at noon", 0);
+    score.Same("found", $"{found.Matched} {found.Start} {found.End} {found.Groups()}", "true 3 10 4");
+    let month = dated.GroupNumber("month");
+    score.Same("texts", $"{found.Text(0)}|{found.Text(1)}|{found.Text(month)}|{found.Text(3)}|{found.Text(4)}", "2026-12|2026|12||");
+    score.Same("has", $"{found.Has(0)} {found.Has(2)} {found.Has(3)} {found.Has(4)} {found.Has(5)} {found.Has(-1)}", "true true false false false false");
+    score.Same("spans", $"{found.StartOf(1)} {found.EndOf(1)} {found.StartOf(4)} {found.EndOf(4)}", "3 7 -1 -1");
+    let copy = found.Clone();
+    score.Same("clone", $"{copy.Matched} {copy.Start} {copy.Text(2)}", "true 3 12");
+    let raw = Raw("a%FFb");
+    let beyond = try found.Text(5);
+    let beyondText = beyond catch (e) => Complaint(e);
+    score.Same("group beyond the pattern", beyondText, "group 5");
+    let nothing = dated.Search("no date here", 0);
+    score.Same("nothing", $"{nothing.Matched} {nothing.Start} {nothing.End} {nothing.Groups()} {nothing.Has(0)}", "false -1 -1 0 false");
+    let absent = try nothing.Text(0);
+    let absentText = absent catch (e) => Complaint(e);
+    score.Same("group of no match", absentText, "group 0");
+
+    // A group inside a lookahead can end after the match does.
+    let ahead = Pattern("a(?=(bc))", "");
+    let peek = ahead.Search("xabcd", 0);
+    score.Same("lookahead group", $"{peek.Start} {peek.End} {peek.Text(0)} {peek.Text(1)} {peek.StartOf(1)} {peek.EndOf(1)}", "1 2 a bc 2 4");
+
+    // An offset outside the input counts as its nearest end, as in Python.
+    let letters = Pattern("[a-z]*", "");
+    let past = letters.Search("abc", 9);
+    let before = letters.Search("abc", -4);
+    let pastBytes = letters.MatchBytes(in raw, 7);
+    score.Same("offsets outside the input", $"{Described(in past)} {Described(in before)} {Described(in pastBytes)}", "3-3 0-3 3-3");
+
+    // Offsets in text count UTF-8 bytes.
+    let word = Pattern("[a-z]+", "");
+    let later = word.Search("\u00e9\u00e8 abc", 0);
+    score.Same("byte offsets in text", $"{later.Start} {later.End} {later.Text(0)}", "5 8 abc");
+
+    // A text result that is not UTF-8 is an error of the host library, not a wrong text.
+    let half = Pattern("\\xc3", "");
+    let split = half.Search("\u00e9", 0);
+    let broken = try split.Text(0);
+    let brokenText = broken catch (e) => Complaint(e);
+    score.Same("half a character", brokenText, "crash");
+    let high = split.Bytes(0);
+    score.Same("half a character as bytes", Shown(in high), "%C3");
+
+    let any = Pattern("[^a]+", "");
+    let listed = try any.FindAllBytes(in raw);
+    let listedText = match listed { Ok(_) => "ok", Err(e) => Complaint(e) };
+    score.Same("find all of bytes that are not text", listedText, "crash");
+    let spans = any.AllBytes(in raw);
+    score.Same("all of bytes that are not text", Every(in spans), "1-3");
+
+    let first = try Compiled("ab(cd");
+    let firstText = first catch (e) => Complaint(e);
+    score.Same("offset of an open group", firstText, "syntax at 2: missing ), unterminated subpattern");
+    let second = try Compiled("ab[cd");
+    let secondText = second catch (e) => Complaint(e);
+    score.Same("offset of an open set", secondText, "syntax at 2: unterminated character set");
+    let third = try Compiled("abc)");
+    let thirdText = third catch (e) => Complaint(e);
+    score.Same("offset of a stray parenthesis", thirdText, "syntax at 3: unbalanced parenthesis");
+    let fourth = try Compiled("a|*");
+    let fourthText = fourth catch (e) => Complaint(e);
+    score.Same("offset of a lone quantifier", fourthText, "syntax at 2: nothing to repeat");
+    let fifth = try Compiled("(a)(b)");
+    let fifthText = fifth catch (e) => Complaint(e);
+    score.Same("a good pattern", fifthText, "2 groups");
+    let flagged = try Pattern("a", "q");
+    let flaggedText = match flagged { Ok(_) => "ok", Err(e) => Outcome(e) };
+    score.Same("unknown flag", flaggedText, "error");
+    let counted = try Compiled("(?:a{1000}b){1000}");
+    let countedText = counted catch (e) => Complaint(e);
+    score.Same("a counted loop", countedText, "0 groups");
+    let big = try Compiled("(?:(?:ab){1000}){1000}");
+    let bigText = big catch (e) => Complaint(e);
+    score.Same("a pattern too large", bigText, "syntax at 0: pattern too large");
+}
+
+void Helpers(ref Score score) {
+    score.Same("FullMatch", $"{FullMatch("[A-Za-z0-9_-]+", "name-1")} {FullMatch("[A-Za-z0-9_-]+", "name 1")} {FullMatch("a|ab", "ab")}", "true false true");
+    let found = Search("memsize = \"(\\d+)\"", "x = 1\nmemsize = \"2048\"\n");
+    score.Same("Search", $"{found.Matched} {found.Text(1)}", "true 2048");
+    let none = Search("^b", "abc");
+    score.Same("Search without a match", $"{none.Matched}", "false");
+    let handlers = FindAll("(?m)^; handler (.+)", "; handler A.Main 1\nmov\n; handler B.Run 2\n");
+    score.Same("FindAll with one group", AnglesOf(in handlers), "<A.Main 1><B.Run 2>");
+    let words = FindAll("\\w+", "one, two");
+    score.Same("FindAll without groups", AnglesOf(in words), "<one><two>");
+    let pairs = FindAll("(\\w)=(\\d)", "a=1 b=2");
+    score.Same("FindAll with two groups", AnglesOf(in pairs), "<a=1><b=2>");
+    score.Same("Replaced", Replaced("(?m)^(ide1:0|bios\\.bootOrder)\\b.*\\n", "a = 1\nide1:0.present = \"TRUE\"\nb = 2\n", ""), "a = 1\nb = 2\n");
+    score.Same("Replaced with groups", Replaced("(\\w+)@(\\w+)", "ana@home, rui@work", "\\2:\\g<1>"), "home:ana, work:rui");
+    let odd = "a.b*c+d?(e)[f]{g}|h^i$j\\k l\tm\nn-o&p~q#r_s/t\u00e9";
+    score.Same("EscapedPattern", EscapedPattern(odd), "a\\.b\\*c\\+d\\?\\(e\\)\\[f\\]\\{g\\}\\|h\\^i\\$j\\\\k\\ l\\\tm\\\nn\\-o\\&p\\~q\\#r_s/t\u00e9");
+    score.Same("EscapedPattern matches itself", $"{FullMatch(EscapedPattern(odd), odd)}", "true");
+}
+
+Vector<byte> Filled(int count, int value) {
+    let mut data = Vector<byte>();
+    data.Reserve(count + 16);
+    let mut i = 0;
+    while (i < count) { data.Add((byte)value); i += 1; }
+    return data;
+}
+
+// Loops over long inputs must not grow the native stack.
+void Long(ref Score score) {
+    let size = 1500000;
+    let mut run = Filled(size, 97);
+    run.Add((byte)120);
+    let greedy = Pattern(".*x", "");
+    let all = greedy.SearchBytes(in run, 0);
+    score.Same("greedy dot over 1.5 MB", Described(in all), "0-1500001");
+    let whole = greedy.FullMatchBytes(in run);
+    score.Same("full match over 1.5 MB", Described(in whole), "0-1500001");
+    let lazy = Pattern("a(.*?)x", "");
+    let least = lazy.SearchBytes(in run, 0);
+    score.Same("lazy dot over 1.5 MB", $"{least.Start} {least.End} {least.StartOf(1)} {least.EndOf(1)}", "0 1500001 1 1500000");
+    let back = Pattern("(a*)a{3}x", "");
+    let given = back.SearchBytes(in run, 0);
+    score.Same("giving back over 1.5 MB", $"{given.End} {given.EndOf(1)}", "1500001 1499997");
+    let counted = Pattern("a{1000000,}x", "");
+    let enough = counted.SearchBytes(in run, 0);
+    score.Same("counted run over 1.5 MB", Described(in enough), "0-1500001");
+
+    let mut quoted = Vector<byte>();
+    quoted.Add((byte)34);
+    let mut i = 0;
+    while (i < 2000000) { quoted.Add((byte)(97 + i % 26)); i += 1; }
+    quoted.Add((byte)34);
+    let inside = Pattern("\"([^\"]*)\"", "");
+    let quote = inside.SearchBytes(in quoted, 0);
+    score.Same("negated set over 2 MB", $"{quote.Start} {quote.End} {quote.StartOf(1)} {quote.EndOf(1)}", "0 2000002 1 2000001");
+    let unquoted = Pattern("[^\"]*", "");
+    let part = unquoted.MatchBytes(in quoted, 1);
+    score.Same("negated set from an offset", $"{part.Start} {part.End}", "1 2000001");
+
+    // A loop over a group keeps one or more entries for each round on the
+    // matcher's own stack, not on the native one.
+    let mut mixed = Vector<byte>();
+    i = 0;
+    while (i < 1000000) { mixed.Add((byte)(97 + i % 2)); i += 1; }
+    mixed.Add((byte)99);
+    let either = Pattern("(?:a|b)*c", "");
+    let choice = either.SearchBytes(in mixed, 0);
+    score.Same("loop over a choice, 1 MB", Described(in choice), "0-1000001");
+    let grouped = Pattern("(ab)*c", "");
+    let rounds = grouped.FullMatchBytes(in mixed);
+    score.Same("loop over a group, 1 MB", Described(in rounds), "0-1000001 [999998-1000000:ab]");
+    let slow = Pattern("(?:ab)*?c", "");
+    let lazily = slow.SearchBytes(in mixed, 0);
+    score.Same("lazy loop over a group, 1 MB", Described(in lazily), "0-1000001");
+
+    // Many small matches in one large input.
+    let mut lines = Vector<byte>();
+    i = 0;
+    while (i < 100000) {
+        let line = Bytes($"{i} pages free\n");
+        foreach (b in line) { lines.Add(b); }
+        i += 1;
+    }
+    let pages = Pattern("(\\d+) pages free\\n", "");
+    let counts = pages.FindAllBytes(in lines);
+    score.Same("matches in 1.7 MB", $"{lines.Count} {counts.Count} {counts[0]} {counts[99999]}", "1688890 100000 0 99999");
+    let ends = Pattern("(?m)^(\\d+) pages free$", "");
+    let found = ends.AllBytes(in lines);
+    score.Same("lines in 1.7 MB", $"{found.Count} {found[99999].Text(1)} {found[99999].Start}", "100000 99999 1688873");
+    let fewer = Pattern(" pages free", "");
+    let empty = Vector<byte>();
+    let shorter = fewer.ReplaceBytes(in lines, in empty);
+    score.Same("replace in 1.7 MB", $"{shorter.Count}", "588890");
+    let rows = Pattern("\\n", "");
+    let pieces = rows.SplitBytes(in lines);
+    score.Same("split of 1.7 MB", $"{pieces.Count} {pieces[100000].Count}", "100001 0");
+
+    // Text of 1.2 MB in characters of two bytes.
+    let mut wide = Vector<byte>();
+    i = 0;
+    while (i < 600000) { wide.Add((byte)195); wide.Add((byte)169); i += 1; }
+    wide.Add((byte)33);
+    let text = TextOf(in wide, 0, wide.Count);
+    let dots = Pattern("(.*)!", "");
+    let far = dots.Search(text, 0);
+    score.Same("dot over 1.2 MB of text", $"{far.Start} {far.End} {far.EndOf(1)}", "0 1200001 1200000");
+    let some = Pattern(".{599999}(.)!", "");
+    let last = some.Search(text, 0);
+    score.Same("counted characters in text", $"{last.Start} {last.End} {last.Text(1)}", "0 1200001 \u00e9");
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut score = Score();
+    Literals(ref score);
+    Dots(ref score);
+    Classes(ref score);
+    Boundaries(ref score);
+    Escapes(ref score);
+    Sets(ref score);
+    Anchors(ref score);
+    Groups(ref score);
+    References(ref score);
+    Choices(ref score);
+    Quantifiers(ref score);
+    Quantifiers2(ref score);
+    EmptyRounds(ref score);
+    Lookaheads(ref score);
+    Flags(ref score);
+    AllMatches(ref score);
+    Replacements(ref score);
+    Splits(ref score);
+    HighBytes(ref score);
+    Characters(ref score);
+    Malformed(ref score);
+    Malformed2(ref score);
+    Results(ref score);
+    Helpers(ref score);
+    Long(ref score);
+    Print($"pattern: {score.Run} cases, {score.Failed} failed\n");
+    return score.Failed == 0 ? 0 : 1;
+}

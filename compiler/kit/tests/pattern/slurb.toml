@@ -1,0 +1,15 @@
+[package]
+name = "pattern"
+version = "0.1.0"
+
+[[target]]
+name = "pattern"
+kind = "test"
+entry = "PatternTest.Main"
+sources = ["../../../host/text.slurb", "../../../host/paths.slurb", "../../pattern.slurb", "test.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../../host/linux/host.slurb"]

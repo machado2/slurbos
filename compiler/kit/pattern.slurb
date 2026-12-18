@@ -1,0 +1,1389 @@
+module Host;
+
+// Regular expressions with the syntax and the results of Python's `re`,
+// matched over bytes by backtracking.
+//
+// Syntax: literals, `.`, the escapes \d \D \w \W \s \S \b \B \A \Z \n \r
+// \t \f \v \a \0 \xHH and escaped punctuation, sets `[a-z0-9_]` and
+// `[^...]` with ranges and the class escapes, the anchors `^` and `$`,
+// groups `( )`, `(?: )` and `(?P<name> )`, backreferences `\1` and
+// `(?P=name)`, lookahead `(?= )` and `(?! )`, comments `(?# )`,
+// alternation `|`, and the quantifiers `* + ? {m} {m,} {,n} {m,n}`, each
+// also lazy with a `?` after it.
+//
+// Flags are letters: `i` ignores the case of ASCII letters, `m` lets `^`
+// and `$` match at line ends, `s` lets `.` match a line feed. They come
+// as an argument ("ms"), at the start of the pattern (`(?ms)`), or for
+// one group (`(?i:...)`, `(?-i:...)`).
+//
+// \d \w \s \b and `i` know ASCII only. A byte from 128 up is an ordinary
+// byte: it matches itself, `.`, and the negated sets and classes. `\xHH`
+// is always one byte.
+//
+// The byte forms match bytes. The text forms match the UTF-8 bytes of the
+// text and report byte offsets into them; there `.` and the negated sets
+// take a whole character and a match starts at the start of a character.
+//
+// Look-behind, possessive quantifiers, atomic groups, conditionals and
+// verbose patterns are not part of this.
+
+// What is wrong with a pattern or a replacement and the byte offset in
+// it, or a group number that a result does not have.
+public enum PatternError { Syntax(string message, int offset), Group(int number) }
+
+bool PatternWord(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122);
+
+bool PatternLetter(int c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+
+bool PatternFlag(int c) => c == 105 || c == 109 || c == 115 || c == 97 || c == 120;
+
+int PatternHex(int c) => c >= 48 && c <= 57 ? c - 48 : (c >= 97 && c <= 102 ? c - 87 : (c >= 65 && c <= 70 ? c - 55 : -1));
+
+// Reads a pattern into a tree. A node has a kind and up to three numbers:
+//   0 nothing
+//   1 one byte: the byte
+//   2 one byte of a set: the set
+//   3 sequence of its children
+//   4 choice between its children
+//   5 group around its child: the group number, 0 when it captures nothing
+//   6 repeat of its child: least, most (-1 for no limit), 1 when lazy
+//   7 assertion: 0 start of data, 1 start of line, 2 end of data,
+//     3 end of data or before a last line feed, 4 end of line,
+//     5 word boundary, 6 no word boundary
+//   8 lookahead at its child: 1 when it must not match
+//   9 backreference: the group number, 1 when case is ignored
+// A set is 256 flags in `sets`.
+class PatternReader {
+    public Vector<int> kinds;
+    public Vector<int> firsts;
+    public Vector<int> seconds;
+    public Vector<int> thirds;
+    public Vector<int> kids;
+    public Vector<int> nexts;
+    public Vector<bool> sets;
+    public Vector<string> names;
+    public Vector<int> numbers;
+    public int groups;
+    Vector<byte> text;
+    int at;
+    bool fold;
+    bool lines;
+    bool whole;
+    int depth;
+    int least;
+    int most;
+
+    public PatternReader() {
+        kinds = Vector<int>(); firsts = Vector<int>(); seconds = Vector<int>(); thirds = Vector<int>();
+        kids = Vector<int>(); nexts = Vector<int>();
+        sets = Vector<bool>();
+        names = Vector<string>(); numbers = Vector<int>();
+        groups = 0;
+        text = Vector<byte>();
+        at = 0; fold = false; lines = false; whole = false; depth = 0; least = 0; most = 0;
+    }
+
+    int Byte(int position) => position >= 0 && position < text.Count ? (int)text[position].Copy() : -1;
+
+    int Peek() => Byte(at);
+
+    mut void Flag(int letter, bool on) {
+        if (letter == 105) { fold = on; }
+        else if (letter == 109) { lines = on; }
+        else if (letter == 115) { whole = on; }
+        else if (letter == 120) { fail PatternError.Syntax("verbose patterns are not supported", at); }
+        else if (letter != 97) { fail PatternError.Syntax("unknown flag", at); }
+    }
+
+    // The whole pattern; the root of its tree.
+    public mut int Whole(string source, string flags) {
+        text = Bytes(source);
+        foreach (b in flags.Utf8Bytes()) {
+            let c = (int)b;
+            Flag(c >= 65 && c <= 90 ? c + 32 : c, true);
+        }
+        let mut leading = true;
+        while (leading) {
+            leading = false;
+            if (Peek() == 40 && Byte(at + 1) == 63) {
+                let mut end = at + 2;
+                while (PatternFlag(Byte(end))) { end += 1; }
+                if (end > at + 2 && Byte(end) == 41) {
+                    let mut i = at + 2;
+                    while (i < end) { Flag(Byte(i), true); i += 1; }
+                    at = end + 1;
+                    leading = true;
+                }
+            }
+        }
+        let top = Choice();
+        if (at < text.Count) { fail PatternError.Syntax("unbalanced parenthesis", at); }
+        return top;
+    }
+
+    mut int Node(int kind, int first, int second, int third) {
+        kinds.Add(kind); firsts.Add(first); seconds.Add(second); thirds.Add(third);
+        kids.Add(-1); nexts.Add(-1);
+        return kinds.Count - 1;
+    }
+
+    // A new empty set.
+    mut int Fresh() {
+        let set = sets.Count / 256;
+        let mut i = 0;
+        while (i < 256) { sets.Add(false); i += 1; }
+        return set;
+    }
+
+    mut void Span(int set, int first, int last) {
+        let mut c = first;
+        while (c <= last) { sets.Set(set * 256 + c, true); c += 1; }
+    }
+
+    // Add the digits, word characters or blanks for d, w or s, and all
+    // other bytes for D, W or S.
+    mut void Kind(int set, int letter) {
+        let plain = letter >= 97;
+        let lower = plain ? letter : letter + 32;
+        let mut c = 0;
+        while (c < 256) {
+            let inside = lower == 100 ? (c >= 48 && c <= 57)
+                : (lower == 119 ? PatternWord(c) : (c == 32 || (c >= 9 && c <= 13)));
+            if (inside == plain) { sets.Set(set * 256 + c, true); }
+            c += 1;
+        }
+    }
+
+    // Finish a set: both cases of its letters when case is ignored, then
+    // the other bytes when it is negated.
+    mut void Seal(int set, bool negate) {
+        let row = set * 256;
+        if (fold) {
+            let mut c = 65;
+            while (c <= 90) {
+                if (sets[row + c].Copy() || sets[row + c + 32].Copy()) {
+                    sets.Set(row + c, true);
+                    sets.Set(row + c + 32, true);
+                }
+                c += 1;
+            }
+        }
+        if (negate) {
+            let mut c = 0;
+            while (c < 256) {
+                let was = sets[row + c].Copy();
+                sets.Set(row + c, !was);
+                c += 1;
+            }
+        }
+    }
+
+    mut int Single(int c) {
+        if (fold && PatternLetter(c)) {
+            let set = Fresh();
+            sets.Set(set * 256 + c, true);
+            sets.Set(set * 256 + (c < 97 ? c + 32 : c - 32), true);
+            return Node(2, set, 0, 0);
+        }
+        return Node(1, c, 0, 0);
+    }
+
+    // A literal whose first byte is read. A character of several bytes
+    // is one item, so that a quantifier after it takes all of it.
+    mut int Literal(int c) {
+        if (c < 192) { return Single(c); }
+        let node = Node(3, 0, 0, 0);
+        let mut last = Node(1, c, 0, 0);
+        kids.Set(node, last);
+        while (Peek() >= 128 && Peek() < 192) {
+            let b = Peek();
+            let more = Node(1, b, 0, 0);
+            nexts.Set(last, more);
+            last = more;
+            at += 1;
+        }
+        return node;
+    }
+
+    mut int Choice() {
+        let first = Sequence();
+        if (Peek() != 124) { return first; }
+        let node = Node(4, 0, 0, 0);
+        kids.Set(node, first);
+        let mut last = first;
+        while (Peek() == 124) {
+            at += 1;
+            let more = Sequence();
+            nexts.Set(last, more);
+            last = more;
+        }
+        return node;
+    }
+
+    mut int Sequence() {
+        let mut head = -1;
+        let mut last = -1;
+        let mut count = 0;
+        while (Peek() >= 0 && Peek() != 124 && Peek() != 41) {
+            let item = Piece();
+            if (head < 0) { head = item; } else { nexts.Set(last, item); }
+            last = item;
+            count += 1;
+        }
+        if (count == 0) { return Node(0, 0, 0, 0); }
+        if (count == 1) { return head; }
+        let node = Node(3, 0, 0, 0);
+        kids.Set(node, head);
+        return node;
+    }
+
+    // A quantifier at the cursor, into least and most. A brace that
+    // opens no quantifier is a literal and stays unread.
+    mut bool Quantity() {
+        let c = Peek();
+        if (c == 42) { least = 0; most = -1; at += 1; return true; }
+        if (c == 43) { least = 1; most = -1; at += 1; return true; }
+        if (c == 63) { least = 0; most = 1; at += 1; return true; }
+        if (c != 123) { return false; }
+        let mut i = at + 1;
+        let mut low = 0;
+        let mut high = -1;
+        let begin = i;
+        while (Byte(i) >= 48 && Byte(i) <= 57) {
+            low = low * 10 + Byte(i) - 48;
+            if (low > 100000000) { fail PatternError.Syntax("repeat count too large", at); }
+            i += 1;
+        }
+        if (Byte(i) == 44) {
+            i += 1;
+            while (Byte(i) >= 48 && Byte(i) <= 57) {
+                high = (high < 0 ? 0 : high * 10) + Byte(i) - 48;
+                if (high > 100000000) { fail PatternError.Syntax("repeat count too large", at); }
+                i += 1;
+            }
+        } else {
+            if (i == begin) { return false; }
+            high = low;
+        }
+        if (Byte(i) != 125) { return false; }
+        at = i + 1;
+        least = low;
+        most = high;
+        return true;
+    }
+
+    // One item with its quantifier.
+    mut int Piece() {
+        let mark = at;
+        if (Quantity()) { fail PatternError.Syntax("nothing to repeat", mark); }
+        let item = Atom();
+        let after = at;
+        if (!Quantity()) { return item; }
+        if (kinds[item].Copy() == 7) { fail PatternError.Syntax("nothing to repeat", after); }
+        let low = least;
+        let high = most;
+        if (high >= 0 && low > high) { fail PatternError.Syntax("min repeat greater than max repeat", after); }
+        let mut lazy = 0;
+        if (Peek() == 63) { lazy = 1; at += 1; }
+        let again = at;
+        if (Quantity()) { fail PatternError.Syntax("multiple repeat", again); }
+        let mut body = item;
+        if (kinds[item].Copy() == 1) {
+            // The matcher loops over a set without a step of its own for each byte.
+            let set = Fresh();
+            let c = firsts[item].Copy();
+            sets.Set(set * 256 + c, true);
+            body = Node(2, set, 0, 0);
+        }
+        let node = Node(6, low, high, lazy);
+        kids.Set(node, body);
+        return node;
+    }
+
+    mut int Atom() {
+        let c = Peek();
+        at += 1;
+        if (c == 40) { return Group(); }
+        if (c == 91) { return Class(); }
+        if (c == 92) { return Escape(); }
+        if (c == 46) {
+            let set = Fresh();
+            Span(set, 0, 255);
+            if (!whole) { sets.Set(set * 256 + 10, false); }
+            return Node(2, set, 0, 0);
+        }
+        if (c == 94) { return Node(7, lines ? 1 : 0, 0, 0); }
+        if (c == 36) { return Node(7, lines ? 4 : 3, 0, 0); }
+        return Literal(c);
+    }
+
+    // The byte that an escape letter stands for, or -1 for other letters.
+    mut int Code(int letter) {
+        if (letter == 110) { return 10; }
+        if (letter == 114) { return 13; }
+        if (letter == 116) { return 9; }
+        if (letter == 102) { return 12; }
+        if (letter == 118) { return 11; }
+        if (letter == 97) { return 7; }
+        if (letter == 48) {
+            let mut value = 0;
+            let mut digits = 0;
+            while (digits < 2 && Peek() >= 48 && Peek() <= 55) {
+                value = value * 8 + Peek() - 48;
+                at += 1;
+                digits += 1;
+            }
+            return value;
+        }
+        if (letter == 120) {
+            let high = PatternHex(Peek());
+            let low = PatternHex(Byte(at + 1));
+            if (high < 0 || low < 0) { fail PatternError.Syntax("incomplete escape \\x", at - 2); }
+            at += 2;
+            return high * 16 + low;
+        }
+        return -1;
+    }
+
+    mut int Escape() {
+        let e = Peek();
+        if (e < 0) { fail PatternError.Syntax("bad escape (end of pattern)", at - 1); }
+        at += 1;
+        if (e == 100 || e == 68 || e == 119 || e == 87 || e == 115 || e == 83) {
+            let set = Fresh();
+            Kind(set, e);
+            return Node(2, set, 0, 0);
+        }
+        if (e == 98) { return Node(7, 5, 0, 0); }
+        if (e == 66) { return Node(7, 6, 0, 0); }
+        if (e == 65) { return Node(7, 0, 0, 0); }
+        if (e == 90) { return Node(7, 2, 0, 0); }
+        if (e >= 49 && e <= 57) {
+            let mut group = e - 48;
+            if (Peek() >= 48 && Peek() <= 57) { group = group * 10 + Peek() - 48; at += 1; }
+            if (group > groups) { fail PatternError.Syntax("invalid group reference", at - 1); }
+            return Node(9, group, fold ? 1 : 0, 0);
+        }
+        let value = Code(e);
+        if (value >= 0) { return Single(value); }
+        if (PatternWord(e) && e != 95) { fail PatternError.Syntax("bad escape", at - 2); }
+        return Literal(e);
+    }
+
+    // One member of a set: its byte, or -1 after a class such as \d,
+    // which is added whole.
+    mut int Member(int set) {
+        let c = Peek();
+        at += 1;
+        if (c != 92) {
+            if (c >= 128) { fail PatternError.Syntax("a set holds ASCII characters and \\xHH bytes only", at - 1); }
+            return c;
+        }
+        let e = Peek();
+        if (e < 0) { fail PatternError.Syntax("bad escape (end of pattern)", at - 1); }
+        at += 1;
+        if (e == 100 || e == 68 || e == 119 || e == 87 || e == 115 || e == 83) {
+            Kind(set, e);
+            return -1;
+        }
+        if (e == 98) { return 8; }
+        let value = Code(e);
+        if (value >= 0) { return value; }
+        if ((PatternWord(e) && e != 95) || e >= 128) { fail PatternError.Syntax("bad escape", at - 2); }
+        return e;
+    }
+
+    mut int Class() {
+        let mark = at - 1;
+        let set = Fresh();
+        let mut negate = false;
+        if (Peek() == 94) { negate = true; at += 1; }
+        let mut first = true;
+        while (true) {
+            let c = Peek();
+            if (c < 0) { fail PatternError.Syntax("unterminated character set", mark); }
+            if (c == 93 && !first) { at += 1; break; }
+            first = false;
+            let low = Member(set);
+            if (Peek() == 45 && Byte(at + 1) >= 0 && Byte(at + 1) != 93) {
+                at += 1;
+                let high = Member(set);
+                if (low < 0 || high < low) { fail PatternError.Syntax("bad character range", at - 1); }
+                Span(set, low, high);
+            } else if (low >= 0) {
+                sets.Set(set * 256 + low, true);
+            }
+        }
+        Seal(set, negate);
+        return Node(2, set, 0, 0);
+    }
+
+    // The group name at the cursor.
+    mut string Name() {
+        let mut word = Vector<byte>();
+        while (PatternWord(Peek())) {
+            let c = Peek();
+            word.Add((byte)c);
+            at += 1;
+        }
+        if (word.Count == 0) { fail PatternError.Syntax("missing group name", at); }
+        return TextOf(in word, 0, word.Count);
+    }
+
+    // What follows an opening parenthesis.
+    mut int Group() {
+        let mark = at - 1;
+        depth += 1;
+        if (depth > 200) { fail PatternError.Syntax("groups nested too deeply", mark); }
+        let was = (fold ? 1 : 0) + (lines ? 2 : 0) + (whole ? 4 : 0);
+        let mut kind = 5;
+        let mut number = 0;
+        if (Peek() != 63) {
+            groups += 1;
+            number = groups;
+        } else {
+            at += 1;
+            let c = Peek();
+            at += 1;
+            if (c == 61 || c == 33) {
+                kind = 8;
+                number = c == 33 ? 1 : 0;
+            } else if (c == 80) {
+                let d = Peek();
+                at += 1;
+                let name = Name();
+                let mut known = -1;
+                let mut i = 0;
+                while (i < names.Count) {
+                    if (names[i] == name) { known = numbers[i].Copy(); }
+                    i += 1;
+                }
+                if (d == 61) {
+                    if (known < 0) { fail PatternError.Syntax("unknown group name", mark); }
+                    if (Peek() != 41) { fail PatternError.Syntax("missing ), unterminated name", mark); }
+                    at += 1;
+                    depth -= 1;
+                    return Node(9, known, fold ? 1 : 0, 0);
+                }
+                if (d != 60 || Peek() != 62) { fail PatternError.Syntax("unknown extension", mark); }
+                if (known >= 0) { fail PatternError.Syntax("redefinition of group name", mark); }
+                at += 1;
+                groups += 1;
+                number = groups;
+                names.Add(name);
+                numbers.Add(number);
+            } else if (c == 35) {
+                while (Peek() >= 0 && Peek() != 41) { at += 1; }
+                if (Peek() < 0) { fail PatternError.Syntax("missing ), unterminated comment", mark); }
+                at += 1;
+                depth -= 1;
+                return Node(0, 0, 0, 0);
+            } else if (c == 60) {
+                fail PatternError.Syntax("look-behind is not supported", mark);
+            } else if (c != 58) {
+                // Flags for this group alone: (?i:...), (?s-i:...).
+                at -= 1;
+                let mut on = true;
+                let mut any = false;
+                while (PatternFlag(Peek()) || (Peek() == 45 && on)) {
+                    let letter = Peek();
+                    if (letter == 45) { on = false; } else { Flag(letter, on); any = true; }
+                    at += 1;
+                }
+                if (any && Peek() == 41) { fail PatternError.Syntax("flags for the whole pattern go at its start", mark); }
+                if (!any || Peek() != 58) { fail PatternError.Syntax("unknown extension", mark); }
+                at += 1;
+            }
+        }
+        let body = Choice();
+        if (Peek() != 41) { fail PatternError.Syntax("missing ), unterminated subpattern", mark); }
+        at += 1;
+        fold = was % 2 == 1;
+        lines = (was / 2) % 2 == 1;
+        whole = was / 4 == 1;
+        depth -= 1;
+        let node = Node(kind, number, 0, 0);
+        kids.Set(node, body);
+        return node;
+    }
+}
+
+// Turns the tree into steps for the matcher. A step has an operation and
+// up to three numbers:
+//   0 take one byte: the byte
+//   1 take one byte of a set: the set
+//   2 try the first step, later the second: the two steps
+//   3 go to a step
+//   4 note the position in a slot: the slot
+//   5 assertion: its kind, as in the tree
+//   6 take as many bytes of a set as there are, give back one at a time:
+//     the set, least, most (-1 for no limit)
+//   7 take as few bytes of a set as allowed, one more at a time: the same
+//   8 go to a step when the position moved since a slot was noted: the
+//     slot, the step. It ends a loop whose body matched nothing.
+//   9 start a lookahead: 1 when it must not match, the step after it
+//   10 end a lookahead: 1 when it must not match
+//   11 backreference: the group, 1 when case is ignored
+//   12 matched
+// Slots 2n and 2n+1 hold the start and end of group n; loops that can
+// match nothing use the slots after those.
+class PatternCoder {
+    public Vector<int> ops;
+    public Vector<int> xs;
+    public Vector<int> ys;
+    public Vector<int> zs;
+    public Vector<bool> lead;
+    public bool leads;
+    public int slots;
+    public PatternReader tree;
+
+    public PatternCoder(PatternReader reader) {
+        slots = 2 * (reader.groups + 1);
+        tree = reader;
+        ops = Vector<int>(); xs = Vector<int>(); ys = Vector<int>(); zs = Vector<int>();
+        lead = Vector<bool>();
+        leads = false;
+    }
+
+    mut int Put(int op, int x, int y, int z) {
+        if (ops.Count >= 60000) { fail PatternError.Syntax("pattern too large", 0); }
+        ops.Add(op); xs.Add(x); ys.Add(y); zs.Add(z);
+        return ops.Count - 1;
+    }
+
+    // Whether a node can match without taking a byte.
+    bool Nullable(int node) {
+        let kind = tree.kinds[node].Copy();
+        if (kind == 1 || kind == 2) { return false; }
+        if (kind == 0 || kind >= 7) { return true; }
+        let mut kid = tree.kids[node].Copy();
+        if (kind == 3) {
+            while (kid >= 0) {
+                if (!Nullable(kid)) { return false; }
+                kid = tree.nexts[kid].Copy();
+            }
+            return true;
+        }
+        if (kind == 4) {
+            while (kid >= 0) {
+                if (Nullable(kid)) { return true; }
+                kid = tree.nexts[kid].Copy();
+            }
+            return false;
+        }
+        if (kind == 5) { return Nullable(kid); }
+        return tree.firsts[node].Copy() == 0 || Nullable(kid);
+    }
+
+    // Add the bytes a match of the node can start with to `lead`. True
+    // when the node can match without taking a byte.
+    mut bool First(int node) {
+        let kind = tree.kinds[node].Copy();
+        let a = tree.firsts[node].Copy();
+        if (kind == 1) { lead.Set(a, true); return false; }
+        if (kind == 2) {
+            let mut c = 0;
+            while (c < 256) {
+                if (tree.sets[a * 256 + c].Copy()) { lead.Set(c, true); }
+                c += 1;
+            }
+            return false;
+        }
+        if (kind == 9) {
+            let mut c = 0;
+            while (c < 256) { lead.Set(c, true); c += 1; }
+            return true;
+        }
+        if (kind == 0 || kind == 7 || kind == 8) { return true; }
+        let mut kid = tree.kids[node].Copy();
+        if (kind == 3) {
+            while (kid >= 0) {
+                if (!First(kid)) { return false; }
+                kid = tree.nexts[kid].Copy();
+            }
+            return true;
+        }
+        if (kind == 4) {
+            let mut any = false;
+            while (kid >= 0) {
+                if (First(kid)) { any = true; }
+                kid = tree.nexts[kid].Copy();
+            }
+            return any;
+        }
+        if (kind == 5) { return First(kid); }
+        let empty = First(kid);
+        return empty || a == 0;
+    }
+
+    mut void Repeat(int node) {
+        let low = tree.firsts[node].Copy();
+        let high = tree.seconds[node].Copy();
+        let lazy = tree.thirds[node].Copy() == 1;
+        let kid = tree.kids[node].Copy();
+        if (tree.kinds[kid].Copy() == 2) {
+            Put(lazy ? 7 : 6, tree.firsts[kid].Copy(), low, high);
+            return;
+        }
+        // A child that needs no steps needs no copies either.
+        let mut i = 0;
+        let mut hollow = false;
+        while (i < low && !hollow) {
+            let size = ops.Count;
+            Emit(kid);
+            hollow = ops.Count == size;
+            i += 1;
+        }
+        if (hollow || high == low) { return; }
+        // A round beyond the least that takes nothing is the last one,
+        // as in Python. The slot notes where such a round began.
+        let mut slot = -1;
+        if (Nullable(kid)) {
+            slot = slots;
+            slots += 1;
+        }
+        if (high < 0) {
+            let loop = Put(2, 0, 0, 0);
+            if (slot >= 0) {
+                Put(4, slot, 0, 0);
+                Emit(kid);
+                Put(8, slot, loop, 0);
+            } else {
+                Emit(kid);
+                Put(3, loop, 0, 0);
+            }
+            let done = ops.Count;
+            xs.Set(loop, lazy ? done : loop + 1);
+            ys.Set(loop, lazy ? loop + 1 : done);
+            return;
+        }
+        let mut splits = Vector<int>();
+        let mut jumps = Vector<int>();
+        i = low;
+        while (i < high && !hollow) {
+            let split = Put(2, 0, 0, 0);
+            splits.Add(split);
+            if (slot >= 0) { Put(4, slot, 0, 0); }
+            let size = ops.Count;
+            Emit(kid);
+            hollow = ops.Count == size;
+            if (slot >= 0 && i + 1 < high && !hollow) {
+                let check = Put(8, slot, 0, 0);
+                ys.Set(check, check + 2);
+                let jump = Put(3, 0, 0, 0);
+                jumps.Add(jump);
+            }
+            i += 1;
+        }
+        let done = ops.Count;
+        foreach (entry in splits) {
+            let split = entry.Copy();
+            xs.Set(split, lazy ? done : split + 1);
+            ys.Set(split, lazy ? split + 1 : done);
+        }
+        foreach (jump in jumps) { xs.Set(jump.Copy(), done); }
+    }
+
+    mut void Emit(int node) {
+        let kind = tree.kinds[node].Copy();
+        let a = tree.firsts[node].Copy();
+        if (kind == 0) { return; }
+        if (kind == 1) { Put(0, a, 0, 0); return; }
+        if (kind == 2) { Put(1, a, 0, 0); return; }
+        if (kind == 6) { Repeat(node); return; }
+        if (kind == 7) { Put(5, a, 0, 0); return; }
+        if (kind == 9) { Put(11, a, tree.seconds[node].Copy(), 0); return; }
+        let mut kid = tree.kids[node].Copy();
+        if (kind == 3) {
+            while (kid >= 0) {
+                Emit(kid);
+                kid = tree.nexts[kid].Copy();
+            }
+            return;
+        }
+        if (kind == 4) {
+            let mut jumps = Vector<int>();
+            while (kid >= 0) {
+                let next = tree.nexts[kid].Copy();
+                if (next < 0) { Emit(kid); }
+                else {
+                    let split = Put(2, 0, 0, 0);
+                    xs.Set(split, split + 1);
+                    Emit(kid);
+                    let jump = Put(3, 0, 0, 0);
+                    jumps.Add(jump);
+                    let other = ops.Count;
+                    ys.Set(split, other);
+                }
+                kid = next;
+            }
+            let done = ops.Count;
+            foreach (jump in jumps) { xs.Set(jump.Copy(), done); }
+            return;
+        }
+        if (kind == 5) {
+            if (a > 0) { Put(4, a * 2, 0, 0); }
+            Emit(kid);
+            if (a > 0) { Put(4, a * 2 + 1, 0, 0); }
+            return;
+        }
+        let look = Put(9, a, 0, 0);
+        Emit(kid);
+        Put(10, a, 0, 0);
+        let after = ops.Count;
+        ys.Set(look, after);
+    }
+
+    public mut void Build(int top) {
+        Put(4, 0, 0, 0);
+        Emit(top);
+        Put(4, 1, 0, 0);
+        Put(12, 0, 0, 0);
+        let mut c = 0;
+        while (c < 256) { lead.Add(false); c += 1; }
+        let empty = First(top);
+        leads = !empty;
+    }
+}
+
+// The matcher keeps what it may have to come back to on a stack of three
+// numbers each. The first is a kind plus eight times a number:
+//   0 another step to try: the step, then the position
+//   1 a slot to put back: the slot, then its old value
+//   2 a greedy loop that can give back: its step, then the least
+//     position and the position now
+//   3 a lazy loop that can take more: its step, then the position and
+//     the count
+//   4 a lookahead in progress: its step, then the position before it and
+//     the lookahead around it
+int PatternPush(ref Vector<int> stack, int top, int entry, int a, int b) {
+    if (top == stack.Count) { stack.Add(entry); stack.Add(a); stack.Add(b); }
+    else { stack.Set(top, entry); stack.Set(top + 1, a); stack.Set(top + 2, b); }
+    return top + 3;
+}
+
+// The position after the character of several bytes that starts here.
+int PatternAfter(in Vector<byte> data, int position) {
+    let mut p = position + 1;
+    while (p < data.Count && data[p] >= 128 && data[p] < 192) { p += 1; }
+    return p;
+}
+
+bool PatternHolds(in Vector<byte> data, int position, int kind) {
+    let size = data.Count;
+    if (kind == 0) { return position == 0; }
+    if (kind == 1) { return position == 0 || data[position - 1] == 10; }
+    if (kind == 2) { return position == size; }
+    if (kind == 3) { return position == size || (position == size - 1 && data[position] == 10); }
+    if (kind == 4) { return position == size || data[position] == 10; }
+    let before = position > 0 && PatternWord((int)data[position - 1].Copy());
+    let after = position < size && PatternWord((int)data[position].Copy());
+    let edge = before ? !after : after;
+    return kind == 5 ? edge : !edge;
+}
+
+void PatternCopy(ref Vector<byte> out, in Vector<byte> data, int first, int end) {
+    let mut i = first;
+    while (i < end) { out.Add(data[i].Copy()); i += 1; }
+}
+
+Vector<int> PatternBlank(int count) {
+    let mut slots = Vector<int>();
+    let mut i = 0;
+    while (i < count) { slots.Add(-1); i += 1; }
+    return slots;
+}
+
+// One match, or the lack of one.
+public class Found : Clone {
+    // Whether the pattern matched.
+    public bool Matched;
+    // Where the match starts and ends, as byte offsets into the input;
+    // -1 when there is no match.
+    public int Start;
+    public int End;
+    Vector<int> spans;      // Start and end of each group, -1 when it took no part.
+    Vector<byte> window;    // The input bytes that the groups cover.
+    int origin;             // Where the window starts in the input.
+
+    public Found(Vector<int> groups, Vector<byte> bytes, int offset) {
+        let hit = groups.Count > 0;
+        Matched = hit;
+        Start = hit ? groups[0].Copy() : -1;
+        End = hit ? groups[1].Copy() : -1;
+        spans = groups;
+        window = bytes;
+        origin = offset;
+    }
+
+    void Need(int group) {
+        if (group < 0 || group * 2 >= spans.Count) { fail PatternError.Group(group); }
+    }
+
+    Vector<byte> Slice(int group) {
+        Need(group);
+        let mut part = Vector<byte>();
+        let mut i = spans[group * 2].Copy();
+        let end = spans[group * 2 + 1].Copy();
+        while (i >= 0 && i < end) { part.Add(window[i - origin].Copy()); i += 1; }
+        return part;
+    }
+
+    // The number of groups in the pattern, not counting group 0.
+    public int Groups() => spans.Count > 0 ? spans.Count / 2 - 1 : 0;
+
+    // Whether a group took part in the match. Group 0 is the whole match.
+    public bool Has(int group) => group >= 0 && group * 2 < spans.Count && spans[group * 2].Copy() >= 0;
+
+    // Where a group starts and ends, -1 when it took no part. Asking for
+    // a group the pattern lacks, or for any group of a failed match,
+    // fails with PatternError.Group; so do Bytes and Text.
+    public int StartOf(int group) {
+        Need(group);
+        return spans[group * 2].Copy();
+    }
+
+    public int EndOf(int group) {
+        Need(group);
+        return spans[group * 2 + 1].Copy();
+    }
+
+    // What a group matched; nothing when it took no part.
+    public Vector<byte> Bytes(int group) => Slice(group);
+
+    // The same as text. Bytes that are not UTF-8 fail with HostError.Text.
+    public string Text(int group) {
+        let part = Slice(group);
+        return TextOf(in part, 0, part.Count);
+    }
+}
+
+Found PatternFound(in Vector<byte> data, in Vector<int> slots, int groups) {
+    let mut spans = Vector<int>();
+    let mut first = slots[0].Copy();
+    let mut end = slots[1].Copy();
+    let mut i = 0;
+    while (i < 2 * (groups + 1)) {
+        let mut from = slots[i].Copy();
+        let mut to = slots[i + 1].Copy();
+        if (from < 0 || to < from) { from = -1; to = -1; }
+        else {
+            if (from < first) { first = from; }
+            if (to > end) { end = to; }
+        }
+        spans.Add(from);
+        spans.Add(to);
+        i += 2;
+    }
+    let mut window = Vector<byte>();
+    window.Reserve(end - first);
+    PatternCopy(ref window, in data, first, end);
+    return Found(spans, window, first);
+}
+
+// A replacement as a list: a byte, or -1 - n for the text of group n.
+Vector<int> PatternPlan(in Vector<byte> form, int groups, in Vector<string> names, in Vector<int> numbers) {
+    let mut plan = Vector<int>();
+    let mut i = 0;
+    while (i < form.Count) {
+        let c = (int)form[i].Copy();
+        i += 1;
+        if (c != 92) { plan.Add(c); continue; }
+        if (i == form.Count) { fail PatternError.Syntax("bad escape (end of replacement)", i - 1); }
+        let e = (int)form[i].Copy();
+        i += 1;
+        if (e == 103) {
+            if (i == form.Count || form[i] != 60) { fail PatternError.Syntax("missing < after \\g", i); }
+            i += 1;
+            let begin = i;
+            let mut group = 0;
+            let mut digits = true;
+            while (i < form.Count && form[i] != 62) {
+                let d = (int)form[i].Copy();
+                if (d < 48 || d > 57 || group > 100000) { digits = false; } else { group = group * 10 + d - 48; }
+                i += 1;
+            }
+            if (i == form.Count || i == begin) { fail PatternError.Syntax("missing group name", begin); }
+            if (!digits) {
+                let name = TextOf(in form, begin, i);
+                group = -1;
+                let mut k = 0;
+                while (k < names.Count) {
+                    if (names[k] == name) { group = numbers[k].Copy(); }
+                    k += 1;
+                }
+            }
+            if (group < 0 || group > groups) { fail PatternError.Syntax("invalid group reference", begin); }
+            i += 1;
+            plan.Add(-1 - group);
+        } else if (e >= 49 && e <= 57) {
+            let mut group = e - 48;
+            if (i < form.Count && form[i] >= 48 && form[i] <= 57) {
+                group = group * 10 + (int)form[i].Copy() - 48;
+                i += 1;
+            }
+            if (group > groups) { fail PatternError.Syntax("invalid group reference", i - 1); }
+            plan.Add(-1 - group);
+        }
+        else if (e == 48) {
+            let mut value = 0;
+            let mut digits = 0;
+            while (digits < 2 && i < form.Count && form[i] >= 48 && form[i] <= 55) {
+                value = value * 8 + (int)form[i].Copy() - 48;
+                i += 1;
+                digits += 1;
+            }
+            plan.Add(value);
+        }
+        else if (e == 110) { plan.Add(10); }
+        else if (e == 114) { plan.Add(13); }
+        else if (e == 116) { plan.Add(9); }
+        else if (e == 102) { plan.Add(12); }
+        else if (e == 118) { plan.Add(11); }
+        else if (e == 97) { plan.Add(7); }
+        else if (e == 98) { plan.Add(8); }
+        else if (e == 92) { plan.Add(92); }
+        else if (PatternWord(e) && e != 95) { fail PatternError.Syntax("bad escape in replacement", i - 2); }
+        else { plan.Add(92); plan.Add(e); }
+    }
+    return plan;
+}
+
+// Group 1 of each match when the pattern has one group, else the match.
+Vector<string> PatternTexts(in Vector<Found> all) {
+    let mut texts = Vector<string>();
+    foreach (found in all) { texts.Add(found.Text(found.Groups() == 1 ? 1 : 0)); }
+    return texts;
+}
+
+// A compiled pattern. Build it once and use it many times. A pattern
+// that is not well formed fails with PatternError.Syntax.
+//
+// Offsets are byte offsets. The text forms encode the text as UTF-8 on
+// every call, so a caller that matches many times against one large
+// text keeps its bytes and uses the byte forms.
+public class Pattern {
+    Vector<int> ops;
+    Vector<int> xs;
+    Vector<int> ys;
+    Vector<int> zs;
+    Vector<bool> sets;
+    Vector<bool> lead;      // The bytes a match can start with.
+    bool leads;             // Whether a match has to start with one of them.
+    bool anchored;          // Whether a match can only start at offset 0.
+    int groups;
+    int marks;
+    Vector<string> names;
+    Vector<int> numbers;
+
+    // Flags are letters out of "ims"; "" for none.
+    public Pattern(string source, string flags) {
+        let mut reader = PatternReader();
+        let top = reader.Whole(source, flags);
+        let count = reader.groups;
+        let mut coder = PatternCoder(reader);
+        coder.Build(top);
+        anchored = coder.ops[1].Copy() == 5 && coder.xs[1].Copy() == 0;
+        ops = coder.ops.Clone(); xs = coder.xs.Clone(); ys = coder.ys.Clone(); zs = coder.zs.Clone();
+        sets = coder.tree.sets.Clone();
+        lead = coder.lead.Clone();
+        leads = coder.leads;
+        groups = count;
+        marks = coder.slots;
+        names = coder.tree.names.Clone();
+        numbers = coder.tree.numbers.Clone();
+    }
+
+    // The number of groups, not counting group 0.
+    public int Groups() => groups;
+
+    // The number of a named group, or -1.
+    public int GroupNumber(string name) {
+        let mut i = 0;
+        while (i < names.Count) {
+            if (names[i] == name) { return numbers[i].Copy(); }
+            i += 1;
+        }
+        return -1;
+    }
+
+    // One try at one offset. Mode 1 accepts only a match that ends where
+    // the data ends, mode 2 only one that is not empty. The slots hold
+    // the groups of a match.
+    bool Attempt(in Vector<byte> data, int begin, int mode, bool wide, ref Vector<int> stack, ref Vector<int> slots) {
+        let size = data.Count;
+        let mut i = 0;
+        while (i < slots.Count) { slots.Set(i, -1); i += 1; }
+        let mut top = 0;
+        let mut barrier = -1;
+        let mut pc = 0;
+        let mut pos = begin;
+        while (true) {
+            let op = ops[pc].Copy();
+            let x = xs[pc].Copy();
+            let mut ok = true;
+            if (op == 0) {
+                if (pos < size && data[pos] == x) { pos += 1; pc += 1; } else { ok = false; }
+            } else if (op == 1) {
+                if (pos < size && sets[x * 256 + (int)data[pos].Copy()].Copy()) {
+                    pos = wide && data[pos] >= 192 ? PatternAfter(in data, pos) : pos + 1;
+                    pc += 1;
+                } else { ok = false; }
+            } else if (op == 2) {
+                top = PatternPush(ref stack, top, ys[pc].Copy() * 8, pos, 0);
+                pc = x;
+            } else if (op == 3) {
+                pc = x;
+            } else if (op == 4) {
+                top = PatternPush(ref stack, top, x * 8 + 1, slots[x].Copy(), 0);
+                slots.Set(x, pos);
+                pc += 1;
+            } else if (op == 5) {
+                if (PatternHolds(in data, pos, x)) { pc += 1; } else { ok = false; }
+            } else if (op == 6) {
+                let least = ys[pc].Copy();
+                let most = zs[pc].Copy();
+                let row = x * 256;
+                let mut count = 0;
+                let mut floor = least == 0 ? pos : -1;
+                let mut p = pos;
+                while (p < size && (most < 0 || count < most) && sets[row + (int)data[p].Copy()].Copy()) {
+                    p = wide && data[p] >= 192 ? PatternAfter(in data, p) : p + 1;
+                    count += 1;
+                    if (count == least) { floor = p; }
+                }
+                if (count < least) { ok = false; }
+                else {
+                    if (p > floor) { top = PatternPush(ref stack, top, pc * 8 + 2, floor, p); }
+                    pos = p;
+                    pc += 1;
+                }
+            } else if (op == 7) {
+                let least = ys[pc].Copy();
+                let row = x * 256;
+                let mut count = 0;
+                let mut p = pos;
+                while (count < least && p < size && sets[row + (int)data[p].Copy()].Copy()) {
+                    p = wide && data[p] >= 192 ? PatternAfter(in data, p) : p + 1;
+                    count += 1;
+                }
+                if (count < least) { ok = false; }
+                else {
+                    top = PatternPush(ref stack, top, pc * 8 + 3, p, count);
+                    pos = p;
+                    pc += 1;
+                }
+            } else if (op == 8) {
+                if (pos != slots[x].Copy()) { pc = ys[pc].Copy(); } else { pc += 1; }
+            } else if (op == 9) {
+                top = PatternPush(ref stack, top, pc * 8 + 4, pos, barrier);
+                barrier = top - 3;
+                pc += 1;
+            } else if (op == 10) {
+                let saved = stack[barrier + 1].Copy();
+                let outer = stack[barrier + 2].Copy();
+                if (x == 0) {
+                    // It matched. Its choices go; the slots it set stay
+                    // set and can still be put back from here.
+                    let mut keep = barrier;
+                    let mut scan = barrier + 3;
+                    while (scan < top) {
+                        let entry = stack[scan].Copy();
+                        if (entry % 8 == 1) {
+                            let old = stack[scan + 1].Copy();
+                            stack.Set(keep, entry);
+                            stack.Set(keep + 1, old);
+                            keep += 3;
+                        }
+                        scan += 3;
+                    }
+                    top = keep;
+                    pos = saved;
+                    pc += 1;
+                } else {
+                    while (top > barrier + 3) {
+                        top -= 3;
+                        let entry = stack[top].Copy();
+                        if (entry % 8 == 1) {
+                            let old = stack[top + 1].Copy();
+                            slots.Set(entry / 8, old);
+                        }
+                    }
+                    top = barrier;
+                    ok = false;
+                }
+                barrier = outer;
+            } else if (op == 11) {
+                let from = slots[x * 2].Copy();
+                let to = slots[x * 2 + 1].Copy();
+                if (from < 0 || to < from || pos + (to - from) > size) { ok = false; }
+                else {
+                    let fold = ys[pc].Copy() == 1;
+                    let mut k = 0;
+                    while (ok && k < to - from) {
+                        let c = (int)data[from + k].Copy();
+                        let d = (int)data[pos + k].Copy();
+                        if (c != d && !(fold && PatternLetter(c) && PatternLetter(d) && (c - d == 32 || d - c == 32))) { ok = false; }
+                        k += 1;
+                    }
+                    if (ok) { pos += to - from; pc += 1; }
+                }
+            } else {
+                if ((mode == 1 && pos != size) || (mode == 2 && pos == begin)) { ok = false; }
+                else { return true; }
+            }
+            while (!ok) {
+                if (top == 0) { return false; }
+                top -= 3;
+                let entry = stack[top].Copy();
+                let kind = entry % 8;
+                let value = entry / 8;
+                let a = stack[top + 1].Copy();
+                if (kind == 0) {
+                    pc = value;
+                    pos = a;
+                    ok = true;
+                } else if (kind == 1) {
+                    slots.Set(value, a);
+                } else if (kind == 2) {
+                    let mut p = stack[top + 2].Copy() - 1;
+                    if (wide) {
+                        while (p > a && data[p] >= 128 && data[p] < 192) { p -= 1; }
+                    }
+                    if (p > a) { top = PatternPush(ref stack, top, entry, a, p); }
+                    pos = p;
+                    pc = value + 1;
+                    ok = true;
+                } else if (kind == 3) {
+                    let count = stack[top + 2].Copy();
+                    let most = zs[value].Copy();
+                    if ((most < 0 || count < most) && a < size && sets[xs[value].Copy() * 256 + (int)data[a].Copy()].Copy()) {
+                        let next = wide && data[a] >= 192 ? PatternAfter(in data, a) : a + 1;
+                        top = PatternPush(ref stack, top, entry, next, count + 1);
+                        pos = next;
+                        pc = value + 1;
+                        ok = true;
+                    }
+                } else {
+                    // A lookahead found no match.
+                    barrier = stack[top + 2].Copy();
+                    if (xs[value].Copy() == 1) {
+                        pos = a;
+                        pc = ys[value].Copy();
+                        ok = true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // Rule 0 finds the first match at or after an offset, rule 1 a match
+    // at the offset, rule 2 a match from the offset to the end, rule 3
+    // the first match at or after the offset that is not an empty match
+    // at the offset itself. An offset outside the data counts as its
+    // nearest end.
+    bool Seek(in Vector<byte> data, int offset, int rule, bool wide, ref Vector<int> stack, ref Vector<int> slots) {
+        let size = data.Count;
+        let from = offset < 0 ? 0 : (offset > size ? size : offset);
+        if (rule == 1 || rule == 2) { return Attempt(in data, from, rule - 1, wide, ref stack, ref slots); }
+        let mut at = from;
+        while (at <= size) {
+            if (anchored && at > 0) { return false; }
+            if (leads) {
+                while (at < size && !lead[(int)data[at].Copy()].Copy()) { at += 1; }
+                if (at == size) { return false; }
+            }
+            if (!(wide && at < size && data[at] >= 128 && data[at] < 192)) {
+                if (Attempt(in data, at, rule == 3 && at == from ? 2 : 0, wide, ref stack, ref slots)) { return true; }
+            }
+            at += 1;
+        }
+        return false;
+    }
+
+    Found One(in Vector<byte> data, int from, int rule, bool wide) {
+        let mut stack = Vector<int>();
+        let mut slots = PatternBlank(marks);
+        if (!Seek(in data, from, rule, wide, ref stack, ref slots)) { return Found(Vector<int>(), Vector<byte>(), 0); }
+        return PatternFound(in data, in slots, groups);
+    }
+
+    // All matches from left to right, none inside another. An empty match
+    // may follow a match directly but not another empty match.
+    Vector<Found> Every(in Vector<byte> data, bool wide) {
+        let mut all = Vector<Found>();
+        let mut stack = Vector<int>();
+        let mut slots = PatternBlank(marks);
+        let mut from = 0;
+        let mut rule = 0;
+        while (Seek(in data, from, rule, wide, ref stack, ref slots)) {
+            all.Add(PatternFound(in data, in slots, groups));
+            from = slots[1].Copy();
+            rule = slots[0].Copy() == from ? 3 : 0;
+        }
+        return all;
+    }
+
+    Vector<byte> Swap(in Vector<byte> data, in Vector<byte> form, bool wide) {
+        let known = names.Clone();
+        let order = numbers.Clone();
+        let plan = PatternPlan(in form, groups, in known, in order);
+        let mut out = Vector<byte>();
+        let mut stack = Vector<int>();
+        let mut slots = PatternBlank(marks);
+        let mut from = 0;
+        let mut rule = 0;
+        let mut last = 0;
+        while (Seek(in data, from, rule, wide, ref stack, ref slots)) {
+            let begin = slots[0].Copy();
+            from = slots[1].Copy();
+            PatternCopy(ref out, in data, last, begin);
+            foreach (item in plan) {
+                let code = item.Copy();
+                if (code >= 0) { out.Add((byte)code); }
+                else {
+                    let first = slots[(-1 - code) * 2].Copy();
+                    let end = slots[(-1 - code) * 2 + 1].Copy();
+                    if (first >= 0) { PatternCopy(ref out, in data, first, end); }
+                }
+            }
+            last = from;
+            rule = begin == from ? 3 : 0;
+        }
+        PatternCopy(ref out, in data, last, data.Count);
+        return out;
+    }
+
+    Vector<Vector<byte>> Parts(in Vector<byte> data, bool wide) {
+        let all = Every(in data, wide);
+        let mut parts = Vector<Vector<byte>>();
+        let mut last = 0;
+        foreach (found in all) {
+            let mut part = Vector<byte>();
+            PatternCopy(ref part, in data, last, found.Start);
+            parts.Add(part);
+            let mut group = 1;
+            while (group <= groups) { parts.Add(found.Bytes(group)); group += 1; }
+            last = found.End;
+        }
+        let mut tail = Vector<byte>();
+        PatternCopy(ref tail, in data, last, data.Count);
+        parts.Add(tail);
+        return parts;
+    }
+
+    // The first match that starts at or after a byte offset (Python
+    // `search`). `^` and `\A` still mean offset 0. An offset outside the
+    // data counts as its nearest end.
+    public Found SearchBytes(in Vector<byte> data, int from) => One(in data, from, 0, false);
+
+    // A match that starts at a byte offset (Python `match`).
+    public Found MatchBytes(in Vector<byte> data, int at) => One(in data, at, 1, false);
+
+    // A match of all the data (Python `fullmatch`).
+    public Found FullMatchBytes(in Vector<byte> data) => One(in data, 0, 2, false);
+
+    // Every match from left to right, none inside another (Python `finditer`).
+    public Vector<Found> AllBytes(in Vector<byte> data) => Every(in data, false);
+
+    // Each match as text: group 1 when the pattern has exactly one group,
+    // else the whole match (Python `findall` for those cases).
+    public Vector<string> FindAllBytes(in Vector<byte> data) {
+        let all = Every(in data, false);
+        return PatternTexts(in all);
+    }
+
+    // The data with every match replaced (Python `sub`). In the
+    // replacement \1 to \99, \g<1> and \g<name> stand for a group (nothing
+    // when it took no part), \g<0> for the match, \n \r \t \f \v \a \b \0
+    // for a control byte and \\ for a backslash. A backslash before any
+    // other letter fails with PatternError.Syntax.
+    public Vector<byte> ReplaceBytes(in Vector<byte> data, in Vector<byte> replacement) => Swap(in data, in replacement, false);
+
+    // The data between the matches, and after each of them the groups of
+    // the match that follows it (Python `split`).
+    public Vector<Vector<byte>> SplitBytes(in Vector<byte> data) => Parts(in data, false);
+
+    // The same for text. Offsets count the bytes of its UTF-8 form.
+    public Found Search(string text, int from) {
+        let data = Bytes(text);
+        return One(in data, from, 0, true);
+    }
+
+    public Found Match(string text, int at) {
+        let data = Bytes(text);
+        return One(in data, at, 1, true);
+    }
+
+    public Found FullMatch(string text) {
+        let data = Bytes(text);
+        return One(in data, 0, 2, true);
+    }
+
+    public Vector<Found> All(string text) {
+        let data = Bytes(text);
+        return Every(in data, true);
+    }
+
+    public Vector<string> FindAll(string text) {
+        let data = Bytes(text);
+        let all = Every(in data, true);
+        return PatternTexts(in all);
+    }
+
+    public string Replace(string text, string replacement) {
+        let data = Bytes(text);
+        let form = Bytes(replacement);
+        let out = Swap(in data, in form, true);
+        return TextOf(in out, 0, out.Count);
+    }
+
+    public Vector<string> Split(string text) {
+        let data = Bytes(text);
+        let parts = Parts(in data, true);
+        let mut texts = Vector<string>();
+        foreach (part in parts) { texts.Add(TextOf(in part, 0, part.Count)); }
+        return texts;
+    }
+}
+
+// For a pattern used once. Flags go at its start: "(?m)^a".
+
+// Whether the pattern matches all of the text.
+public bool FullMatch(string pattern, string text) {
+    let compiled = Pattern(pattern, "");
+    let found = compiled.FullMatch(text);
+    return found.Matched;
+}
+
+// The first match in the text.
+public Found Search(string pattern, string text) {
+    let compiled = Pattern(pattern, "");
+    return compiled.Search(text, 0);
+}
+
+// Each match: group 1 when the pattern has exactly one group, else the
+// whole match.
+public Vector<string> FindAll(string pattern, string text) {
+    let compiled = Pattern(pattern, "");
+    return compiled.FindAll(text);
+}
+
+// The text with every match replaced.
+public string Replaced(string pattern, string text, string replacement) {
+    let compiled = Pattern(pattern, "");
+    return compiled.Replace(text, replacement);
+}
+
+// A pattern that matches exactly this text (Python `escape`).
+public string EscapedPattern(string text) {
+    let mut out = Vector<byte>();
+    foreach (b in text.Utf8Bytes()) {
+        let c = (int)b;
+        if (c == 32 || (c >= 9 && c <= 13) || (c >= 35 && c <= 36) || c == 38 || (c >= 40 && c <= 43) || c == 45 || c == 46
+            || c == 63 || (c >= 91 && c <= 94) || (c >= 123 && c <= 126)) { out.Add((byte)92); }
+        out.Add(b);
+    }
+    return TextOf(in out, 0, out.Count);
+}

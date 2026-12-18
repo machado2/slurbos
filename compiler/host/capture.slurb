@@ -35,11 +35,15 @@ public class Outcome {
 // Text for a message from bytes that may not be UTF-8.
 public string Lossy(in Vector<byte> data) {
     let exact = try Text(in data);
-    return exact catch (e) => {
-        let mut plain = Vector<byte>();
-        foreach (b in data) { plain.Add(b < 128 ? b : (byte)63); }
-        return Text(in plain);
+    let mut valid = true;
+    let text = exact catch (e) => {
+        valid = false;
+        ""
     };
+    if (valid) { return text; }
+    let mut plain = Vector<byte>();
+    foreach (b in data) { plain.Add(b < 128 ? b : (byte)63); }
+    return Text(in plain);
 }
 
 // Run a program to its end with the given bytes as its input and keep
