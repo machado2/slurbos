@@ -1,0 +1,16 @@
+module TomlTest;
+import Host.Json;
+import Host.ParseToml;
+import Host.Encode;
+import Host.ReadFile;
+import Host.WriteFile;
+
+// Print a manifest as sorted JSON, for comparison with another reader.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let source = ReadFile(args[0].Copy());
+    let tree = ParseToml(in source);
+    let text = Encode(in tree);
+    WriteFile(args[1].Copy(), in text);
+    return 0;
+}

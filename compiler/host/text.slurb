@@ -73,3 +73,274 @@ public Vector<byte> ReadFile(string path) {
     foreach (b in raw) { data.Add(b); }
     return data;
 }
+
+// The lines of a text without their line ends.
+public Vector<string> Lines(in Vector<byte> data) {
+    let mut lines = Vector<string>();
+    let mut first = 0;
+    let mut i = 0;
+    while (i <= data.Count) {
+        if (i == data.Count || data[i] == 10) {
+            if (i < data.Count || i > first) {
+                let end = i > first && data[i - 1] == 13 ? i - 1 : i;
+                lines.Add(TextOf(in data, first, end));
+            }
+            first = i + 1;
+        }
+        i += 1;
+    }
+    return lines;
+}
+
+// The lines that start with one of the prefixes. Compiler output is mostly
+// instructions, and the tools read only its records.
+public Vector<string> Picked(in Vector<byte> data, in Vector<string> prefixes) {
+    let mut keys = Vector<Vector<byte>>();
+    foreach (prefix in prefixes) { keys.Add(Bytes(prefix.Copy())); }
+    let mut lines = Vector<string>();
+    let mut first = 0;
+    while (first < data.Count) {
+        let mut end = first;
+        while (end < data.Count && data[end] != 10) { end += 1; }
+        let mut chosen = false;
+        let mut k = 0;
+        while (k < keys.Count && !chosen) {
+            let key = keys[k];
+            if (end - first >= key.Count) {
+                let mut j = 0;
+                while (j < key.Count && data[first + j] == key[j]) { j += 1; }
+                chosen = j == key.Count;
+            }
+            k += 1;
+        }
+        if (chosen) { lines.Add(TextOf(in data, first, end > first && data[end - 1] == 13 ? end - 1 : end)); }
+        first = end + 1;
+    }
+    return lines;
+}
+
+// The parts of a line between runs of spaces and tabs.
+public Vector<string> Words(string line) {
+    let data = Bytes(line);
+    let mut words = Vector<string>();
+    let mut first = -1;
+    let mut i = 0;
+    while (i <= data.Count) {
+        let space = i == data.Count || data[i] == 32 || data[i] == 9 || data[i] == 10 || data[i] == 13;
+        if (space && first >= 0) { words.Add(TextOf(in data, first, i)); first = -1; }
+        if (!space && first < 0) { first = i; }
+        i += 1;
+    }
+    return words;
+}
+
+// The text from a byte offset to the end, or between two offsets.
+public string Tail(string text, int first) {
+    let data = Bytes(text);
+    return TextOf(in data, first, data.Count);
+}
+
+public string Part(string text, int first, int end) {
+    let data = Bytes(text);
+    return TextOf(in data, first, end);
+}
+
+public int Length(string text) => text.Utf8Bytes().Count;
+
+// The text before the last occurrence of a one-byte mark, or all of it.
+public string BeforeLast(string text, int mark) {
+    let data = Bytes(text);
+    let mut i = data.Count - 1;
+    while (i >= 0) {
+        if (data[i] == mark) { return TextOf(in data, 0, i); }
+        i -= 1;
+    }
+    return text;
+}
+
+public string AfterLast(string text, int mark) {
+    let data = Bytes(text);
+    let mut i = data.Count - 1;
+    while (i >= 0) {
+        if (data[i] == mark) { return TextOf(in data, i + 1, data.Count); }
+        i -= 1;
+    }
+    return text;
+}
+
+// Whether every byte is a digit and there is at least one.
+public bool Digits(string text) {
+    let mut any = false;
+    foreach (b in text.Utf8Bytes()) {
+        if (b < 48 || b > 57) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+// A name of ASCII letters, digits and underscores that starts with no digit.
+public bool Identifier(string text) {
+    let mut first = true;
+    foreach (b in text.Utf8Bytes()) {
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+        if (!letter && (first || b < 48 || b > 57)) { return false; }
+        first = false;
+    }
+    return !first;
+}
+
+// Strings in the order they were first added.
+public class Names {
+    public Vector<string> Items;
+    Dictionary<string, bool> seen;
+    public Names() { Items = Vector<string>(); seen = Dictionary<string, bool>(); }
+    // True when the name is new.
+    public mut bool Add(string name) {
+        if (seen.ContainsKey(name)) { return false; }
+        seen.Insert(name, true);
+        Items.Add(name);
+        return true;
+    }
+    public mut void AddAll(in Vector<string> names) {
+        foreach (name in names) { Add(name.Copy()); }
+    }
+    public bool Has(string name) => seen.ContainsKey(name);
+    public int Count() => Items.Count;
+    public Vector<string> Sorted() {
+        let mut copy = Items.Clone();
+        Sort(ref copy);
+        return copy;
+    }
+}
+
+// Text values under text keys, in the order the keys were first set.
+public class Table {
+    public Vector<string> Keys;
+    public Vector<string> Values;
+    Dictionary<string, int> index;
+    public Table() { Keys = Vector<string>(); Values = Vector<string>(); index = Dictionary<string, int>(); }
+    public bool Has(string key) => index.ContainsKey(key);
+    public string? Get(string key) {
+        let at = index.Get(key) ?? -1;
+        if (at < 0) { return None; }
+        return Some(Values[at].Copy());
+    }
+    public string Or(string key, string fallback) {
+        let at = index.Get(key) ?? -1;
+        return at < 0 ? fallback : Values[at].Copy();
+    }
+    public mut void Set(string key, string value) {
+        let at = index.Get(key) ?? -1;
+        if (at >= 0) { Values.Set(at, value); return; }
+        index.Insert(key, Keys.Count);
+        Keys.Add(key);
+        Values.Add(value);
+    }
+    public int Count() => Keys.Count;
+    public Vector<string> SortedKeys() {
+        let mut copy = Keys.Clone();
+        Sort(ref copy);
+        return copy;
+    }
+}
+
+// The parts of a text between occurrences of a one-byte mark. A text
+// without the mark is one part, as is an empty text.
+public Vector<string> Pieces(string text, int mark) {
+    let data = Bytes(text);
+    let mut parts = Vector<string>();
+    let mut first = 0;
+    let mut i = 0;
+    while (i <= data.Count) {
+        if (i == data.Count || data[i] == mark) { parts.Add(TextOf(in data, first, i)); first = i + 1; }
+        i += 1;
+    }
+    return parts;
+}
+
+// The text before the first occurrence of a one-byte mark, or all of it.
+public string Head(string text, int mark) {
+    let data = Bytes(text);
+    let mut i = 0;
+    while (i < data.Count) {
+        if (data[i] == mark) { return TextOf(in data, 0, i); }
+        i += 1;
+    }
+    return text;
+}
+
+// The text after the first occurrence of a one-byte mark, or nothing.
+public string Rest(string text, int mark) {
+    let data = Bytes(text);
+    let mut i = 0;
+    while (i < data.Count) {
+        if (data[i] == mark) { return TextOf(in data, i + 1, data.Count); }
+        i += 1;
+    }
+    return "";
+}
+
+// A decimal number of at most eighteen digits, or -1.
+public long Number(string text) {
+    if (!Digits(text) || Length(text) > 18) { return -1; }
+    let mut value: long = 0;
+    foreach (b in text.Utf8Bytes()) { value = value * 10 + ((long)b - 48); }
+    return value;
+}
+
+// Numbers under text keys, with removal. Two tallies are the same when
+// they hold the same keys with the same numbers.
+public class Tally : Clone {
+    Vector<string> keys;
+    Vector<long> values;
+    Vector<bool> live;
+    Dictionary<string, int> index;
+    int count;
+    public Tally() {
+        keys = Vector<string>(); values = Vector<long>(); live = Vector<bool>();
+        index = Dictionary<string, int>(); count = 0;
+    }
+    public bool Has(string key) {
+        let at = index.Get(key) ?? -1;
+        return at >= 0 && live[at].Copy();
+    }
+    public long Or(string key, long fallback) {
+        let at = index.Get(key) ?? -1;
+        return at >= 0 && live[at].Copy() ? values[at].Copy() : fallback;
+    }
+    public mut void Set(string key, long value) {
+        let at = index.Get(key) ?? -1;
+        if (at < 0) {
+            index.Insert(key, keys.Count);
+            keys.Add(key); values.Add(value); live.Add(true);
+            count += 1;
+            return;
+        }
+        if (!live[at].Copy()) { live.Set(at, true); count += 1; }
+        values.Set(at, value);
+    }
+    public mut void Remove(string key) {
+        let at = index.Get(key) ?? -1;
+        if (at >= 0 && live[at].Copy()) { live.Set(at, false); count -= 1; }
+    }
+    public int Count() => count;
+    public Vector<string> SortedKeys() {
+        let mut found = Vector<string>();
+        let mut i = 0;
+        while (i < keys.Count) {
+            if (live[i].Copy()) { found.Add(keys[i].Copy()); }
+            i += 1;
+        }
+        Sort(ref found);
+        return found;
+    }
+    public bool Same(in Tally other) {
+        if (count != other.Count()) { return false; }
+        let mut i = 0;
+        while (i < keys.Count) {
+            if (live[i].Copy() && (!other.Has(keys[i].Copy()) || other.Or(keys[i].Copy(), 0) != values[i])) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+}

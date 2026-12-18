@@ -218,3 +218,22 @@ public int Run(in Vector<string> command, string folder, string input, string ou
 }
 
 public int Expired() => -2147483648;
+
+// The path with its last suffix replaced.
+public string Resuffixed(string path, string suffix) {
+    let bytes = Bytes(path);
+    let name = Bytes(Leaf(path));
+    return $"{TextOf(in bytes, 0, bytes.Count - name.Count + LastDot(in name))}{suffix}";
+}
+
+// A path with the host's separator throughout. Steps such as ".." stay.
+public string Spelled(string path) {
+    if (!Windows()) { return path; }
+    let mut bytes = Bytes(path);
+    let mut i = 0;
+    while (i < bytes.Count) {
+        if (bytes[i] == 47) { bytes.Set(i, (byte)92); }
+        i += 1;
+    }
+    return Text(in bytes);
+}

@@ -13,3 +13,27 @@ sources = ["windows.slurb"]
 native = ["kernel32"]
 [target.platform.linux]
 sources = ["linux.slurb"]
+
+[[target]]
+name = "json"
+kind = "test"
+entry = "JsonTest.Main"
+sources = ["text.slurb", "paths.slurb", "sha256.slurb", "json.slurb", "tests/json.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+
+[[target]]
+name = "toml"
+kind = "exe"
+entry = "TomlTest.Main"
+sources = ["text.slurb", "paths.slurb", "sha256.slurb", "json.slurb", "toml.slurb", "tests/toml.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["linux.slurb"]

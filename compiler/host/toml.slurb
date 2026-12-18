@@ -1,0 +1,232 @@
+module Host;
+
+public enum TomlError { Syntax(int line), Duplicate(string key) }
+
+// The manifest subset of TOML 1.0: tables, arrays of tables, dotted and
+// quoted keys, strings on one line, whole numbers, booleans, arrays and
+// inline tables. A table becomes an object and an array a list.
+class TomlReader {
+    Vector<byte> data;
+    int at;
+    int line;
+    public TomlReader(Vector<byte> bytes) { data = bytes; at = 0; line = 1; }
+    int Peek() => at < data.Count ? (int)data[at].Copy() : -1;
+    public bool AtEnd() => at >= data.Count;
+    public int Line() => line;
+    mut void Blank() {
+        while (Peek() == 32 || Peek() == 9) { at += 1; }
+    }
+    // Spaces, comments and line ends between statements or array items.
+    public mut void Gap() {
+        while (true) {
+            Blank();
+            if (Peek() == 35) {
+                while (Peek() != 10 && Peek() != -1) { at += 1; }
+            }
+            if (Peek() == 13 && at + 1 < data.Count && data[at + 1] == 10) { at += 1; }
+            if (Peek() != 10) { return; }
+            at += 1; line += 1;
+        }
+    }
+    // The rest of a line holds nothing but a comment.
+    public mut void LineEnd() {
+        Blank();
+        if (Peek() == 35) {
+            while (Peek() != 10 && Peek() != -1) { at += 1; }
+        }
+        if (Peek() == 13) { at += 1; }
+        if (Peek() == -1) { return; }
+        if (Peek() != 10) { fail TomlError.Syntax(line); }
+        at += 1; line += 1;
+    }
+    public mut bool Take(int value) {
+        if (Peek() != value) { return false; }
+        at += 1;
+        return true;
+    }
+    public mut void Need(int value) {
+        if (!Take(value)) { fail TomlError.Syntax(line); }
+    }
+    mut int Hex(int count) {
+        let mut value = 0;
+        let mut i = 0;
+        while (i < count) {
+            let c = Peek();
+            let digit = c >= 48 && c <= 57 ? c - 48 : (c >= 97 && c <= 102 ? c - 87 : (c >= 65 && c <= 70 ? c - 55 : -1));
+            if (digit < 0) { fail TomlError.Syntax(line); }
+            value = value * 16 + digit;
+            at += 1; i += 1;
+        }
+        return value;
+    }
+    mut string Quoted() {
+        let quote = Peek();
+        at += 1;
+        let mut bytes = Vector<byte>();
+        while (true) {
+            let c = Peek();
+            if (c == -1 || c == 10 || c == 13) { fail TomlError.Syntax(line); }
+            at += 1;
+            if (c == quote) { break; }
+            if (c != 92 || quote == 39) { bytes.Add((byte)c); continue; }
+            let e = Peek();
+            at += 1;
+            if (e == 34 || e == 92) { bytes.Add((byte)e); }
+            else if (e == 110) { bytes.Add((byte)10); }
+            else if (e == 114) { bytes.Add((byte)13); }
+            else if (e == 116) { bytes.Add((byte)9); }
+            else if (e == 98) { bytes.Add((byte)8); }
+            else if (e == 102) { bytes.Add((byte)12); }
+            else if (e == 117 || e == 85) {
+                let scalar = Hex(e == 117 ? 4 : 8);
+                if (scalar > 1114111 || (scalar >= 55296 && scalar <= 57343)) { fail TomlError.Syntax(line); }
+                foreach (b in $"{(char)scalar}".Utf8Bytes()) { bytes.Add(b); }
+            } else { fail TomlError.Syntax(line); }
+        }
+        if (Peek() == quote) { fail TomlError.Syntax(line); }
+        return Text(in bytes);
+    }
+    // One key: bare or quoted.
+    mut string Key() {
+        Blank();
+        if (Peek() == 34 || Peek() == 39) { return Quoted(); }
+        let first = at;
+        while (true) {
+            let c = Peek();
+            if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45)) { break; }
+            at += 1;
+        }
+        if (at == first) { fail TomlError.Syntax(line); }
+        return TextOf(data, first, at);
+    }
+    public mut Vector<string> Keys() {
+        let mut keys = Vector<string>();
+        keys.Add(Key());
+        Blank();
+        while (Take(46)) { keys.Add(Key()); Blank(); }
+        return keys;
+    }
+    public mut Json Value() {
+        Blank();
+        let c = Peek();
+        if (c == 34 || c == 39) { return JText(Quoted()); }
+        if (c == 91) {
+            at += 1;
+            let mut list = JList();
+            Gap();
+            while (!Take(93)) {
+                list.Add(Value());
+                Gap();
+                if (!Take(44)) { Gap(); Need(93); break; }
+                Gap();
+            }
+            return list;
+        }
+        if (c == 123) {
+            at += 1;
+            let mut table = JObject();
+            Blank();
+            if (Take(125)) { return table; }
+            while (true) {
+                let keys = Keys();
+                Need(61);
+                Place(ref table, in keys, 0, Value());
+                Blank();
+                if (Take(44)) { continue; }
+                Need(125);
+                break;
+            }
+            return table;
+        }
+        let first = at;
+        while (true) {
+            let k = Peek();
+            if (!((k >= 48 && k <= 57) || (k >= 65 && k <= 90) || (k >= 97 && k <= 122) || k == 95 || k == 45 || k == 43)) { break; }
+            at += 1;
+        }
+        let word = TextOf(data, first, at);
+        if (word == "true") { return JBool(true); }
+        if (word == "false") { return JBool(false); }
+        let mut digits = "";
+        foreach (part in word.Split("_")) {
+            if (part == "") { fail TomlError.Syntax(line); }
+            digits = $"{digits}{part}";
+        }
+        let number = try digits.ParseLong();
+        return JInt(number catch (e) => { fail TomlError.Syntax(line); });
+    }
+}
+
+// Set a value under dotted keys. A table on the way is made when it is
+// missing, and an array of tables continues in its last table.
+void Place(ref Json table, in Vector<string> keys, int step, Json value) {
+    let key = keys[step].Copy();
+    if (table.Kind != 5) { fail TomlError.Duplicate(key); }
+    if (step == keys.Count - 1) {
+        if (table.Has(key)) { fail TomlError.Duplicate(key); }
+        table.Set(key, value);
+        return;
+    }
+    if (!table.Has(key)) { table.Set(key, JObject()); }
+    let child = table.GetMut(key);
+    if (child.Kind == 4) {
+        if (child.Items.Count == 0) { fail TomlError.Duplicate(key); }
+        let last = child.Items.GetMut(child.Items.Count - 1);
+        Place(ref last, in keys, step + 1, value);
+        return;
+    }
+    Place(ref child, in keys, step + 1, value);
+}
+
+// Open the table a header names. A double header adds a table to a list.
+void Open(ref Json table, in Vector<string> keys, int step, bool listed) {
+    let key = keys[step].Copy();
+    if (table.Kind != 5) { fail TomlError.Duplicate(key); }
+    if (step == keys.Count - 1) {
+        if (listed) {
+            if (!table.Has(key)) { table.Set(key, JList()); }
+            let list = table.GetMut(key);
+            if (list.Kind != 4) { fail TomlError.Duplicate(key); }
+            list.Add(JObject());
+        } else if (!table.Has(key)) { table.Set(key, JObject()); }
+        else if (table.Get(key).Kind != 5) { fail TomlError.Duplicate(key); }
+        return;
+    }
+    if (!table.Has(key)) { table.Set(key, JObject()); }
+    let child = table.GetMut(key);
+    if (child.Kind == 4) {
+        if (child.Items.Count == 0) { fail TomlError.Duplicate(key); }
+        let last = child.Items.GetMut(child.Items.Count - 1);
+        Open(ref last, in keys, step + 1, listed);
+        return;
+    }
+    Open(ref child, in keys, step + 1, listed);
+}
+
+public Json ParseToml(in Vector<byte> data) {
+    let mut reader = TomlReader(data.Clone());
+    if (data.Count >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191) {
+        reader.Need(239); reader.Need(187); reader.Need(191);
+    }
+    let mut root = JObject();
+    let mut current = Vector<string>();
+    reader.Gap();
+    while (!reader.AtEnd()) {
+        if (reader.Take(91)) {
+            let listed = reader.Take(91);
+            current = reader.Keys();
+            reader.Need(93);
+            if (listed) { reader.Need(93); }
+            Open(ref root, in current, 0, listed);
+        } else {
+            let mut keys = current.Clone();
+            foreach (key in reader.Keys()) { keys.Add(key); }
+            reader.Need(61);
+            let value = reader.Value();
+            Place(ref root, in keys, 0, value);
+        }
+        reader.LineEnd();
+        reader.Gap();
+    }
+    return root;
+}

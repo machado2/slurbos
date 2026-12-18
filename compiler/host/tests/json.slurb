@@ -1,0 +1,47 @@
+module JsonTest;
+import Host.Json;
+import Host.JObject;
+import Host.JList;
+import Host.JInt;
+import Host.JText;
+import Host.JBool;
+import Host.JNull;
+import Host.Encode;
+import Host.Decode;
+import Host.SameJson;
+import Host.Text;
+import Host.Bytes;
+import Host.JsonError;
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut o = JObject();
+    o.Set("zeta", JInt(-5));
+    o.Set("alpha", JText("a \"q\" \\ \n\t\u0001 é"));
+    let mut list = JList();
+    list.Add(JBool(true)); list.Add(JNull()); list.Add(JInt(9007199254740993));
+    o.Set("list", list);
+    let mut big = JObject();
+    let mut i = 0;
+    while (i < 40) { big.Set($"k{i}", JInt(i)); i += 1; }
+    big.Set("k7", JText("seven"));
+    o.Set("big", big);
+    let encoded = Encode(in o);
+    let text = Text(in encoded);
+    Print($"{text}\n");
+    let back = Decode(in encoded);
+    if (!SameJson(in back, in o)) { return 1; }
+    if (back.Get("big").Get("k39").Int() != 39 || back.Get("big").Member("k7") != "seven") { return 2; }
+    let spaced = Bytes(" { \"b\" : [ 1 , 2 ] , \"a\" : \"\\u00e9\\ud83d\\ude3a\\/\" } ");
+    let loose = Decode(in spaced);
+    let again = Encode(in loose);
+    if (Text(in again) != "{\"a\":\"é😺/\",\"b\":[1,2]}") { return 3; }
+    let twice = Bytes("{\"a\":1,\"a\":2}");
+    let bad = try Decode(in twice);
+    if (match bad { Ok(_) => true, Err(e) => !e.Is<JsonError>() }) { return 4; }
+    let real = Bytes("[1.5]");
+    let worse = try Decode(in real);
+    if (match worse { Ok(_) => true, Err(e) => !e.Is<JsonError>() }) { return 5; }
+    back.Get("list");
+    return 0;
+}

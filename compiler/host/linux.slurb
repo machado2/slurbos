@@ -2,6 +2,7 @@ module Host;
 
 extern "native" void* calloc(ulong count, ulong size);
 extern "native" void free(void* p);
+extern "native" long write(int stream, long data, ulong count);
 extern "native" ulong strlen(long text);
 extern "native" int fork();
 extern "native" int execvp(long file, long arguments);
@@ -303,4 +304,10 @@ public Child Start(in Vector<string> command, string folder, string input, strin
         }
         return Child(id);
     }
+}
+
+// Write a message to the error stream of this process.
+public void Complain(string text) {
+    let block = Utf8(text);
+    unsafe { _ = write(2, block.Data, (ulong)(block.Length - 1)); }
 }

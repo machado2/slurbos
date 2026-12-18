@@ -2,6 +2,7 @@ module Host;
 
 extern "native" void* calloc(ulong count, ulong size);
 extern "native" void free(void* p);
+extern "native" int _write(int stream, long data, int count);
 extern "native" int MultiByteToWideChar(int page, int flags, long text, int size, long wide, int count);
 extern "native" int WideCharToMultiByte(int page, int flags, long wide, int count, long text, int size, long fill, long used);
 extern "native" int CreateProcessW(long app, long command, long process, long thread, int inherit,
@@ -338,4 +339,10 @@ public Child Start(in Vector<string> command, string folder, string input, strin
         CloseHandle(*((long*)(information.Data + 8)));
         return Child(*((long*)information.Data));
     }
+}
+
+// Write a message to the error stream of this process.
+public void Complain(string text) {
+    let block = Utf8(text);
+    unsafe { _ = _write(2, block.Data, block.Length - 1); }
 }

@@ -1,0 +1,279 @@
+module Host;
+
+public enum JsonError { Kind, Missing(string key), Syntax(int offset), Duplicate(string key) }
+
+// One JSON value as a tree its holder owns. An object keeps its keys in
+// the order they were set. Encode writes them sorted, so two trees with
+// the same members give the same bytes.
+public class Json : Clone {
+    public int Kind;            // 0 null, 1 bool, 2 number, 3 text, 4 list, 5 object
+    public long Number;         // The number, or 1 for true.
+    public string Words;
+    public Vector<Json> Items;  // List elements or object values.
+    public Vector<string> Keys;
+    Dictionary<string, int> index;
+    public Json(int kind, long number, string words) {
+        Kind = kind; Number = number; Words = words;
+        Items = Vector<Json>();
+        Keys = Vector<string>();
+        index = Dictionary<string, int>();
+    }
+    int Find(string key) {
+        if (Kind != 5) { fail JsonError.Kind; }
+        if (Keys.Count >= 16) { return index.Get(key) ?? -1; }
+        let mut i = 0;
+        while (i < Keys.Count) {
+            if (Keys[i] == key) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public bool Has(string key) => Find(key) >= 0;
+    public in Json Get(string key) {
+        let at = Find(key);
+        if (at < 0) { fail JsonError.Missing(key); }
+        return Items[at];
+    }
+    public mut ref Json GetMut(string key) {
+        let at = Find(key);
+        if (at < 0) { fail JsonError.Missing(key); }
+        return Items.GetMut(at);
+    }
+    // Set a member of an object, in place of an earlier one of that key.
+    public mut void Set(string key, Json value) {
+        let at = Find(key);
+        if (at >= 0) { Items.Set(at, value); return; }
+        Keys.Add(key);
+        Items.Add(value);
+        if (Keys.Count == 16) {
+            let mut i = 0;
+            while (i < 16) { index.Insert(Keys[i].Copy(), i); i += 1; }
+        } else if (Keys.Count > 16) { index.Insert(key, Keys.Count - 1); }
+    }
+    public mut void Add(Json value) {
+        if (Kind != 4) { fail JsonError.Kind; }
+        Items.Add(value);
+    }
+    public int Size() => Items.Count;
+    public in Json At(int position) => Items[position];
+    public string Text() {
+        if (Kind != 3) { fail JsonError.Kind; }
+        return Words;
+    }
+    public long Long() {
+        if (Kind != 2) { fail JsonError.Kind; }
+        return Number;
+    }
+    public int Int() {
+        if (Kind != 2) { fail JsonError.Kind; }
+        return (int)Number;
+    }
+    public bool Bool() {
+        if (Kind != 1) { fail JsonError.Kind; }
+        return Number != 0;
+    }
+    public bool IsNull() => Kind == 0;
+    // The text of a member that must be text.
+    public string Member(string key) => Get(key).Text();
+}
+
+public Json JNull() => Json(0, 0, "");
+public Json JBool(bool value) => Json(1, value ? 1 : 0, "");
+public Json JInt(long value) => Json(2, value, "");
+public Json JText(string value) => Json(3, 0, value);
+public Json JList() => Json(4, 0, "");
+public Json JObject() => Json(5, 0, "");
+
+public Json JTexts(in Vector<string> values) {
+    let mut list = JList();
+    foreach (value in values) { list.Add(JText(value.Copy())); }
+    return list;
+}
+
+void EncodeText(ref Vector<byte> out, string text) {
+    out.Add((byte)34);
+    foreach (b in text.Utf8Bytes()) {
+        let c = (int)b;
+        if (c == 34 || c == 92) { out.Add((byte)92); out.Add(b); }
+        else if (c >= 32) { out.Add(b); }
+        else if (c == 10) { out.Add((byte)92); out.Add((byte)110); }
+        else if (c == 13) { out.Add((byte)92); out.Add((byte)114); }
+        else if (c == 9) { out.Add((byte)92); out.Add((byte)116); }
+        else if (c == 8) { out.Add((byte)92); out.Add((byte)98); }
+        else if (c == 12) { out.Add((byte)92); out.Add((byte)102); }
+        else {
+            Append(ref out, "\\u00");
+            out.Add((byte)(c >= 16 ? 49 : 48));
+            let low = c & 15;
+            out.Add((byte)(low < 10 ? 48 + low : 87 + low));
+        }
+    }
+    out.Add((byte)34);
+}
+
+void EncodeInto(ref Vector<byte> out, in Json value) {
+    if (value.Kind == 0) { Append(ref out, "null"); }
+    else if (value.Kind == 1) { Append(ref out, value.Number != 0 ? "true" : "false"); }
+    else if (value.Kind == 2) { Append(ref out, $"{value.Number}"); }
+    else if (value.Kind == 3) { EncodeText(ref out, value.Words); }
+    else if (value.Kind == 4) {
+        out.Add((byte)91);
+        let mut i = 0;
+        while (i < value.Items.Count) {
+            if (i > 0) { out.Add((byte)44); }
+            EncodeInto(ref out, value.Items[i]);
+            i += 1;
+        }
+        out.Add((byte)93);
+    } else {
+        let mut keys = value.Keys.Clone();
+        Sort(ref keys);
+        out.Add((byte)123);
+        let mut i = 0;
+        while (i < keys.Count) {
+            if (i > 0) { out.Add((byte)44); }
+            EncodeText(ref out, keys[i].Copy());
+            out.Add((byte)58);
+            EncodeInto(ref out, value.Get(keys[i].Copy()));
+            i += 1;
+        }
+        out.Add((byte)125);
+    }
+}
+
+// Compact JSON with sorted keys. Text outside ASCII is written as it is.
+public Vector<byte> Encode(in Json value) {
+    let mut out = Vector<byte>();
+    EncodeInto(ref out, in value);
+    return out;
+}
+
+public bool SameJson(in Json a, in Json b) => Encode(in a) == Encode(in b);
+
+class JsonReader {
+    Vector<byte> data;
+    int at;
+    int depth;
+    public JsonReader(Vector<byte> bytes) { data = bytes; at = 0; depth = 0; }
+    mut void Space() {
+        while (at < data.Count && (data[at] == 32 || data[at] == 10 || data[at] == 13 || data[at] == 9)) { at += 1; }
+    }
+    int Peek() => at < data.Count ? (int)data[at].Copy() : -1;
+    mut void Need(int value) {
+        if (Peek() != value) { fail JsonError.Syntax(at); }
+        at += 1;
+    }
+    mut void Word(string word) {
+        foreach (b in word.Utf8Bytes()) { Need((int)b); }
+    }
+    mut int Hex4() {
+        let mut value = 0;
+        let mut i = 0;
+        while (i < 4) {
+            let c = Peek();
+            let digit = c >= 48 && c <= 57 ? c - 48 : (c >= 97 && c <= 102 ? c - 87 : (c >= 65 && c <= 70 ? c - 55 : -1));
+            if (digit < 0) { fail JsonError.Syntax(at); }
+            value = value * 16 + digit;
+            at += 1; i += 1;
+        }
+        return value;
+    }
+    mut string String() {
+        Need(34);
+        let mut bytes = Vector<byte>();
+        while (true) {
+            let c = Peek();
+            if (c < 32) { fail JsonError.Syntax(at); }
+            at += 1;
+            if (c == 34) { break; }
+            if (c != 92) { bytes.Add((byte)c); continue; }
+            let e = Peek();
+            at += 1;
+            if (e == 34 || e == 92 || e == 47) { bytes.Add((byte)e); }
+            else if (e == 110) { bytes.Add((byte)10); }
+            else if (e == 114) { bytes.Add((byte)13); }
+            else if (e == 116) { bytes.Add((byte)9); }
+            else if (e == 98) { bytes.Add((byte)8); }
+            else if (e == 102) { bytes.Add((byte)12); }
+            else if (e == 117) {
+                let mut scalar = Hex4();
+                if (scalar >= 0xd800 && scalar < 0xdc00) {
+                    Need(92); Need(117);
+                    let low = Hex4();
+                    if (low < 0xdc00 || low > 0xdfff) { fail JsonError.Syntax(at); }
+                    scalar = 0x10000 + (scalar - 0xd800) * 1024 + (low - 0xdc00);
+                }
+                if (scalar < 128) { bytes.Add((byte)scalar); }
+                else if (scalar < 2048) {
+                    bytes.Add((byte)(192 + (scalar >> 6))); bytes.Add((byte)(128 + (scalar & 63)));
+                } else if (scalar < 65536) {
+                    bytes.Add((byte)(224 + (scalar >> 12))); bytes.Add((byte)(128 + ((scalar >> 6) & 63)));
+                    bytes.Add((byte)(128 + (scalar & 63)));
+                } else {
+                    bytes.Add((byte)(240 + (scalar >> 18))); bytes.Add((byte)(128 + ((scalar >> 12) & 63)));
+                    bytes.Add((byte)(128 + ((scalar >> 6) & 63))); bytes.Add((byte)(128 + (scalar & 63)));
+                }
+            } else { fail JsonError.Syntax(at); }
+        }
+        return Text(in bytes);
+    }
+    public mut Json Value() {
+        Space();
+        let c = Peek();
+        if (c == 34) { return JText(String()); }
+        if (c == 116) { Word("true"); return JBool(true); }
+        if (c == 102) { Word("false"); return JBool(false); }
+        if (c == 110) { Word("null"); return JNull(); }
+        if (c == 91 || c == 123) {
+            depth += 1;
+            if (depth > 200) { fail JsonError.Syntax(at); }
+            at += 1;
+            let mut result = c == 91 ? JList() : JObject();
+            Space();
+            let close = c == 91 ? 93 : 125;
+            if (Peek() == close) { at += 1; depth -= 1; return result; }
+            while (true) {
+                if (c == 91) { result.Add(Value()); }
+                else {
+                    Space();
+                    let key = String();
+                    Space();
+                    Need(58);
+                    if (result.Has(key)) { fail JsonError.Duplicate(key); }
+                    result.Set(key, Value());
+                }
+                Space();
+                if (Peek() == 44) { at += 1; continue; }
+                Need(close);
+                break;
+            }
+            depth -= 1;
+            return result;
+        }
+        // Whole numbers only: nothing a tool writes has a fraction.
+        let first = at;
+        let mut negative = false;
+        if (c == 45) { negative = true; at += 1; }
+        let mut value: long = 0;
+        let digits = at;
+        while (Peek() >= 48 && Peek() <= 57) {
+            value = value * 10 - (long)(Peek() - 48);
+            at += 1;
+        }
+        if (at == digits || (at - digits > 1 && data[digits] == 48)) { fail JsonError.Syntax(first); }
+        if (Peek() == 46 || Peek() == 101 || Peek() == 69) { fail JsonError.Syntax(at); }
+        return JInt(negative ? value : -value);
+    }
+    public mut void End() {
+        Space();
+        if (at != data.Count) { fail JsonError.Syntax(at); }
+    }
+}
+
+// Read one JSON document. A key may appear once in an object.
+public Json Decode(in Vector<byte> data) {
+    let mut reader = JsonReader(data.Clone());
+    let value = reader.Value();
+    reader.End();
+    return value;
+}
