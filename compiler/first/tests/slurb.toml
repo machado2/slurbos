@@ -1,0 +1,15 @@
+[package]
+name = "first"
+version = "0.1.0"
+
+[[target]]
+name = "first"
+kind = "test"
+entry = "FirstTest.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../driver/toolchain.slurb", "test.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

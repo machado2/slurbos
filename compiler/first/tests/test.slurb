@@ -1,0 +1,71 @@
+// The first driver on Windows is linked by bootstrap.cmd against the
+// import lists in this folder's parent. Check that they name every
+// system function the driver's sources and the runtime ask for, so a new
+// native call is noticed here and not at the next fresh bootstrap.
+module FirstTest;
+import Host.Under;
+import Host.Combine;
+import Host.Sorted;
+import Host.Suffix;
+import Host.ReadFile;
+import Host.Lines;
+import Host.Words;
+import Host.Pieces;
+import Host.Head;
+import Host.Names;
+import Host.Join;
+import Host.Complain;
+
+// The names an import list exports.
+void Exported(string file, ref Names known) {
+    let mut listed = false;
+    foreach (line in Lines(in ReadFile(file))) {
+        let name = line.Trim();
+        if (name == "EXPORTS") { listed = true; }
+        else if (listed && name != "") { _ = known.Add(name); }
+    }
+}
+
+// The native functions the Slurb sources of a folder declare.
+void Declared(string folder, ref Names wanted) {
+    foreach (name in Sorted(folder)) {
+        if (Suffix(name.Copy()) != ".slurb") { continue; }
+        foreach (line in Lines(in ReadFile(Combine(folder, name.Copy())))) {
+            if (!line.StartsWith("extern \"native\"")) { continue; }
+            // The word before the parameters, without the marks of a pointer.
+            let words = Words(Head(line.Copy(), 40));
+            let mut last = words[words.Count - 1].Copy();
+            while (last.StartsWith("*")) { last = last.After("*"); }
+            _ = wanted.Add(last);
+        }
+    }
+}
+
+// The system functions the runtime imports.
+void Imported(string file, ref Names wanted) {
+    foreach (line in Lines(in ReadFile(file))) {
+        if (!line.StartsWith("extern ")) { continue; }
+        foreach (name in Pieces(line.After("extern "), 44)) { _ = wanted.Add(name.Trim()); }
+    }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let mut known = Names();
+    Exported(Under("compiler/first/kernel32.def"), ref known);
+    Exported(Under("compiler/first/kernelbase.def"), ref known);
+    Exported(Under("compiler/first/msvcrt.def"), ref known);
+    let mut wanted = Names();
+    Declared(Under("compiler/host"), ref wanted);
+    Declared(Under("compiler/host/windows"), ref wanted);
+    Declared(Under("compiler/driver"), ref wanted);
+    Imported(Under("compiler/runtime/kernel32.inc"), ref wanted);
+    let mut missing = Vector<string>();
+    foreach (name in wanted.Sorted()) { if (!known.Has(name.Copy())) { missing.Add(name.Copy()); } }
+    if (missing.Count > 0) {
+        Complain($"compiler/first/*.def do not export: {Join(in missing, ", ")}\n");
+        return 1;
+    }
+    Print($"first ok ({wanted.Sorted().Count} functions)\n");
+    return 0;
+}
