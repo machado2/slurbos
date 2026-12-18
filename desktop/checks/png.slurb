@@ -1,0 +1,531 @@
+// Build independent PNG samples and check every imported and re-exported
+// pixel: every colour type and depth, interlaced or not, each row filter,
+// each kind of compressed block, and files that a reader must refuse.
+module PngChecks;
+import Host.Bytes;
+import Host.Join;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Cut;
+import Host.PutAll;
+import Host.PutZeros;
+import Host.PutBig;
+import Host.Adler32;
+import Host.ZlibCompress;
+import Host.ZlibCompressWith;
+import Host.ZlibDecompress;
+import Host.Deflater;
+import Host.StoredBlocks;
+import Host.FixedCodes;
+import Host.DynamicCodes;
+import Host.ZlibStream;
+import Checks.Expect;
+import Checks.Status;
+import Checks.Passes;
+import Checks.Chunk;
+import Checks.Empty;
+import Checks.PngMark;
+import Checks.Joined;
+import Checks.Repeated;
+import Checks.Record;
+import Checks.Picture;
+import Checks.Layer;
+import Checks.Layers;
+import Checks.ReadLayers;
+import Checks.ReadPng;
+
+// The samples of one pixel for each colour type.
+int Channels(int mode) => mode == 2 ? 3 : (mode == 4 ? 2 : (mode == 6 ? 4 : 1));
+
+Vector<int> Depths(int mode) {
+    if (mode == 0) { return [1, 2, 4, 8, 16]; }
+    if (mode == 3) { return [1, 2, 4, 8]; }
+    return [8, 16];
+}
+
+// Pass membership, independent of a decoder's starting points and strides.
+int AdamPass(int x, int y) {
+    let rows = ["16462646", "77777777", "56565656", "77777777", "36463646", "77777777", "56565656", "77777777"];
+    return (int)Bytes(rows[y % 8].Copy())[x % 8].Copy() - 48;
+}
+
+public Vector<byte> Header(long w, long h, int mode, int depth, int interlace) {
+    let mut data = Vector<byte>();
+    PutBig(ref data, w, 4);
+    PutBig(ref data, h, 4);
+    data.Add((byte)depth); data.Add((byte)mode); data.Add((byte)0); data.Add((byte)0); data.Add((byte)interlace);
+    return Chunk("IHDR", in data);
+}
+
+int Distance(int a, int b) => a > b ? a - b : b - a;
+
+// One row with its filter byte. An empty prior row counts as zeros.
+void Filtered(ref Vector<byte> rows, in Vector<byte> raw, in Vector<byte> prior, int step, int kind) {
+    rows.Add((byte)kind);
+    let mut i = 0;
+    while (i < raw.Count) {
+        let a = i >= step ? (int)raw[i - step].Copy() : 0;
+        let b = prior.Count > 0 ? (int)prior[i].Copy() : 0;
+        let c = i >= step && prior.Count > 0 ? (int)prior[i - step].Copy() : 0;
+        // The first of left, above and upper left that is nearest to
+        // their estimate.
+        let estimate = a + b - c;
+        let mut nearest = a;
+        if (Distance(estimate, b) < Distance(estimate, nearest)) { nearest = b; }
+        if (Distance(estimate, c) < Distance(estimate, nearest)) { nearest = c; }
+        let mut guess = 0;
+        if (kind == 1) { guess = a; }
+        if (kind == 2) { guess = b; }
+        if (kind == 3) { guess = (a + b) / 2; }
+        if (kind == 4) { guess = nearest; }
+        rows.Add((byte)(((int)raw[i].Copy() - guess) & 255));
+        i += 1;
+    }
+}
+
+// The samples of one row as bytes: two each, one each, or packed from
+// the high bits down.
+Vector<byte> EncodeRow(in Vector<int> values, int depth) {
+    let mut row = Vector<byte>();
+    if (depth == 16) {
+        foreach (v in values) { row.Add((byte)(v >> 8)); row.Add((byte)(v & 255)); }
+        return row;
+    }
+    if (depth == 8) {
+        foreach (v in values) { row.Add((byte)v); }
+        return row;
+    }
+    let n = 8 / depth;
+    let mut i = 0;
+    while (i < values.Count) {
+        let mut packed = 0;
+        let mut j = 0;
+        while (j < n) {
+            // Leave ones in unused bits so a bad sample mask is visible.
+            let value = i + j < values.Count ? values[i + j].Copy() : (1 << depth) - 1;
+            packed += value << (8 - depth * (j + 1));
+            j += 1;
+        }
+        row.Add((byte)packed);
+        i += n;
+    }
+    return row;
+}
+
+// The ways to compress the rows of a sample.
+public int Usual() => 0;
+public int Stored() => 1;
+public int Fixed() => 2;
+public int Mixed() => 3;
+
+Vector<byte> Compressed(in Vector<byte> rows, int way) {
+    if (way == 1) { return ZlibCompressWith(in rows, StoredBlocks()); }
+    if (way == 2) { return ZlibCompressWith(in rows, FixedCodes()); }
+    if (way == 3) {
+        // Keep the history across a byte-aligned, empty stored block.
+        let mid = rows.Count / 2;
+        let mut writer = Deflater(DynamicCodes(), ZlibStream());
+        writer.Add(in Cut(in rows, 0, mid));
+        writer.Sync();
+        writer.Add(in Cut(in rows, mid, rows.Count));
+        return writer.Finish();
+    }
+    return ZlibCompress(in rows);
+}
+
+// A PNG file and the kind of the first block of its pixel data.
+public class Packet {
+    public Vector<byte> Image;
+    public int Kind;
+    public Packet(Vector<byte> image, int kind) { Image = image; Kind = kind; }
+}
+
+// A PNG of the samples, so many for each pixel as the colour type has.
+// Rows take the five filters in turn and the pixel data is cut into
+// chunks at its edges and in the middle.
+public Packet Packed(int w, int h, int mode, int depth, int interlace, in Vector<int> samples, int way, in Vector<byte> extra) {
+    let mut rows = Vector<byte>();
+    let channels = Channels(mode);
+    let step = (channels * depth + 7) / 8;
+    let mut number = interlace != 0 ? 1 : 0;
+    let final = interlace != 0 ? 7 : 0;
+    while (number <= final) {
+        let mut prior = Vector<byte>();
+        let mut y = 0;
+        while (y < h) {
+            let mut scan = Vector<int>();
+            let mut x = 0;
+            while (x < w) {
+                if (interlace == 0 || AdamPass(x, y) == number) {
+                    let mut c = 0;
+                    while (c < channels) { scan.Add(samples[(y * w + x) * channels + c].Copy()); c += 1; }
+                }
+                x += 1;
+            }
+            if (scan.Count > 0) {
+                let raw = EncodeRow(in scan, depth);
+                Filtered(ref rows, in raw, in prior, step, (y + number) % 5);
+                prior = raw;
+            }
+            y += 1;
+        }
+        number += 1;
+    }
+    let stream = Compressed(in rows, way);
+    Expect(ZlibDecompress(in stream) == rows, "a compressed sample does not give its rows back");
+    let size = stream.Count;
+    let mut cuts = Vector<int>();
+    foreach (cut in [0, 1, 2, size / 2, size - 2, size]) {
+        let mut at = 0;
+        while (at < cuts.Count && cuts[at] < cut) { at += 1; }
+        if (at < cuts.Count && cuts[at] == cut) { continue; }
+        // Keep the cuts in order without repeats.
+        let mut ordered = Vector<int>();
+        let mut i = 0;
+        while (i < at) { ordered.Add(cuts[i].Copy()); i += 1; }
+        ordered.Add(cut);
+        while (i < cuts.Count) { ordered.Add(cuts[i].Copy()); i += 1; }
+        cuts = ordered;
+    }
+    let none = Empty();
+    let mut file = PngMark();
+    PutAll(ref file, in Header((long)w, (long)h, mode, depth, interlace));
+    PutAll(ref file, in extra);
+    let mut note = Bytes("Key");
+    note.Add((byte)0);
+    PutAll(ref note, in Bytes("Value"));
+    PutAll(ref file, in Chunk("tEXt", in note));
+    PutAll(ref file, in Chunk("IDAT", in none));
+    let mut i = 0;
+    while (i + 1 < cuts.Count) {
+        PutAll(ref file, in Chunk("IDAT", in Cut(in stream, cuts[i].Copy(), cuts[i + 1].Copy())));
+        i += 1;
+    }
+    PutAll(ref file, in Chunk("IDAT", in none));
+    PutAll(ref file, in Chunk("teSt", in none));
+    PutAll(ref file, in Chunk("IEND", in none));
+    return Packet(file, ((int)stream[2].Copy() >> 1) & 3);
+}
+
+// One sample: its name, the file, and what a reader must find in it as
+// premultiplied alpha, red, green and blue.
+class Sample {
+    public string Label;
+    public Vector<byte> Data;
+    public int Kind;
+    public int Width;
+    public int Height;
+    public Vector<byte> Words;
+    public Sample(string label, Vector<byte> data, int kind, int width, int height, Vector<byte> words) {
+        Label = label; Data = data; Kind = kind; Width = width; Height = height; Words = words;
+    }
+}
+
+// A sample of full depth as eight bits, rounded to the nearest.
+int Scaled(int value, int maximum) => (value * 510 + maximum) / (2 * maximum);
+
+void Fixtures(ref Vector<Sample> samples) {
+    foreach (mode in [0, 2, 3, 4, 6]) {
+        let channels = Channels(mode);
+        foreach (depth in Depths(mode)) {
+            let maximum = (1 << depth) - 1;
+            let shades = maximum + 1 < 19 ? maximum + 1 : 19;
+            let mut colors = Vector<byte>();
+            let mut alphas = Vector<byte>();
+            let mut n = 0;
+            while (n < shades) {
+                colors.Add((byte)(n * 41 % 256)); colors.Add((byte)((231 - n * 5) % 256)); colors.Add((byte)(n * 13 % 256));
+                if (n < shades - 1) { alphas.Add((byte)(n * 37 % 256)); }
+                n += 1;
+            }
+            let key = maximum / 2;
+            let mut extra = Vector<byte>();
+            if (mode == 0 || mode == 2) {
+                let mut clear = Vector<byte>();
+                let mut c = 0;
+                while (c < channels) { PutBig(ref clear, (long)key, 2); c += 1; }
+                extra = Chunk("tRNS", in clear);
+            }
+            if (mode == 3) { extra = Joined(in Chunk("PLTE", in colors), in Chunk("tRNS", in alphas)); }
+            let shapes = [19, 13, 0, 19, 15, 1, 1, 1, 1, 2, 5, 1];
+            let mut s = 0;
+            while (s < shapes.Count) {
+                let w = shapes[s].Copy();
+                let h = shapes[s + 1].Copy();
+                let interlace = shapes[s + 2].Copy();
+                s += 3;
+                let mut values = Vector<int>();
+                let mut words = Vector<byte>();
+                let mut i = 0;
+                while (i < w * h) {
+                    let mut sample = Vector<int>();
+                    let mut j = 0;
+                    while (j < channels) { sample.Add((i * (j + 21) + j * 919 + i / 7) & maximum); j += 1; }
+                    if (mode == 0 || mode == 2) {
+                        if (i % 11 == 0) {
+                            j = 0;
+                            while (j < channels) { sample.Set(j, key); j += 1; }
+                        }
+                        if (depth == 16 && i % 11 == 1) {
+                            j = 0;
+                            while (j < channels) { sample.Set(j, j == 0 ? key - 1 : key); j += 1; }
+                        }
+                    }
+                    let mut keyed = true;
+                    foreach (v in sample) { if (v != key) { keyed = false; } }
+                    let mut rgb = [0, 0, 0];
+                    let mut a = 255;
+                    if (mode == 3) {
+                        let index = i % shades;
+                        sample = [index];
+                        rgb = [(int)colors[index * 3].Copy(), (int)colors[index * 3 + 1].Copy(), (int)colors[index * 3 + 2].Copy()];
+                        if (index < alphas.Count) { a = (int)alphas[index].Copy(); }
+                    } else {
+                        let first = Scaled(sample[0].Copy(), maximum);
+                        rgb = [first, first, first];
+                        if (mode == 2 || mode == 6) { rgb = [first, Scaled(sample[1].Copy(), maximum), Scaled(sample[2].Copy(), maximum)]; }
+                        if (mode == 4 || mode == 6) { a = Scaled(sample[channels - 1].Copy(), maximum); }
+                        else { a = keyed ? 0 : 255; }
+                    }
+                    foreach (v in sample) { values.Add(v); }
+                    words.Add((byte)a);
+                    foreach (v in rgb) { words.Add((byte)((v * a + 127) / 255)); }
+                    i += 1;
+                }
+                let image = Packed(w, h, mode, depth, interlace, in values, Usual(), in extra);
+                samples.Add(Sample($"mode{mode}-bits{depth}-{w}x{h}", image.Image.Clone(), image.Kind, w, h, words));
+            }
+        }
+    }
+    let w = 320;
+    let h = 144;
+    let mut sample = Vector<int>();
+    let mut words = Vector<byte>();
+    let mut y = 0;
+    while (y < h) {
+        let mut x = 0;
+        while (x < w) {
+            let pixel = [x % 59, (x + y * 3) % 256, y % 47];
+            words.Add((byte)255);
+            foreach (v in pixel) { sample.Add(v); words.Add((byte)v); }
+            x += 1;
+        }
+        y += 1;
+    }
+    let none = Empty();
+    let names = ["stored", "fixed", "dynamic", "mixed"];
+    let ways = [Stored(), Fixed(), Usual(), Mixed()];
+    let mut n = 0;
+    while (n < names.Count) {
+        let image = Packed(w, h, 2, 8, 0, in sample, ways[n].Copy(), in none);
+        samples.Add(Sample(names[n].Copy(), image.Image.Clone(), image.Kind, w, h, words.Clone()));
+        n += 1;
+    }
+}
+
+// Pack fields of a value and a bit count in the DEFLATE transmission
+// order, between a zlib header and the checksum of what they stand for.
+Vector<byte> StreamFor(in Vector<int> fields, in Vector<byte> raw) {
+    let mut stream: Vector<byte> = [(byte)120, 1];
+    let mut hold: long = 0;
+    let mut held = 0;
+    let mut i = 0;
+    while (i < fields.Count) {
+        hold = hold | ((long)fields[i].Copy() << held);
+        held += fields[i + 1].Copy();
+        while (held >= 8) {
+            stream.Add((byte)(hold & 255));
+            hold = hold >> 8;
+            held -= 8;
+        }
+        i += 2;
+    }
+    if (held > 0) { stream.Add((byte)(hold & 255)); }
+    PutBig(ref stream, Adler32(in raw), 4);
+    return stream;
+}
+
+// Two one-bit literals (0 and end), no distances. Deliberately
+// different from zlib's encoding for these two zeros.
+Vector<int> LiteralHead() {
+    let mut head = [5, 3, 0, 5, 0, 5, 14, 4];
+    foreach (n in [0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]) { head.Add(n); head.Add(3); }
+    return head;
+}
+
+// Alphabet 18 -> 0, 0 -> 10, 1 -> 11. Repeat 138 + 117 zeros.
+Vector<int> LiteralSizes() => [3, 2, 0, 1, 127, 7, 0, 1, 106, 7, 3, 2, 1, 2];
+
+Vector<int> Fields(in Vector<int> a, in Vector<int> b) {
+    let mut all = a.Clone();
+    foreach (v in b) { all.Add(v); }
+    return all;
+}
+
+// The smallest grey picture around a stream of pixel data.
+Vector<byte> Minimal(in Vector<byte> stream) {
+    let mut file = PngMark();
+    PutAll(ref file, in Header(1, 1, 0, 8, 0));
+    PutAll(ref file, in Chunk("IDAT", in stream));
+    PutAll(ref file, in Chunk("IEND", in Empty()));
+    return file;
+}
+
+Vector<byte> Whole(in Vector<Vector<byte>> parts) {
+    let mut file = Vector<byte>();
+    foreach (part in parts) { PutAll(ref file, in part); }
+    return file;
+}
+
+// A file from its chunks, between the signature and the end.
+void Body(ref Vector<Vector<byte>> files, in Vector<byte> body) {
+    let mut file = PngMark();
+    PutAll(ref file, in body);
+    PutAll(ref file, in Chunk("IEND", in Empty()));
+    files.Add(file);
+}
+
+Vector<byte> Glued(in Vector<byte> a, in Vector<byte> b, in Vector<byte> c) => Joined(in Joined(in a, in b), in c);
+
+void Keep(ref Vector<Vector<byte>> list, in Vector<byte> item) { list.Add(item.Clone()); }
+
+// Files a reader must refuse.
+Vector<Vector<byte>> Rejected() {
+    let raw: Vector<byte> = [(byte)0, 0];
+    let none = Empty();
+    let compressed = ZlibCompress(in raw);
+    let full = Minimal(in compressed);
+    let head = Header(1, 1, 0, 8, 0);
+    let block = Chunk("IDAT", in compressed);
+    let palette = Chunk("PLTE", in [(byte)128, 64, 32]);
+    let indexed = Header(1, 1, 3, 1, 0);
+    let clear = Chunk("tRNS", in raw);
+    let mut files = Vector<Vector<byte>>();
+    // Valid checksums around malformed order, dimensions and samples.
+    Body(ref files, in Glued(in head, in head, in block));
+    Body(ref files, in Joined(in block, in head));
+    Body(ref files, in head);
+    Body(ref files, in Glued(in head, in palette, in block));
+    Body(ref files, in Joined(in indexed, in block));
+    Body(ref files, in Glued(in indexed, in Repeated(in palette, 2), in block));
+    Body(ref files, in Glued(in head, in Chunk("ABCD", in none), in block));
+    Body(ref files, in Glued(in indexed, in Chunk("PLTE", in [(byte)1]), in block));
+    Body(ref files, in Glued(in indexed, in Joined(in palette, in clear), in block));
+    Body(ref files, in Glued(in indexed, in palette, in Chunk("IDAT", in ZlibCompress(in [(byte)0, 128]))));
+    Body(ref files, in Glued(in head, in Chunk("tRNS", in [(byte)1, 0]), in block));
+    Body(ref files, in Glued(in head, in Repeated(in clear, 2), in block));
+    Body(ref files, in Glued(in head, in Chunk("tRNS", in [(byte)1]), in block));
+    Body(ref files, in Glued(in head, in block, in clear));
+    Body(ref files, in Glued(in head, in block, in Joined(in Chunk("teSt", in none), in Chunk("IDAT", in none))));
+    Body(ref files, in Glued(in head, in Chunk("test", in none), in block));
+    let mut frames = Vector<byte>();
+    PutZeros(ref frames, 8);
+    Body(ref files, in Glued(in head, in Chunk("acTL", in frames), in block));
+    Body(ref files, in Glued(in head, in Chunk("te0t", in none), in block));
+    Body(ref files, in Glued(in head, in block, in Chunk("IEND", in [(byte)1])));
+    let shapes: Vector<long> = [0, 1, 0, 8, 0,  1, 4294967295, 0, 8, 0,  2048, 2049, 6, 8, 1,  1, 1, 5, 8, 0,
+                                1, 1, 3, 16, 0,  1, 1, 0, 8, 2,  1, 1, 2, 1, 0];
+    let mut s = 0;
+    while (s < shapes.Count) {
+        let other = Header(shapes[s].Copy(), shapes[s + 1].Copy(), (int)shapes[s + 2].Copy(), (int)shapes[s + 3].Copy(),
+                           (int)shapes[s + 4].Copy());
+        Body(ref files, in Joined(in other, in block));
+        s += 5;
+    }
+    files.Add(Joined(in full, in [(byte)0]));
+    files.Add(Cut(in full, 0, full.Count - 1));
+    let mut flipped = full.Clone();
+    flipped.Set(40, (byte)((int)full[40].Copy() ^ 1));
+    files.Add(flipped);
+    let mut long_ = Cut(in full, 0, 33);
+    PutBig(ref long_, 4294967295, 4);
+    PutAll(ref long_, in Cut(in full, 37, full.Count));
+    files.Add(long_);
+    // The outer CRC is valid even when the DEFLATE stream is corrupt.
+    let h = LiteralHead();
+    let s2 = LiteralSizes();
+    let rest = Cut(in compressed, 2, compressed.Count);
+    let sum = Cut(in compressed, compressed.Count - 4, compressed.Count);
+    let mut streams = Vector<Vector<byte>>();
+    streams.Add(Joined(in compressed, in compressed));
+    streams.Add(Joined(in compressed, in [(byte)0]));
+    streams.Add(Cut(in compressed, 0, compressed.Count - 1));
+    streams.Add(Glued(in Cut(in compressed, 0, 1), in [(byte)0], in rest));
+    let mut summed = compressed.Clone();
+    summed.Set(summed.Count - 1, (byte)((int)compressed[compressed.Count - 1].Copy() ^ 1));
+    streams.Add(summed);
+    streams.Add(Joined(in [(byte)120, 32, 0, 0, 0, 0], in rest));
+    streams.Add(ZlibCompress(in [(byte)5, 0]));
+    streams.Add(ZlibCompress(in [(byte)0]));
+    let mut megabyte = Vector<byte>();
+    PutZeros(ref megabyte, 1048576);
+    streams.Add(ZlibCompress(in megabyte));
+    streams.Add(Glued(in [(byte)120, 1, 1, 2, 0, 0, 0], in raw, in sum));
+    Keep(ref streams, in StreamFor(in [7, 3, 0, 16], in raw));   // reserved block type
+    Keep(ref streams, in StreamFor(in [3, 3, 64, 7, 0, 5, 0, 7], in raw));   // length before first literal
+    Keep(ref streams, in StreamFor(in Fields(in h, in [0, 1, 127, 7, 0, 1, 127, 7]), in raw));   // repeat past table end
+    Keep(ref streams, in StreamFor(in Fields(in Fields(in h, in [3, 2, 0, 1, 127, 7, 0, 1, 106, 7]), in [1, 2, 1, 2]), in raw));   // missing end code
+    Keep(ref streams, in StreamFor(in [5, 3, 0, 14, 1, 3, 1, 3, 1, 3, 0, 3], in raw));
+    Keep(ref streams, in StreamFor(in [5, 3, 0, 14, 0, 12], in raw));   // no code-length alphabet
+    Keep(ref streams, in StreamFor(in [5, 3, 31, 5, 0, 9], in raw));
+    foreach (stream in streams) { files.Add(Minimal(in stream)); }
+    return files;
+}
+
+bool OnlyLayer(in Layers found, int w, int h, in Vector<byte> words) {
+    if (found.Width != w || found.Height != h || found.Items.Count != 1 || found.Notes.Count != 0) { return false; }
+    return found.Items[0].Key == 1 && found.Items[0].Title == "Image" && found.Items[0].Visible == 1 &&
+        found.Items[0].Opacity == 100 && found.Items[0].Pixels == words;
+}
+
+// Use Draw's actual load, save, reopen and export functions.
+public void Exercise(string exe, string root) {
+    let stream = StreamFor(in Fields(in Fields(in LiteralHead(), in LiteralSizes()), in [4, 3]), in [(byte)0, 0]);
+    Expect(ZlibDecompress(in stream) == [(byte)0, 0], "the hand-made stream does not hold two zeros");
+    let mut samples = Vector<Sample>();
+    samples.Add(Sample("zero", Minimal(in stream), 2, 1, 1, [(byte)255, 0, 0, 0]));
+    Fixtures(ref samples);
+    let mut kinds = 0;
+    foreach (sample in samples) { kinds = kinds | (1 << sample.Kind); }
+    Expect(kinds == 7, "the samples do not start with each kind of block");
+    foreach (sample in samples) {
+        let label = sample.Label.Copy();
+        let source = Combine(root, $"{label}{(label == "zero" ? ".bin" : ".PnG")}");
+        let target = Combine(root, $"{label}.sdraw");
+        let export = Combine(root, $"{label}-out.png");
+        WriteFile(source, in sample.Data);
+        Passes(in [exe, "--convert", source, target, export], "", 15);
+        Expect(ReadFile(source) == sample.Data, $"{label}: the source changed");
+        Expect(OnlyLayer(in ReadLayers(target), sample.Width, sample.Height, in sample.Words), $"{label}: unexpected imported layer");
+        let mut transparent = false;
+        let mut i = 0;
+        while (i < sample.Words.Count) {
+            if (sample.Words[i] < 255) { transparent = true; }
+            i += 4;
+        }
+        let mut pixels = Vector<byte>();
+        i = 0;
+        while (i < sample.Words.Count) {
+            let a = (int)sample.Words[i].Copy();
+            let mut c = 1;
+            while (c < 4) {
+                pixels.Add((byte)(a != 0 ? ((int)sample.Words[i + c].Copy() * 255 + a / 2) / a : 0));
+                c += 1;
+            }
+            if (transparent) { pixels.Add((byte)a); }
+            i += 4;
+        }
+        Expect(ReadPng(export, transparent).Is(sample.Width, sample.Height, in pixels), $"{label}: unexpected exported pixels");
+    }
+    let invalid = Combine(root, "corrupt.png");
+    let rejected = Rejected();
+    let mut count = 0;
+    foreach (data in rejected) {
+        count += 1;
+        WriteFile(invalid, in data);
+        let status = Status(in [exe, "--invalid", invalid], "", 10);
+        Expect(status == 0, $"damaged file {count} was not refused: status {status}");
+    }
+    Print($"PNG import, save and export passed for {samples.Count} images. Rejected {count} damaged or unsupported files.\n");
+}

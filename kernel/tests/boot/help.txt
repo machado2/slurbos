@@ -1,0 +1,62 @@
+
+Boot an isolated VM from a saved ISO and verify its COM1 transcript.
+
+positional arguments:
+  {vmware,virtualbox}
+
+options:
+  -h, --help            show this help message and exit
+  --self-test           check screen, clock, caption and speech handling without a VM
+  --iso ISO             test a specific SlurbOS build
+  --extra               check editing, overflow and scrolling
+  --lifecycle           test release state and reboot on a fresh --disk
+  --accounts            test saved accounts and approvals over three boots of
+                     a fresh --disk
+  --startup             restart, repair and shut down a system disk, with a
+                     shell that can fail
+  --system              run a --disk session from a system disk without the
+                     ISO
+  --offline             run offline applications and incompatible library
+                     checks
+  --repl                check the Slurb command and expression session
+  --screen              show the test picture and compare a screenshot
+  --paint               paint with the pointer through VNC
+  --form                fill in the toolkit's form through VNC
+  --preferences         test per-user settings and the screen magnifier, with
+                     optional --disk restart
+  --modal               compare console and Terminal editing, with optional
+                     --disk reboot
+  --terminal            run the Slurb shell in Terminal
+  --recovery            check Tasks with the separate stalled client image
+  --speech              test opt-in speech over a private local pipe without
+                     playback
+  --picker              exercise Draw's trusted file picker, optionally across
+                     a reboot
+  --enlargement         operate Draw and a 3D viewer side by side at 200
+                     percent
+  --notifications       check alerts, quiet mode and screen-reader navigation
+  --reader              use the desktop reader, Text and Terminal with only
+                     the keyboard
+  --installed           launch installed desktop applications and verify
+                     private settings
+  --desk                check Files, the trusted picker, Text and revocation
+  --signin              sign in, lock and switch SlurbOS sessions
+  --desktop             launch, arrange and reopen apps in one session
+  --workspace           exercise two apps in the split workspace
+  --preview             paint the texture of an independent live 3D preview
+  --clients             check off-screen rendering, Coffee and the 3D viewer
+  --permissions         exercise a protected Draw installation and session
+                     grants
+  --studio              exercise the class-based drawing app through VNC
+  --draw                save and reopen a pixel drawing through VNC
+  --windows             two programs in the compositor's windows through VNC
+  --interpreter         use VirtualBox's software engine
+  --swap-only           exercise a dedicated paging disk with the RAM
+                     filesystem
+  --disk                two boots with a new disposable IDE disk
+  --interrupt           with --disk, press Ctrl+C during every kind of work
+  --smp [{2,4,8}]       vCPUs with --disk
+  --memory {256,1024,3072,5120}
+                     VMware RAM in MiB, including high physical frame tests
+  --disk-mib {16,64,128,256}
+                     size of a fresh test disk (16 selects legacy v3)

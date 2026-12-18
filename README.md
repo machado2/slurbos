@@ -6,14 +6,16 @@
 
 ## Run SlurbOS
 
-On an x86-64 host, install Python 3.11 or later, NASM and GNU binutils. Building the ISO requires an `ld` linker with `i386pep` support. Windows also requires `dlltool` and `as`. Run the commands below from the repository root. The full test command creates `build/<host>/slurb-0.1-<host>-x86_64.tar.gz`. To use the compiler outside the repository, unpack that archive and run `bin/slurb --version` on Linux or `.\bin\slurb.cmd --version` on Windows. See the [installation guide](compiler/tools/INSTALL.md) and [test recipes](kernel/tests/README.md) for a clean Linux build and boot checks.
+On an x86-64 host, install NASM and GNU binutils. Building the ISO requires an `ld` linker with `i386pep` support. Windows also requires `dlltool` and `as`. Run the commands below from the repository root. The full test command creates `build/<host>/slurb-0.1-<host>-x86_64.tar.gz`. To use the compiler outside the repository, unpack that archive and run `bin/slurb --version` on Linux or `.\bin\slurb.exe --version` on Windows. See the [installation guide](compiler/tools/INSTALL.md) and [test recipes](kernel/tests/README.md) for a clean Linux build and boot checks.
+
+Bootstrap once from the repository root. On Windows run `.\bootstrap.cmd` in PowerShell, then `$env:Path = "$PWD\build\windows;$env:Path"`. On Linux run `sh bootstrap.sh`, then `export PATH="$PWD/build/linux:$PATH"`. The commands in this repository use that native `slurb` driver. The bootstrap scripts assemble the seed and hand control to Slurb. The build, package tools and test runners are Slurb programs.
 
 | Development host | Build and test | Start the shell |
 | --- | --- | --- |
-| Windows | `python build.py --test` | `.\build\windows\slurbos.exe` |
-| Linux | `python3 build.py --test` | `./build/linux/slurbos` |
+| Windows | `slurb run . --test` | `.\build\windows\slurbos.exe` |
+| Linux | `slurb run . --test` | `./build/linux/slurbos` |
 
-`--test` takes a few minutes with a built compiler. It runs up to three checks at a time and gives each 30 seconds. `--full-test` takes about half an hour per host. It rebuilds the compiler from the seed, runs every check and creates the ISO and the compiler archive.
+`--test` takes a few minutes with a built compiler. It runs up to three checks at a time and gives each 30 seconds. Run `slurb run .` to build the hosted system and the UEFI ISO without running the suites. `slurb run . --full-test` takes about half an hour per host. It rebuilds the compiler from the seed, runs the full hosted suites and creates the ISO and the compiler archive. Hypervisor sessions run separately.
 
 The experimental [Slurb shell](programs/shell/README.md) accepts short file commands and Slurb code at the same prompt. Type `help` for files, `help slurb` for the language or `help all` for system tools. Commands are case-sensitive.
 
@@ -44,16 +46,16 @@ After a full build, open `build/uefi/SlurbOS.vmx` in VMware Workstation or add `
 To keep files and accounts, let SlurbOS start from its own virtual disk. After a full build, run:
 
 ```text
-python kernel/image/disk.py
+slurb run kernel/image
 ```
 
-Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. To keep the machine somewhere else, add the folder to the command, as in `python kernel/image/disk.py C:\VM\SlurbOS`, and use the same folder for later updates. The tool creates its files only in a folder that has none of them yet, and it updates a machine that is merely open in a VMware window. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
+Open `build/system/SlurbOS.vmx` in VMware Workstation. This machine has no optical drive. Run the same command again after a later build to update the kernel with the VM turned off. It leaves the files and accounts alone. To start over, delete the `build/system` folder. To keep the machine somewhere else, add the folder to the command, as in `slurb run kernel/image C:\VM\SlurbOS`, and use the same folder for later updates. The tool creates its files only in a folder that has none of them yet, and it updates a machine that is merely open in a VMware window. The tool only creates virtual disks and never touches a physical one. See [starting from a disk](IMPLEMENTATION.md#starting-from-a-disk) for the recovery console and limits.
 
 A new system disk opens the [desktop](desktop/README.md#open-apps-in-one-session) by itself after a start. Press Esc on the empty desktop to reach the shell. There, `startup` shows what opens after a start, and the operator changes it with `startup shell` or `startup desktop`. To create a disk that waits at the shell, add `--start shell`. A disk created before this option keeps starting in the shell until you choose otherwise.
 
 Use `memcheck`, `pagecheck` and `vmstat` to test memory management and inspect page counts. To try private file mappings, run `echo original > sample`, `run memcheck sample` and `cat sample`.
 
-Diskless sessions use a fresh RAM disk. Run `python kernel/tests/boot.py vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `python kernel/tests/boot.py vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
+Diskless sessions use a fresh RAM disk. Run `slurb run kernel/tests/boot vmware --swap-only` to test a dedicated encrypted paging disk with the RAM filesystem. For a persistence test, run `slurb run kernel/tests/boot vmware --disk`. This creates a disposable test disk and boots twice. Add `--smp 2`, `--smp 4` or `--smp 8` to exercise multiple processors. The disk test compiles a program, verifies compiler self-hosting and reruns the saved program after reboot. See [implementation and limits](IMPLEMENTATION.md) before using VM media.
 
 To exercise asynchronous I/O, use a new disposable file. The program deliberately replaces the file contents. `cat scratch` should print `OK`. The final two commands show the global queue and per-program counters.
 
@@ -70,7 +72,7 @@ ioaccount
 
 ## Try the graphics and GUI toolkit
 
-The [desktop guide](desktop/README.md) covers the drawing app, coffee form, counter and tests. For a [portable archive](desktop/README.md#portable-examples) with all three apps, four program examples and two editable drawings, run `python desktop/bundle.py` after building the compiler. Build the native drawing app from the repository root with `python compiler/driver.py build desktop/apps --target draw`. Run `.\desktop\apps\build\slurb\draw.exe` on Windows. On Linux use `python3` for the build, then run `./desktop/apps/build/slurb/draw` with an X11 display. Pick Pencil, Line, Eraser or Pan, zoom with the wheel and undo with Ctrl+Z. Ctrl+S saves a [Slurb drawing](desktop/drawing.md). Ctrl+Shift+S saves to a new path. Ctrl+E exports PNG. Existing P6 drawings remain readable. Press Ctrl+Shift+L to edit [pixel layers](desktop/README.md#paint-with-layers). Add `--contrast` for high contrast and press Ctrl+Shift+I to enlarge the entire interface.
+The [desktop guide](desktop/README.md) covers the drawing app, coffee form, counter and tests. For a [portable archive](desktop/README.md#portable-examples) with all three apps, four program examples and two editable drawings, run `slurb run desktop/bundle` after building the compiler. Build the native drawing app from the repository root with `slurb build desktop/apps --target draw`. Run `.\desktop\apps\build\slurb\draw.exe` on Windows. On Linux run `./desktop/apps/build/slurb/draw` with an X11 display. Pick Pencil, Line, Eraser or Pan, zoom with the wheel and undo with Ctrl+Z. Ctrl+S saves a [Slurb drawing](desktop/drawing.md). Ctrl+Shift+S saves to a new path. Ctrl+E exports PNG. Existing P6 drawings remain readable. Press Ctrl+Shift+L to edit [pixel layers](desktop/README.md#paint-with-layers). Add `--contrast` for high contrast and press Ctrl+Shift+I to enlarge the entire interface.
 
 Enter `desktop` to [open and arrange apps](desktop/README.md#open-apps-in-one-session) without restarting the desktop. Ctrl+G opens the menu. Choose **Open beside** for a second app or use Ctrl+T to split two windows and restore them. In this session Draw starts with a scratch page.
 
@@ -84,7 +86,7 @@ The hosted OS and guest both include the [small P6 client](desktop/README.md#sma
 
 ## Build Linux applications
 
-After `python3 build.py --test`, the following commands use the native compiler and the Linux application runtime. Package manifests require Python 3.11 or later.
+After `slurb run . --test`, the following commands use the native compiler and the Linux application runtime.
 
 ```sh
 build/linux/slurb check compiler/examples/inventory.slurb
@@ -95,18 +97,18 @@ programs/build/slurb/hello
 
 The [examples](compiler/examples) also cover file copying, concurrent reads, cancellation, integer loans and vector operations.
 
-On Windows the same driver builds PE executables and DLLs. Try `python compiler/driver.py build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
+On Windows the same driver builds PE executables and DLLs. Try `slurb build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
 
 ## Test the assembly seed separately
 
-The root build already runs the [assembly seed](compiler/bootstrap/README.md). To work on the seed alone, use its own build script from the repository root.
+The root build assembles the [seed](compiler/bootstrap/README.md) and its sample. After bootstrapping, run the seed tests from the repository root.
 
 | Host | Build and run the tests | Example executable |
 | --- | --- | --- |
-| Linux x86-64 | `python3 compiler/bootstrap/build.py --test` | `compiler/bootstrap/build/linux/program` |
-| Windows x86-64 | `python compiler/bootstrap/build.py --test` | `compiler/bootstrap/build/windows/program.exe` |
+| Linux x86-64 | `build/linux/slurb test compiler/bootstrap/tests` | `compiler/bootstrap/build/linux/program` |
+| Windows x86-64 | `.\build\windows\slurb.exe test compiler/bootstrap/tests` | `compiler/bootstrap/build/windows/program.exe` |
 
-The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with status **37**. The seed accepts `slurb check` and `slurb emit`. The compiler backend reads a module from standard input and writes assembly to standard output. Invoke it directly as `build/linux/stage3` or `build/windows/slurb.exe`.
+The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with status **37**. The seed under `compiler/bootstrap/build/<host>` accepts `check` and `emit`. The compiler backend reads a module from standard input and writes assembly to standard output. Invoke it directly as `build/linux/stage3` or `build/windows/stage3.exe`.
 
 ## Project map
 

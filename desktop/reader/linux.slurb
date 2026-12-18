@@ -1,0 +1,43 @@
+module Speech;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.Wire;
+import Host.ConnectLocal;
+import Host.Stop;
+import Host.FindProgram;
+import Host.Micros;
+import Host.Conversation;
+import Host.Converse;
+
+
+class Voice {
+    string tool;
+    bool test;
+    Vector<Conversation> active;
+    public Voice(string exe, bool check) { tool = exe; test = check; active = Vector<Conversation>(); }
+    public mut void Say(string phrase) {
+        if (active.Count > 0) {
+            let mut old = active.RemoveAt(0);
+            old.Stop();
+        }
+        if (phrase == "") { return; }
+        let mut words = [tool.Copy(), "-b", "1", "--stdin"];
+        if (test) { words.Add("--stdout"); }
+        let mut child = Converse(in words, "", false);
+        child.SendText(phrase);
+        child.CloseInput();
+        if (!test) { active.Add(child); return; }
+        let sample = child.ReceiveAll(10000);
+        if (child.Wait(1000) != 0 || sample.Count < 256 || !BytesAt(in sample, 0, in Bytes("RIFF"))) {
+            fail Stop("speech engine produced no audio");
+        }
+    }
+}
+
+void Speak(string path, bool check) {
+    let mut tool = FindProgram("espeak-ng");
+    if (tool == "") { tool = FindProgram("espeak"); }
+    if (tool == "") { fail Stop("no local eSpeak voice found"); }
+    let mut voice = Voice(tool, check);
+    Listen(path, check, ref voice);
+}

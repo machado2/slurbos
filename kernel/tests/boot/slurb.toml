@@ -1,0 +1,36 @@
+# The hypervisor sessions of SlurbOS: a new virtual machine for each, typed
+# keys, its serial log and pictures of its screen.
+#
+#     build/<host>/slurb run kernel/tests/boot vmware [--extra | --repl | --disk | ...]
+#     build/<host>/slurb run kernel/tests/boot --help
+[package]
+name = "boot"
+version = "0.1.0"
+
+[[target]]
+name = "boot"
+kind = "exe"
+entry = "Boot.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb",
+    "../../../compiler/host/sha256.slurb", "../../../compiler/host/binary.slurb",
+    "../../../compiler/host/capture.slurb", "../../../compiler/kit/zlib.slurb", "../../../compiler/kit/png.slurb",
+    "../../../compiler/kit/pattern.slurb", "../../../compiler/driver/toolchain.slurb", "../../image/system.slurb",
+    "../../image/iso.slurb", "media.slurb",
+    "../models/screen.slurb", "../models/events.slurb", "../models/paint.slurb", "../models/form.slurb",
+    "../models/windows.slurb", "../models/sketch.slurb", "../models/workspace.slurb", "../models/offline.slurb",
+    "rig.slurb", "vmware.slurb", "vnc.slurb", "guest.slurb", "fixture.slurb", "shell.slurb", "disk.slurb", "lifecycle.slurb", "accounts.slurb",
+    "../../../desktop/checks/frames.slurb", "ui/screen.slurb",
+    "ui/signin.slurb", "ui/desk.slurb", "ui/terminal.slurb", "ui/recovery.slurb", "ui/modal.slurb", "ui/reader.slurb", "ui/notifications.slurb", "ui/enlargement.slurb", "ui/desktop.slurb", "ui/preferences.slurb",
+    "ui/picker.slurb", "ui/installed.slurb", "ui/saved.slurb", "../../../desktop/checks/files.slurb",
+    "ui/displays.slurb", "ui/clients.slurb",
+    "ui/studio.slurb", "ui/workspace.slurb",
+    "ui/speech.slurb", "../../../desktop/reader/decoder.slurb",
+    "startup.slurb", "runner.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb", "../../../compiler/kit/windows/files.slurb",
+    "../../../compiler/kit/windows/talk.slurb", "../../../desktop/reader/channel-windows.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb", "../../../compiler/kit/linux/files.slurb",
+    "../../../compiler/kit/linux/talk.slurb", "../../../desktop/reader/channel-linux.slurb"]

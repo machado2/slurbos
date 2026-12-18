@@ -28,19 +28,19 @@ Connecting exposes announcements, potentially including document text, to whoeve
 3. In the unlocked desktop press **Ctrl+Shift+D**, then **Y** within six seconds. Esc cancels. Press Ctrl+Shift+D again to disconnect. Lock, sign-out and turning off the reader end the connection. Unlocking requires fresh consent before sending any more announcements. Stop the host helper with Ctrl+C.
 
 ```powershell
-python desktop/reader/speech.py --check
-python desktop/reader/speech.py --pipe slurb-reader
+slurb run desktop/reader --check
+slurb run desktop/reader --pipe slurb-reader
 ```
 
 ```sh
-python3 desktop/reader/speech.py --check
-python3 desktop/reader/speech.py --pipe "$XDG_RUNTIME_DIR/slurb-reader.sock"
+slurb run desktop/reader --check
+slurb run desktop/reader --pipe "$XDG_RUNTIME_DIR/slurb-reader.sock"
 ```
 
-[The helper](speech.py) uses an installed Windows .NET Framework voice with a [small adapter](Voice.cs) or an existing eSpeak NG or eSpeak installation on Linux. It passes plain text on standard input. It does not record the announcements. Check the host's voice settings and privacy before using real documents. The helper is optional and captions work without it.
+[The helper](speech.slurb) uses an installed Windows .NET Framework voice with a [small adapter](Voice.cs) or an existing eSpeak NG or eSpeak installation on Linux. It passes plain text on standard input. It does not record the announcements. Check the host's voice settings and privacy before using real documents. The helper is optional and captions work without it.
 
 ## Checks and protocol
 
-Run `python desktop/reader/test_speech.py` to test fragmented, interrupted, oversized and malformed messages. The [keyboard test](../../kernel/tests/reader_session.py) reads the actual caption pixels. The [COM2 test](../../kernel/tests/speech_session.py) listens to a unique disposable pipe without playing audio and checks cancellation, repeat, disconnect and lock. See [test commands](../../kernel/tests/README.md#hypervisor-sessions).
+Run `slurb run desktop/reader --test` to test fragmented, interrupted, oversized and malformed messages. The [keyboard test](../../kernel/tests/boot/ui/reader.slurb) reads the actual caption pixels. The [COM2 test](../../kernel/tests/boot/ui/speech.slurb) listens to a unique disposable pipe without playing audio and checks cancellation, repeat, disconnect and lock. See [test commands](../../kernel/tests/README.md#hypervisor-sessions).
 
 The [guest driver](../../kernel/platform/x86_64/speaker.inc) transmits a record separator (30), ASCII `SLR1`, up to 220 bytes of UTF-8 and LF. An empty record cancels speech. A new separator discards an unfinished record. The driver serves a bounded amount per timer interrupt and never waits for a receiver. Quick changes can supersede pending speech. The [window protocol](../graphics.md#protocol-1-in-slurbos) carries focus requests and replies separately from this optional output.

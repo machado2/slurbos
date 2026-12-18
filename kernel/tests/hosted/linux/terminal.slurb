@@ -1,0 +1,132 @@
+// The shell in a terminal of Linux: a pseudo-terminal whose keyboard
+// side this program holds. The shell is the leader of a session there,
+// so that Ctrl+C reaches it as a signal.
+//
+// Nothing here has run yet: the suite was written on Windows.
+module Terminal;
+import Check.Failure;
+import Check.Expect;
+import Check.Raw;
+import Check.Cat;
+import Check.Times;
+import Check.Swapped;
+import Check.EndsWith;
+import Check.QuotedAll;
+import Check.Compare;
+import Check.Banner;
+import Check.Greeting;
+import Check.StopCommands;
+import Check.StopDelays;
+import Build.Shell;
+import Host.Output;
+import Host.Combine;
+import Host.WriteFile;
+import Host.PutAll;
+import Host.SameBytes;
+import Host.Micros;
+import Host.Complain;
+import Host.Child;
+import Host.Pseudo;
+import Host.OpenPseudo;
+
+// What the shell wrote, with the line ends of the terminal as "\n".
+Vector<byte> Plain(in Vector<byte> seen) => Swapped(in seen, in Raw("\r\n"), in Raw("\n"));
+
+// Read until what the shell wrote ends with a text, for ten seconds at
+// most. The result is all it wrote so far.
+Vector<byte> Until(in Pseudo terminal, ref Vector<byte> seen, string suffix) {
+    let wanted = Raw(suffix);
+    let deadline = Micros() + 10000000;
+    while (!EndsWith(in Plain(in seen), in wanted)) {
+        let left = (int)((deadline - Micros()) / 1000);
+        let more = terminal.Receive(left > 0 ? left : 0);
+        if (more.Count == 0) {
+            fail Failure($"expected {QuotedAll(in wanted)} at the end of {QuotedAll(in Plain(in seen))}");
+        }
+        PutAll(ref seen, in more);
+    }
+    return Plain(in seen);
+}
+
+void Type(in Pseudo terminal, string text) {
+    terminal.Send(in Raw(text));
+}
+
+void Converse(in Pseudo terminal, ref Child child, in Vector<byte> original) {
+    let mut seen = Vector<byte>();
+    Compare(in Until(in terminal, ref seen, "> "), in Raw(Banner()));
+    // The shell takes each key itself: the terminal neither edits lines
+    // (ICANON, 2) nor echoes (ECHO, 8).
+    let raw = terminal.Settings();
+    Expect(((int)raw[12].Copy() & 10) == 0, "the terminal still edits lines or echoes");
+    let echoes = Times("echo text\r", 30);
+    Type(in terminal, $"hellx\u0008o\r?\r{echoes}");
+    _ = Until(in terminal, ref seen, "> echo text\ntext\n> ");
+    Type(in terminal, "let mut k = 7\r");
+    _ = Until(in terminal, ref seen, "> let mut k = 7\n> ");
+    // Ctrl+C stops a process that never calls the kernel, the
+    // compiler, which runs for seconds, and a Slurb cell that never
+    // ends, with nothing more printed. The session keeps k.
+    let commands = StopCommands();
+    let delays = StopDelays();
+    let mut stops = Vector<string>();
+    let mut i = 0;
+    while (i < commands.Count) {
+        let command = commands[i].Copy();
+        Type(in terminal, $"{command}\r");
+        _ = Until(in terminal, ref seen, $"> {command}\n");
+        Timer.Sleep(delays[i].Copy());
+        Type(in terminal, "\u0003");
+        _ = Until(in terminal, ref seen, $"> {command}\n^C\n> ");
+        stops.Add($"> {command}\n^C\n");
+        i += 1;
+    }
+    // Keys typed before Ctrl+C are dropped, keys typed after it kept.
+    Type(in terminal, "run spin\recho lost");
+    _ = Until(in terminal, ref seen, "> run spin\n");
+    Timer.Sleep(300);
+    Type(in terminal, "\u0003");
+    _ = Until(in terminal, ref seen, "> run spin\n^C\n> ");
+    stops.Add("> run spin\n^C\n");
+    Type(in terminal, "k\r");
+    _ = Until(in terminal, ref seen, "> k\n7\n> ");
+    Type(in terminal, "echo kept\r");
+    _ = Until(in terminal, ref seen, "> echo kept\nkept\n> ");
+    // A command that ends by itself leaves what was typed meanwhile.
+    // The loop takes a fraction of a second.
+    Type(in terminal, "while (k < 100000) { k += 1; }\r");
+    _ = Until(in terminal, ref seen, "> while (k < 100000) { k += 1; }\n");
+    Type(in terminal, "echo after\r");
+    _ = Until(in terminal, ref seen, "> while (k < 100000) { k += 1; }\n> echo after\nafter\n> ");
+    // At the prompt Ctrl+C is a key: it discards the line.
+    Type(in terminal, "abc");
+    _ = Until(in terminal, ref seen, "> abc");
+    Type(in terminal, "\u0003");
+    _ = Until(in terminal, ref seen, "> abc^C\n> ");
+    Type(in terminal, "hello\rhalt\r");
+    let result = Until(in terminal, ref seen, "halted\n");
+    Compare(in result, in Raw(Cat(in [Banner(), "hellx\u0008 \u0008o\n", Greeting(), "> ?\nunknown command\n",
+        Times("> echo text\ntext\n", 30), "> let mut k = 7\n", Cat(in stops),
+        "> k\n7\n> echo kept\nkept\n",
+        "> while (k < 100000) { k += 1; }\n> echo after\nafter\n> abc^C\n> hello\n",
+        Greeting(), "> halt\nhalted\n"])));
+    let status = child.Wait(5000);
+    Expect(status == 0, $"the shell ended with {status}");
+    Expect(SameBytes(in terminal.Settings(), in original), "the terminal is not left with the settings it had");
+    WriteFile(Combine(Output(), "terminal.log"), in result);
+}
+
+public void Terminal() {
+    let terminal = OpenPseudo();
+    let original = terminal.Settings();
+    let mut child = terminal.Launch(in [Shell()]);
+    let ran = try Converse(in terminal, ref child, in original);
+    if (!child.Poll()) { child.Stop(); }
+    ran catch (e) => { fail e; };
+}
+
+// Only Windows holds the session in a second process.
+public int ConsoleRole(string shell, string log) {
+    Complain("hosted: --console is for the console of Windows\n");
+    return 2;
+}

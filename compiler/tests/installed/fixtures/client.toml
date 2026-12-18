@@ -1,0 +1,10 @@
+[package]
+name="app"
+version="1"
+[dependencies]
+coords={path="../coords",target="coords"}
+[[target]]
+name="app"
+kind="exe"
+sources=["main.slurb"]
+entry="App.Main"

@@ -18,15 +18,15 @@ desktop
 
 Choose **Installed apps**, open Colors and use the arrow keys to change the selected color. Close with Ctrl+W. In the shell, `run Apps/Colors` opens the same program directly. Add a private toolkit with `install Toolkit Apps/Colors/Libraries/Toolkit` and compare the output of `libraries Apps/Colors`. The `localpalette` example requires a private toolkit. The default app searches locally first, then in `/System/Libraries`, then uses the toolkit supplied in the boot image. An incompatible file stops loading at the path shown.
 
-The [guest package builder](guest/modules.py) can compile the app and its libraries together or use the compiler interfaces alone. From the project root after building Slurb, run
+The [guest package builder](guest/modules.slurb) can compile the app and its libraries together or use the compiler interfaces alone. From the project root after building Slurb, run
 
 ```sh
-python -m desktop.guest.modules build/sdk
-python -m desktop.guest.modules build/colors desktop/examples/palette/swatches.slurb --make-library Swatches --use build/sdk/Toolkit.slmd
-python -m desktop.guest.modules build/colors desktop/examples/palette/palette.slurb --use build/sdk/Toolkit.slmd --use build/colors/Swatches.slmd
+slurb run kernel/image/check packages build/sdk
+slurb run kernel/image/check packages build/colors desktop/examples/palette/swatches.slurb --make-library Swatches --use build/sdk/Toolkit.slmd
+slurb run kernel/image/check packages build/colors desktop/examples/palette/palette.slurb --use build/sdk/Toolkit.slmd --use build/colors/Swatches.slmd
 ```
 
-Use `python3` on Linux. Add `--origin Toolkit=system` or `--origin Toolkit=private` to both client builds to require one location throughout the graph. Distribute the executable and its private libraries. The `.slmd` files are compiler inputs. For an app without a display use `--console`. Windows and Linux [native bundles](bundle.py) include their Slurb libraries beside the executables.
+Add `--origin Toolkit=system` or `--origin Toolkit=private` to both client builds to require one location throughout the graph. Distribute the executable and its private libraries. The `.slmd` files are compiler inputs. For an app without a display use `--console`. Windows and Linux [native bundles](bundle) include their Slurb libraries beside the executables.
 
 The [class loader](../kernel/core/libraries.slurb) links `SLX3` applications and `SLL2` libraries at launch, checks signatures and nested class layouts, and gives each process its own writable state. The system supplies the protected runtime. The combined image must fit 4 MiB and may contain up to 16 modules. The guest currently installs assets included in the boot image. Loading plug-ins into an already running process remains open.
 
@@ -68,9 +68,9 @@ install studio Applications/Paint/Run
 desktop
 ```
 
-Press I in the launcher, choose the Paint entry and press Enter. Change the interface size with Ctrl+Shift+I. Close Draw, press Escape on the empty desktop and run `apps clear`. Open the installed application again. Its private size setting follows this installation. `permissions` still shows no document grant on a clean session. The [guest check](../kernel/tests/installed.py) also verifies that a secondary user cannot launch the same program with an unapproved file.
+Press I in the launcher, choose the Paint entry and press Enter. Change the interface size with Ctrl+Shift+I. Close Draw, press Escape on the empty desktop and run `apps clear`. Open the installed application again. Its private size setting follows this installation. `permissions` still shows no document grant on a clean session. The [guest check](../kernel/tests/boot/ui/installed.slurb) also verifies that a secondary user cannot launch the same program with an unapproved file.
 
-The [builder](guest/link.py) marks a graphical application's entry with a short jump over `SLUI`, version 1 and a zero flags byte. The trusted launcher reads that hint from directory metadata and checks the full staged image on demand. An ordinary graphical launch has a display endpoint and a nontransferable settings handle. The entry declaration conveys no trusted role. Only a byte-for-byte match with the supplied Draw image receives the editor's dedicated writer and picker roles.
+The [builder](guest/link.slurb) marks a graphical application's entry with a short jump over `SLUI`, version 1 and a zero flags byte. The trusted launcher reads that hint from directory metadata and checks the full staged image on demand. An ordinary graphical launch has a display endpoint and a nontransferable settings handle. The entry declaration conveys no trusted role. Only a byte-for-byte match with the supplied Draw image receives the editor's dedicated writer and picker roles.
 
 ## Programs, folders and discovery
 
@@ -102,18 +102,18 @@ For in-place updates, rollback, importing old saves, portable copies and removal
 
 ## Building a component
 
-After building Slurb, run these from the repository root. Use `python3` on Linux.
+After building Slurb, run these from the repository root.
 
 ```sh
-python -m kernel.image.components programs/offline/swatch.slurb build/example.slx --app
-python -m kernel.image.components programs/offline/ink.slurb build/Ink
-python -m kernel.image.components programs/offline/swatch.slurb build/shared.slx --app --origin Ink=shared/12
+slurb run kernel/image/check component programs/offline/swatch.slurb build/example.slx --app
+slurb run kernel/image/check component programs/offline/ink.slurb build/Ink
+slurb run kernel/image/check component programs/offline/swatch.slurb build/shared.slx --app --origin Ink=shared/12
 ```
 
-These commands produce individual files on the host. The [image builder](../kernel/image/components.py) also places the example files in a separate archive in the boot image. The guest shell currently installs named image assets. It cannot browse arbitrary host paths.
+These commands produce individual files on the host. The [image builder](../kernel/image/components.slurb) also places the example files in a separate archive in the boot image. The guest shell currently installs named image assets. It cannot browse arbitrary host paths.
 
 **Scalar profile.** The loader supports read-only, position-independent x64 stack16 modules, up to 16 linked modules including the OS stubs, 384 symbol records per module, simple scalar and text contracts, and a 4 MiB final image. The built-in desktop programs use the [static runtime](guest/README.md#build-and-startup). The separate class profile above supports writable storage and synchronous calls.
 
 The `SLX2` application and `SLL1` library headers contain an ABI tag `S641`, module name, image sizes, optional startup offsets and the counts of exported and imported records. Numbers are little endian. An 80-byte header precedes 96-byte records and code. Each record carries the module, function, signature, effect, origin, shared release and code offset. Imported functions have a five-byte jump stub with an empty displacement. The guest validates every range before using an offset. It constructs a checked flat `SLX1` image in supervisor memory and hands those same bytes to the existing process loader.
 
-Use `python build.py --check offline_applications` after the hosted build and `python kernel/tests/boot.py vmware --offline` after building the ISO. Both compare [complete transcripts](../kernel/tests/offline.py). The guest also checks actual program output and private settings without opening a window. The [kernel tests](../kernel/tests/permissions.slurb) check malformed records with valid transport sums and recovery at every in-process step of a sample copy and move.
+Use `slurb run . --check offline_applications` after the hosted build and `slurb run kernel/tests/boot vmware --offline` after building the ISO. Both compare [complete transcripts](../kernel/tests/models/offline.slurb). The guest also checks actual program output and private settings without opening a window. The [kernel tests](../kernel/tests/permissions.slurb) check malformed records with valid transport sums and recovery at every in-process step of a sample copy and move.

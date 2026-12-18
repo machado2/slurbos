@@ -3,7 +3,7 @@ import User.OpenApp;
 import User.MemoryInfo;
 
 // A controlled, multi-window client of the actual service. See
-// kernel/tests/windows.py for the independent full-frame model.
+// kernel/tests/models/windows.slurb for the independent full-frame model.
 int Paint(int s, int colour) {
     UiFill(s, 0, 0, 1024, 768, colour);
     UiFill(s, 12, 12, 48, 16, 0xffffff);

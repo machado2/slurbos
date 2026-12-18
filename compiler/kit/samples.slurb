@@ -1,0 +1,33 @@
+module Host;
+
+// The series in the measurement reports are short (at most 128 points).
+// Maintain rank order to keep the median and nearest-rank rules explicit.
+public class Samples {
+    Vector<long> items;
+    public long Sum;
+    public Samples() { items = Vector<long>(); Sum = 0; }
+    public mut void Add(long value) {
+        Sum += value;
+        let mut i = items.Count;
+        items.Add(value);
+        while (i > 0 && items[i - 1] > value) {
+            let previous = items[i - 1].Copy();
+            items.Set(i, previous);
+            i -= 1;
+        }
+        items.Set(i, value);
+    }
+    public int Count() => items.Count;
+    public long Rank(int percent) {
+        if (items.Count == 0 || percent <= 0 || percent > 100) { fail HostError.Memory; }
+        return items[(percent * items.Count - 1) / 100].Copy();
+    }
+    public long TwiceMedian() {
+        if (items.Count == 0) { fail HostError.Memory; }
+        return items[items.Count / 2] + items[(items.Count - 1) / 2];
+    }
+    public string Median() {
+        let twice = TwiceMedian();
+        return twice % 2 == 0 ? $"{twice / 2}" : $"{(double)twice / 2.0}";
+    }
+}

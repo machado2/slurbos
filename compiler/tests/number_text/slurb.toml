@@ -1,0 +1,21 @@
+# Generated checks of number text, under both compiler stages and in a
+# built program. The checks are those of the edition suite, on their own:
+#
+#     build/<host>/slurb test compiler/tests/number_text
+[package]
+name = "number_text"
+version = "0.1.0"
+
+[[target]]
+name = "number_text"
+kind = "test"
+entry = "NumberText.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb",
+    "../../host/capture.slurb", "../../driver/toolchain.slurb", "../edition/kit.slurb", "../edition/numbers.slurb",
+    "../edition/generated.slurb", "../common.slurb", "number_text.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

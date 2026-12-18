@@ -1,0 +1,454 @@
+// A model of programs/form.slurb and the toolkit it is built with: what
+// it prints and the frame it leaves after a sequence of input events. The
+// font comes from programs/toolkit/font.txt, read here on its own.
+module Models;
+import Host.Under;
+import Host.ReadFile;
+import Host.Lines;
+import Host.Words;
+import Host.Number;
+import Host.Bytes;
+import Host.TextOf;
+import Host.Pieces;
+import Host.Length;
+
+public int Panel() => 0xf0f0f0;
+public int Accent() => 0x3070d0;
+
+// The kinds of widget. A field, a list, a check box and a button take the focus.
+public int LabelKind() => 1;
+public int FieldKind() => 2;
+public int ListKind() => 3;
+public int CheckKind() => 4;
+public int ButtonKind() => 5;
+
+// Key codes the toolkit knows. Back is Shift+Tab.
+public int TabKey() => 9;
+public int BackKey() => 137;
+public int EnterKey() => 13;
+public int EscapeKey() => 27;
+public int SpaceKey() => 32;
+
+public string FormHint() => "Tab: next  Enter: order  Esc: cancel";
+
+// The toolkit's font: sixteen rows of eight pixels for each printable
+// ASCII character, the leftmost pixel in the high bit.
+public class Font : Clone {
+    Vector<int> rows;
+    Vector<bool> known;
+    public Font() {
+        rows = Vector<int>();
+        known = Vector<bool>();
+        let mut i = 0;
+        while (i < 128) { known.Add(false); i += 1; }
+        i = 0;
+        while (i < 128 * 16) { rows.Add(0); i += 1; }
+        // A glyph has thirteen rows in the file, for cell rows 2 to 14.
+        let mut code = -1;
+        let mut row = 0;
+        foreach (line in Lines(in ReadFile(Under("programs/toolkit/font.txt")))) {
+            if (line.StartsWith(";")) { continue; }
+            if (line.StartsWith("=")) {
+                let words = Words(line.Copy());
+                let number = words.Count > 1 ? Number(words[1].Copy()) : -1;
+                if (number < 0 || number > 127) { fail ModelError($"font: bad glyph line '{line}'"); }
+                code = (int)number;
+                known.Set(code, true);
+                row = 2;
+                continue;
+            }
+            if (code < 0 || row > 14) { fail ModelError($"font: a row outside a glyph: '{line}'"); }
+            let mut bits = 0;
+            let mut column = 0;
+            foreach (b in line.Utf8Bytes()) {
+                if (b == 35) { bits += 128 >> column; }
+                column += 1;
+            }
+            rows.Set(code * 16 + row, bits);
+            row += 1;
+        }
+    }
+    // Whether the font draws the character.
+    public bool Has(int code) => code >= 0 && code < 128 && known[code].Copy();
+    // The pixels of one row of a character's cell.
+    public int Row(int code, int row) {
+        if (!Has(code)) { fail ModelError($"font: no glyph for character {code}"); }
+        return rows[code * 16 + row].Copy();
+    }
+}
+
+// Pixels of w by h that clip what is drawn.
+public class Canvas {
+    public int W;
+    public int H;
+    public Vector<int> Pixels;
+    public Canvas(int w, int h, int colour) {
+        W = w; H = h;
+        Pixels = Vector<int>();
+        Pixels.Reserve(w * h);
+        let mut i = 0;
+        while (i < w * h) { Pixels.Add(colour); i += 1; }
+    }
+    public mut void Fill(int x, int y, int w, int h, int colour) {
+        let left = Most(x, 0);
+        let right = Least(x + w, W);
+        if (left >= right) { return; }
+        let mut row = Most(y, 0);
+        let end = Least(y + h, H);
+        while (row < end) {
+            let mut at = row * W + left;
+            let stop = row * W + right;
+            while (at < stop) { Pixels.Set(at, colour); at += 1; }
+            row += 1;
+        }
+    }
+    // The outline of a rectangle, one pixel wide.
+    public mut void Box(int x, int y, int w, int h, int colour) {
+        Fill(x, y, w, 1, colour);
+        Fill(x, y + h - 1, w, 1, colour);
+        Fill(x, y, 1, h, colour);
+        Fill(x + w - 1, y, 1, h, colour);
+    }
+    public mut void Put(int x, int y, int colour) {
+        if (0 <= x && x < W && 0 <= y && y < H) { Pixels.Set(y * W + x, colour); }
+    }
+    // Text in cells of eight by sixteen pixels, its top left at x, y.
+    public mut void Write(in Font font, int x, int y, string text, int colour) {
+        let mut i = 0;
+        foreach (c in text.Utf8Bytes()) {
+            let mut row = 0;
+            while (row < 16) {
+                let bits = font.Row((int)c, row);
+                if (bits != 0) {
+                    let mut column = 0;
+                    while (column < 8) {
+                        if ((bits & (128 >> column)) != 0) { Put(x + i * 8 + column, y + row, colour); }
+                        column += 1;
+                    }
+                }
+                row += 1;
+            }
+            i += 1;
+        }
+    }
+    // The pointer's arrow with its hot spot at x, y.
+    public mut void Arrow(int x, int y) {
+        let mut dy = 0;
+        while (dy < 12) {
+            let mut dx = 0;
+            while (dx < Least(dy + 1, 9)) {
+                Put(x + dx, y + dy, Cursor(dx, dy));
+                dx += 1;
+            }
+            dy += 1;
+        }
+    }
+}
+
+// One widget of the toolkit. Value is a label's colour, a field's caret,
+// a list's chosen row or a check box's state.
+public class Widget : Clone {
+    public int Kind;
+    public int X;
+    public int Y;
+    public int W;
+    public int H;
+    public string Text;
+    public int Value;
+    public int Limit;
+    public Widget(int kind, int x, int y, int w, int h, string text, int value) {
+        Kind = kind; X = x; Y = y; W = w; H = h; Text = text; Value = value; Limit = 0;
+    }
+    public bool Holds(int x, int y) => X <= x && x < X + W && Y <= y && y < Y + H;
+    // The rows of a list.
+    public int Rows() => Pieces(Text, 10).Count;
+}
+
+// A button as the toolkit draws it, pressed or not, with the focus or not.
+void DrawButton(ref Canvas target, in Font font, in Widget w, bool pressed, bool focused) {
+    target.Fill(w.X, w.Y, w.W, w.H, pressed ? 0xb8c0cc : 0xe0e0e0);
+    target.Box(w.X, w.Y, w.W, w.H, 0x707070);
+    target.Write(in font, w.X + (w.W - Length(w.Text) * 8) / 2, w.Y + 6, w.Text, 0x101010);
+    if (focused) { DrawFocus(ref target, in w); }
+}
+
+void DrawFocus(ref Canvas target, in Widget w) {
+    target.Box(w.X - 3, w.Y - 3, w.W + 6, w.H + 6, Accent());
+    target.Box(w.X - 2, w.Y - 2, w.W + 4, w.H + 4, Accent());
+}
+
+void DrawWidget(ref Canvas target, in Font font, in Widget w, bool pressed, bool focused) {
+    let x = w.X;
+    let y = w.Y;
+    if (w.Kind == LabelKind()) {
+        target.Write(in font, x, y, w.Text, w.Value);
+        return;
+    }
+    if (w.Kind == FieldKind()) {
+        target.Fill(x, y, w.W, w.H, 0xffffff);
+        target.Box(x, y, w.W, w.H, 0x808080);
+        target.Write(in font, x + 4, y + 4, w.Text, 0x101010);
+        if (focused) { target.Fill(x + 3 + w.Value * 8, y + 4, 1, 16, 0x000000); }
+    } else if (w.Kind == ListKind()) {
+        target.Fill(x, y, w.W, w.H, 0xffffff);
+        target.Box(x, y, w.W, w.H, 0x808080);
+        let mut row = 0;
+        foreach (item in Pieces(w.Text, 10)) {
+            let top = y + 2 + row * 20;
+            let mut colour = 0x101010;
+            if (row == w.Value) {
+                target.Fill(x + 2, top, w.W - 4, 20, Accent());
+                colour = 0xffffff;
+            }
+            target.Write(in font, x + 6, top + 2, item.Copy(), colour);
+            row += 1;
+        }
+    } else if (w.Kind == CheckKind()) {
+        target.Fill(x, y + 4, 16, 16, 0xffffff);
+        target.Box(x, y + 4, 16, 16, 0x606060);
+        if (w.Value != 0) { target.Fill(x + 4, y + 8, 8, 8, Accent()); }
+        target.Write(in font, x + 24, y + 4, w.Text, 0x202020);
+    } else {
+        DrawButton(ref target, in font, in w, pressed, false);
+    }
+    if (focused) { DrawFocus(ref target, in w); }
+}
+
+Vector<Widget> FormWidgets(int dx, int dy) {
+    let mut widgets = Vector<Widget>();
+    widgets.Add(Widget(LabelKind(), 336 - dx, 240 - dy, 64, 16, "Name", 0x202020));
+    let mut name = Widget(FieldKind(), 336 - dx, 260 - dy, 352, 24, "", 0);
+    name.Limit = 40;
+    widgets.Add(name);
+    widgets.Add(Widget(LabelKind(), 336 - dx, 304 - dy, 64, 16, "Size", 0x202020));
+    widgets.Add(Widget(ListKind(), 336 - dx, 324 - dy, 160, 64, "Small\nMedium\nLarge", 1));
+    widgets.Add(Widget(CheckKind(), 336 - dx, 408 - dy, 56, 24, "Milk", 0));
+    widgets.Add(Widget(LabelKind(), 336 - dx, 470 - dy, 352, 16, FormHint(), 0x606060));
+    widgets.Add(Widget(ButtonKind(), 488 - dx, 528 - dy, 96, 28, "Order", 0));
+    widgets.Add(Widget(ButtonKind(), 600 - dx, 528 - dy, 96, 28, "Cancel", 0));
+    return widgets;
+}
+
+// The coffee order. On the whole screen it is a panel with a title bar; in
+// a window of the compositor it is the panel alone, as Form.Window shows it.
+public class Form {
+    public int X;
+    public int Y;
+    public int Buttons;
+    // The button that is held down, or -1.
+    public int Pressed;
+    // What the form printed when it ended, or nothing while it runs.
+    public string Result;
+    public Vector<Widget> Widgets;
+    public int Focus;
+    Font font;
+    public Form(bool window) {
+        X = 512; Y = 384; Buttons = 0;
+        Pressed = -1;
+        Result = "";
+        Widgets = window ? FormWidgets(312, 216) : FormWidgets(0, 0);
+        Focus = 1;
+        font = Font();
+    }
+    // The widgets by their place in the form.
+    public int NameField() => 1;
+    public int SizeList() => 3;
+    public int MilkBox() => 4;
+    public int StatusLabel() => 5;
+    public int OrderButton() => 6;
+    public int CancelButton() => 7;
+
+    public bool Ended() => Result != "";
+
+    // The widget that takes input at a point, or -1.
+    public int At(int x, int y) {
+        let mut i = 0;
+        while (i < Widgets.Count) {
+            if (Widgets[i].Kind >= FieldKind() && Widgets[i].Holds(x, y)) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    mut void Step(int step) {
+        let n = Widgets.Count;
+        let mut i = Focus;
+        let mut tries = 0;
+        while (tries < n) {
+            i = (i + step + n) % n;
+            if (Widgets[i].Kind >= FieldKind()) { Focus = i; return; }
+            tries += 1;
+        }
+    }
+    // A press on widget i. True when it is a button, which acts on release.
+    mut bool Clicked(int i, int x, int y) {
+        let w = Widgets.GetMut(i);
+        if (w.Kind == FieldKind()) {
+            w.Value = Least((x - w.X) / 8, Length(w.Text));
+        } else if (w.Kind == ListKind()) {
+            let down = y - w.Y;
+            if (down >= 2 && (down - 2) / 20 < w.Rows()) { w.Value = (down - 2) / 20; }
+        } else if (w.Kind == CheckKind()) {
+            w.Value = 1 - w.Value;
+        } else {
+            return true;
+        }
+        return false;
+    }
+    // A pointer report. The result is the button chosen, or -1.
+    public mut int Pointer(int x, int y, int buttons) {
+        let was = Buttons;
+        Buttons = buttons;
+        X = x; Y = y;
+        if ((buttons & 1) != 0 && (was & 1) == 0) {
+            let i = At(x, y);
+            if (i < 0) { return -1; }
+            if (Clicked(i, x, y)) { Pressed = i; }
+            Focus = i;
+        } else if ((buttons & 1) == 0 && (was & 1) != 0 && Pressed >= 0) {
+            let pressed = Pressed;
+            Pressed = -1;
+            if (At(x, y) == pressed) { return pressed; }
+        }
+        return -1;
+    }
+    // A key. The result is the button chosen, or -1.
+    public mut int Press(int key) {
+        if (key == TabKey()) { Step(1); return -1; }
+        if (key == BackKey()) { Step(-1); return -1; }
+        let focus = Focus;
+        let order = OrderButton();
+        let w = Widgets.GetMut(focus);
+        if (w.Kind == ButtonKind()) { return key == EnterKey() || key == SpaceKey() ? focus : -1; }
+        if (key == EnterKey()) { return order; }
+        if (w.Kind == FieldKind()) {
+            let text = Bytes(w.Text);
+            let caret = w.Value;
+            if (32 <= key && key <= 126 && text.Count < w.Limit) {
+                w.Text = $"{TextOf(in text, 0, caret)}{(char)key}{TextOf(in text, caret, text.Count)}";
+                w.Value = caret + 1;
+            } else if (key == 8 || key == 127) {
+                let gone = key == 8 ? caret - 1 : caret;
+                if (0 <= gone && gone < text.Count) {
+                    w.Text = $"{TextOf(in text, 0, gone)}{TextOf(in text, gone + 1, text.Count)}";
+                    w.Value = gone;
+                }
+            } else if (key == 2 && caret > 0) {
+                w.Value -= 1;
+            } else if (key == 6 && caret < text.Count) {
+                w.Value += 1;
+            }
+        } else if (w.Kind == ListKind()) {
+            if (key == 16 && w.Value > 0) { w.Value -= 1; }
+            if (key == 14 && w.Value < w.Rows() - 1) { w.Value += 1; }
+        } else if (w.Kind == CheckKind() && key == SpaceKey()) {
+            w.Value = 1 - w.Value;
+        }
+        return -1;
+    }
+    // One event, as the program handles it. A form that has ended takes no more.
+    public mut void Take(Event event) {
+        if (Ended()) { fail ModelError("the form has already ended"); }
+        let mut chosen = -1;
+        if (event.Kind == KeyKind() && event.X == EscapeKey()) { chosen = CancelButton(); }
+        else if (event.Kind == KeyKind()) { chosen = Press(event.X); }
+        else { chosen = Pointer(event.X, event.Y, event.Buttons); }
+        if (chosen == OrderButton() && Widgets[1].Text == "") {
+            let status = Widgets.GetMut(5);
+            status.Text = "Please enter a name.";
+            status.Value = 0xc02020;
+            Focus = NameField();
+        } else if (chosen == CancelButton()) {
+            Result = "cancelled\n";
+        } else if (chosen == OrderButton()) {
+            let sizes = ["small", "medium", "large"];
+            let name = Widgets[1].Text.Copy();
+            let size = sizes[Widgets[3].Value].Copy();
+            let milk = Widgets[4].Value != 0 ? "milk" : "no milk";
+            Result = $"order: {name}, {size}, {milk}\n";
+        }
+    }
+    // The widgets on a canvas.
+    public void Draw(ref Canvas target) {
+        let glyphs = font.Clone();
+        let mut i = 0;
+        while (i < Widgets.Count) {
+            let widget = Widgets[i].Clone();
+            DrawWidget(ref target, in glyphs, in widget, Pressed == i, Focus == i);
+            i += 1;
+        }
+    }
+    // The whole screen: the panel, its title bar, the widgets and the pointer.
+    public Vector<int> Frame() {
+        let glyphs = font.Clone();
+        let mut screen = Canvas(Width(), Height(), 0x2f3b4a);
+        screen.Box(311, 183, 402, 402, 0x101820);
+        screen.Fill(312, 184, 400, 400, Panel());
+        screen.Fill(312, 184, 400, 32, 0x3060a0);
+        screen.Write(in glyphs, 324, 192, "Coffee order", 0xffffff);
+        Draw(ref screen);
+        screen.Arrow(X, Y);
+        return screen.Pixels;
+    }
+    // The panel alone, for a window of w by h.
+    public Canvas Surface(int w, int h) {
+        let mut target = Canvas(w, h, Panel());
+        Draw(ref target);
+        return target;
+    }
+}
+
+// The pointer does everything but type the name. A press on Cancel that
+// leaves the button before the release cancels nothing.
+public Vector<Event> FormMouse() {
+    let mut s = Script();
+    s.Click(400, 272); s.Keys("Ada"); s.Click(380, 376);
+    s.Pointer(648, 542, 0); s.Pointer(648, 542, 1); s.Pointer(660, 610, 1); s.Pointer(660, 610, 0);
+    s.Click(344, 418); s.Click(536, 542);
+    return s.Events;
+}
+
+// The keyboard alone: an order without a name, editing, the list, the box
+// ticked and unticked, Tab and Shift+Tab, and Enter on the Order button.
+public Vector<Event> FormKeyboard() {
+    let mut s = Script();
+    s.Key(EnterKey()); s.Keys("Zox"); s.Key(8); s.Keys("e"); s.Key(2); s.Key(2); s.Key(2); s.Key(127);
+    s.Keys("Z"); s.Key(TabKey()); s.Key(14); s.Key(16); s.Key(16); s.Key(TabKey()); s.Key(SpaceKey());
+    s.Key(SpaceKey()); s.Key(BackKey()); s.Key(TabKey()); s.Key(TabKey()); s.Key(TabKey()); s.Key(BackKey());
+    s.Key(EnterKey());
+    return s.Events;
+}
+
+public Vector<Event> FormCancel() {
+    let mut s = Script();
+    s.Pointer(100, 700, 0); s.Key(EscapeKey());
+    return s.Events;
+}
+
+// The names of the form's sessions, in order.
+public Vector<string> FormSessions() => ["mouse", "keyboard", "cancel"];
+
+public Vector<Event> FormSession(string name) {
+    if (name == "mouse") { return FormMouse(); }
+    if (name == "keyboard") { return FormKeyboard(); }
+    if (name == "cancel") { return FormCancel(); }
+    fail ModelError($"no form session named {name}");
+}
+
+public Form FormRun(in Vector<Event> events) {
+    let mut form = Form(false);
+    foreach (event in events) { form.Take(event.Copy()); }
+    return form;
+}
+
+// What a program prints and the hash of the frame it leaves.
+public class Prediction {
+    public string Printed;
+    public long Frame;
+    public Prediction(string printed, long frame) { Printed = printed; Frame = frame; }
+}
+
+// What the form prints and the hash of the frame it leaves.
+public Prediction FormExpected(in Vector<Event> events) {
+    let form = FormRun(in events);
+    return Prediction(form.Result.Copy(), FrameHash(in form.Frame()));
+}

@@ -46,6 +46,7 @@ import Host.Variable;
 import Host.SetVariable;
 import Host.Complain;
 import Host.HostError;
+import Iso.BuildIso;
 import Host.Child;
 import Host.Start;
 import Host.Pieces;
@@ -409,6 +410,13 @@ int QuickTests() {
 }
 
 void Listed(string stage, ref Vector<Check> checks) {
+    let suite = Under("kernel/tests/hosted");
+    Tool(in [DriverProgram(), "build", suite], Root());
+    let program = Combine(Combine(suite, "build/slurb"), $"hosted{Exe()}");
+    foreach (line in Lines(in Listing(in [program, "--list"], stage))) {
+        let name = line.Trim();
+        if (name != "") { checks.Add(Check($"hosted {name}", [program.Copy(), name])); }
+    }
     DesktopChecks(stage, ref checks);
     RegressionChecks(stage, ref checks);
 }
@@ -424,17 +432,44 @@ void Cleared(string folder) {
 }
 
 class Options {
+    public string CheckName;
     public bool Test;
     public bool Full;
     public bool HostOnly;
     public bool CompilerOnly;
-    public Options() { Test = false; Full = false; HostOnly = false; CompilerOnly = false; }
+    public Options() { Test = false; Full = false; HostOnly = false; CompilerOnly = false; CheckName = ""; }
 }
 
-string Usage() => "usage: slurb run . [--test | --full-test] [--host-only] [--compiler-only]\n";
+string Usage() => "usage: slurb run . [--test | --full-test] [--host-only] [--compiler-only] | --check NAME\n";
+
+void CompilerChecks() {
+    foreach (package in ["compiler/bootstrap/tests", "compiler/first/tests"]) {
+        Tool(in [Driver(), "test", Under(package.Copy())], Root());
+    }
+    Tool(in [Driver(), "run", Under("compiler/tests/edition")], Root());
+    Tool(in [Driver(), "run", Under("compiler/tools/package")], Root());
+}
+
+void FullChecks(in Vector<string> objects) {
+    let mut command = Command(in [Driver(), "run", Under("kernel/tests/hosted"), "--all"]);
+    foreach (object in objects) { command.Add(object.Copy()); }
+    Tool(in command, Root());
+    Tool(in [Driver(), "run", Under("kernel/tests/boot"), "--self-test"], Root());
+    Tool(in [Driver(), "run", Under("desktop/reader"), "--test"], Root());
+    foreach (package in ["graphics", "gui", "keyboard", "desk", "apps", "scene", "vulkan", "viewer"]) {
+        Tool(in [Driver(), "test", Under($"desktop/{package}")], Root());
+    }
+    foreach (name in ["storage", "preview", "lifetime", "panels", "native", "presentation", "guides"]) {
+        Tool(in [Driver(), "run", Under("desktop/tests"), name.Copy()], Root());
+    }
+    Tool(in [Driver(), "run", Under("compiler/tests/regressions")], Root());
+}
 
 int Work(in Options options) {
     MakeFolders(Output());
+    if (options.CheckName != "") {
+        return Run(in [DriverProgram(), "run", Under("kernel/tests/hosted"), options.CheckName.Copy()], Root(), "", "", "", 0);
+    }
     if (options.Test && !options.Full) {
         Bootstrap(true, true);
         if (options.CompilerOnly) { return 0; }
@@ -443,12 +478,16 @@ int Work(in Options options) {
         return QuickTests();
     }
     Bootstrap(options.Full, false);
+    if (options.Full) { CompilerChecks(); }
     if (options.CompilerOnly) { return 0; }
-    _ = System(HostName());
+    let objects = System(HostName());
     Print($"{Shell()} {HashFile(Shell())}\n");
+    if (options.Full) { FullChecks(in objects); }
     if (!options.HostOnly) {
         MakeFolders(Efi());
         _ = System("uefi");
+        let image = BuildIso(Efi());
+        Print($"{image} {HashFile(image)}\n");
     }
     return 0;
 }
@@ -475,7 +514,13 @@ int Failed(AnyError error) {
 [OnUnhandled(Std.ReportUnhandled)]
 int Main(Vector<string> args) {
     let mut options = Options();
+    if (args.Count == 2 && args[0] == "--check" && args[1] != "") {
+        options.CheckName = args[1].Copy();
+        let checked = try Work(in options);
+        return checked catch (e) => Failed(e);
+    }
     foreach (word in args) {
+        if (word == "--help" || word == "-h") { Print(Usage()); return 0; }
         if (word == "--test") { options.Test = true; }
         else if (word == "--full-test") { options.Test = true; options.Full = true; }
         else if (word == "--host-only") { options.HostOnly = true; }

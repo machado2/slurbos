@@ -1,0 +1,188 @@
+// Check a trusted Slurb release archive in a fresh directory off the
+// source tree:
+//
+//     slurb run compiler/tests/installed [ARCHIVE]
+//
+// Without an archive it takes the one the packaging tool writes into
+// build/<host>. The unpacked toolchain must name its version, pass its
+// examples in every mode, and keep a client of a shared library safe
+// when the library is replaced.
+module Installed;
+import Host.Stop;
+import Host.PackError;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.Windows;
+import Host.Combine;
+import Host.Absolute;
+import Host.Parent;
+import Host.Leaf;
+import Host.Exists;
+import Host.IsFolder;
+import Host.CreateFolder;
+import Host.RemoveFile;
+import Host.RemoveTree;
+import Host.TempFolder;
+import Host.TempRoot;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.CopyFile;
+import Host.Bytes;
+import Host.Text;
+import Host.TextOf;
+import Host.FindBytes;
+import Host.SameBytes;
+import Host.HashOf;
+import Host.SetVariable;
+import Host.Complain;
+import Host.Outcome;
+import Host.TarFile;
+import Host.TarUnpack;
+import Checks.Must;
+import Checks.Ran;
+import Checks.Reason;
+
+string Name() => $"slurb-0.1-{HostName()}-x86_64";
+string Library() => Windows() ? "coords.dll" : "libcoords.so";
+
+// A path below a folder, from its parts with forward slashes.
+string Inside(string folder, string relative) {
+    let mut path = folder;
+    foreach (part in relative.Split("/")) { path = Combine(path, part); }
+    return path;
+}
+
+Vector<byte> Fixture(string name) => ReadFile(Inside(Under("compiler/tests/installed/fixtures"), name));
+
+bool Holds(in Vector<byte> data, string part) => FindBytes(in data, in Bytes(part), 0) >= 0;
+
+// A program of the unpacked toolchain, or a tool, in a folder. It must
+// end with the given status within ninety seconds.
+Outcome Run(string folder, in Vector<string> command, int status) => Ran(in command, folder, status, 90);
+
+// The text without the blanks and line ends after it.
+string Ending(in Vector<byte> data) {
+    let mut end = data.Count;
+    while (end > 0 && (data[end - 1] == 32 || (data[end - 1] >= 9 && data[end - 1] <= 13))) { end -= 1; }
+    return TextOf(in data, 0, end);
+}
+
+void Examples(string home, string driver) {
+    let version = Text(in Run(home, in [driver, "--version"], 0).Output).Trim();
+    Must(version == $"Slurb 0.1 ({HostName()}-x86_64)", $"the driver names its version as {version}");
+    Print($"{version}\n");
+    let source = "compiler/examples/inventory.slurb";
+    let output = Inside(home, $"compiler/examples/build/slurb/inventory{Exe()}");
+    Run(home, in [driver, "check", source], 0);
+    Must(!Exists(output), "a check left a program");
+    Run(home, in [driver, "test", "compiler/examples/recovery.slurb"], 0);
+    Run(home, in [driver, "build", "--debug", source], 0);
+    Must(Run(home, in [output], 0).Output.Count == 0, "the debug example printed something");
+    Must(Holds(in Run(home, in ["objdump", "--dwarf=info", output], 0).Output, "DW_TAG_subprogram"),
+        "the debug example names no subprogram");
+    Run(home, in [driver, "build", "--release", source], 0);
+    Must(Run(home, in [output], 0).Output.Count == 0, "the release example printed something");
+    Must(!Holds(in Run(home, in ["objdump", "-h", output], 0).Output, ".debug_line"), "the release example has debug lines");
+    Print("Examples passed in check, test, debug and release modes.\n");
+}
+
+// The client must print the two fields after the library's initializer
+// has run, which leaves a marker.
+void Accepted(string consumer, string image) {
+    let marker = Combine(consumer, "initialized");
+    let result = Run(consumer, in [image], 0);
+    Must(SameBytes(in result.Output, in Bytes("11 22\n")), $"the client printed {result.Said()}");
+    Must(Exists(marker) && SameBytes(in ReadFile(marker), in Bytes("ok")), "the library's initializer did not run");
+    RemoveFile(marker);
+}
+
+// The original client must observe the same fields with a compatible
+// replacement. An incompatible replacement must not run its initializer.
+void Replacements(string work, string driver) {
+    let provider = Combine(work, "coords");
+    let consumer = Combine(work, "old client");
+    Must(CreateFolder(provider) && CreateFolder(consumer), "cannot create the package folders");
+    WriteFile(Combine(provider, "slurb.toml"), in Fixture("coords.toml"));
+    WriteFile(Combine(consumer, "slurb.toml"), in Fixture("client.toml"));
+    WriteFile(Combine(consumer, "main.slurb"), in Fixture("main.slurb"));
+    let text = Text(in Fixture("pair.slurb"));
+    let source = Combine(provider, "pair.slurb");
+    WriteFile(source, in Bytes(text));
+    Run(consumer, in [driver, "build"], 0);
+    let image = Inside(consumer, $"build/slurb/app{Exe()}");
+    let library = Combine(Parent(image), Library());
+    let old = Combine(work, $"original-{Library()}");
+    CopyFile(library, old);
+    let marker = Combine(consumer, "initialized");
+    Accepted(consumer, image);
+    let swapped = text.Split("Left; public int Right;");
+    Must(swapped.Count == 2, "the library source has no fields to reorder");
+    let labels = ["Unused export", "Reordered fields"];
+    let replacements = [$"{text}public int Extra() => 9;\n", $"{swapped[0]}Right; public int Left;{swapped[1]}"];
+    let mut status = 0;
+    while (status < 2) {
+        WriteFile(source, in Bytes(replacements[status].Copy()));
+        Run(provider, in [driver, "build"], 0);
+        let fresh = Inside(provider, $"build/slurb/{Library()}");
+        let report = Run(work, in [driver, "abi", old, fresh], status);
+        Print($"\n{labels[status]}\n{Ending(in report.Output)}\n");
+        CopyFile(fresh, library);
+        if (status == 0) {
+            Must(Holds(in report.Output, "verdict  compatible"), "the report does not call the library compatible");
+            Accepted(consumer, image);
+            Print("The original client printed 11 22.\n");
+        } else {
+            Must(Holds(in report.Output, "verdict  incompatible"), "the report does not call the library incompatible");
+            let rejected = Run(consumer, in [image], 1);
+            Must(Holds(in rejected.Errors, "incompatible provider") && rejected.Output.Count == 0 && !Exists(marker),
+                $"the client did not reject the provider first: {rejected.Said()}{rejected.Complained()}");
+            Run(consumer, in [driver, "build"], 0);
+            Accepted(consumer, image);
+            Print("The original client rejected the provider before initialization. The rebuilt client printed 11 22.\n");
+        }
+        status += 1;
+    }
+}
+
+int Check(string archive, string work) {
+    TarUnpack(in TarFile(archive), work);
+    let home = Combine(work, Name());
+    Must(Exists(Combine(home, "README.md")) && !IsFolder(Combine(home, "README.md")), "the archive has no README.md");
+    Must(Exists(Combine(home, "LICENSE")) && !IsFolder(Combine(home, "LICENSE")), "the archive has no LICENSE");
+    let driver = Inside(home, $"bin/slurb{Exe()}");
+    Examples(home, driver);
+    Replacements(work, driver);
+    return 0;
+}
+
+int Failed(AnyError error) {
+    let reason = match error.As<PackError>() {
+        Some(pack) => pack.Message,
+        None => Reason(error),
+    };
+    Complain($"installed: {reason}\n");
+    return 1;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 1 || (args.Count == 1 && args[0].StartsWith("-"))) {
+        Complain("usage: slurb run compiler/tests/installed [ARCHIVE]\n");
+        return 2;
+    }
+    let archive = Absolute(args.Count == 1 ? args[0].Copy() : Combine(Output(), $"{Name()}.tar.gz"));
+    if (!Exists(archive) || IsFolder(archive)) {
+        Complain($"installed: {archive}: no such archive\n");
+        return 1;
+    }
+    Print($"{HashOf(in ReadFile(archive))}  {Leaf(archive)}\n");
+    // The unpacked driver uses the compiler beside it, not the one the
+    // source tree names.
+    SetVariable("SLURB_COMPILER", "");
+    let work = TempFolder(TempRoot(), "Slurb installation ");
+    let done = try Check(archive, work);
+    RemoveTree(work);
+    return done catch (e) => Failed(e);
+}

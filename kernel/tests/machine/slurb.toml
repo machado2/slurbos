@@ -1,0 +1,15 @@
+[package]
+name = "machine"
+version = "0.1.0"
+
+[[target]]
+name = "machine"
+kind = "exe"
+entry = "MachineTest.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb", "../../../compiler/host/sha256.slurb", "../../../compiler/host/binary.slurb", "../../../compiler/host/capture.slurb", "../../../compiler/driver/toolchain.slurb", "../../../compiler/kit/zlib.slurb", "../../../compiler/kit/png.slurb", "../../../compiler/kit/archive.slurb", "../../../compiler/kit/pattern.slurb", "../../../compiler/tests/clean/tree.slurb", "../models/screen.slurb", "../models/offline.slurb", "../boot/rig.slurb", "../boot/shell.slurb", "main.slurb", "guest.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb", "../../../compiler/kit/windows/talk.slurb", "../../../compiler/kit/windows/files.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb", "../../../compiler/kit/linux/talk.slurb", "../../../compiler/kit/linux/files.slurb"]

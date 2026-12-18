@@ -1,0 +1,181 @@
+module Measure;
+import Host.Stop;
+import Host.Samples;
+import Host.Lines;
+import Host.Words;
+import Host.Number;
+import Host.Under;
+import Host.Output;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Root;
+import Host.Tool;
+import Host.DriverProgram;
+import Host.Capture;
+import Host.Outcome;
+import Host.Exe;
+import Host.Text;
+import Host.Complain;
+
+void Require(bool condition, string message) { if (!condition) { fail Stop(message); } }
+
+long Value(string word) {
+    let n = Number(word);
+    Require(n >= 0, $"invalid measurement {word}");
+    return n;
+}
+
+string Ms(long us) {
+    let hundredths = (us + 5) / 10;
+    return $"{hundredths / 100}.{hundredths % 100 < 10 ? "0" : ""}{hundredths % 100}";
+}
+
+class Series {
+    public Vector<string> Names;
+    public Vector<long> Pixels;
+    public Series() { Names = Vector<string>(); Pixels = Vector<long>(); }
+}
+
+void Report(string name, in Vector<Vector<long>> rows) {
+    let mut times = "";
+    foreach (column in [2, 4, 5, 6, 7]) {
+        let mut sample = Samples();
+        foreach (row in rows) { sample.Add(row[column.Copy()].Copy()); }
+        times = $"{times} {Ms(sample.Rank(50))}";
+        if (column == 2) { times = $"{times} {Ms(sample.Rank(95))}"; }
+    }
+    let mut worst: long = 0;
+    let mut peak: long = 0;
+    let mut skipped: long = 0;
+    foreach (row in rows) {
+        if (row[3] > worst) { worst = row[3].Copy(); }
+        if (row[11] > peak) { peak = row[11].Copy(); }
+        skipped += row[10];
+    }
+    Print($"{name} {times} {worst}\n");
+    if (peak > 0) {
+        Print($"  upload {rows[0][8]} then {rows[24][8]}, read {rows[0][9]}, skipped {skipped}, peak {peak} bytes\n");
+    }
+}
+
+Series Frames(in Vector<byte> data, bool release) {
+    let fields = Words("prepare_us cpu_us provider_us differing_pixels setup_us commands_us queue_us import_us upload_bytes read_bytes skipped_texture_bytes retained_bytes reused");
+    let mut series = Series();
+    let mut rows = Vector<Vector<long>>();
+    Print("708 x 458, milliseconds excluding display. Provider, median, p95, setup, encode, queue, import, worst pixel count\n");
+    foreach (line in Lines(in data)) {
+        if (line.StartsWith("provider ")) {
+            Require(series.Names.Count == 0 || rows.Count == 25, "incomplete poses");
+            series.Names.Add(line.After("provider "));
+            rows = Vector<Vector<long>>();
+            continue;
+        }
+        let parts = Words(line.Copy());
+        Require(series.Names.Count > 0 && parts.Count == 28 && parts[0] == "frame" &&
+            Value(parts[1].Copy()) == (long)rows.Count && rows.Count < 25, $"malformed measurement {line}");
+        let mut row = Vector<long>();
+        let mut i = 0;
+        while (i < fields.Count) {
+            Require(parts[2 + 2 * i] == fields[i], $"missing {fields[i]}");
+            row.Add(Value(parts[3 + 2 * i].Copy()));
+            i += 1;
+        }
+        Require(row[4] + row[5] + row[6] + row[7] <= row[2], $"inconsistent times {line}");
+        if (series.Names.Count == 1) {
+            i = 3;
+            while (i < fields.Count) { Require(row[i] == 0, $"unexpected software measurement {line}"); i += 1; }
+        } else {
+            let warm = !release && rows.Count > 0;
+            let size = 708 * 458 * 4;
+            let texture = 288 * 96 * 4;
+            Require(row[9] == (long)size && row[12] == (long)(warm ? 1 : 0) &&
+                row[8] == (long)(816 + (warm ? 0 : texture)) && row[10] == (long)(warm ? texture : 0) &&
+                row[11] >= (long)(3 * size + texture) && row[11] <= 67108864 && row[3] <= 324, $"unexpected GPU result {line}");
+        }
+        series.Pixels.Add(row[3].Copy());
+        rows.Add(row);
+        if (rows.Count == 25) { Report(series.Names[series.Names.Count - 1].Copy(), in rows); }
+    }
+    Require(series.Names.Count > 0 && series.Names[0] == "CPU worker" && rows.Count == 25, "incomplete trial");
+    return series;
+}
+
+int Input(in Vector<byte> data, in Vector<string> names) {
+    let lines = Lines(in data);
+    Require(lines.Count == 52 && lines[0].StartsWith("device ") && lines[1] == "idle 250 0 0", "incomplete input timing run");
+    let device = lines[0].After("device ");
+    let scale = Value(device.Before(" "));
+    let provider = device.After(" ");
+    let mut known = names.Count == 0 || provider == "CPU";
+    foreach (name in names) { if (name == provider) { known = true; } }
+    Require(known && provider != "" && scale >= 25 && scale <= 400, "invalid scale or provider");
+    Print($"{provider} at {scale}%, idle 250 ms without redraw\n");
+    let mut smallest: long = 0;
+    foreach (action in ["turn", "menu"]) {
+        let turn = action == "turn";
+        let mut times = Samples();
+        let mut amounts = Samples();
+        let mut i = 0;
+        while (i < 25) {
+            let line = lines[(turn ? 2 : 27) + i].Copy();
+            let p = Words(line);
+            Require(p.Count == 7 && p[0] == action && Value(p[1].Copy()) == (long)i, $"invalid sequence {line}");
+            let delta = Value(p[3].Copy());
+            let sent = Value(p[6].Copy());
+            Require(delta > 0 && Value(p[4].Copy()) == (long)(turn ? 1 : 0) && Value(p[5].Copy()) >= (long)(turn ? 0 : 1)
+                && sent >= 4 * delta && sent % 4 == 0, $"unexpected input result {line}");
+            times.Add(Value(p[2].Copy()));
+            amounts.Add(sent);
+            i += 1;
+        }
+        if (turn) { smallest = amounts.Rank(1); }
+        else { Require(amounts.Rank(100) < smallest, "menu repaint did not reduce transfer size"); }
+        Print($"{action} median {Ms(times.Rank(50))} ms, p95 {Ms(times.Rank(95))} ms, {amounts.Median()} median bytes\n");
+    }
+    return (int)scale;
+}
+
+void Verify(string host) {
+    let folder = Under($"desktop/evidence/viewer/{host}");
+    Print($"{host}\n");
+    let kept = Frames(in ReadFile(Combine(folder, "viewer-measurements.txt")), false);
+    let cold = Frames(in ReadFile(Combine(folder, "viewer-release.txt")), true);
+    Require(kept.Names == cold.Names && kept.Pixels == cold.Pixels, "providers or reference counts changed with reuse");
+    foreach (scale in [100, 200]) {
+        Require(Input(in ReadFile(Combine(folder, $"viewer-input-{scale}.txt")), in kept.Names) == scale, "input scale changed");
+    }
+}
+
+void Work(in Vector<string> args) {
+    let mut built = false;
+    let mut mode = "--measure";
+    foreach (arg in args) {
+        if (arg == "--built") { built = true; }
+        else {
+            Require(mode == "--measure" && (arg == "--verify" || arg == "--release" || arg == "--input"), "choose one trial");
+            mode = arg.Copy();
+        }
+    }
+    if (mode == "--verify") { Verify("windows"); Verify("linux"); return; }
+    if (!built) { Tool(in [DriverProgram(), "build", Under("desktop/viewer"), "--target", "viewer-probe"], Root()); }
+    let result = Capture(in [Under($"desktop/viewer/build/slurb/viewer-probe{Exe()}"), mode], Root(), in Vector<byte>(), 180000);
+    Require(result.Status == 0, $"probe failed {result.Complained()}");
+    let mut name = mode == "--release" ? "release" : "measurements";
+    if (mode == "--input") { name = $"input-{Input(in result.Output, in Vector<string>())}"; }
+    else { _ = Frames(in result.Output, mode == "--release"); }
+    let path = Combine(Output(), $"viewer-{name}.txt");
+    WriteFile(path, in result.Output);
+    Print($"{path}\n");
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let done = try Work(in args);
+    done catch (e) => {
+        let msg = match e.As<Stop>() { Some(s) => s.Message, None => "cannot read or run viewer probe" };
+        Complain($"measure: {msg}\n");
+        return 1;
+    };
+    return 0;
+}

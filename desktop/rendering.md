@@ -238,7 +238,7 @@ Retention is limited to 64 MiB per device for the Vulkan memory allocations plus
 
 ### Measuring the viewer
 
-Run `python desktop/measure_viewer.py` on Windows or `python3 desktop/measure_viewer.py` on Linux. This [offline test](measure_viewer.py) builds the [probe](viewer/probe.slurb) and renders 25 fixed poses of a textured cube per provider. Add `--built --release` to repeat with the same executable and release the buffers after every pose. The two runs write `viewer-measurements.txt` and `viewer-release.txt` under `build/windows` or `build/linux`. Use `--verify` to recheck the [recorded samples](evidence/viewer) with Python alone.
+Run `slurb run desktop/measure_viewer`. This [offline test](measure_viewer) builds the [probe](viewer/probe.slurb) and renders 25 fixed poses of a textured cube per provider. Add `--built --release` to repeat with the same executable and release the buffers after every pose. The two runs write `viewer-measurements.txt` and `viewer-release.txt` under `build/windows` or `build/linux`. Use `--verify` to recheck the [recorded samples](evidence/viewer) with the Slurb measurement tool.
 
 These paired development runs use a 708 × 458 target. Times in milliseconds cover the request through completion of a CPU-readable image, including the first allocation. Recording, the independent CPU reference, pixel comparison, UI composition and display are outside that interval. The CPU rows give the variation between runs without Vulkan.
 

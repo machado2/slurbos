@@ -1,0 +1,8 @@
+
+module Layout;
+import Kernel.Aligned;
+public int Sum(int n) {
+    if (Aligned(8, 9) != 0) { return 999; }
+    if (n == 0) { return 0; }
+    return n + Sum(n - 1);
+}

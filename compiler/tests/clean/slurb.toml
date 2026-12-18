@@ -1,0 +1,20 @@
+# A source-only Linux build, repeated at two different absolute paths.
+# Both builds must give the same seed, compiler, kernel and images:
+#
+#     build/linux/slurb test compiler/tests/clean
+[package]
+name = "clean"
+version = "0.1.0"
+
+[[target]]
+name = "clean"
+kind = "test"
+entry = "Clean.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb",
+    "../../host/capture.slurb", "../../driver/toolchain.slurb", "../common.slurb", "tree.slurb", "clean.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb", "../../kit/windows/files.slurb", "../../kit/windows/talk.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb", "../../kit/linux/files.slurb", "../../kit/linux/talk.slurb"]

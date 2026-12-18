@@ -1,0 +1,15 @@
+[package]
+name = "speech"
+version = "0.1.0"
+
+[[target]]
+name = "speech"
+kind = "exe"
+entry = "Speech.Main"
+sources = ["../../compiler/host/text.slurb", "../../compiler/host/paths.slurb", "../../compiler/host/sha256.slurb", "../../compiler/host/binary.slurb", "../../compiler/host/capture.slurb", "../../compiler/driver/toolchain.slurb", "../../compiler/kit/zlib.slurb", "decoder.slurb", "speech.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../compiler/host/windows/host.slurb", "../../compiler/kit/windows/talk.slurb", "channel-windows.slurb", "windows.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../compiler/host/linux/host.slurb", "../../compiler/kit/linux/talk.slurb", "channel-linux.slurb", "linux.slurb"]

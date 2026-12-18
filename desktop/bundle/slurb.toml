@@ -1,0 +1,23 @@
+[package]
+name = "desktop-bundle"
+version = "0.1.0"
+
+[[target]]
+name = "bundle"
+kind = "exe"
+entry = "Bundle.Main"
+sources = ["../../compiler/host/text.slurb", "../../compiler/host/paths.slurb", "../../compiler/host/binary.slurb",
+    "../../compiler/host/sha256.slurb", "../../compiler/host/json.slurb", "../../compiler/host/toml.slurb",
+    "../../compiler/host/capture.slurb", "../../compiler/driver/toolchain.slurb",
+    "../../compiler/kit/zlib.slurb", "../../compiler/kit/archive.slurb",
+    "../checks/files.slurb", "../checks/run.slurb", "../checks/panels.slurb", "../checks/editors.slurb",
+    "guide.slurb", "stage.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../compiler/host/windows/host.slurb", "../../compiler/kit/windows/talk.slurb", "../../compiler/kit/windows/files.slurb",
+    "../checks/windows/native.slurb", "../checks/windows/app.slurb"]
+native = ["kernel32", "ws2_32", "user32"]
+[target.platform.linux]
+sources = ["../../compiler/host/linux/host.slurb", "../../compiler/kit/linux/talk.slurb", "../../compiler/kit/linux/files.slurb",
+    "../checks/linux/native.slurb", "../checks/linux/x11.slurb", "../checks/linux/app.slurb"]
+native = ["X11"]

@@ -15,7 +15,7 @@ Both VMs received keyboard events. A further `hello` after `halt` produced no ou
 
 ## Environment and replay
 
-The tests ran with the full suite, now `python build.py --full-test` on Windows and `python3 build.py --full-test` on Linux, including a run from a clean copy of the source tree. Both hosts used NASM 3.01 and produced identical assembly for compiler stages 2 and 3. Only the Windows-built ISO was used for the six guest boots. GNU ld 2.46 on Linux and MinGW ld 2.47 on Windows recorded different linker versions and PE checksums. Those were the only differences in the two EFI executables.
+The tests ran with the full suite, now `slurb run . --full-test` on Windows and `slurb run . --full-test` on Linux, including a run from a clean copy of the source tree. Both hosts used NASM 3.01 and produced identical assembly for compiler stages 2 and 3. Only the Windows-built ISO was used for the six guest boots. GNU ld 2.46 on Linux and MinGW ld 2.47 on Windows recorded different linker versions and PE checksums. Those were the only differences in the two EFI executables.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -25,10 +25,10 @@ The tests ran with the full suite, now `python build.py --full-test` on Windows 
 | Stage 3 compiler NASM on both hosts | `75deba8382031fc42c043b703397d98e884e633658fabb572edeaa37dc8ec9ee` |
 | Reference shell bytes | `f602f13fb6ce975546ad05af7961dc8e9e7abf7d96041742880d473f7e50b945` |
 
-The VMware tests used [virtual hardware version 20](../../image/SlurbOS.vmx), `vmrun` and `vmcli`. To repeat the tests, run `python kernel/tests/boot.py vmware` twice, then once with `--extra`.
+The VMware tests used [virtual hardware version 20](../../image/SlurbOS.vmx), `vmrun` and `vmcli`. To repeat the tests, run `slurb run kernel/tests/boot vmware` twice, then once with `--extra`.
 
 VirtualBox ran headless inside a disposable Linux 7.0.0-14 VM under QEMU/KVM in WSL2. The first attempt at nested CPU virtualization failed before booting the ISO. Successful runs used VirtualBox's own interpreter, EFI64, a PS/2 keyboard, VMSVGA with 16 MiB video RAM, IDE DVD and COM1 file output. The two reference runs used `VBoxManage` to create the VM. The extended run registered [SlurbOS.vbox](../../image/SlurbOS.vbox) and selected the interpreter. Both VM types had one CPU, 256 MiB RAM, Secure Boot off, no network and no hard disk.
 
-To repeat the VirtualBox tests, run `python3 kernel/tests/boot.py virtualbox --interpreter` twice, then once with `--extra`. The recorded runs used a shell in the temporary VM to call `VBoxManage`, send keyboard events, capture the screen and save the serial output. The Python runner issues equivalent commands. Hardware-accelerated VirtualBox remains unverified.
+To repeat the VirtualBox tests, run `slurb run kernel/tests/boot virtualbox --interpreter` twice, then once with `--extra`. The recorded runs used a shell in the temporary VM to call `VBoxManage`, send keyboard events, capture the screen and save the serial output. The Slurb runner issues equivalent commands. Hardware-accelerated VirtualBox remains unverified.
 
 The tests cover actual firmware handoff. They do not force a stale memory-map key or every CPU fault. See the [MVP guide](../../MVP.md) for the boundaries of the implementation.

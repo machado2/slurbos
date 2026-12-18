@@ -1,0 +1,187 @@
+// Renders that every host must reproduce, the heap of the editor across
+// runs, and the examples that draw without a display.
+module PreviewSuite;
+import Host.Bytes;
+import Host.Lossy;
+import Host.Under;
+import Host.HostName;
+import Host.Digits;
+import Host.Tail;
+import Host.Combine;
+import Host.Resuffixed;
+import Host.RemoveTree;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Outcome;
+import Host.CaptureWith;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Passes;
+import Checks.Workplace;
+import Checks.Empty;
+import Checks.Render;
+import Checks.Record;
+import Checks.Picture;
+import Checks.Drawing;
+import Checks.Layer;
+import Checks.Layers;
+import Checks.ReadDrawing;
+import Checks.ReadLayers;
+import Checks.ReadPng;
+import Checks.ReadPpm;
+import PngChecks.Packet;
+import PngChecks.Packed;
+import PngChecks.Usual;
+import Frames.FrameNames;
+import Frames.NativeFrame;
+import Panels.Offline;
+import Panels.Interactive;
+import Suite.Apps;
+import Suite.Viewer;
+import Suite.Installed;
+import Suite.Built;
+import Suite.Executable;
+import Suite.App;
+import Suite.Kept;
+import Suite.Build;
+import Suite.BuildApp;
+import Suite.VerifyPixels;
+
+void Typed(string program, string folder) {
+    Passes(in [program], folder, 30);
+    NativeFrame("keyboard", Combine(folder, "keyboard.ppm"));
+}
+
+public void Keyboard() {
+    let package = Under("desktop/keyboard");
+    Build("preview", package);
+    let folder = Workplace(Under("build"));
+    let done = try Typed(Executable("preview", Installed(package)), folder);
+    RemoveTree(folder);
+    done.OrPropagate();
+    Print("ABNT2 input and keyboard layout match the SlurbOS client frame\n");
+}
+
+void Harbor(string program, string work) {
+    Passes(in [program], work, 30);
+    let picture = Combine(work, "harbor.ppm");
+    VerifyPixels(picture, Render("Harbor"));
+    Expect(ReadPng(Combine(work, "harbor.png"), false).Same(in ReadPpm(picture)), "the harbor PNG differs from its PPM");
+}
+
+// Render the same source and the same padded frames on either host.
+// Keep failures on disk for inspection, independent of host settings.
+public void Preview() {
+    BuildApp("preview");
+    let drawing = Kept("cove.ppm");
+    let light = Kept("draw.ppm");
+    let contrast = Kept("contrast.ppm");
+    let conflict = Kept("save-as.ppm");
+    let large = Kept("large.ppm");
+    let menu = Kept("menu.ppm");
+    let layers = Kept("layers.ppm");
+    let editable = Kept("layers.sdraw");
+    let document = Kept("cove.sdraw");
+    Passes(in [App("preview"), drawing, light, contrast, document, conflict, large, menu, layers, editable], "", 30);
+    let saved = ReadDrawing(document);
+    let page = ReadPpm(drawing);
+    Expect(saved.Page.Same(in page) && saved.Notes.Count == 0, "the saved drawing differs from its render");
+    VerifyPixels(drawing, Render("Cove"));
+    VerifyPixels(light, Render("Draw"));
+    VerifyPixels(contrast, Render("Contrast"));
+    VerifyPixels(conflict, Render("SaveAs"));
+    VerifyPixels(large, Render("Enlarged"));
+    VerifyPixels(menu, Render("Menu"));
+    VerifyPixels(layers, Render("Layers"));
+    Expect(ReadLayers(editable).Items.Count == 3, "the editable drawing does not have three layers");
+    let package = Under("desktop/graphics");
+    Build("harbor", package);
+    let out = Installed(package);
+    let work = Workplace(out);
+    let done = try Harbor(Executable("harbor", out), work);
+    RemoveTree(work);
+    done.OrPropagate();
+    Build("viewer", Viewer());
+    let folder = Installed(Viewer());
+    let viewer = Executable("viewer", folder);
+    let cube = Combine(folder, $"{HostName()}-cube.ppm");
+    Passes(in [viewer, document, cube], "", 20);
+    let legacy = Combine(folder, $"{HostName()}-legacy.ppm");
+    Passes(in [viewer, drawing, legacy], "", 20);
+    let layered = Combine(folder, $"{HostName()}-layered.ppm");
+    Passes(in [viewer, editable, layered], "", 20);
+    let png = Combine(folder, $"{HostName()}-input.png");
+    let mut samples = Vector<int>();
+    samples.Reserve(page.Pixels.Count);
+    foreach (b in page.Pixels) { samples.Add((int)b); }
+    let packed = Packed(page.Width, page.Height, 2, 8, 1, in samples, Usual(), in Empty());
+    WriteFile(png, in packed.Image);
+    let imported = Combine(folder, $"{HostName()}-imported.ppm");
+    Passes(in [viewer, png, imported], "", 20);
+    let texture = ReadFile(cube);
+    Expect(texture == ReadFile(legacy) && texture == ReadFile(layered) && texture == ReadFile(imported),
+           "the viewer rendered the same drawing differently from its four forms");
+    VerifyPixels(cube, Render("Texture"));
+    BuildApp("references");
+    Passes(in [App("references"), Combine(Built(), HostName())], "", 20);
+    // Normal and enlarged text at the smallest valid form and editor sizes.
+    VerifyPixels(Kept("tight-coffee.ppm"), "0d8dce22a7baa0fe43ebb06859f0dd506229f07eeecb34317423ec6cf64a72cf");
+    VerifyPixels(Kept("tight-studio.ppm"), "b40f6c5c85c2f0266fb326706dfd473102cb77abfabcbde44e3cdb1e9c31939b");
+    VerifyPixels(Kept("larger-coffee.ppm"), "f4b4910eff381a63e27c05fd763cdc667cf1b6ad577787a57f98b5241f48bad3");
+    VerifyPixels(Kept("larger-studio.ppm"), "50c7461210016eedf09faae97bbc7466412b8b6ced99a372fa809c0c819f255f");
+    Passes(in [viewer, "--sample", Kept("model.ppm")], "", 20);
+    foreach (name in FrameNames()) {
+        if (name == "keyboard") {
+            Keyboard();  // this client has its own renderer and working directory
+            continue;
+        }
+        NativeFrame(name.Copy(), Kept($"{name}.ppm"));
+    }
+    Print("Shared guest and native client reference pixels passed.\n");
+}
+
+// What the editor reports of its heap after so many rounds.
+string Heap(string mode, int rounds) {
+    let command = [App("studio"), $"{rounds}"];
+    let result = CaptureWith(in command, "", in Empty(), 90000, "SLURB_HEAP", mode);
+    Expect(!result.Expired(), "the editor took longer than 90 s");
+    Expect(result.Status == 0, $"the editor exited with {result.Status}: {result.Complained()}");
+    return result.Complained().Trim();
+}
+
+public void Lifetime() {
+    BuildApp("studio");
+    // The runtime keeps process-wide registries. Compare with a warm registry
+    // so that each additional open/edit/redraw/close cycle has to release its
+    // own controls, handler captures, path masks and filename strings.
+    let once = Heap("count", 1);
+    let several = Heap("count", 4);
+    Expect(once.StartsWith("heap live ") && Digits(Tail(once, 10)) && once == several,
+           $"Draw heap changed across runs: {once} -> {several}");
+    _ = Heap("poison", 2);
+    Print($"Draw heap stayed at {Tail(once, 10)} live blocks after one and four runs.\n");
+}
+
+string Example(string name, string package) {
+    Build(name, package);
+    return Executable(name, Installed(package));
+}
+
+public void PanelChecks() {
+    let worker = Example("worker", Under("desktop/examples/events"));
+    let render = Example("snapshot", Under("desktop/examples/offscreen"));
+    let pair = Example("paired", Under("desktop/examples/offscreen"));
+    Offline(worker, render, pair);
+}
+
+public void Presentation() {
+    let greeting = Example("greeting", Under("desktop/examples"));
+    let pair = Example("placement-test", Under("desktop/examples"));
+    let render = Example("snapshot", Under("desktop/examples/offscreen"));
+    Interactive(greeting, render, pair);
+}
+
+public void Measure() {
+    BuildApp("draw-probe");
+    Passes(in [App("draw-probe"), "--measure"], "", 60);
+}

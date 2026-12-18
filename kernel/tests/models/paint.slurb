@@ -1,0 +1,161 @@
+// A model of programs/paint.slurb: the frame it leaves after a sequence of
+// input events, to check the kernel's frame hash and the pixels a window or
+// a guest screenshot shows.
+module Models;
+
+// The canvas starts below the bar of the ticker and ends above the palette.
+public int PaintTop() => 16;
+public int PaintBottom() => 728;
+public int Paper() => 0xf0f0f0;
+
+// The eight colours of the palette, left to right.
+public int Swatch(int index) {
+    let swatches = [0x000000, 0xffffff, 0xe03030, 0x30b040, 0x3060e0, 0xf0d020, 0xc040c0, 0x30c0c0];
+    return swatches[index].Copy();
+}
+
+// The empty canvas with its palette. The bar above it is black here.
+Vector<int> PaintBlank() {
+    let mut sheet = Vector<int>();
+    sheet.Reserve(Width() * Height());
+    let mut y = 0;
+    while (y < Height()) {
+        let colour = y < PaintTop() ? 0 : (y < PaintBottom() ? Paper() : 0xc8c8c8);
+        let mut x = 0;
+        while (x < Width()) { sheet.Add(colour); x += 1; }
+        y += 1;
+    }
+    let mut i = 0;
+    while (i < 8) {
+        y = 736;
+        while (y < 760) {
+            let mut x = 8 + i * 32;
+            while (x < 32 + i * 32) { sheet.Set(y * Width() + x, Swatch(i)); x += 1; }
+            y += 1;
+        }
+        i += 1;
+    }
+    return sheet;
+}
+
+public class Paint {
+    public Vector<int> Sheet;
+    public int X;
+    public int Y;
+    public int Colour;
+    public int Buttons;
+    int lastX;
+    int lastY;
+    public Paint() {
+        Sheet = PaintBlank();
+        X = 512; Y = 384; Colour = Swatch(0); Buttons = 0;
+        lastX = 512; lastY = 384;
+    }
+    public mut void Clear() { Sheet = PaintBlank(); }
+    mut void Dab(int x, int y, int colour) {
+        let mut row = Most(y - 3, PaintTop());
+        while (row < Least(y + 4, PaintBottom())) {
+            let mut column = Most(x - 3, 0);
+            while (column < Least(x + 4, Width())) { Sheet.Set(row * Width() + column, colour); column += 1; }
+            row += 1;
+        }
+    }
+    mut void Line(int x0, int y0, int x1, int y1, int colour) {
+        let dx = Distance(x1, x0);
+        let dy = Distance(y1, y0);
+        let sx = x1 > x0 ? 1 : -1;
+        let sy = y1 > y0 ? 1 : -1;
+        let mut x = x0;
+        let mut y = y0;
+        let mut error = dx - dy;
+        while (true) {
+            Dab(x, y, colour);
+            if (x == x1 && y == y1) { return; }
+            let twice = error * 2;
+            if (twice > -dy) { error -= dy; x += sx; }
+            if (twice < dx) { error += dx; y += sy; }
+        }
+    }
+    // A pointer report: bit 0 of the buttons draws, bit 1 erases.
+    public mut void Pointer(int x, int y, int buttons) {
+        let was = Buttons;
+        X = x; Y = y;
+        if (736 <= y && y < 760 && x >= 8 && (x - 8) % 32 < 24 && (x - 8) / 32 < 8) {
+            if ((buttons & 1) != 0 && (was & 1) == 0) { Colour = Swatch((x - 8) / 32); }
+        } else if ((buttons & 3) != 0) {
+            let colour = (buttons & 1) != 0 ? Colour : Paper();
+            if ((was & buttons & 3) != 0) { Line(lastX, lastY, x, y, colour); }
+            else { Line(x, y, x, y, colour); }
+        }
+        lastX = x; lastY = y;
+        Buttons = buttons;
+    }
+    // "c" clears the canvas and "1" to "8" pick a colour.
+    public mut void Key(int code) {
+        if (code == 99) { Clear(); }
+        else if (49 <= code && code <= 56) { Colour = Swatch(code - 49); }
+    }
+    public mut void Take(Event event) {
+        if (event.Kind == PointerKind()) { Pointer(event.X, event.Y, event.Buttons); }
+        else { Key(event.X); }
+    }
+    // What the screen shows, with the bar for the ticker's rounds.
+    public Vector<int> Frame(int rounds) {
+        let mut pixels = Sheet.Clone();
+        let marker = rounds * 2 % 992;
+        let mut y = 0;
+        while (y < PaintTop()) {
+            let mut x = 0;
+            while (x < Width()) {
+                let lit = rounds != 0 && marker <= x && x < marker + 32;
+                pixels.Set(y * Width() + x, y == 15 ? 0x505050 : (lit ? 0x40c0ff : 0x303030));
+                x += 1;
+            }
+            y += 1;
+        }
+        let mut dy = 0;
+        while (dy < 12) {
+            let mut dx = 0;
+            while (dx < 9) {
+                let c = Cursor(dx, dy);
+                if (c >= 0 && X + dx < Width() && Y + dy < Height()) { pixels.Set((Y + dy) * Width() + X + dx, c); }
+                dx += 1;
+            }
+            dy += 1;
+        }
+        return pixels;
+    }
+}
+
+// A stroke, a colour from the palette, a second stroke, an erased spot,
+// a colour from the keyboard and a last stroke.
+public Vector<Event> PaintEvents() {
+    let mut script = Script();
+    script.Pointer(100, 100, 0); script.Pointer(100, 100, 1); script.Pointer(300, 200, 1); script.Pointer(300, 200, 0);
+    script.Pointer(82, 745, 0); script.Pointer(82, 745, 1); script.Pointer(82, 745, 0);
+    script.Pointer(400, 400, 1); script.Pointer(600, 410, 1); script.Pointer(650, 500, 1); script.Pointer(650, 500, 0);
+    script.Pointer(610, 420, 2); script.Pointer(615, 430, 2); script.Pointer(615, 430, 0);
+    script.Key(53); script.Pointer(200, 600, 1); script.Pointer(900, 650, 1); script.Pointer(900, 650, 0);
+    script.Pointer(1000, 20, 0);
+    return script.Events;
+}
+
+public Paint PaintRun(in Vector<Event> events) {
+    let mut model = Paint();
+    foreach (event in events) { model.Take(event.Copy()); }
+    return model;
+}
+
+// The console lines a hosted kernel without a window reads: the events,
+// then "q" to quit.
+public Vector<byte> PaintScript(in Vector<Event> events) {
+    let mut lines = ScriptBytes(in events);
+    foreach (b in "k 113\n".Utf8Bytes()) { lines.Add(b); }
+    return lines;
+}
+
+// The hash of the frame paint leaves after the events.
+public long PaintHash(in Vector<Event> events) {
+    let model = PaintRun(in events);
+    return FrameHash(in model.Frame(0));
+}

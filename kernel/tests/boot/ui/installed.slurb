@@ -1,0 +1,95 @@
+module Rig;
+
+void Catalog(ref Guest g, string name, bool only) {
+    let mut shot = g.Look($"{name}-catalog");
+    while (At(in shot.Pixels, 84, 84) != 0x3060a0 || At(in shot.Pixels, 84, 110) != 0xf7f8fa ||
+           At(in shot.Pixels, 109, 194) != 0xd2edea) { g.Again(ref shot); }
+    if (only) { Expect(At(in shot.Pixels, 109, 242) == 0xf7f8fa, "unexpected terminal program"); }
+    g.Press(13);
+}
+
+void CloseApp(ref Guest g, string name) {
+    g.Ctrl("w");
+    let mut shot = g.Look($"{name}-closed");
+    while (!PickEmpty(in shot.Pixels)) { g.Again(ref shot); }
+    g.Press(27);
+    g.Leave();
+}
+
+int Swatch(ref Guest g, string name, int colour, int wanted) {
+    let mut shot = g.LookFor(name, 45);
+    while (true) {
+        let n = CountOf(in shot.Pixels, colour);
+        if (wanted == 0 ? n > 26000 : n == wanted) {
+            if (colour == 0xe15744) { Expect(CountOf(in shot.Pixels, 0x0c7e77) == 0, "stale swatch"); }
+            return n;
+        }
+        g.Again(ref shot);
+    }
+}
+
+void Palette(ref Guest g) {
+    foreach (line in ["mkdir Apps/Colors", "mkdir Apps/Colors/Libraries", "install Palette Apps/Colors/Run"]) { _ = g.Command(line.Copy()); }
+    Expect(g.Command("libraries Apps/Colors").Contains("missing library"), "missing dependency");
+    _ = g.Command("install Swatches Apps/Colors/Libraries/Swatches");
+    let listing = g.Command("libraries Apps/Colors");
+    foreach (part in ["Palette -> /Apps/Colors/Run", "Runtime -> SlurbOS/Runtime", "Swatches -> /Apps/Colors/Libraries/Swatches", "Toolkit -> SlurbOS/Toolkit"]) {
+        Expect(listing.Contains(part.Copy()), listing);
+    }
+    let mut pages = g.Command("pages");
+    g.Desktop(); AppMenu(ref g, "palette"); g.Tap("i"); Catalog(ref g, "palette", false);
+    let count = Swatch(ref g, "palette-teal", 0x0c7e77, 0);
+    g.Press(14); _ = Swatch(ref g, "palette-coral", 0xe15744, count);
+    g.Press(14); _ = Swatch(ref g, "palette-indigo", 0x504fb5, count);
+    CloseApp(ref g, "palette");
+    Expect(g.Command("pages") == pages, "palette pages");
+    _ = g.Command("install localpalette Apps/Colors/Run");
+    Expect(g.Command("libraries Apps/Colors").Contains("missing library"), "implicit fallback");
+    _ = g.Command("install Toolkit Apps/Colors/Libraries/Toolkit");
+    Expect(g.Command("libraries Apps/Colors").Contains("Toolkit -> /Apps/Colors/Libraries/Toolkit"), "private library");
+    pages = g.Command("pages");
+    let at = g.Mark(); g.Send("run Apps/Colors"); g.Connect();
+    _ = Swatch(ref g, "local-teal", 0x0c7e77, count);
+    g.Click(109, 216); _ = Swatch(ref g, "local-coral", 0xe15744, count);
+    g.Ctrl("w"); Await(g.Log, "\n> ", 30, at); g.Close();
+    Expect(!Said(g.Log, at).Contains("exit ") && g.Command("pages") == pages, "local palette");
+    foreach (line in ["install Swatches Apps/Colors/Libraries/Toolkit", "install Palette Apps/Colors/Run"]) {
+        _ = g.Command(line.Copy());
+        Expect(g.Command("libraries Apps/Colors").Contains("wrong module"), "wrong toolkit");
+    }
+    _ = g.Command("rm Apps/Colors/Libraries/Toolkit");
+    Expect(g.Command("libraries Apps/Colors").Contains("Toolkit -> SlurbOS/Toolkit"), "shared toolkit");
+    Expect(g.Command("removeapp Apps/Colors").Contains("application removed"), "removeapp");
+}
+
+Vector<int> Toolbar(ref Guest g, string label, bool large) {
+    let mut shot = g.LookFor(label, 45);
+    while (!PageTitle(in shot.Pixels, "Untitled", false, "") || At(in shot.Pixels, 994, 708) != 0xf7f8fa ||
+        At(in shot.Pixels, 142, large ? 205 : 155) != 0xd2edea || (label == "enlarged" && At(in shot.Pixels, 287, 532) != 0xffffff)) {
+        g.Again(ref shot);
+    }
+    return Area(in shot.Pixels, 19, 181, 48, 316, 1);
+}
+
+void InstalledSession(ref Guest g) {
+    _ = g.Command("mkdir Apps"); _ = g.Command("write keyboard.cfg SLK1-00");
+    Palette(ref g);
+    _ = g.Command("mkdir Apps/Paint"); _ = g.Command("install reader Apps/reader"); _ = g.Command("install studio Apps/Paint/Run");
+    g.Account(); _ = g.Command("write keyboard.cfg SLK1-00"); _ = g.Command("write secret private");
+    let pages = g.Command("pages");
+    g.Desktop(); AppMenu(ref g, "first"); g.Click(855, 398); Catalog(ref g, "first", true);
+    let original = Toolbar(ref g, "first-window", false);
+    foreach (index in [1, 2, 3, 4]) { g.CtrlShift("I"); }
+    let enlarged = Toolbar(ref g, "enlarged", true);
+    CloseApp(ref g, "first");
+    Expect(original != enlarged && g.Command("pages") == pages, "toolbar or pages");
+    Expect(g.Command("permissions").Contains("no grants"), "unexpected grant");
+    Expect(g.Command("launch read /Apps/Paint secret").Contains("access denied"), "access");
+    Expect(g.Command("apps clear").Contains("index cleared"), "index");
+    g.Desktop(); AppMenu(ref g, "again"); g.Tap("i"); Catalog(ref g, "again", true);
+    Expect(Toolbar(ref g, "again-window", true) == enlarged, "lost preferences");
+    CloseApp(ref g, "again");
+    Expect(g.Command("pages") == pages && g.Command("permissions").Contains("no grants") &&
+        g.Command("cat secret").Contains("private"), "application isolation");
+    g.Halt();
+}

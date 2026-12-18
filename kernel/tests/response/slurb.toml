@@ -1,0 +1,15 @@
+[package]
+name = "response"
+version = "0.1.0"
+
+[[target]]
+name = "response"
+kind = "exe"
+entry = "Response.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb", "../../../compiler/host/sha256.slurb", "../../../compiler/host/binary.slurb", "../../../compiler/host/capture.slurb", "../../../compiler/driver/toolchain.slurb", "../../../compiler/host/json.slurb", "../../../compiler/kit/samples.slurb", "../../../compiler/kit/pattern.slurb", "../../../compiler/kit/zlib.slurb", "../../image/system.slurb", "../../image/iso.slurb", "../../../desktop/guest/flat.slurb", "../../../compiler/kit/png.slurb", "../models/screen.slurb", "../boot/rig.slurb", "../boot/media.slurb", "../boot/fixture.slurb", "../boot/vmware.slurb", "fixture.slurb", "machine.slurb", "results.slurb", "sharing.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb", "../../../compiler/kit/windows/talk.slurb", "../../../compiler/kit/windows/files.slurb"]
+native = ["kernel32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb", "../../../compiler/kit/linux/talk.slurb", "../../../compiler/kit/linux/files.slurb"]

@@ -1,0 +1,375 @@
+module Rig;
+import Host.HashOf;
+import Models.Canvas;
+import Models.Font;
+
+string StudioResult(in Guest g, int before, string ending) {
+    Await(g.Log, ending, 45, before);
+    return SaidUnix(g.Log, before);
+}
+
+Vector<int> Sample(in Guest g, string name, int x, int y, int colour) {
+    let mut shot = g.Look(name);
+    while (At(in shot.Pixels, x, y) != colour) { g.Again(ref shot); }
+    return shot.Pixels;
+}
+
+void DocumentTitle(ref Guest g, string name, string label, bool dirty) {
+    g.Move(320, 40, 0);
+    let mut expected = Canvas(224, 16, 0x3060a0);
+    expected.Write(in Font(), 0, 0, $"{dirty ? "* " : ""}Slurb Draw - {label}", 0xffffff);
+    let mut shot = g.Look(name);
+    while (Area(in shot.Pixels, 19, 243, 36, 52, 1) != expected.Pixels) { g.Again(ref shot); }
+}
+
+void StudioClick(ref Guest g, int x, int y) {
+    g.Move(x, y, 0); Timer.Sleep(180); g.Move(x, y, 1); Timer.Sleep(180);
+    g.Move(x, y, 0); Timer.Sleep(180); g.Move(110, 40, 0); Timer.Sleep(180);
+}
+
+void StudioToolbar(in Guest g, string name, bool large) {
+    let expected = large ? "1ea24cf0795ab99f3dcd8c4d0051aabb60fe0959f16c53f268298e5ed462084b" :
+        "17d5c752413c06922dc30c316f6ab8dccbb21d1f5c67ebea749d27640d2d29bf";
+    let mut shot = g.Look(name);
+    while (true) {
+        let mut bytes = Vector<byte>();
+        foreach (pixel in Area(in shot.Pixels, 19, 181, 58, 315, 1)) {
+            bytes.Add((byte)(pixel >> 16)); bytes.Add((byte)(pixel >> 8)); bytes.Add((byte)pixel);
+        }
+        shot.Note = HashOf(in bytes);
+        if (shot.Note == expected) { return; }
+        g.Again(ref shot);
+    }
+}
+
+void Identify(in Guest g, string message, string code, string outcome) {
+    let reply = g.Coded(message, code);
+    Expect(reply.EndsWith($"{outcome}\n> ") && !reply.Contains(code), message);
+}
+
+void StudioSession(ref Guest g, bool permissions) {
+    if (permissions) {
+        let pages = g.Command("pages");
+        foreach (item2 in ["mkdir art", "touch art/page", "touch other", "install studio"]) {
+            let line = item2.Copy();
+            Reply(in g, line, "");
+        }
+        Reply(in g, "allow edit studio art", "edit access for this session\n");
+        Reply(in g, "permissions", "studio edit art/ [session]\n");
+        Reply(in g, "launch edit studio other", "access denied\n");
+        Reply(in g, "cp studio art/copy", "");
+        Reply(in g, "launch edit art/copy art/page", "access denied\n");
+        Reply(in g, "mv studio pad", "");
+        Reply(in g, "permissions", "pad edit art/ [session]\n");
+        g.Connect();
+        let mut before = g.Mark();
+        g.Send("launch edit pad art/page");
+        _ = StudioResult(in g, before, "studio ready\n");
+        _ = Sample(in g, "grant-empty", 556, 380, 0xffffff);
+        StudioClick(ref g, 556, 380);
+        _ = Sample(in g, "grant-mark", 556, 380, 0x183242);
+        g.Ctrl("s");
+        _ = StudioResult(in g, before, "studio saved drawing\n");
+        DocumentTitle(ref g, "grant-saved", "Drawing.sdraw", false);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("studio saved drawing\n> "), "unexpected Studio response");
+        Expect(g.Command("pages") == pages, "pages");
+        Reply(in g, "revoke pad art", "access revoked\n");
+        Reply(in g, "launch edit pad art/page", "access denied\n");
+        Reply(in g, "allow read pad art/page", "read access for this session\n");
+        Reply(in g, "launch edit pad art/page", "access denied\n");
+        before = g.Mark();
+        g.Send("launch read pad art/page");
+        _ = StudioResult(in g, before, "studio ready\n");
+        _ = Sample(in g, "grant-reopened", 556, 380, 0x183242);
+        g.Ctrl("s");
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("studio opened drawing\nstudio ready\n> "), "unexpected Studio response");
+        Expect(g.Command("pages") == pages, "pages");
+        Reply(in g, "rm pad", "");
+        Reply(in g, "mv art/copy pad", "");
+        Reply(in g, "launch read pad art/page", "access denied\n");
+        Reply(in g, "permissions", "<removed> read art/page [stale]\n");
+        Reply(in g, "revoke all", "grants revoked\n");
+        Reply(in g, "permissions", "no grants\n");
+        Reply(in g, "mkdir Apps", "");
+        Reply(in g, "mv pad Apps", "");
+        Identify(in g, "setowner op", "7251", "session operator enabled");
+        Identify(in g, "adduser ana", "1011", "local session account added");
+        Identify(in g, "adduser bia", "3421", "local session account added");
+        Reply(in g, "lock", "locked\n");
+        Identify(in g, "login ana", "1011", "signed in as ana");
+        Reply(in g, "mkdir art", "");
+        Reply(in g, "touch art/page", "");
+        Reply(in g, "allow edit /Apps/pad art", "edit access for this session\n");
+        before = g.Mark();
+        g.Send("launch edit /Apps/pad art/page");
+        _ = StudioResult(in g, before, "studio ready\n");
+        _ = Sample(in g, "ana-empty", 556, 380, 0xffffff);
+        StudioClick(ref g, 556, 380);
+        _ = Sample(in g, "ana-ink", 556, 380, 0x183242);
+        g.Ctrl("s");
+        _ = StudioResult(in g, before, "studio saved drawing\n");
+        DocumentTitle(ref g, "ana-saved", "Drawing.sdraw", false);
+        foreach (item2 in [0, 1, 2, 3]) {
+            g.CtrlShift("I");
+            Timer.Sleep(200);
+        }
+        StudioToolbar(in g, "ana-large", true);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("studio saved drawing\n> "), "unexpected Studio response");
+        Reply(in g, "lock", "locked\n");
+        Identify(in g, "login bia", "1011", "sign-in failed");
+        Identify(in g, "login bia", "3421", "signed in as bia");
+        Reply(in g, "mkdir art", "");
+        Reply(in g, "touch art/page", "");
+        Reply(in g, "permissions", "no grants\n");
+        Reply(in g, "launch edit /Apps/pad art/page", "access denied\n");
+        Reply(in g, "cat ../ana/art/page", "invalid path or file kind\n");
+        Reply(in g, "allow read /Apps/pad art/page", "read access for this session\n");
+        before = g.Mark();
+        g.Send("launch read /Apps/pad art/page");
+        _ = StudioResult(in g, before, "studio ready\n");
+        _ = Sample(in g, "bia-empty", 556, 380, 0xffffff);
+        StudioToolbar(in g, "bia-normal", false);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("studio ready\n> "), "unexpected Studio response");
+        Reply(in g, "logout", "signed out\n");
+        Identify(in g, "login ana", "1011", "signed in as ana");
+        before = g.Mark();
+        g.Send("launch edit /Apps/pad art/page");
+        _ = StudioResult(in g, before, "studio ready\n");
+        StudioToolbar(in g, "ana-private-size", true);
+        g.CtrlShift("I");
+        StudioToolbar(in g, "ana-reset", false);
+        _ = Sample(in g, "ana-reopened", 556, 380, 0x183242);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("studio ready\n> "), "unexpected Studio response");
+        Reply(in g, "logout", "signed out\n");
+        Identify(in g, "login ana", "1011", "signed in as ana");
+        Reply(in g, "permissions", "Apps/pad edit Users/ana/art/ [session]\n");
+        Reply(in g, "revoke all", "grants revoked\n");
+        Reply(in g, "logout", "signed out\n");
+        Identify(in g, "login ana", "1011", "signed in as ana");
+        Reply(in g, "launch edit /Apps/pad art/page", "access denied\n");
+        Expect(g.Command("pages") == pages, "pages");
+        g.Close();
+        g.Halt();
+        return;
+    }
+    Expect(g.Command("touch page") == "touch page\n> ", "touch page");
+    Expect(g.Command("touch empty") == "touch empty\n> ", "touch empty");
+    Expect(g.Command("runrw iocheck empty") == "runrw iocheck empty\n> ", "runrw iocheck empty");
+    Expect(g.Command("cat empty") == "cat empty\nOK\n> ", "cat empty");
+    Expect(g.Command("touch output") == "touch output\n> ", "touch output");
+    Expect(g.Command("touch copy") == "touch copy\n> ", "touch copy");
+    Expect(g.Command("touch backup") == "touch backup\n> ", "touch backup");
+    foreach (item1 in ["studio page page", "studio page empty", "studio page missing", "studio page copy extra", "studio page copy page", "studio page copy copy", "studio page copy empty"]) {
+        let invalid = item1.Copy();
+        Expect(g.Command(invalid) == $"{invalid}\ninvalid file grant\n> ", "invalid");
+    }
+    let pages = g.Command("pages");
+    g.Connect();
+    foreach (item1 in [false, true]) {
+        let reopen = item1;
+        let mut before = g.Mark();
+        let launch = (reopen ? "studio page copy backup" : "studio page output");
+        g.Send(launch);
+        let mut reply = StudioResult(in g, before, "studio ready\n");
+        Expect(reply == $"{launch}\n{reopen ? "studio opened drawing\n" : ""}studio ready\n", "studio startup");
+        g.Move(514, 382, 0);
+        Timer.Sleep(250);
+        g.Move(110, 40, 0);
+        Timer.Sleep(300);
+        if (!reopen) {
+            CheckClient(in Sample(in g, "new", 556, 380, 0xffffff), "export");
+            foreach (item3 in [0, 1, 2, 3]) {
+                g.CtrlShift("I");
+                Timer.Sleep(180);
+            }
+            ClientFrame(in g, "export200"); g.CtrlShift("I"); ClientFrame(in g, "export");
+            g.Press(108);
+            g.Move(416, 310, 0); Timer.Sleep(180);
+            g.Move(416, 310, 1); Timer.Sleep(180);
+            g.Move(696, 450, 1); Timer.Sleep(180);
+            g.Move(696, 450, 0); Timer.Sleep(180);
+            _ = Sample(in g, "line", 556, 380, 0x183242);
+            g.Ctrl("z");
+            _ = Sample(in g, "undo", 556, 380, 0xffffff);
+            g.Ctrl("y");
+            _ = Sample(in g, "redo", 556, 380, 0x183242);
+            g.Ctrl("w");
+            _ = Sample(in g, "close", 400, 300, 0xa9afb4);
+            g.Press(27);
+            _ = Sample(in g, "cancelled", 556, 380, 0x183242);
+            StudioClick(ref g, 662, 84);
+            _ = Sample(in g, "scratch", 556, 380, 0xffffff);
+            g.Ctrl("k");
+            _ = Sample(in g, "original", 556, 380, 0x183242);
+            g.Ctrl("k");
+            _ = Sample(in g, "returned", 556, 380, 0xffffff);
+            StudioClick(ref g, 556, 380);
+            _ = Sample(in g, "pencil", 556, 380, 0x183242);
+            g.Ctrl("s");
+            g.Ctrl("e");
+            g.Ctrl("z");
+            _ = Sample(in g, "scratch-undo", 556, 380, 0xffffff);
+            g.Ctrl("w");
+            _ = Sample(in g, "resumed", 556, 380, 0x183242);
+            Expect(!SaidUnix(g.Log, before).Contains("studio saved"), "unexpected Studio response");
+            Expect(!SaidUnix(g.Log, before).Contains("studio exported"), "unexpected Studio response");
+            g.Press(43);
+            _ = Sample(in g, "zoom", 245, 270, 0xffffff);
+            g.Press(48);
+            _ = Sample(in g, "actual", 556, 380, 0x183242);
+            g.Press(101);
+            StudioClick(ref g, 556, 380);
+            _ = Sample(in g, "erase", 556, 380, 0xffffff);
+            g.Ctrl("z");
+            _ = Sample(in g, "restored", 556, 380, 0x183242);
+            g.Ctrl("e");
+            _ = StudioResult(in g, before, "studio exported png\n");
+            Timer.Sleep(350);
+            _ = g.Picture("exported");
+            g.Ctrl("s");
+            _ = StudioResult(in g, before, "studio saved drawing\n");
+            Timer.Sleep(400);
+            _ = g.Picture("saved");
+        } else {
+            _ = Sample(in g, "reopened", 556, 380, 0x183242);
+            g.Ctrl("e");
+            _ = StudioResult(in g, before, "studio exported png\n");
+            Timer.Sleep(300);
+            StudioClick(ref g, 744, 85);
+            _ = Sample(in g, "copy-dialog", 400, 300, 0xa9afb4);
+            g.Press(27);
+            _ = Sample(in g, "copy-cancelled", 556, 380, 0x183242);
+            DocumentTitle(ref g, "original-title", "Drawing.sdraw", false);
+            Expect(!SaidUnix(g.Log, before).Contains("studio saved"), "unexpected Studio response");
+            StudioClick(ref g, 744, 85);
+            _ = Sample(in g, "copy-retry", 400, 300, 0xa9afb4);
+            g.Press(13);
+            _ = StudioResult(in g, before, "studio saved copy\n");
+            _ = Sample(in g, "copy", 556, 380, 0x183242);
+            DocumentTitle(ref g, "copy-title", "Copy.sdraw", false);
+            StudioClick(ref g, 516, 453);
+            _ = Sample(in g, "copy-edited", 516, 453, 0x183242);
+            DocumentTitle(ref g, "dirty-title", "Copy.sdraw", true);
+            g.Ctrl("s");
+            _ = StudioResult(in g, before, "studio saved drawing\n");
+            DocumentTitle(ref g, "saved-title", "Copy.sdraw", false);
+            Timer.Sleep(350);
+        }
+        g.Ctrl("w");
+        reply = StudioResult(in g, before, "\n> ");
+        Expect(reply.EndsWith("windows 0, studio 0\n> "), "unexpected Studio response");
+        if (!reopen) {
+            Expect(g.Command("cp page proof") == "cp page proof\n> ", "cp page proof");
+            Expect(g.Command("studio page output") == "studio page output\ninvalid file grant\n> ", "studio page output");
+            Expect(g.Command("cmp copy output") == "cmp copy output\ndifferent\n> ", "cmp copy output");
+        } else {
+            Expect(g.Command("cmp copy output") == "cmp copy output\nequal\n> ", "cmp copy output");
+            Expect(g.Command("cmp backup proof") == "cmp backup proof\ndifferent\n> ", "cmp backup proof");
+        }
+        Expect(g.Command("cmp page proof") == "cmp page proof\nequal\n> ", "cmp page proof");
+        Expect(g.Command("pages") == pages, "pages");
+    }
+    let mut before = g.Mark();
+    g.Send("studio backup");
+    _ = StudioResult(in g, before, "studio ready\n");
+    _ = Sample(in g, "copy-reopened", 516, 453, 0x183242);
+    _ = Sample(in g, "copy-line", 556, 380, 0x183242);
+    g.Ctrl("w");
+    Expect(StudioResult(in g, before, "\n> ").EndsWith("windows 0, studio 0\n> "), "unexpected Studio response");
+    Expect(g.Command("pages") == pages, "pages");
+    Expect(g.Command("touch layers") == "touch layers\n> ", "touch layers");
+    Expect(g.Command("touch merged") == "touch merged\n> ", "touch merged");
+    Expect(g.Command("touch alpha") == "touch alpha\n> ", "touch alpha");
+    foreach (item1 in [false, true]) {
+        let opened = item1;
+        before = g.Mark();
+        g.Send((opened ? "studio layers alpha" : "studio layers merged"));
+        let response = StudioResult(in g, before, "studio ready\n");
+        Expect(response.Contains("studio opened drawing\n") == opened, "unexpected Studio response");
+        g.CtrlShift("L");
+        Timer.Sleep(500);
+        if (!opened) {
+            StudioClick(ref g, 880, 142);
+            DocumentTitle(ref g, "layer-added", "Drawing.sdraw", true);
+            StudioClick(ref g, 469, 400);
+            _ = Sample(in g, "layer-ink", 469, 400, 0x183242);
+            foreach (item3 in [true, false]) {
+                let discard = item3;
+                g.Move(989, 622, 0); Timer.Sleep(180);
+                g.Move(989, 622, 1); Timer.Sleep(180);
+                g.Move(760, 622, 1); Timer.Sleep(180);
+                _ = Sample(in g, "layer-clear-preview", 469, 400, 0xffffff);
+                g.Move(875, 622, 1);
+                _ = Sample(in g, "layer-half-preview", 469, 400, 0x8b98a0);
+                if (discard) {
+                    g.Press(27);
+                    _ = Sample(in g, "layer-cancel-preview", 469, 400, 0x183242);
+                }
+                g.Move(875, 622, 0);
+                Timer.Sleep(250);
+                if (!discard) {
+                    _ = Sample(in g, "layer-half", 469, 400, 0x8b98a0);
+                    g.Ctrl("z");
+                }
+                _ = Sample(in g, "layer-drag-reset", 469, 400, 0x183242);
+            }
+            StudioClick(ref g, 867, 658);
+        }
+        _ = Sample(in g, (opened ? "layer-reopened" : "layer-opacity"), 469, 400, 0x243d4c);
+        StudioClick(ref g, 767, 193);
+        _ = Sample(in g, "layer-hidden", 469, 400, 0xffffff);
+        g.Ctrl("z");
+        _ = Sample(in g, "layer-visible", 469, 400, 0x243d4c);
+        if (!opened) {
+            g.Ctrl("s");
+            _ = StudioResult(in g, before, "studio saved drawing\n");
+            g.Ctrl("e");
+            _ = StudioResult(in g, before, "studio exported png\n");
+        } else {
+            StudioClick(ref g, 767, 245);
+            DocumentTitle(ref g, "layer-alpha", "Drawing.sdraw", true);
+            g.Ctrl("e");
+            _ = StudioResult(in g, before, "studio exported png\n");
+            g.Ctrl("z");
+        }
+        DocumentTitle(ref g, "layer-clean", "Drawing.sdraw", false);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("windows 0, studio 0\n> "), "unexpected Studio response");
+        Expect(g.Command("pages") == pages, "pages");
+    }
+    Expect(g.Command("cmp layers merged") == "cmp layers merged\ndifferent\n> ", "cmp layers merged");
+    Expect(g.Command("cmp merged alpha") == "cmp merged alpha\ndifferent\n> ", "cmp merged alpha");
+    foreach (item1 in [false, true]) {
+        let opened = item1;
+        before = g.Mark();
+        g.Send("studio layers");
+        _ = StudioResult(in g, before, "studio ready\n");
+        g.CtrlShift("L");
+        Timer.Sleep(450);
+        if (!opened) {
+            foreach (item3 in [0, 1, 2]) {
+                StudioClick(ref g, 880, 142);
+            }
+            StudioClick(ref g, 529, 425);
+            _ = Sample(in g, "multi-block-ink", 529, 425, 0x183242);
+            g.Ctrl("s");
+            g.Ctrl("z");
+            _ = Sample(in g, "multi-block-undo", 529, 425, 0xffffff);
+            _ = StudioResult(in g, before, "studio saved drawing\n");
+            DocumentTitle(ref g, "multi-block-dirty", "Drawing.sdraw", true);
+            g.Ctrl("y");
+        }
+        _ = Sample(in g, (opened ? "multi-block-reopened" : "multi-block-redo"), 529, 425, 0x183242);
+        DocumentTitle(ref g, "multi-block-clean", "Drawing.sdraw", false);
+        g.Ctrl("w");
+        Expect(StudioResult(in g, before, "\n> ").EndsWith("windows 0, studio 0\n> "), "unexpected Studio response");
+        Expect(g.Command("pages") == pages, "pages");
+    }
+    g.Close();
+    g.Halt();
+}

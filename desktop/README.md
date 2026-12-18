@@ -8,37 +8,37 @@ To install an application in SlurbOS, see [offline application folders](installa
 
 ## Portable examples
 
-`python desktop/bundle.py` builds and verifies a local package for the current host after the compiler has been built. On Linux use `python3`. Extract the whole archive into a writable folder. The apps load the Slurb runtime and libraries from beside their executable. They need no compiler or separately installed fonts.
+`slurb run desktop/bundle` builds and verifies a local package for the current host after the compiler has been built. Extract the whole archive into a writable folder. The apps load the Slurb runtime and libraries from beside their executable. They need no compiler or separately installed fonts.
 
 | Host | Local archive | Open the editable example from the extracted `SlurbDesktop` folder |
 | --- | --- | --- |
 | Windows x64 | `build/windows/slurb-desktop-windows-x86_64.zip` | `.\Apps\draw.exe .\Examples\Cove.sdraw` |
 | Linux x86-64 | `build/linux/slurb-desktop-linux-x86_64.tar.gz` | `./Apps/draw ./Examples/Cove.sdraw` |
 
-Use Ctrl+Shift+S to make an editable copy. Open the same file with `Viewer/viewer` to see your drawing on a cube. `Examples` also contains a three-layer Cove drawing and eight PNGs rendered in Slurb, showing both themes, the Save As prompt, enlarged controls, a menu, the layer panel, the textured cube and the [vector harbor](graphics/examples/harbor.slurb). The archive includes the [program and panel examples](#programs-and-panels) in `Worker`, `Panels` and `Greeting`. Try `./Panels/paired Bia Ana paired.png` or `.\Panels\paired.exe Bia Ana paired.png`. Choose unused paths for the PNG examples. The [packager](bundle.py) extracts its own archive, runs the three desktop apps and the no-display examples from outside their program directories and checks the rendered pixels before publishing.
+Use Ctrl+Shift+S to make an editable copy. Open the same file with `Viewer/viewer` to see your drawing on a cube. `Examples` also contains a three-layer Cove drawing and eight PNGs rendered in Slurb, showing both themes, the Save As prompt, enlarged controls, a menu, the layer panel, the textured cube and the [vector harbor](graphics/examples/harbor.slurb). The archive includes the [program and panel examples](#programs-and-panels) in `Worker`, `Panels` and `Greeting`. Try `./Panels/paired Bia Ana paired.png` or `.\Panels\paired.exe Bia Ana paired.png`. Choose unused paths for the PNG examples. The [packager](bundle) extracts its own archive, runs the three desktop apps and the no-display examples from outside their program directories and checks the rendered pixels before publishing.
 
-Use `python desktop/bundle.py --native` in a graphical session to compare the interactive greeting with an off-screen form and open one disposable document in two separate copies of packaged Draw. The [window test](check_bundle.py) edits both versions, cancels and accepts Save As, checks the two titles and verifies which file receives the next edit. It repeats with the suggested copy name already occupied, verifies that the earlier copy survives and types a different name.
+Use `slurb run desktop/bundle --native` in a graphical session to compare the interactive greeting with an off-screen form and open one disposable document in two separate copies of packaged Draw. The [window test](bundle/main.slurb) edits both versions, cancels and accepts Save As, checks the two titles and verifies which file receives the next edit. It repeats with the suggested copy name already occupied, verifies that the earlier copy survives and types a different name.
 
 ## Programs and panels
 
-The [presentation guide](presentation.md) compares workers, panels, windows and workspaces. The following programs exercise progressively more of the system. Run the build commands from the repository root. Substitute `python3` on Linux. Each executable is in `build/slurb` under its own package. Add `.exe` on Windows.
+The [presentation guide](presentation.md) compares workers, panels, windows and workspaces. The following programs exercise progressively more of the system. Run the build commands from the repository root. Each executable is in `build/slurb` under its own package. Add `.exe` on Windows.
 
 | Build | Run in that output directory | Result |
 | --- | --- | --- |
-| `python compiler/driver.py build desktop/examples/events` | `./worker` | A timer and pipe produce `ready` with no GUI dependency. |
-| `python compiler/driver.py build desktop/examples/offscreen` | `./snapshot Ana greeting.png` | The form handles Enter and writes a PNG with no display. |
+| `slurb build desktop/examples/events` | `./worker` | A timer and pipe produce `ready` with no GUI dependency. |
+| `slurb build desktop/examples/offscreen` | `./snapshot Ana greeting.png` | The form handles Enter and writes a PNG with no display. |
 | Same off-screen build | `./paired Bia Ana paired.png` | Two forms share an image. Only the active one displays its input focus. |
-| `python compiler/driver.py build desktop/examples --target greeting` | `./greeting Greeting after.png` | Enter a name, press Enter and close the presentation. `Main` then saves the same panel as a PNG. |
+| `slurb build desktop/examples --target greeting` | `./greeting Greeting after.png` | Enter a name, press Enter and close the presentation. `Main` then saves the same panel as a PNG. |
 
 On a fresh SlurbOS guest, use `screen`, `run snapshot` and `screen` again. The form handles Enter and prints its PNG size and checksum. Both screen checks report `no frame shown`. To keep a copy use `touch card` and `runrw snapshot card`. The [guest example](guest/README.md#a-form-without-a-window) refuses to overwrite an occupied file.
 
 ## Windows and Linux
 
-Start with the [repository prerequisites](../README.md#run-slurbos). Run the following in the repository root. On Linux use `python3`, a 24-bit TrueColor X11 display with BGRX storage, and the X11 runtime library. The Windows adapter uses Win64 and per-monitor DPI calls. Draw, Coffee and the viewer use `windowed = true` in their manifests so they launch without an extra Windows console. Keep the built shared libraries next to the executable.
+Start with the [repository prerequisites](../README.md#run-slurbos). Run the following in the repository root. On Linux use a 24-bit TrueColor X11 display with BGRX storage, and the X11 runtime library. The Windows adapter uses Win64 and per-monitor DPI calls. Draw, Coffee and the viewer use `windowed = true` in their manifests so they launch without an extra Windows console. Keep the built shared libraries next to the executable.
 
 ```text
-python compiler/driver.py build desktop/apps --target draw
-python compiler/driver.py build desktop/apps --target coffee
+slurb build desktop/apps --target draw
+slurb build desktop/apps --target coffee
 ```
 
 | App | Windows PowerShell | Linux |
@@ -105,11 +105,11 @@ At the default 18-unit text size, the narrow layout needs at least 236 × 298 lo
 
 ## Optional scene viewer
 
-Build with `python compiler/driver.py build desktop/viewer --target viewer`. Launch `.\desktop\viewer\build\slurb\viewer.exe` on Windows or `./desktop/viewer/build/slurb/viewer` on Linux. Pass a `.sdraw`, PNG or P6 file to wrap a drawing around the cube. With no argument it uses a pattern drawn in memory. Drag the cube or use the arrow keys. Reset restores the original pose. Clear Render 3D to turn off the scene while the controls stay available.
+Build with `slurb build desktop/viewer --target viewer`. Launch `.\desktop\viewer\build\slurb\viewer.exe` on Windows or `./desktop/viewer/build/slurb/viewer` on Linux. Pass a `.sdraw`, PNG or P6 file to wrap a drawing around the cube. With no argument it uses a pattern drawn in memory. Drag the cube or use the arrow keys. Reset restores the original pose. Clear Render 3D to turn off the scene while the controls stay available.
 
 On Windows and Linux the button next to **Render 3D** shows the active graphics mode. Choose **Automatic**, a named card, **CPU only** or **Retry graphics**. Automatic uses the first card in the system loader's order that passes Slurb's [image checks](rendering.md#software-and-accelerated-providers). The title identifies the selected card. If a card fails, the viewer redraws on the CPU and waits for an explicit retry or a new launch. A missing Vulkan installation leaves software rendering available. The SlurbOS guest uses the CPU.
 
-Run `python compiler/driver.py test desktop/vulkan` to check available adapters. Run `python compiler/driver.py test desktop/viewer` for rendering without a display. The resulting `desktop/viewer/build/slurb/viewer-probe` accepts `--native` for a local window and input test or `--measure` for 25 fixed poses per provider. On Windows append `.exe` to the executable name. Run `python desktop/measure_viewer.py` for a [timing summary](rendering.md#measuring-the-viewer) and pixel comparison. Use `--built --release` for a run that frees the buffers after each pose or `--built --input` to compare turning the cube with moving the menu highlight. Run `python desktop/measure_viewer.py --verify` to recheck the recorded Windows and Linux samples offline. **CPU frame** means the current image exceeds a device limit. The next supported image can still use the card.
+Run `slurb test desktop/vulkan` to check available adapters. Run `slurb test desktop/viewer` for rendering without a display. The resulting `desktop/viewer/build/slurb/viewer-probe` accepts `--native` for a local window and input test or `--measure` for 25 fixed poses per provider. On Windows append `.exe` to the executable name. Run `slurb run desktop/measure_viewer` for a [timing summary](rendering.md#measuring-the-viewer) and pixel comparison. Use `--built --release` for a run that frees the buffers after each pose or `--built --input` to compare turning the cube with moving the menu highlight. Run `slurb run desktop/measure_viewer --verify` to recheck the recorded Windows and Linux samples offline. **CPU frame** means the current image exceeds a device limit. The next supported image can still use the card.
 
 To render a single frame without opening a window, give the viewer a second path ending in `.png` or `.ppm`. Use `--sample` as the first argument to render the built-in pattern. The output path is written directly, so use a separate file.
 
@@ -181,50 +181,50 @@ The smaller drawing client uses P, L, E, H, [ and ], − and +, F to center, Z a
 
 See [the test results and their limits](verification.md) for the recorded runs and package hashes.
 
-From the repository root, replace `python` with `python3` on Linux. The first thirteen commands run without a display. The storage checks use disposable documents. The native, access, presentation and measurement probes require a desktop session.
+Run these from the repository root. The first thirteen commands run without a display. The storage checks use disposable documents. The native, access, presentation and measurement probes require a desktop session.
 
 ```text
-python compiler/driver.py test desktop/graphics
-python compiler/driver.py test desktop/gui
-python compiler/driver.py test desktop/keyboard
-python desktop/tests.py keyboard
-python compiler/driver.py test desktop/apps
-python compiler/driver.py test desktop/desk
-python compiler/driver.py test desktop/scene
-python compiler/driver.py test desktop/viewer
-python desktop/tests.py preview
-python desktop/tests.py storage
-python desktop/tests.py lifetime
-python desktop/tests.py panels
-python desktop/check_guides.py
-python desktop/tests.py native
-python desktop/tests.py chooser
-python desktop/tests.py input
-python desktop/tests.py access
-python desktop/tests.py presentation
-python desktop/tests.py measure
-python build.py --check window_service
-python build.py --check split_workspace
-python build.py --check drawing
+slurb test desktop/graphics
+slurb test desktop/gui
+slurb test desktop/keyboard
+slurb run desktop/tests keyboard
+slurb test desktop/apps
+slurb test desktop/desk
+slurb test desktop/scene
+slurb test desktop/viewer
+slurb run desktop/tests preview
+slurb run desktop/tests storage
+slurb run desktop/tests lifetime
+slurb run desktop/tests panels
+slurb run desktop/tests guides
+slurb run desktop/tests native
+slurb run desktop/tests chooser
+slurb run desktop/tests input
+slurb run desktop/tests access
+slurb run desktop/tests presentation
+slurb run desktop/tests measure
+slurb run . --check window_service
+slurb run . --check split_workspace
+slurb run . --check drawing
 ```
 
 The [accessibility test](verification.md#assistive-service-checks) runs on its own or as part of `native`. It uses the Windows system libraries or a private Linux session with `dbus-run-session`, `gdbus`, libatspi, GLib and an AT-SPI registry. The Linux application can run without the optional service.
 
-`chooser` drives Draw on an isolated Windows desktop or a private Linux session bus. On Ubuntu the test needs `dbus-run-session`, `python3-dbus` and `python3-gi`. The Linux test supplies the portal service. See the [picker checks](verification.md#choosing-files).
+`chooser` drives Draw on an isolated Windows desktop or a private Linux session bus. On Ubuntu the test needs `dbus-run-session` and `libdbus-1.so.3`. The Linux test supplies the portal service. See the [picker checks](verification.md#choosing-files).
 
 `preview` builds a lighthouse drawing in Slurb, saves and reopens it, then renders both themes and a conflict prompt with enlarged text at 200% page zoom. The `*-large.ppm` and `*-menu.ppm` frames show 200% interface enlargement with the same page zoom. It wraps a cube with the same drawing loaded from PPM, interlaced PNG and both Slurb formats and compares all four frames. It verifies the [vector illustration](graphics/examples/harbor.slurb), the shared client frames and both minimum-size layouts at normal and enlarged text sizes against reference hashes. Open a copy of `desktop/apps/build/slurb/windows-cove.sdraw` or `linux-cove.sdraw` or the corresponding `*-layers.sdraw` to try it. The corresponding `*-draw.ppm` and `*-contrast.ppm` contain the full client area.
 
-For the standalone vector example run `python compiler/driver.py build desktop/graphics --target harbor`. Run `harbor.exe` or `./harbor` in `desktop/graphics/build/slurb`. It writes `harbor.ppm` and `harbor.png` to its working directory. Both files contain the same pixels.
+For the standalone vector example run `slurb build desktop/graphics --target harbor`. Run `harbor.exe` or `./harbor` in `desktop/graphics/build/slurb`. It writes `harbor.ppm` and `harbor.png` to its working directory. Both files contain the same pixels.
 
-The [guide checks](check_guides.py) compile and run the Slurb snippets in the toolkit, renderer and drawing guides. They also check that the partial presentation excerpt matches Draw's event loop.
+The [guide checks](tests/guides.slurb) compile and run the Slurb snippets in the toolkit, renderer and drawing guides. They also check that the partial presentation excerpt matches Draw's event loop.
 
 `lifetime` repeats the Draw tests in a single process. It checks that additional windows, drawing previews, icon masks and filename edits leave the live allocation count unchanged. A second run fills released allocations with diagnostic bytes to expose stale references.
 
-`storage` independently checks drawing records and PNG scanlines, forces a publication error, retries and checks two writers saving concurrently. Linux also forces a short write. With a built ISO, `python kernel/tests/boot.py vmware --studio` tests the guest drawing app, `--clients` checks the window-free snapshot, Coffee and the viewer, `--workspace` runs Draw and the viewer side by side and `--preview` checks live updates and closing either side.
+`storage` independently checks drawing records and PNG scanlines, forces a publication error, retries and checks two writers saving concurrently. Linux also forces a short write. With a built ISO, `slurb run kernel/tests/boot vmware --studio` tests the guest drawing app, `--clients` checks the window-free snapshot, Coffee and the viewer, `--workspace` runs Draw and the viewer side by side and `--preview` checks live updates and closing either side.
 
 Build the hosted OS first for `--check`. The [kernel recipes](../kernel/tests/README.md) cover VMware and the hosted graphical tests. `native` uses two real host windows, exercises independent close decisions and writes a normalized 125% form image in `desktop/apps/build/slurb/`. Compare `windows-coffee.ppm` with `linux-coffee.ppm` byte for byte. `measure` replays 48 moves in a hidden window, checks the final pixels and prints microseconds for full and clipped submission. It measures dispatch through the host drawing call. Measuring actual display time needs a presentation clock.
 
-The [response report](responsiveness.md) follows a pencil stroke through a busy SlurbOS desktop. Run `python kernel/tests/response/results.py kernel/tests/evidence/response` to verify and summarize the recorded trials. The [reproduction guide](../kernel/tests/response/README.md) explains how to make a private timing image and repeat the block-sharing experiment.
+The [response report](responsiveness.md) follows a pencil stroke through a busy SlurbOS desktop. Run `slurb run kernel/tests/response kernel/tests/evidence/response` to verify and summarize the recorded trials. The [reproduction guide](../kernel/tests/response/README.md) explains how to make a private timing image and repeat the block-sharing experiment.
 
 ## Design and scope
 

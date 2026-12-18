@@ -1,0 +1,173 @@
+module Rig;
+import Models.Font;
+import Models.Canvas;
+import Speech.Decoder;
+import Host.Number;
+import Host.Digits;
+import Host.Part;
+import Host.Tail;
+import Host.Bytes;
+import Host.Words;
+import Frames.GuestFrame;
+
+void CheckClient(in Vector<int> pixels, string name) {
+    let x = name == "initial" || name.StartsWith("tally") ? 421 : name == "blank" || name.StartsWith("export") ? 12 : 81;
+    GuestFrame(in pixels, name, x, x == 421 ? 345 : x == 12 ? 56 : 105);
+}
+
+Vector<int> CubeArea(in Vector<int> p) => Area(in p, 652, 952, 188, 515, 1);
+Vector<int> ModelArea(in Vector<int> p) => Area(in p, 600, 942, 144, 529, 2);
+Vector<int> PageArea(in Vector<int> p) => Area(in p, 235, 273, 330, 331, 1);
+Vector<int> MenuCrop(in Vector<int> p) => Area(in p, 110, 339, 451, 555, 3);
+int StrokeArea(in Vector<int> p) => CountIn(in p, 0xdd4c51, 145, 371, 224, 402);
+
+void ModalEdit(ref Guest g) {
+    g.Write("ilet "); g.Press(27); g.Write("/red\n"); g.Write("cwblue"); g.Press(27); g.Write("w.u");
+}
+
+int ConsoleOpen(ref Guest g, string line) {
+    let before = g.Mark();
+    g.Send(line);
+    let mut shot = g.Look($"console-{Words(line)[0]}");
+    while (!ModalConsole(in shot.Pixels)) { g.Again(ref shot); }
+    return before;
+}
+
+// Read the pixels of the same 8 x 16 font used by the guest.
+string Cells(in Vector<int> picture, int left, int top, int count, bool clock) {
+    let font = Font();
+    let mut result = "";
+    let mut x = left;
+    while (x < left + count * 8) {
+        let mut mask = Vector<int>();
+        let mut row = 0;
+        while (row < 16) {
+            let mut value = 0;
+            let mut bit = 0;
+            while (bit < 8) {
+                let pixel = At(in picture, x + bit, top + row);
+                if (clock ? pixel != 0x1a2939 : pixel == 0xffffff) { value = value | (128 >> bit); }
+                bit += 1;
+            }
+            mask.Add(value);
+            row += 1;
+        }
+        let mut code = 32;
+        while (code < 127) {
+            if (font.Has(code)) {
+                row = 0;
+                while (row < 16 && font.Row(code, row) == mask[row]) { row += 1; }
+                if (row == 16) { break; }
+            }
+            code += 1;
+        }
+        result = $"{result}{(char)(code == 127 ? 63 : code)}";
+        x += 8;
+    }
+    return result;
+}
+
+string CaptionArea(in Vector<int> picture) {
+    if (At(in picture, 36, 680) != 0x81e6d9) { return ""; }
+    if (Occurs(in picture, 0xffffff, 54, 974, 678, 687)) {
+        return $"{Cells(in picture, 54, 678, 115, false).Trim()} {Cells(in picture, 54, 698, 115, false).Trim()}".Trim();
+    }
+    return Cells(in picture, 54, 689, 115, false).Trim();
+}
+
+string Hear(ref Guest g, string label, string fragment) {
+    let mut shot = g.Look(label);
+    while (true) {
+        let caption = CaptionArea(in shot.Pixels);
+        if (caption.Contains(fragment)) { return caption; }
+        shot.Note = caption;
+        g.Again(ref shot);
+    }
+}
+
+int ReadClockArea(in Vector<int> p, bool twelve) {
+    let clock = Cells(in p, twelve ? 780 : 792, 744, twelve ? 8 : 5, true);
+    let h = Part(clock, 0, 2).Trim();
+    let m = Part(clock, 3, 5);
+    if (Part(clock, 2, 3) != ":" || h == "" || !Digits(h) || !Digits(m)) { return -1; }
+    let mut hour = (int)Number(h);
+    let minute = (int)Number(m);
+    if (twelve) {
+        let suffix = Tail(clock, 5);
+        if (hour < 1 || hour > 12 || (suffix != " AM" && suffix != " PM")) { return -1; }
+        hour = hour % 12 + (suffix == " PM" ? 12 : 0);
+    }
+    return hour < 24 && minute < 60 ? hour * 60 + minute : -1;
+}
+
+void PointAt(ref Guest g, int x, int y) {
+    g.Move(x - 1, y - 1, 0); Timer.Sleep(180);
+    g.Move(x, y, 0); Timer.Sleep(420);
+}
+
+bool MagnifiedArea(in Vector<int> p, int zoom, int x, int y) {
+    let top = y < 384 ? 568 : 24;
+    if (At(in p, 612, top) != 0x071d34 || At(in p, 613, top + 1) != 0xffea50) { return false; }
+    let w = 384 / zoom;
+    let h = 144 / zoom;
+    let left = x < w / 2 ? 0 : x > 1024 - w / 2 ? 1024 - w : x - w / 2;
+    let origin = y < h / 2 ? 0 : y > 768 - h / 2 ? 768 - h : y - h / 2;
+    let mut j = 0;
+    while (j < 144) {
+        let mut i = 0;
+        while (i < 384) {
+            if (At(in p, left + i / zoom, origin + j / zoom) != At(in p, 614 + i, top + 2 + j)) { return false; }
+            i += 1;
+        }
+        j += 1;
+    }
+    return true;
+}
+
+public void ScreenChecks() {
+    let font = Font();
+    let mut screen = Canvas(1024, 768, 0x1a2939);
+    screen.Write(in font, 792, 744, "17:23", 0xffffff);
+    Expect(ReadClockArea(in screen.Pixels, false) == 1043, "24-hour clock");
+    screen.Fill(0, 744, 1024, 16, 0x1a2939);
+    screen.Write(in font, 780, 744, "05:23 PM", 0xffffff);
+    Expect(ReadClockArea(in screen.Pixels, true) == 1043, "12-hour clock");
+    screen.Put(36, 680, 0x81e6d9);
+    screen.Write(in font, 54, 689, "Document, editor", 0xffffff);
+    Expect(CaptionArea(in screen.Pixels) == "Document, editor", "caption");
+    screen.Fill(19, 20, 324, 16, 0x3060a0);
+    screen.Write(in font, 19, 20, "* Slurb Draw - lake", 0xffffff);
+    Expect(PageTitle(in screen.Pixels, "lake", true, "") && !PageTitle(in screen.Pixels, "lake", false, ""), "dirty title");
+    let mut decoder = Decoder();
+    Expect(decoder.Feed(in Bytes($"noise{(char)30}SL")).Count == 0, "incomplete phrase");
+    Expect(decoder.Feed(in Bytes($"R1test\n{(char)30}SLR1\n")) == ["test", ""], "speech framing");
+}
+
+public void GraphicalSession(in Machine vm, in Plan plan, int boot) {
+    let kind = plan.Extra.Copy();
+    let mut g = Guest(vm.Clone(), kind);
+    if (plan.System && boot == 0 && kind == "desktop") { Await(g.Log, MarkText(), 120, 0); }
+    else { g.Ready(); }
+    if (kind == "signin") { SigninSession(ref g); return; }
+    if (kind == "desk") { DeskSession(ref g); return; }
+    if (kind == "terminal") { TerminalSession(ref g); return; }
+    if (kind == "recovery") { RecoverySession(ref g); return; }
+    if (kind == "modal") { ModalSession(ref g, boot == 1, plan.Disk); return; }
+    if (kind == "reader") { ReaderSession(ref g); return; }
+    if (kind == "notifications") { NotificationsSession(ref g); return; }
+    if (kind == "enlargement") { EnlargementSession(ref g); return; }
+    if (kind == "desktop") { DesktopSession(ref g, boot == 1, plan.System); return; }
+    if (kind == "preferences") { PreferencesSession(ref g, boot == 1, plan.Disk); return; }
+    if (kind == "installed") { InstalledSession(ref g); return; }
+    if (kind == "picker") { if (boot == 0) { PickerSession(ref g); } else { ReopenDrawings(ref g); } return; }
+    if (kind == "screen") { ScreenSession(ref g); return; }
+    if (kind == "paint") { PaintSession(ref g); return; }
+    if (kind == "form") { FormSessionTest(ref g); return; }
+    if (kind == "draw") { DrawSession(ref g); return; }
+    if (kind == "windows") { WindowsSessionTest(ref g); return; }
+    if (kind == "clients") { ClientsSession(ref g); return; }
+    if (kind == "studio" || kind == "permissions") { StudioSession(ref g, kind == "permissions"); return; }
+    if (kind == "workspace" || kind == "preview") { WorkspaceSession(ref g, kind == "preview"); return; }
+    if (kind == "speech") { SpeechSession(ref g); return; }
+    fail Failure("ValueError", $"unknown graphical session {kind}");
+}

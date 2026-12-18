@@ -1,0 +1,371 @@
+// What every hypervisor session uses: failures, the serial log of a guest
+// and the commands that drive a virtual machine.
+module Rig;
+import Host.Stop;
+import Host.HostError;
+import Host.PackError;
+import Host.PatternError;
+import Host.Windows;
+import Host.Variable;
+import Host.FindProgram;
+import Host.Combine;
+import Host.Exists;
+import Host.IsFolder;
+import Host.ReadFile;
+import Host.Micros;
+import Host.Run;
+import Host.Expired;
+import Host.Capture;
+import Host.Outcome;
+import Host.Bytes;
+import Host.Text;
+import Host.TextOf;
+import Host.Append;
+import Host.Part;
+import Host.Length;
+import Host.Cut;
+import Host.BytesAt;
+import Host.FindBytes;
+import Host.PutAll;
+import Models.ModelError;
+
+// A check that did not hold, a wait that ran out or a tool that failed.
+public class Failure {
+    public string Kind;
+    public string Message;
+    public Failure(string kind, string message) { Kind = kind; Message = message; }
+}
+
+public void Wrong(string message) { fail Failure("AssertionError", message); }
+
+public void Expect(bool held, string message) {
+    if (!held) { fail Failure("AssertionError", message); }
+}
+
+public void Late(string message) { fail Failure("TimeoutError", message); }
+
+// What an error says, with the kind of failure first.
+public string Reason(AnyError error) {
+    return match error.As<Failure>() {
+        Some(failure) => failure.Message == "" ? failure.Kind : $"{failure.Kind}: {failure.Message}",
+        None => match error.As<Stop>() {
+            Some(stop) => stop.Message,
+            None => match error.As<ModelError>() {
+                Some(model) => model.Message,
+                None => match error.As<PackError>() {
+                    Some(pack) => pack.Message,
+                    None => match error.As<HostError>() {
+                        Some(HostError.Launch(program)) => $"cannot run {program}",
+                        Some(HostError.File(path)) => $"cannot use {path}",
+                        Some(HostError.Text) => "text that is not UTF-8",
+                        Some(HostError.Path) => "invalid path",
+                        Some(HostError.Memory) => "out of memory or out of range",
+                        None => match error.As<PatternError>() {
+                            Some(PatternError.Syntax(message, offset)) => $"pattern: {message} at {offset}",
+                            Some(other) => "pattern: no such group",
+                            None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+                        },
+                    },
+                },
+            },
+        },
+    };
+}
+
+void PutHex(ref Vector<byte> out, int value) {
+    let digits = Bytes("0123456789abcdef");
+    out.Add((byte)92);
+    out.Add((byte)120);
+    out.Add(digits[value / 16].Copy());
+    out.Add(digits[value % 16].Copy());
+}
+
+void PutShown(ref Vector<byte> out, in Vector<byte> data) {
+    out.Add((byte)39);
+    foreach (b in data) {
+        if (b == 10) { Append(ref out, "\\n"); }
+        else if (b == 13) { Append(ref out, "\\r"); }
+        else if (b == 9) { Append(ref out, "\\t"); }
+        else if (b == 92) { Append(ref out, "\\\\"); }
+        else if (b == 39) { Append(ref out, "\\'"); }
+        else if (b < 32 || b > 126) { PutHex(ref out, (int)b); }
+        else { out.Add(b); }
+    }
+    out.Add((byte)39);
+}
+
+// Bytes as a message shows them: b'...' with escapes for what does not print.
+public string Shown(in Vector<byte> data) {
+    let mut out = Vector<byte>();
+    out.Add((byte)98);
+    PutShown(ref out, in data);
+    return Text(in out);
+}
+
+// Text as a message shows it: '...' with escapes for what does not print.
+public string Quoted(string text) {
+    let mut out = Vector<byte>();
+    PutShown(ref out, in Bytes(text));
+    return Text(in out);
+}
+
+// The last bytes of a log, for a message.
+public string Ending(in Vector<byte> data, int count) {
+    let first = data.Count > count ? data.Count - count : 0;
+    return Shown(in Cut(in data, first, data.Count));
+}
+
+// Text from bytes of a log. A byte outside ASCII becomes "?".
+public string Plain(in Vector<byte> data) {
+    let mut plain = Vector<byte>();
+    plain.Reserve(data.Count);
+    foreach (b in data) { plain.Add(b < 128 ? b : (byte)63); }
+    return Text(in plain);
+}
+
+public string Lower(string text) {
+    let mut out = Vector<byte>();
+    foreach (b in text.Utf8Bytes()) { out.Add(b >= 65 && b <= 90 ? (byte)((int)b + 32) : b); }
+    return Text(in out);
+}
+
+// Seconds with one or two decimals, from microseconds.
+public string Seconds(long micros, int decimals) {
+    let unit: long = decimals == 2 ? 10000 : 100000;
+    let scaled = (micros + unit / 2) / unit;
+    let whole = scaled / (decimals == 2 ? 100 : 10);
+    let rest = scaled % (decimals == 2 ? 100 : 10);
+    if (decimals == 2 && rest < 10) { return $"{whole}.0{rest}"; }
+    return $"{whole}.{rest}";
+}
+
+public long Now() => Micros();
+
+// Microseconds from now.
+public long After(int seconds) => Micros() + (long)seconds * 1000000;
+
+public void Sleep(int milliseconds) { Timer.Sleep(milliseconds); }
+
+// What the kernel prints first.
+public string MarkText() => "SlurbOS kernel\n";
+public Vector<byte> Mark() => Bytes(MarkText());
+
+// The bytes of a file, or none while it does not exist.
+public Vector<byte> Log(string path) {
+    if (!Exists(path)) { return Vector<byte>(); }
+    return ReadFile(path);
+}
+
+public int Size(string path) => Log(path).Count;
+
+// The bytes of a log from an offset on.
+public Vector<byte> Since(string path, int before) {
+    let data = Log(path);
+    return Cut(in data, before < data.Count ? before : data.Count, data.Count);
+}
+
+// The bytes with every CR LF as LF.
+public Vector<byte> Unix(in Vector<byte> data) {
+    let mut out = Vector<byte>();
+    out.Reserve(data.Count);
+    let mut i = 0;
+    while (i < data.Count) {
+        if (data[i] == 13 && i + 1 < data.Count && data[i + 1] == 10) { i += 1; continue; }
+        out.Add(data[i].Copy());
+        i += 1;
+    }
+    return out;
+}
+
+// The bytes without any CR.
+public Vector<byte> Bare(in Vector<byte> data) {
+    let mut out = Vector<byte>();
+    out.Reserve(data.Count);
+    foreach (b in data) {
+        if (b != 13) { out.Add(b); }
+    }
+    return out;
+}
+
+public bool EndsWith(in Vector<byte> data, in Vector<byte> ending) =>
+    data.Count >= ending.Count && BytesAt(in data, data.Count - ending.Count, in ending);
+
+public bool Holds(in Vector<byte> data, string wanted) => FindBytes(in data, in Bytes(wanted), 0) >= 0;
+
+// How often the wanted bytes occur, not counting overlaps.
+public int Times(in Vector<byte> data, string wanted) {
+    let key = Bytes(wanted);
+    let mut count = 0;
+    let mut at = FindBytes(in data, in key, 0);
+    while (at >= 0) {
+        count += 1;
+        at = FindBytes(in data, in key, at + key.Count);
+    }
+    return count;
+}
+
+// The text from a log since an offset, as it was written.
+public string Said(string path, int before) => Plain(in Since(path, before));
+
+// The same with every CR LF as LF.
+public string SaidUnix(string path, int before) => Plain(in Unix(in Since(path, before)));
+
+// Wait until the log has grown past an offset and ends with the bytes.
+public void WaitFor(string path, in Vector<byte> ending, int seconds, int after) {
+    let deadline = After(seconds);
+    while (Micros() < deadline) {
+        if (Exists(path)) {
+            let data = ReadFile(path);
+            if (data.Count > after && EndsWith(in data, in ending)) { return; }
+        }
+        Timer.Sleep(100);
+    }
+    fail Failure("TimeoutError", $"Expected {Shown(in ending)} in {path}");
+}
+
+public void Await(string path, string ending, int seconds, int after) {
+    WaitFor(path, in Bytes(ending), seconds, after);
+}
+
+// Wait for either of two endings.
+public void AwaitEither(string path, string first, string second, int seconds, int after) {
+    let a = Bytes(first);
+    let b = Bytes(second);
+    let deadline = After(seconds);
+    while (Micros() < deadline) {
+        if (Exists(path)) {
+            let data = ReadFile(path);
+            if (data.Count > after && (EndsWith(in data, in a) || EndsWith(in data, in b))) { return; }
+        }
+        Timer.Sleep(100);
+    }
+    fail Failure("TimeoutError", $"Expected ({Shown(in a)}, {Shown(in b)}) in {path}");
+}
+
+// The loader's lines and the shell bytes of a log, which must be the
+// expected ones from the kernel's first line on.
+public Vector<byte> ShellBytes(string path, in Vector<byte> expected) {
+    let data = Unix(in ReadFile(path));
+    let mark = Mark();
+    let at = FindBytes(in data, in mark, 0);
+    let prefix = Cut(in data, 0, at < 0 ? data.Count : at);
+    let rest = Cut(in data, at < 0 ? data.Count : at, data.Count);
+    let loader = FindBytes(in prefix, in Bytes("SlurbOS loader:"), 0);
+    if (!EndsWith(in prefix, in Bytes("SlurbOS loader: UEFI\nExitBootServices OK\n")) || rest != expected || loader < 0) {
+        fail Failure("AssertionError", $"Unexpected guest transcript: {Shown(in data)}");
+    }
+    let mut out = Cut(in prefix, loader, prefix.Count);
+    PutAll(ref out, in rest);
+    return out;
+}
+
+string CommandText(in Vector<string> command) {
+    let mut text = "";
+    foreach (part in command) { text = text == "" ? $"[{Quoted(part.Copy())}" : $"{text}, {Quoted(part.Copy())}"; }
+    return $"{text}]";
+}
+
+// Run a tool that must succeed within 45 seconds.
+public void Do(in Vector<string> command) {
+    let status = Run(in command, "", "", "", "", 45000);
+    if (status == Expired()) {
+        fail Failure("TimeoutExpired", $"Command {CommandText(in command)} timed out after 45 seconds");
+    }
+    if (status != 0) {
+        fail Failure("CalledProcessError", $"Command {CommandText(in command)} returned non-zero exit status {status}.");
+    }
+}
+
+// The file of a hypervisor tool: on the path, or in its folder under
+// Program Files. Nothing when it is not installed.
+public string Binary(string name, string subfolder) {
+    let tool = FindProgram(name);
+    if (tool != "") { return tool; }
+    foreach (variable in ["ProgramFiles", "ProgramFiles(x86)"]) {
+        let base = Variable(variable.Copy());
+        let mut path = base;
+        foreach (part in subfolder.Split("/")) { path = Combine(path, part); }
+        path = Combine(path, $"{name}.exe");
+        if (Exists(path) && !IsFolder(path)) { return path; }
+    }
+    return "";
+}
+
+// A virtual machine of VMware Workstation or of VirtualBox: keys typed
+// on its keyboard and pictures of its screen.
+public class Machine : Clone {
+    public bool Vmware;
+    // Where its files and its serial log are.
+    public string Folder;
+    // vmrun and vmcli with the machine file, or VBoxManage with a name.
+    public string Runner;
+    public string Cli;
+    public string Vmx;
+    public string Name;
+    public Machine(bool vmware, string folder, string runner, string cli, string vmx, string name) {
+        Vmware = vmware; Folder = folder; Runner = runner; Cli = cli; Vmx = vmx; Name = name;
+    }
+    public string Place(string name) => Combine(Folder, name);
+    public string SerialLog() => Combine(Folder, "COM1.log");
+    Vector<string> Keys(string sequence) => [Cli.Copy(), Vmx.Copy(), "MKS", "sendKeySequence", sequence];
+    Vector<string> Control(in Vector<string> words) {
+        let mut command = [Runner.Copy(), "controlvm", Name.Copy()];
+        foreach (word in words) { command.Add(word.Copy()); }
+        return command;
+    }
+    // The command that presses Enter and the one that presses Ctrl+C:
+    // HID usage 6 ("c") on the keyboard page with the left Ctrl modifier.
+    public Vector<string> EnterCommand() => Keys("\n");
+    public Vector<string> BreakCommand() => [Cli.Copy(), Vmx.Copy(), "MKS", "sendKeyEvent", "0x60007", "1"];
+    // Type the text without Enter.
+    public void Type(string command) {
+        if (Vmware) {
+            let length = Length(command);
+            let mut at = 0;
+            while (at < length) {
+                let end = at + 12 < length ? at + 12 : length;
+                Do(in Keys(Part(command, at, end)));
+                at = end;
+            }
+            return;
+        }
+        // A backspace goes as a scan code between the parts around it.
+        let mut index = 0;
+        let back = $"{(char)8}";
+        foreach (part in command.Split(back)) {
+            if (index > 0) { Do(in Control(in ["keyboardputscancode", "0e", "8e"])); }
+            let length = Length(part);
+            let mut at = 0;
+            while (at < length) {
+                let end = at + 8 < length ? at + 8 : length;
+                Do(in Control(in ["keyboardputstring", Part(part, at, end)]));
+                Timer.Sleep(150);
+                at = end;
+            }
+            index += 1;
+        }
+    }
+    public void Enter() {
+        if (Vmware) { Do(in EnterCommand()); }
+        else { Do(in Control(in ["keyboardputscancode", "1c", "9c"])); }
+    }
+    // Type a line and press Enter.
+    public void Send(string command) {
+        Type(command);
+        Enter();
+    }
+    public void Break() { Do(in BreakCommand()); }
+    // A picture of the screen as a PNG file.
+    public void Screenshot(string path) {
+        if (Vmware) { Do(in [Cli.Copy(), Vmx.Copy(), "MKS", "captureScreenshot", path]); }
+        else { Do(in Control(in ["screenshotpng", path])); }
+    }
+    // Whether VMware lists the machine as running.
+    public bool Running() {
+        let listing = Capture(in [Runner.Copy(), "-T", "ws", "list"], "", in Vector<byte>(), 45000);
+        if (listing.Status != 0) {
+            fail Failure("CalledProcessError", $"vmrun list returned non-zero exit status {listing.Status}.");
+        }
+        return Lower(listing.Said()).Contains(Lower(Vmx.Copy()));
+    }
+}

@@ -1,0 +1,207 @@
+// The apps in real, hidden windows: text input at every interface scale,
+// the assistive bridge, the system file chooser and a whole editing
+// session of Draw.
+module NativeSuite;
+import Host.Bytes;
+import Host.Lossy;
+import Host.TextOf;
+import Host.Under;
+import Host.HostName;
+import Host.Windows;
+import Host.Variable;
+import Host.Combine;
+import Host.Exists;
+import Host.RemoveTree;
+import Host.WriteText;
+import Host.FindBytes;
+import Host.Number;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Passes;
+import Checks.Printed;
+import Checks.Setting;
+import Checks.Workplace;
+import Checks.Repeated;
+import Checks.Record;
+import Checks.Picture;
+import Checks.Drawing;
+import Checks.Layer;
+import Checks.Layers;
+import Checks.ReadDrawing;
+import Checks.ReadLayers;
+import Checks.ReadPng;
+import Checks.ReadPpm;
+import Checks.VerifyPair;
+import Suite.Apps;
+import Suite.Viewer;
+import Suite.Installed;
+import Suite.Built;
+import Suite.Executable;
+import Suite.App;
+import Suite.Kept;
+import Suite.Build;
+import Suite.BuildApp;
+import Suite.VerifyPixels;
+
+// The interface scale the input probe reports with one preference.
+int CheckScale(string preference) {
+    let mut setting = Setting();
+    setting.Set("SLURB_UI_SCALE", preference);
+    let ran = try Printed(in [App("input-probe")], "", 20);
+    setting.Restore();
+    let output = ran.OrPropagate();
+    let mark = Bytes("Interface scale ");
+    let at = FindBytes(in output, in mark, 0);
+    Expect(at >= 0, "the input probe did not report its interface scale");
+    let mut end = at + mark.Count;
+    while (end < output.Count && output[end] != 37) { end += 1; }
+    let scale = Number(TextOf(in output, at + mark.Count, end));
+    Expect(scale >= 0, "the input probe reported no number for its scale");
+    return (int)scale;
+}
+
+// The same under X11 with the resources of one file.
+void Densities(ref Setting environment, string folder) {
+    let resource = Combine(folder, "input.Xdefaults");
+    environment.Set("XENVIRONMENT", resource);
+    let cases = ["96", "100", "120.00", "125", "192", "200", "broken", "100"];
+    let mut i = 0;
+    while (i < cases.Count) {
+        WriteText(resource, $"Xft.dpi: {cases[i]}\n");
+        let output = Printed(in [App("input-probe")], "", 20);
+        Expect(FindBytes(in output, in Bytes($"Interface scale {cases[i + 1]}%\n"), 0) >= 0,
+               $"unexpected scale at {cases[i]} dots per inch: {Lossy(in output)}");
+        i += 2;
+    }
+    Print("X11 native extents and keyboard input at 100%, 125%, 200% and invalid DPI passed\n");
+    WriteText(resource, "Xft.dpi: 120\n");
+    environment.Set("SLURB_OUTPUT_SCALES", "*=175");
+    let mapped = CheckScale("100");
+    if (mapped == 175) {
+        Expect(CheckScale("125") == 219, "a named output at 175% did not scale to 219%");
+        Print("X11 named output sizing at 175% and 219% passed\n");
+    } else if (mapped == 125) {
+        Print("No active RandR 1.5 monitors, Xft.dpi fallback at 125% passed\n");
+    } else {
+        fail Failed($"Unexpected monitor scale {mapped}");
+    }
+    foreach (listing in ["*=450", "invalid", "absent-test-monitor=135"]) {
+        environment.Set("SLURB_OUTPUT_SCALES", listing.Copy());
+        Expect(CheckScale("100") == 125, $"unexpected scale with outputs {listing}");
+    }
+}
+
+void Scales(ref Setting environment) {
+    let display = CheckScale("100");
+    foreach (setting in ["99", "201", "1234", "invalid"]) {
+        Expect(CheckScale(setting.Copy()) == display, $"the preference {setting} changed the scale");
+    }
+    foreach (factor in [125, 150, 175, 200]) {
+        let wanted = (display * factor + 50) / 100;
+        Expect(CheckScale($"{factor}") == (wanted < 400 ? wanted : 400), $"unexpected scale at {factor}%");
+    }
+    Print($"Whole interface scaling and keyboard input passed at {display}% display density.\n");
+    if (!Windows()) {
+        let folder = Workplace(Under("build"));
+        let done = try Densities(ref environment, folder);
+        RemoveTree(folder);
+        done.OrPropagate();
+    }
+}
+
+public void TextInput() {
+    BuildApp("input-probe");
+    let mut environment = Setting();
+    environment.Set("SLURB_UI_SCALE", "100");
+    environment.Set("SLURB_OUTPUT_SCALES", "");
+    if (!Windows()) {
+        // Xlib's local compose engine. The rules apply only to the probe
+        // and the synthetic input is addressed to its own hidden windows.
+        environment.Set("LC_ALL", "C.UTF-8");
+        environment.Set("XMODIFIERS", "@im=none");
+        environment.Set("XCOMPOSEFILE", Under("desktop/apps/tests/compose.txt"));
+    }
+    let done = try Scales(ref environment);
+    environment.Restore();
+    done.OrPropagate();
+}
+
+// The client of this host for one of the native services, built and run
+// against a probe.
+void Client(string service, string probe, int seconds) {
+    let package = Under($"desktop/apps/tests/{service}");
+    let name = $"{service}-client";
+    Build(name, package);
+    Passes(in [Executable(name, Installed(package)), probe], "", seconds);
+}
+
+public void Accessibility() {
+    BuildApp("access-probe");
+    Client("access", App("access-probe"), 150);
+}
+
+public void Chooser() {
+    BuildApp("draw-probe");
+    Client("chooser", App("draw-probe"), 120);
+}
+
+bool Pixel(in Vector<byte> pixels, int at, in Vector<byte> wanted) {
+    let mut i = 0;
+    while (i < wanted.Count) {
+        if (pixels[at + i] != wanted[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+void Session(string page) {
+    let mut setting = Setting();
+    setting.Set("SLURB_UI_SCALE", "100");
+    let ran = try Passes(in [App("draw-probe"), page], "", 60);
+    setting.Restore();
+    ran.OrPropagate();
+    VerifyPair(page);
+    let multi = ReadLayers($"{page}.multi.sdraw");
+    let w = multi.Width;
+    let h = multi.Height;
+    Expect(w == 320 && h == 216 && multi.Items.Count == 2 && multi.Items[1].Title == "Tinta azul" &&
+           multi.Items[1].Visible == 1 && multi.Items[1].Opacity == 100, "unexpected layers in the layered save");
+    Expect(!Exists($"{page}.lossy.ppm"), "a lossy save was written");
+    Expect(ReadPpm($"{page}.paper.ppm").Pixels == Repeated(in [(byte)255], 3 * w * h), "the paper is not white");
+    let merged = ReadPng($"{page}.multi.png", false).Pixels;
+    Expect(Pixel(in merged, (120 * w + 120) * 3, in [(byte)36, 61, 76]), "unexpected ink in the merged picture");
+    let imported = ReadLayers($"{page}.imported.sdraw");
+    Expect(imported.Width == w && imported.Height == h && imported.Items.Count == 1, "unexpected imported drawing");
+    foreach (x in [173, 211]) {
+        let at = 120 * w + x;
+        Expect(Pixel(in imported.Items[0].Pixels, at * 4, in [(byte)255, 24, 50, 66]), $"unexpected imported pixel at {x}");
+        Expect(Pixel(in merged, at * 3, in [(byte)255, 255, 255]), $"unexpected merged pixel at {x}");
+    }
+    let original = ReadDrawing(page).Page;
+    let other = ReadDrawing($"{page}.edit.sdraw").Page;
+    let kept = ReadDrawing($"{page}.kept.sdraw").Page;
+    let twin = ReadDrawing($"{page}.twins.sdraw").Page;
+    let backup = ReadDrawing($"{page}.twins copy.sdraw").Page;
+    Expect(original.Width == twin.Width && original.Height == twin.Height && twin.Width == backup.Width &&
+           twin.Height == backup.Height && !original.Same(in twin) && !original.Same(in backup) && !twin.Same(in backup),
+           "the twins do not hold three different drawings of one size");
+    Expect(other.Width == 11 && other.Height == 5 && original.Width == kept.Width && original.Height == kept.Height &&
+           !original.Same(in kept), "unexpected edited or kept drawing");
+}
+
+public void Native() {
+    TextInput();
+    Accessibility();
+    BuildApp("draw");
+    Chooser();
+    let folder = Workplace(Built());
+    let done = try Session(Combine(folder, "probe.sdraw"));
+    RemoveTree(folder);
+    done.OrPropagate();
+    BuildApp("coffee");
+    let reference = Kept("coffee.ppm");
+    Passes(in [App("coffee"), "--probe", reference], "", 20);
+    VerifyPixels(reference, "7ee3451dfd0c8659c76738fd99a2c518cbb09562ae0d33e445a18d21ec5896cd");
+    Build("viewer-probe", Viewer());
+    Passes(in [Executable("viewer-probe", Installed(Viewer())), "--native"], "", 60);
+}

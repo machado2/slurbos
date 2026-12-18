@@ -1,0 +1,266 @@
+module Rig;
+
+bool DeskMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 775, 195) == 0xe2f2ef);
+bool DeskEmpty(in Vector<int> picture) =>
+    (At(in picture, 865, 752) == 0x33455a && At(in picture, 512, 400) == 0x2f4f6f);
+bool DeskActive(in Vector<int> picture, int x, int y) =>
+    (At(in picture, (x + 4), (y + 4)) == 0x3060a0 && At(in picture, (x + 4), (y + 30)) == 0xf7f8fa);
+bool DeskFiles(in Vector<int> picture) =>
+    DeskActive(in picture, 80, 80);
+bool DeskEditor(in Vector<int> picture) =>
+    DeskActive(in picture, 121, 85);
+bool DeskPicker(in Vector<int> picture) =>
+    DeskActive(in picture, 216, 144);
+bool DeskMarked(in Vector<int> picture) =>
+    Occurs(in picture, 0xffffff, 166, 188, 91, 106);
+bool DeskChosen(in Vector<int> picture) =>
+    (DeskPicker(in picture) && At(in picture, 245, 258) == 0xd2edea);
+bool DeskDocuments(in Vector<int> picture) =>
+    (DeskChosen(in picture) && At(in picture, 238, 630) == 0xc6660);
+
+void DeskSession(ref Guest g) {
+    Expect(g.Coded("setowner op", "5930").Contains("enabled"), "Desk / setowner op");
+    _ = g.Command("write secret private");
+    _ = g.Command("mkdir Apps");
+    _ = g.Command("install reader Apps/reader");
+    Expect(g.Coded("adduser ana", "6102").Contains("added"), "Desk / adduser ana");
+    _ = g.Command("lock");
+    Expect(g.Coded("login ana", "6102").Contains("signed in as ana"), "Desk / login ana");
+    _ = g.Command("write first hello");
+    _ = g.Command("write second next");
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("start");
+        while (!(DeskMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(102);
+    {
+        let mut shot = g.Look("files");
+        while (!(DeskFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("read");
+        while (!(DeskEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Write("salad");
+    {
+        let mut shot = g.Look("dirty");
+        while (!(DeskEditor(in shot.Pixels) && DeskMarked(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("saved");
+        while (!(DeskEditor(in shot.Pixels) && !(DeskMarked(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.CtrlShift("s");
+    {
+        let mut shot = g.Look("save-as");
+        while (!(DeskPicker(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("first");
+    g.Press(13);
+    Timer.Sleep(400);
+    {
+        let mut shot = g.Look("keep-both");
+        while (!(DeskPicker(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Write("copy");
+    g.Press(13);
+    {
+        let mut shot = g.Look("published");
+        while (!(DeskEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("o");
+    {
+        let mut shot = g.Look("open");
+        while (!(DeskPicker(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("cancel");
+        while (!(DeskEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("menu");
+        while (!(DeskMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(112);
+    {
+        let mut shot = g.Look("permissions");
+        while (!(DeskPicker(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(787, 670);
+    {
+        let mut shot = g.Look("revoked");
+        while (!(DeskPicker(in shot.Pixels) && At(in shot.Pixels, 245, 258) != 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Click(275, 670);
+    {
+        let mut shot = g.Look("installed");
+        while (!(DeskChosen(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("target");
+        while (!(DeskDocuments(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("review");
+        while (!(DeskPicker(in shot.Pixels) && !(DeskChosen(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("canceled-access");
+        while (!(DeskDocuments(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("allow-read");
+        while (!(DeskPicker(in shot.Pixels) && !(DeskChosen(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Click(773, 669);
+    {
+        let mut shot = g.Look("approved");
+        while (!(DeskChosen(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("back");
+        while (!(DeskEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Write("late");
+    g.Ctrl("s");
+    Timer.Sleep(400);
+    {
+        let mut shot = g.Look("refused");
+        while (!(DeskEditor(in shot.Pixels) && DeskMarked(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.CtrlShift("s");
+    {
+        let mut shot = g.Look("recovered-picker");
+        while (!(DeskPicker(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("rescue"); g.Press(13);
+    {
+        let mut shot = g.Look("recovered");
+        while (!(DeskEditor(in shot.Pixels) && !DeskMarked(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Ctrl("c");
+    g.Ctrl("t");
+    {
+        let mut shot = g.Look("side");
+        while (!(At(in shot.Pixels, 388, 5) == At(in shot.Pixels, 775, 5) && At(in shot.Pixels, 775, 5) == 0xf7f8fa)) { g.Again(ref shot); }
+    }
+    g.Move(84, 144, 0); Timer.Sleep(180);
+    g.Move(84, 144, 1); Timer.Sleep(180);
+    g.Move(301, 146, 1); Timer.Sleep(180);
+    g.Move(539, 210, 1); Timer.Sleep(180);
+    g.Move(772, 276, 1); Timer.Sleep(180);
+    g.Move(772, 276, 0); Timer.Sleep(180);
+    g.Move(3, 3, 0); Timer.Sleep(180);
+    {
+        let mut shot = g.Look("drop");
+        while (!(At(in shot.Pixels, 769, 18) == 0xf7f8fa && At(in shot.Pixels, 525, 9) == 0xf7f8fa && At(in shot.Pixels, 388, 5) == 0xf7f8fa)) { g.Again(ref shot); }
+    }
+    g.Ctrl("v");
+    g.Ctrl("a");
+    g.Ctrl("x");
+    g.Ctrl("z");
+    g.Ctrl("s");
+    g.Ctrl("t");
+    {
+        let mut shot = g.Look("pasted");
+        while (!(DeskEditor(in shot.Pixels) && !(DeskMarked(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("again");
+        while (!(DeskFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(DeskEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("cat first").Contains("\nsalad\n"), "first");
+    Expect(g.Command("cat second").Contains("\nlatenext\n"), "second");
+    Expect(g.Command("cat copy").Contains("\nsalad\n"), "copy");
+    Expect(g.Command("cat rescue").Contains("\nlate\n"), "rescue");
+    Expect(g.Command("cat secret").Contains("not found"), "Desk / cat secret");
+    let mut listed = g.Command("permissions");
+    Expect(listed.Contains("Apps/reader read Users/ana/first [session]"), "missing session grant");
+    Expect(g.Command("launch edit /Apps/reader first").Contains("access denied"), "Desk / launch edit /Apps/reader first");
+    Expect(g.Command("launch read /Apps/reader second").Contains("access denied"), "Desk / launch read /Apps/reader second");
+    Expect(g.Command("launch read /Apps/reader first").Contains("salad"), "Desk / launch read /Apps/reader first");
+    Expect(g.Command("revoke /Apps/reader first").Contains("access revoked"), "Desk / revoke /Apps/reader first");
+    Expect(g.Command("permissions").Contains("no grants"), "Desk / permissions");
+    Expect(g.Command("pages") == pages, "Desk / pages");
+    _ = g.Command("mkdir art");
+    _ = g.Command("write art/one salad");
+    let prior = g.Mark();
+    g.Desktop();
+    Await(g.Log, "desktop\n", 20, prior);
+    {
+        let mut shot = g.Look("second-menu");
+        while (!(DeskMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(112);
+    {
+        let mut shot = g.Look("no-access");
+        while (!(DeskFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("n");
+    {
+        let mut shot = g.Look("choose-again");
+        while (!(DeskFiles(in shot.Pixels) && At(in shot.Pixels, 109, 194) == 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("folder");
+        while (!(DeskFiles(in shot.Pixels) && At(in shot.Pixels, 102, 566) == 0xc6660)) { g.Again(ref shot); }
+    }
+    g.Click(218, 566);
+    {
+        let mut shot = g.Look("edit");
+        while (!(DeskFiles(in shot.Pixels) && At(in shot.Pixels, 102, 566) == 0xffffff && At(in shot.Pixels, 218, 566) == 0xc6660)) { g.Again(ref shot); }
+    }
+    g.Click(139, 606);
+    {
+        let mut shot = g.Look("folder-review");
+        while (!(DeskFiles(in shot.Pixels) && At(in shot.Pixels, 109, 194) != 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Click(638, 606);
+    {
+        let mut shot = g.Look("folder-grant");
+        while (!(DeskFiles(in shot.Pixels) && At(in shot.Pixels, 109, 194) == 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("folder-closed");
+        while (!(DeskEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    listed = g.Command("permissions");
+    Expect(listed.Contains("Apps/reader edit Users/ana/art/ [session]"), "missing session grant");
+    Expect(g.Command("launch edit /Apps/reader first").Contains("access denied"), "Desk / launch edit /Apps/reader first");
+    Expect(g.Command("launch edit /Apps/reader art/one").Contains("salad"), "Desk / launch edit /Apps/reader art/one");
+    _ = g.Command("write art/two lead");
+    Expect(g.Command("launch read /Apps/reader art/two").Contains("lead"), "Desk / launch read /Apps/reader art/two");
+    Expect(g.Command("revoke /Apps/reader art").Contains("access revoked"), "Desk / revoke /Apps/reader art");
+    Expect(g.Command("launch read /Apps/reader art/two").Contains("access denied"), "Desk / launch read /Apps/reader art/two");
+    Expect(g.Command("pages") == pages, "Desk / pages");
+    g.Halt();
+}

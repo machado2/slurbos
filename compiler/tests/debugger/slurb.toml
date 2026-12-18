@@ -1,0 +1,15 @@
+[package]
+name = "debugger"
+version = "0.1.0"
+
+[[target]]
+name = "debugger"
+kind = "exe"
+entry = "Debugger.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb", "../../../compiler/host/sha256.slurb", "../../../compiler/host/binary.slurb", "../../../compiler/host/capture.slurb", "../../../compiler/driver/toolchain.slurb", "../common.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb"]

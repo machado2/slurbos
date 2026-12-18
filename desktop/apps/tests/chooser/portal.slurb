@@ -1,0 +1,234 @@
+module Port;
+import Host.Stop;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Combine;
+import Host.Leaf;
+import Host.Join;
+import Host.Pieces;
+import Host.Conversation;
+import Host.Converse;
+import Host.Micros;
+import Host.Text;
+import Host.Native;
+import Host.Bytes;
+
+enum HostError { Read, Memory, Invalid }
+extern "native" ulong strlen(long p);
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+
+extern "native" long getenv(long name);
+
+
+class Buffer : Drop {
+    public long Data;
+    public int Length;
+    public Buffer(int size) {
+        if (size < 1 || size > 67108864) { fail HostError.Memory; }
+        Length = size;
+        unsafe { Data = (long)calloc((ulong)size, 1); }
+        if (Data == 0) { fail HostError.Memory; }
+    }
+    mut void Drop() { unsafe { free((void*)Data); } }
+}
+
+Buffer Utf8(string s) {
+    let bytes = s.Utf8Bytes();
+    let result = Buffer(bytes.Count + 1);
+    unsafe {
+        let p = (byte*)result.Data;
+        let mut i = 0;
+        while (i < bytes.Count) {
+            if (bytes[i] == (byte)0) { fail HostError.Invalid; }
+            *(p + i) = bytes[i];
+            i += 1;
+        }
+    }
+    return result;
+}
+
+void Require(bool held, string message) { if (!held) { fail Stop(message); } }
+string Service() => "org.freedesktop.portal.Desktop";
+string Request() => "org.freedesktop.portal.Request";
+
+PrivateBus OpenBus() {
+    unsafe {
+        let open = (native fn(int, long) -> long)DBus("bus_get_private");
+        let bus = open(0, 0);
+        Require(bus != 0, "session bus");
+        return PrivateBus(bus);
+    }
+}
+
+void Own(long bus, bool enable) {
+    let name = Utf8(Service());
+    unsafe {
+        if (enable) {
+            let ask = (native fn(long, long, int, long) -> int)DBus("bus_request_name");
+            Require(ask(bus, name.Data, 0, 0) == 1, "portal name");
+        } else {
+            let release = (native fn(long, long, long) -> int)DBus("bus_release_name");
+            Require(release(bus, name.Data, 0) == 1, "release portal");
+        }
+    }
+}
+
+void Emit(long bus, string path, string peer, int status, in Vector<string> urls) {
+    let message = BusSignal(path, Request(), "Response");
+    let dest = Utf8(peer);
+    unsafe {
+        let target = (native fn(long, long) -> int)DBus("message_set_destination");
+        Require(target(message.Handle, dest.Data) == 1, "destination");
+    }
+    let writer = BusWriter(in message);
+    writer.Unsigned(status);
+    writer.Array("{sv}");
+    if (urls.Count != 0) {
+        writer.Entry(); writer.Text("uris"); writer.Variant("as"); writer.Array("s");
+        foreach (url in urls) { if (url != "") { writer.Text(url.Copy()); } }
+        writer.End(); writer.End(); writer.End();
+    }
+    writer.Entry(); writer.Text("ignored"); writer.Variant("i"); writer.Number(9); writer.End(); writer.End();
+    writer.End();
+    Require(message.Send(bus), "portal response");
+    unsafe { let flush = (native fn(long) -> void)DBus("connection_flush"); flush(bus); }
+}
+
+string Value(in BusReader reader) {
+    let p = reader.Read(115);
+    unsafe { return Native(p, (int)strlen(p)); }
+}
+
+void Filters(in BusReader reader, string mode) {
+    let groups = BusReader(in reader, 97);
+    let mut i = 0;
+    while (groups.CurrentKind() == 114) {
+        let group = BusReader(in groups, 114);
+        let label = i == 1 ? "All files" : mode == "save" ? "Slurb drawings" : mode == "export" ? "PNG images" : "Drawing files";
+        Require(Value(in group) == label && group.Next(), label);
+        let patterns = BusReader(in group, 97);
+        let mut names = Vector<string>();
+        while (patterns.CurrentKind() == 114) {
+            let pair = BusReader(in patterns, 114);
+            Require(pair.Read(117) == 0 && pair.Next(), "filter pattern");
+            names.Add(Value(in pair));
+            if (!patterns.Next()) { break; }
+        }
+        let expected = i == 1 ? "*" : mode == "save" ? "*.sdraw" : mode == "export" ? "*.png" : "*.sdraw *.png *.ppm";
+        Require(Join(in names, " ") == expected, expected);
+        i += 1;
+        if (!groups.Next()) { break; }
+    }
+    Require(i == 2, "filter count");
+}
+
+string Options(in BusMessage message, string mode, string root, string path) {
+    let reader = BusReader(in message);
+    Require(message.Matches("ssa{sv}") && Value(in reader).StartsWith("x11:") && reader.Next(), "portal parent");
+    let title = mode == "save" ? "Save drawing" : mode == "export" ? "Export PNG" : "Open drawing";
+    Require(Value(in reader) == title && reader.Next(), title);
+    let entries = BusReader(in reader, 97);
+    let mut token = "";
+    let mut name = "";
+    let mut flags = 0;
+    while (entries.CurrentKind() == 101) {
+        let entry = BusReader(in entries, 101);
+        let key = Value(in entry);
+        Require(entry.Next(), key);
+        let data = BusReader(in entry, 118);
+        if (key == "handle_token") { token = Value(in data); }
+        if (key == "current_name") { name = Value(in data); }
+        if (key == "accept_label" && Value(in data) == "Choose") { flags = flags | 1; }
+        if (key == "current_folder") {
+            let folder = BusReader(in data, 97);
+            let mut bytes = Vector<byte>();
+            while (folder.CurrentKind() == 121) {
+                bytes.Add((byte)folder.Read(121));
+                if (!folder.Next()) { break; }
+            }
+            let mut expected = Bytes($"{root}/"); expected.Add(0);
+            Require(bytes == expected, key); flags = flags | 2;
+        }
+        if (key == "filters") { Filters(in data, mode); flags = flags | 4; }
+        if (!entries.Next()) { break; }
+    }
+    Require(token != "" && flags == 7 && name == (mode == "open" ? "" : Leaf(path)), "portal options");
+    return token;
+}
+
+void Case(long bus, long other, string program, string root, string mode, int result, in Vector<string> urls, string expected) {
+    let path = Combine(root, mode == "export" ? "Maré.png" : "São Paulo.sdraw");
+    let address = Variable("DBUS_SESSION_BUS_ADDRESS");
+    if (result == -3) { SetVariable("DBUS_SESSION_BUS_ADDRESS", ""); }
+    let mut child = Converse(in [program, "--chooser", result == -1 ? "abort" : mode, path], "", false);
+    SetVariable("DBUS_SESSION_BUS_ADDRESS", address);
+    let until = Micros() + 8000000;
+    let mut calls = 0;
+    let mut closed = 0;
+    while (true) {
+        Require(Micros() < until, $"timeout {mode}");
+        let mut ptr: long = 0;
+        unsafe {
+            let read = (native fn(long, int) -> int)DBus("connection_read_write");
+            let pop = (native fn(long) -> long)DBus("connection_pop_message");
+            read(bus, 10);
+            ptr = pop(bus);
+        }
+        if (ptr == 0) { if (child.Poll()) { break; } continue; }
+        let message = BusMessage(ptr);
+        if (message.Kind() != 1) { continue; }
+        let reply = message.Reply();
+        if (message.Field("member") == "Close") { closed += 1; }
+        else {
+            calls += 1;
+            Require(message.Field("member") == (mode == "open" ? "OpenFile" : "SaveFile"), mode);
+            let token = Options(in message, mode, root, path);
+            let peer = message.Field("sender");
+            let id = Join(in Pieces(peer.After(":").Copy(), 46), "_");
+            let request = $"/org/freedesktop/portal/desktop/request/{id}/{token}";
+            Emit(other, request, peer, 0, in ["file:///wrong-sender"]);
+            Emit(bus, $"{request}_old", peer, 0, in ["file:///other-request"]);
+            if (result == -2) { Own(bus, false); }
+            if (result >= 0) { Emit(bus, request, peer, result, in urls); }
+            let writer = BusWriter(in reply);
+            writer.Path(request);
+        }
+        Require(reply.Send(bus), "method return");
+    }
+    let output = Text(in child.ReceiveAll(1000));
+    let wanted = expected == "" ? path : expected;
+    Require(child.Wait(1000) == 0 && output == $"{wanted}\n", $"{mode}: {output} expected {wanted}");
+    Require(calls == (result == -3 ? 0 : 1) && closed == (result == -1 ? 1 : 0), "portal request count");
+}
+
+public void Portal(string program, string root) {
+    { let library = busLibrary.Lock(); Require(library.Load("libdbus-1.so.3"), "libdbus"); }
+    let main = OpenBus();
+    let other = OpenBus();
+    let bus = main.Handle;
+    let peer = other.Handle;
+    let none = Vector<string>();
+    Case(bus, peer, program, root, "open", -3, in none, "<unavailable>");
+    Own(bus, true);
+    Case(bus, peer, program, root, "open", 0, in ["file:///tmp/A%C3%A7%C3%A3o%20%231+2.png"], "/tmp/Ação #1+2.png");
+    Case(bus, peer, program, root, "save", 0, in ["file://localhost/tmp/S%C3%A3o%20Paulo.sdraw"], "/tmp/São Paulo.sdraw");
+    Case(bus, peer, program, root, "export", 0, in ["file:///a/ink%20.png"], "/a/ink .png");
+    Case(bus, peer, program, root, "open", 0, in ["file:///a/end%20"], "/a/end ");
+    Case(bus, peer, program, root, "open", 0, in ["file:///a/%F0%9F%8C%8A%3F%25.png"], "/a/🌊?%.png");
+    let mut longPath = "/a/";
+    let mut i = 0;
+    while (i < 90) { longPath = $"{longPath}dir/"; i += 1; }
+    Case(bus, peer, program, root, "open", 0, in [$"file://{longPath}b.png"], $"{longPath}b.png");
+    Case(bus, peer, program, root, "open", 1, in none, "");
+    Case(bus, peer, program, root, "save", 2, in none, "<unavailable>");
+    Case(bus, peer, program, root, "save", 0, in none, "<unavailable>");
+    Case(bus, peer, program, root, "save", 0, in [""], "<unavailable>");
+    Case(bus, peer, program, root, "save", 0, in ["file:///a", "file:///b"], "<unavailable>");
+    foreach (url in ["https://example.invalid/a", "file://other/path", "file:///a#x", "file:///x?", "file:///a%",
+        "file:///a%1", "file:///a%00", "file:///a%C0%AF", "file:///a%ED%A0%80", "file:///a%E2%82"]) {
+        Case(bus, peer, program, root, "open", 0, in [url.Copy()], "<unavailable>");
+    }
+    Case(bus, peer, program, root, "open", -1, in none, "");
+    Case(bus, peer, program, root, "open", -2, in none, "<unavailable>");
+}

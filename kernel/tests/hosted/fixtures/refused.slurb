@@ -1,0 +1,2 @@
+module Test; int Foo(int x,int y) { return x+y; }
+int Main() {@BODY@}

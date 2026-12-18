@@ -1,0 +1,119 @@
+// A minimal RFB (VNC) client for VMware's built-in server: it connects
+// without a password and sends pointer and key events. Nothing else of
+// the protocol is used, and framebuffer updates are never requested.
+module Rig;
+import Host.Connect;
+import Host.Wire;
+import Host.HostError;
+import Host.Micros;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.UnsignedBig;
+
+int ShiftKey() => 0xffe1;
+int LeftControl() => 0xffe3;
+
+// The keysym of a key that the console knows by a code of its own, or 0.
+int Keysym(int code) {
+    if (code == 8) { return 0xff08; }
+    if (code == 9) { return 0xff09; }
+    if (code == 13) { return 0xff0d; }
+    if (code == 27) { return 0xff1b; }
+    if (code == 127) { return 0xffff; }
+    if (code == 2) { return 0xff51; }
+    if (code == 16) { return 0xff52; }
+    if (code == 6) { return 0xff53; }
+    if (code == 14) { return 0xff54; }
+    return 0;
+}
+
+// Whether a US keyboard needs Shift for the character.
+bool Shifted(int code) {
+    if (code >= 65 && code <= 90) { return true; }
+    foreach (b in "~!@#$%^&*()_+{}|:\"<>?".Utf8Bytes()) {
+        if ((int)b == code) { return true; }
+    }
+    return false;
+}
+
+public class Vnc {
+    Wire wire;
+    // The size of the server's display.
+    public int Width;
+    public int Height;
+    // A client that is not connected yet.
+    public Vnc() { wire = Wire(-1); Width = 0; Height = 0; }
+    mut void Dial(int port) { wire = Connect(port); }
+    mut Vector<byte> Read(int count) {
+        let data = wire.ReceiveExactly(count, 5000);
+        if (data.Count < count) { fail Failure("AssertionError", "the VNC server closed the connection"); }
+        return data;
+    }
+    // Connect to the server on this machine, which may still be starting.
+    public mut void Open(int port) {
+        let deadline = Micros() + 30000000;
+        while (true) {
+            let dialled = try Dial(port);
+            let mut failed = false;
+            dialled catch (e) => { failed = true; };
+            if (!failed) { break; }
+            if (Micros() > deadline) { fail HostError.File($"port {port}"); }
+            Timer.Sleep(500);
+        }
+        let version = Read(12);
+        if (!BytesAt(in version, 0, in Bytes("RFB 003."))) {
+            fail Failure("AssertionError", Shown(in version));
+        }
+        wire.Send(in Bytes("RFB 003.008\n"));
+        let count = (int)Read(1)[0].Copy();
+        let mut open = false;
+        if (count > 0) {
+            foreach (kind in Read(count)) {
+                if (kind == 1) { open = true; }
+            }
+        }
+        if (!open) { fail Failure("AssertionError", "the server wants authentication"); }
+        wire.Send(in [(byte)1]);
+        if (UnsignedBig(in Read(4), 0, 4) != 0) { fail Failure("AssertionError", "security handshake failed"); }
+        // Share the display.
+        wire.Send(in [(byte)1]);
+        let size = Read(4);
+        Width = (int)UnsignedBig(in size, 0, 2);
+        Height = (int)UnsignedBig(in size, 2, 2);
+        _ = Read(16);
+        let name = (int)UnsignedBig(in Read(4), 0, 4);
+        if (name > 0) { _ = Read(name); }
+    }
+    // A pointer report. The buttons are 1 left and 2 right.
+    public mut void Pointer(int x, int y, int buttons) {
+        // RFB masks: 1 left, 2 middle, 4 right.
+        let mask = (buttons & 1) | ((buttons & 2) != 0 ? 4 : 0) | ((buttons & 4) != 0 ? 2 : 0);
+        wire.Send(in [(byte)5, (byte)mask, (byte)(x >> 8), (byte)(x & 255), (byte)(y >> 8), (byte)(y & 255)]);
+    }
+    mut void Event(int down, int keysym) {
+        wire.Send(in [(byte)4, (byte)down, (byte)0, (byte)0, (byte)((keysym >> 24) & 255), (byte)((keysym >> 16) & 255),
+            (byte)((keysym >> 8) & 255), (byte)(keysym & 255)]);
+    }
+    // A key by its keysym, down and up, with Shift held when asked.
+    public mut void Key(int keysym, bool shift) {
+        if (shift) { Event(1, ShiftKey()); }
+        Event(1, keysym);
+        Event(0, keysym);
+        if (shift) { Event(0, ShiftKey()); }
+    }
+    // A key with Ctrl held: the first character of the text.
+    public mut void Control(string key, bool shift) {
+        let code = (int)Bytes(key)[0];
+        Event(1, LeftControl());
+        let pressed = try Key(code, shift);
+        Event(0, LeftControl());
+        pressed.OrPropagate();
+    }
+    // A key in the console's codes, with Shift where it needs one.
+    public mut void Press(int code) {
+        if (code == 137) { Key(Keysym(9), true); }
+        else if (Keysym(code) != 0) { Key(Keysym(code), false); }
+        else { Key(code, Shifted(code)); }
+    }
+    public mut void Close() { wire.Close(); }
+}

@@ -1,0 +1,285 @@
+module Rig;
+
+bool ModalMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 775, 195) == 0xe2f2ef);
+bool ModalEmpty(in Vector<int> picture) =>
+    (At(in picture, 865, 752) == 0x33455a && At(in picture, 512, 400) == 0x2f4f6f);
+bool ModalActive(in Vector<int> picture, int x, int y) =>
+    (At(in picture, (x + 4), (y + 4)) == 0x3060a0 && At(in picture, (x + 4), (y + 30)) == 0xf7f8fa);
+bool ModalConsole(in Vector<int> picture) =>
+    (At(in picture, 5, 5) == 0xd2edea && At(in picture, 4, 758) == 0xc6660);
+bool ModalFiles(in Vector<int> picture) =>
+    ModalActive(in picture, 80, 80);
+bool ModalText(in Vector<int> picture) =>
+    ModalActive(in picture, 121, 85);
+bool ModalTerminal(in Vector<int> picture) =>
+    (ModalActive(in picture, 216, 144) && At(in picture, 237, 224) == 0xffffff);
+bool ModalEditor(in Vector<int> picture) =>
+    (At(in picture, 221, 178) == 0xd2edea && At(in picture, 221, 645) == 0xc6660);
+bool ModalMarked(in Vector<int> picture) =>
+    Occurs(in picture, 0xffffff, 166, 188, 91, 106);
+bool ModalPreview(in Vector<int> picture) =>
+    (At(in picture, 1, 1) == 0xc6660 && At(in picture, 4, 758) == 0xf7f8fa);
+bool ModalDrafted(in Vector<int> picture, int left, int top) =>
+    Occurs(in picture, 0x0c6660, left, left + 5, top, top + 1);
+
+void ModalSession(ref Guest g, bool again, bool disk) {
+    g.Connect(); g.TypePause = 110; g.ControlPause = 240;
+    let saved = "let blue red";
+    if (again) {
+        let listing = g.Command("drafts");
+        Expect((listing.Contains("  /gui\n") && listing.Contains("  /cli\n")), "missing editor draft");
+        Expect(g.Command("cat cli").Contains($"\n{saved}\n"), "cli");
+        Expect(g.Command("cat gui").Contains($"\n{saved}\n"), "gui");
+        Expect(g.Command("cat ours").Contains("\nlater\n"), "ours");
+        let mut pos = ConsoleOpen(ref g, "view gui");
+        g.Write("iXX"); Timer.Sleep(230);
+        g.Press(27);
+        g.Write(":w\n"); Timer.Sleep(230);
+        {
+            let mut shot = g.Look("read-only");
+            while (!(ModalConsole(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Write(":q!\n"); Timer.Sleep(230);
+        Await(g.Log, "editor closed\n> ", 30, pos);
+        Expect(g.Command("cat gui").Contains($"\n{saved}\n"), "gui");
+        pos = ConsoleOpen(ref g, "view cli");
+        g.Write(":q\n"); Timer.Sleep(230);
+        Await(g.Log, "editor closed\n> ", 30, pos);
+        foreach (entry in ["later", "restore"]) {
+            let decision = entry.Copy();
+            pos = g.Mark();
+            g.Send("edit cli");
+            {
+                let mut shot = g.Look($"offer-{decision}");
+                while (!(ModalPreview(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            if (decision == "later") {
+                g.Press(27);
+                {
+                    let mut shot = g.Look("unchanged");
+                    while (!(ModalConsole(in shot.Pixels))) { g.Again(ref shot); }
+                }
+                g.Write(":q\n"); Timer.Sleep(230);
+            } else {
+                g.Write("y"); Timer.Sleep(230);
+                {
+                    let mut shot = g.Look("restored");
+                    while (!(ModalConsole(in shot.Pixels) && ModalDrafted(in shot.Pixels, 0, 10))) { g.Again(ref shot); }
+                }
+                g.Write(":wq\n"); Timer.Sleep(230);
+            }
+            Await(g.Log, "editor closed\n> ", 30, pos);
+            Expect(g.Command("cat cli").Contains($"\n{(decision == "later" ? saved : $"draft {saved}")}\n"), "cli");
+        }
+        pos = ConsoleOpen(ref g, "edit cli");
+        g.Write(":q\n"); Timer.Sleep(230);
+        Await(g.Log, "editor closed\n> ", 30, pos);
+        _ = g.Command("write gui outside");
+        g.Before = g.Mark(); g.Send("desktop");
+        {
+            let mut shot = g.Look("menu");
+            while (!(ModalMenu(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Tap("f");
+        {
+            let mut shot = g.Look("files");
+            while (!(ModalFiles(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(13);
+        {
+            let mut shot = g.Look("text");
+            while (!(ModalText(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        {
+            let mut shot = g.Look("changed");
+            while (!(ModalDrafted(in shot.Pixels, 121, 112) && !(ModalMarked(in shot.Pixels)))) { g.Again(ref shot); }
+        }
+        g.Move(293, 559, 0); Timer.Sleep(180);
+        g.Move(293, 559, 1); Timer.Sleep(180);
+        g.Move(293, 559, 0); Timer.Sleep(180);
+        g.Move(3, 3, 0); Timer.Sleep(180);
+        {
+            let mut shot = g.Look("restored-text");
+            while (!(ModalText(in shot.Pixels) && ModalMarked(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("s");
+        Timer.Sleep(600);
+        {
+            let mut shot = g.Look("protected");
+            while (!(ModalText(in shot.Pixels) && ModalMarked(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.CtrlShift("s");
+        {
+            let mut shot = g.Look("restore-as");
+            while (!(ModalActive(in shot.Pixels, 216, 144))) { g.Again(ref shot); }
+        }
+        g.Write("kept\n"); Timer.Sleep(230);
+        {
+            let mut shot = g.Look("new-file");
+            while (!(ModalText(in shot.Pixels) && !(ModalMarked(in shot.Pixels)))) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("previous");
+            while (!(ModalFiles(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("done");
+            while (!(ModalEmpty(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        Await(g.Log, "desktop 0\n> ", 30, g.Before);
+        Expect(g.Command("cat gui").Contains("\noutside\n"), "gui");
+        Expect(g.Command("cat kept").Contains("\nrecovered\n"), "kept");
+        Expect(g.Command("drafts").Contains("No drafts\n"), "Modal / drafts");
+        pos = ConsoleOpen(ref g, "edit gui");
+        g.Write(":q\n"); Timer.Sleep(230);
+        Await(g.Log, "editor closed\n> ", 30, pos);
+    } else {
+        _ = g.Command("write gui red red");
+        _ = g.Command("write cli red red");
+        _ = g.Command("write keyboard.cfg SLK1-00");
+        let pages = g.Command("pages");
+        let mut pos = ConsoleOpen(ref g, "edit cli");
+        ModalEdit(ref g);
+        {
+            let mut shot = g.Look("console-edited");
+            while (!(ModalConsole(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Write(":wq\n");
+        Await(g.Log, "editor closed\n> ", 30, pos);
+        Expect(g.Command("cat cli").Contains($"\n{saved}\n"), "cli");
+        pos = ConsoleOpen(ref g, "edit cli");
+        g.Write("iscratch"); Timer.Sleep(230);
+        g.Press(27);
+        g.Write(":q!\n"); Timer.Sleep(230);
+        Await(g.Log, "editor closed\n> ", 30, pos);
+        Expect(g.Command("cat cli").Contains($"\n{saved}\n"), "cli");
+        Expect(g.Command("pages") == pages, "Modal / pages");
+        g.Before = g.Mark(); g.Send("desktop");
+        {
+            let mut shot = g.Look("menu");
+            while (!(ModalMenu(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Tap("f");
+        {
+            let mut shot = g.Look("files");
+            while (!(ModalFiles(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(13);
+        {
+            let mut shot = g.Look("text");
+            while (!(ModalText(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("g");
+        {
+            let mut shot = g.Look("tools");
+            while (!(ModalMenu(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(116);
+        {
+            let mut shot = g.Look("terminal");
+            while (!(ModalTerminal(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Write("edit gui\n"); Timer.Sleep(230);
+        {
+            let mut shot = g.Look("open");
+            while (!(ModalEditor(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        ModalEdit(ref g);
+        {
+            let mut shot = g.Look("guest-edited");
+            while (!(ModalEditor(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Write(":wq\n");
+        {
+            let mut shot = g.Look("saved");
+            while (!(ModalTerminal(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("original");
+            while (!(ModalText(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("a");
+        g.Write("later"); Timer.Sleep(230);
+        g.Ctrl("s");
+        Timer.Sleep(600);
+        {
+            let mut shot = g.Look("conflict");
+            while (!(ModalText(in shot.Pixels) && ModalMarked(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.CtrlShift("s");
+        {
+            let mut shot = g.Look("copy");
+            while (!(ModalActive(in shot.Pixels, 216, 144))) { g.Again(ref shot); }
+        }
+        g.Write("ours\n"); Timer.Sleep(230);
+        {
+            let mut shot = g.Look("separate");
+            while (!(ModalText(in shot.Pixels) && !(ModalMarked(in shot.Pixels)))) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("back");
+            while (!(ModalFiles(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("empty");
+            while (!(ModalEmpty(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        Await(g.Log, "desktop 0\n> ", 30, g.Before);
+        Expect(g.Command("cat gui").Contains($"\n{saved}\n"), "gui");
+        Expect(g.Command("cat ours").Contains("\nlater\n"), "ours");
+        Expect(g.Command("pages") == pages, "Modal / pages");
+        if (disk) {
+            g.Before = g.Mark(); g.Send("desktop");
+            {
+                let mut shot = g.Look("menu");
+                while (!(ModalMenu(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Tap("f");
+            {
+                let mut shot = g.Look("files");
+                while (!(ModalFiles(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Press(13);
+            {
+                let mut shot = g.Look("text");
+                while (!(ModalText(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Ctrl("a");
+            g.Write("recovered"); Timer.Sleep(230);
+            {
+                let mut shot = g.Look("text-draft");
+                while (!(ModalMarked(in shot.Pixels) && ModalDrafted(in shot.Pixels, 121, 635))) { g.Again(ref shot); }
+            }
+            g.Ctrl("g");
+            {
+                let mut shot = g.Look("tools");
+                while (!(ModalMenu(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Press(116);
+            {
+                let mut shot = g.Look("recover-terminal");
+                while (!(ModalTerminal(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Write("edit cli\n"); Timer.Sleep(230);
+            {
+                let mut shot = g.Look("recover-open");
+                while (!(ModalEditor(in shot.Pixels))) { g.Again(ref shot); }
+            }
+            g.Write("idraft "); Timer.Sleep(230);
+            {
+                let mut shot = g.Look("two-drafts");
+                while (!(ModalEditor(in shot.Pixels) && ModalDrafted(in shot.Pixels, 216, 184))) { g.Again(ref shot); }
+            }
+            return;
+        }
+    }
+    g.Halt();
+}

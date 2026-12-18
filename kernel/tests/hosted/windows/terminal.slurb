@@ -1,0 +1,172 @@
+// The shell in a real console of Windows: keys arrive as console input
+// records and the screen buffer is read back. The console is a hidden
+// one of its own, so that Ctrl+C reaches nothing else: this program
+// starts itself there a second time to hold the session.
+module Terminal;
+import Check.Failure;
+import Check.Reason;
+import Check.Expect;
+import Check.Raw;
+import Check.Times;
+import Check.Holds;
+import Check.EndsWith;
+import Check.Occurrences;
+import Check.QuotedAll;
+import Check.StopCommands;
+import Check.StopDelays;
+import Build.Shell;
+import Host.Output;
+import Host.Combine;
+import Host.ProgramPath;
+import Host.Exists;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Lossy;
+import Host.PutAll;
+import Host.Micros;
+import Host.Expired;
+import Host.Child;
+import Host.Console;
+import Host.StartHidden;
+
+// Type a text. Letters, digits, space, Enter and Backspace have
+// virtual-key codes equal to their characters. Others would read as
+// arrows or function keys in VT input mode, so they carry only the
+// character.
+void Type(in Console console, string text) {
+    let mut units = Vector<int>();
+    let mut keys = Vector<int>();
+    foreach (c in text.Scalars()) {
+        let unit = (int)c;
+        let letter = unit >= 97 && unit <= 122;
+        let plain = letter || (unit >= 65 && unit <= 90) || (unit >= 48 && unit <= 57) || unit == 32 || unit == 13 || unit == 8;
+        units.Add(unit);
+        keys.Add(plain ? (letter ? unit - 32 : unit) : 0);
+    }
+    console.Press(in units, in keys, 0);
+}
+
+// Key C with the left Ctrl key held, as the keyboard delivers it. The
+// console places it in the input like any other key.
+void ControlKey(in Console console) {
+    console.Press(in [3], in [67], 8);
+}
+
+// With processed input on, the console turns that key into an event
+// instead. Injected records never become events, so raise it directly.
+void Control(in Console console) {
+    Expect((console.Mode() & 1) != 0, "processed input is off while a command runs");
+    console.Interrupt();
+}
+
+// Wait until the screen ends with a text.
+void Await(in Console console, string ending) {
+    let wanted = Raw(ending);
+    let deadline = Micros() + 10000000;
+    while (!EndsWith(in console.Screen(), in wanted)) {
+        if (Micros() > deadline) { fail Failure($"expected {QuotedAll(in wanted)}"); }
+        Timer.Sleep(30);
+    }
+}
+
+void Converse(in Console console, ref Child process, int original, string log) {
+    let mut deadline = Micros() + 4000000;
+    while ((console.Mode() & 7) != 0 || !Holds(in console.Screen(), "SlurbOS kernel")) {
+        if (Micros() > deadline) { fail Failure("console was not initialized"); }
+        Timer.Sleep(30);
+    }
+    let echoes = Times("echo text\r", 30);
+    Type(in console, $"hellx\u0008o\r?\r{echoes}");
+    Await(in console, "> echo text\ntext\n>");
+    Type(in console, "let mut k = 7\r");
+    Await(in console, "> let mut k = 7\n>");
+    // Ctrl+C stops a process that never calls the kernel, the compiler,
+    // which runs for seconds, and a Slurb cell that never ends, with
+    // nothing more printed, and a shown picture, which gives back the
+    // screen. The session keeps k.
+    let commands = StopCommands();
+    let delays = StopDelays();
+    let mut i = 0;
+    while (i < commands.Count) {
+        let command = commands[i].Copy();
+        Type(in console, $"{command}\r");
+        Await(in console, $"> {command}");
+        Timer.Sleep(delays[i].Copy());
+        Control(in console);
+        Await(in console, $"> {command}\n^C\n>");
+        i += 1;
+    }
+    // Keys typed before Ctrl+C are dropped, keys typed after it kept.
+    Type(in console, "run spin\recho lost");
+    Timer.Sleep(300);
+    Control(in console);
+    Await(in console, "> run spin\n^C\n>");
+    Type(in console, "k\r");
+    Await(in console, "> k\n7\n>");
+    Type(in console, "echo kept\r");
+    Await(in console, "> echo kept\nkept\n>");
+    // A command that ends by itself leaves what was typed meanwhile.
+    // The loop takes a fraction of a second.
+    Type(in console, "while (k < 100000) { k += 1; }\r");
+    Await(in console, "> while (k < 100000) { k += 1; }");
+    Type(in console, "echo after\r");
+    Await(in console, "> while (k < 100000) { k += 1; }\n> echo after\nafter\n>");
+    // At the prompt Ctrl+C is a key: it discards the line.
+    Type(in console, "abc");
+    Await(in console, "> abc");
+    Expect((console.Mode() & 1) == 0, "processed input is on at the prompt");
+    ControlKey(in console);
+    Await(in console, "> abc^C\n>");
+    Type(in console, "hello\rhalt\r");
+    let status = process.Wait(4000);
+    Expect(status == 0, status == Expired() ? "the shell did not end within 4 s of halt" : $"the shell ended with {status}");
+    Expect(console.Mode() == original, "the console is not left in the mode it was found in");
+    let output = console.Screen();
+    WriteFile(log, in output);
+    Expect(Holds(in output, "> hello\nHello, world!\n> ?\nunknown command"), "the first commands are not on the screen");
+    Expect(Occurrences(in output, in Raw("> echo text\ntext")) == 30, "expected 30 echoes on the screen");
+    Expect(EndsWith(in output, in Raw("> hello\nHello, world!\n> halt\nhalted")), "the screen does not end with the halt");
+    Expect(!Holds(in output, "lost"), "keys typed before Ctrl+C were kept");
+    let stops = Occurrences(in output, in Raw("^C"));
+    Expect(stops == commands.Count + 2, $"{stops} marks of Ctrl+C on the screen, expected {commands.Count + 2}");
+}
+
+// The session itself, inside the hidden console: the shell and the file
+// that gets the screen, or what went wrong and the screen then. The
+// result is the exit status of this program.
+public int ConsoleRole(string shell, string log) {
+    let console = Console();
+    let original = console.Mode();
+    let mut process = console.Launch(shell);
+    // The event reaches every process of the console. This one ignores it,
+    // after the kernel was started so that it does not inherit that.
+    console.Ignore();
+    let ran = try Converse(in console, ref process, original, log);
+    let status = match ran {
+        Ok(_) => 0,
+        Err(e) => {
+            let mut report = Raw($"{Reason(e)}\n");
+            PutAll(ref report, in console.Screen());
+            WriteFile(log, in report);
+            1
+        },
+    };
+    if (!process.Poll()) { process.Stop(); }
+    return status;
+}
+
+// What a failed session left in its file: the reason in the first line.
+string Left(string log) {
+    if (!Exists(log)) { return "no report"; }
+    let report = Lossy(in ReadFile(log));
+    foreach (line in report.Split("\n")) { return line; }
+    return "";
+}
+
+public void Terminal() {
+    let log = Combine(Output(), "console.log");
+    let mut session = StartHidden(in [ProgramPath(), "--console", Shell(), log]);
+    let status = session.Wait(60000);
+    if (status == Expired()) { fail Failure("the console session took longer than 60 s"); }
+    if (status != 0) { fail Failure($"the console session failed: {Left(log)} (the screen is in {log})"); }
+}

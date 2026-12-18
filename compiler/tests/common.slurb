@@ -1,0 +1,95 @@
+// What the small checks of the compiler share: the stages under test, a
+// module given to one of them, the immediates of its answer and the
+// report of a failure.
+module Checks;
+import Host.Stop;
+import Host.HostError;
+import Host.Output;
+import Host.Exe;
+import Host.Compiler;
+import Host.Combine;
+import Host.Bytes;
+import Host.TextOf;
+import Host.Join;
+import Host.Outcome;
+import Host.Capture;
+import Host.Complain;
+
+// The compiler the third stage is built with.
+public string StageTwo() => Combine(Output(), $"stage2{Exe()}");
+
+// The two self-hosted stages. They must answer alike.
+public Vector<string> Stages() => [StageTwo(), Compiler()];
+
+public void Must(bool held, string message) {
+    if (!held) { fail Stop(message); }
+}
+
+// Run a program in a folder with the bytes as its input and keep what it
+// writes. One that outlives its seconds fails the check.
+public Outcome Launched(in Vector<string> command, string folder, in Vector<byte> input, int seconds) {
+    let outcome = Capture(in command, folder, in input, seconds * 1000);
+    if (outcome.Expired()) { fail Stop($"{Join(in command, " ")}: still running after {seconds} s"); }
+    return outcome;
+}
+
+// The same for a program that must end with the given status.
+public Outcome Ran(in Vector<string> command, string folder, int status, int seconds) {
+    let outcome = Launched(in command, folder, in Vector<byte>(), seconds);
+    if (outcome.Status != status) {
+        fail Stop($"{Join(in command, " ")}: status {outcome.Status}, expected {status}\n{outcome.Said()}{outcome.Complained()}");
+    }
+    return outcome;
+}
+
+// Give a compiler a module on its input.
+public Outcome Translated(string compiler, in Vector<byte> source, int seconds) =>
+    Launched(in [compiler], "", in source, seconds);
+
+bool HexDigits(in Vector<byte> data, int first, int end) {
+    let mut i = first;
+    while (i < end) {
+        let b = data[i].Copy();
+        if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) { return false; }
+        i += 1;
+    }
+    return end > first;
+}
+
+// The hexadecimal immediates of the lines that load one register and
+// nothing else, in order.
+public Vector<string> Immediates(in Vector<byte> assembly, string register) {
+    let lead = Bytes($"mov {register},0x");
+    let mut found = Vector<string>();
+    let mut first = 0;
+    while (first < assembly.Count) {
+        let mut end = first;
+        while (end < assembly.Count && assembly[end] != 10) { end += 1; }
+        let mut i = 0;
+        while (i < lead.Count && first + i < end && assembly[first + i] == lead[i]) { i += 1; }
+        if (i == lead.Count && HexDigits(in assembly, first + i, end)) { found.Add(TextOf(in assembly, first + i, end)); }
+        first = end + 1;
+    }
+    return found;
+}
+
+// The cause of a failure, as a check reports it.
+public string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a program printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+        },
+    };
+}
+
+// Report a failed check on the error stream. The result is its exit status.
+public int Failed(string check, AnyError error) {
+    Complain($"{check}: {Reason(error)}\n");
+    return 1;
+}

@@ -1,0 +1,4 @@
+module Probes;
+import Host.LaunchProbe;
+
+public void Exercise(string program, in Vector<string> args) { LaunchProbe(program, in args); }

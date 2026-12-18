@@ -1,0 +1,101 @@
+module Hosted;
+import Host.Bytes;
+import Host.Append;
+import Host.Capture;
+import Host.Outcome;
+import Host.HashOf;
+import Host.Number;
+import Host.Absolute;
+import Build.Shell;
+import Check.Expect;
+import Check.Compare;
+
+class Workload {
+    public Vector<byte> Input;
+    public Vector<byte> Expected;
+    public int Count;
+    public Workload() { Input = Vector<byte>(); Expected = Bytes("SlurbOS kernel\n"); Count = 0; }
+    public mut void Step(string line, string reply) {
+        foreach (b in $"{line}\n".Utf8Bytes()) { Input.Add(b); }
+        foreach (b in $"> {line}\n".Utf8Bytes()) { Expected.Add(b); }
+        if (reply != "") { foreach (b in $"{reply}\n".Utf8Bytes()) { Expected.Add(b); } }
+        Count += 1;
+    }
+}
+
+int Amount(int seq, int client) => 1 + (seq * 17 + client * 89) % 1000;
+
+void Endurance(in Vector<string> args) {
+    let mut exe = Shell();
+    let mut rounds = 128;
+    let mut i = 1;
+    while (i < args.Count) {
+        Expect(i + 1 < args.Count, "missing option value");
+        if (args[i] == "--kernel") { exe = Absolute(args[i + 1].Copy()); }
+        else {
+            let n = Number(args[i + 1].Copy());
+            Expect(args[i] == "--rounds" && n >= 1 && n <= 1024, "expected --rounds 1..1024");
+            rounds = (int)n;
+        }
+        i += 2;
+    }
+    let mut w = Workload();
+    w.Step("pages", "65520 pages free");
+    w.Step("write io old", "");
+    w.Step("write other old", "");
+    let mut balance = 0;
+    let mut receipts = Vector<int>();
+    let mut seq = 1;
+    while (seq <= rounds) {
+        receipts = Vector<int>();
+        let mut client = 1;
+        while (client <= 8) {
+            let amount = Amount(seq, client);
+            balance += amount;
+            receipts.Add(balance);
+            w.Step($"deposit {amount} {client} {seq}", $"committed balance {balance}");
+            client += 1;
+        }
+        balance += 1;
+        w.Step("deposit 1", $"balance {balance}");
+        while (client > 1) {
+            client -= 1;
+            let amount = Amount(seq, client);
+            w.Step($"deposit {amount} {client} {seq}", $"committed balance {receipts[client - 1]}");
+            w.Step($"deposit {amount + 1} {client} {seq}", "request amount conflict");
+            w.Step($"deposit {amount} {client} {seq + 2}", "request out of order");
+            if (seq > 1) { w.Step($"deposit {amount} {client} {seq - 1}", "stale request"); }
+        }
+        w.Step("balance", $"balance {balance}");
+        w.Step("runrw iocheck io", "");
+        w.Step("cat io", "OK");
+        w.Step("affinity io", "64 file requests retired, 16 threads, 256 resumes, identity and accounting ok");
+        w.Step("run transfer io other", "");
+        w.Step("cmp io other", "equal");
+        w.Step("pages", "65520 pages free");
+        seq += 1;
+    }
+    w.Step("write ledger 0", "invalid path or file kind");
+    w.Step("cp io ledger", "already exists");
+    w.Step("rm ledger", "invalid path or file kind");
+    w.Step("cat ledger", "reserved file");
+    while (balance < 2147483647) {
+        let amount = balance < 2146483647 ? 1000000 : 2147483647 - balance;
+        balance += amount;
+        w.Step($"deposit {amount}", $"balance {balance}");
+    }
+    w.Step("deposit 1", "deposit failed");
+    w.Step($"deposit 1 1 {rounds + 1}", "deposit failed");
+    i = 1;
+    while (i <= 8) {
+        w.Step($"deposit {Amount(rounds, i)} {i} {rounds}", $"committed balance {receipts[i - 1]}");
+        i += 1;
+    }
+    w.Step("balance", "balance 2147483647");
+    w.Step("pages", "65520 pages free");
+    w.Step("halt", "halted");
+    let ran = Capture(in [exe], "", in w.Input, 300000);
+    Expect(ran.Status == 0 && ran.Errors.Count == 0, $"kernel exited with {ran.Status} {ran.Complained()}");
+    Compare(in ran.Output, in w.Expected);
+    Print($"{w.Count} commands, {8 * rounds} receipts, {64 * rounds} reads, {256 * rounds} resumes\n{HashOf(in ran.Output)}  {ran.Output.Count} transcript bytes\n");
+}

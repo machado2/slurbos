@@ -1,0 +1,100 @@
+module Response;
+import Host.Json;
+import Host.Samples;
+import Host.Combine;
+import Host.Under;
+import Host.Exists;
+import Host.Bytes;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Stop;
+import Host.Number;
+import Host.Part;
+import Host.JList;
+import Host.JInt;
+import Host.Complain;
+import Host.JsonError;
+import Host.SameJson;
+
+void Test() {
+    let mut series = Samples();
+    let mut trial = "response 1 pages=30422\ntrial> start 1\nstudio ready\nresult flags=1 windows=0 draw=0 phase=6 ticks=268 dispatches=1200 input=128 shown=128 frames=128 last=254 scan=1 bytes=2000000 minimum=21000 free=30422 pending=0\npoints";
+    let mut i = 128;
+    while (i > 0) { series.Add((long)i); trial = $"{trial} 0/0"; i -= 1; }
+    trial = $"{trial}\ntrial> halted\n";
+    Require(series.Rank(50) == 64 && series.Rank(95) == 122 && series.Rank(99) == 127, "nearest rank");
+    Require(Verify(in Bytes(trial), "p", in JList()).At(0).Get("p99").Int() == 0, "p99");
+    let before = ["shown=128", "0/0", "0/0", "0/0", "pending=0", "scan=1", "flags=1", "free=30422", "draw=0", "halted\n"];
+    let after = ["shown=127", "2/1", "0/10", "", "pending=1", "scan=1054", "flags=1 flags=1", "free=30421", "draw=-1", "halted"];
+    while (i < before.Count) {
+        let bad = $"{trial.Before(before[i].Copy())}{after[i]}{trial.After(before[i].Copy())}";
+        let tested = try Verify(in Bytes(bad), "p", in JList());
+        Require(match tested { Ok(_) => false, Err(_) => true }, $"bad record accepted at {i}");
+        i += 1;
+    }
+    let folder = Under("kernel/tests/evidence/response");
+    if (Exists(folder)) {
+        let rows = ReadRun(folder, in Load(Combine(folder, "run.json")));
+        Require(rows.Size() == 56, "missing response trials");
+        foreach (pair in ["cx", "my", "lz"]) {
+            Require(Budget(in rows, Part(pair.Copy(), 0, 1), Part(pair.Copy(), 1, 2)) == "build slowed by more than 5%", $"unexpected comparison {pair}");
+        }
+        foreach (row in rows.Items) {
+            Require(N(in row, "out") == 0 && (row.Member("key") != "f" || N(in row, "late") == 0), "unexpected paging or deadline");
+        }
+        let mut first = JList();
+        foreach (host in ["windows", "linux"]) {
+            let data = Load(Combine(folder, $"{host}.json"));
+            Require(data.Member("host") == host && data.Get("runs").Size() == 8, "sharing host");
+            let mut runs = JList();
+            i = 0;
+            foreach (run in data.Get("runs").Items) {
+                Validate(in run, (int)Number(Part("01100110", i, i + 1)));
+                let mut clean = run.Clone();
+                foreach (step in Steps()) { clean.GetMut(step.Copy()).Set("elapsed_us", JInt(0)); }
+                runs.Add(clean);
+                i += 1;
+            }
+            if (host == "windows") { first = runs; }
+            else { Require(SameJson(in first, in runs), "block counts differ between hosts"); }
+        }
+        foreach (step in ["scanned", "verified", "full", "released", "empty"]) {
+            let mut bad = first.At(1).Clone();
+            let sectors = Sectors(in bad, step.Copy());
+            bad.GetMut(step.Copy()).Set("sectors", JInt(sectors + 1));
+            let tested = try Validate(in bad, 1);
+            Require(match tested { Ok(_) => false, Err(_) => true }, $"bad {step} count accepted");
+        }
+    }
+    Print("Passed response measurements and rejection checks.\n");
+}
+
+void Work(in Vector<string> args) {
+    Require(args.Count > 0, "expected --test, sharing or one or more run folders");
+    if (args[0] == "--test") { Test(); return; }
+    if (args[0] == "image") { BuildTrial(); return; }
+    if (args[0] == "run") { Measure(args.Count == 1 ? "ipabcrfm" : args[1].Copy()); return; }
+    if (args[0] == "sharing") { Sharing(in args); return; }
+    let mut rows = JList();
+    let mut environment = "";
+    foreach (folder in args) {
+        let meta = Load(Combine(folder.Copy(), "run.json"));
+        let key = $"{meta.Member("image")} {N(in meta, "memory_mib")}";
+        Require(environment == "" || environment == key, "different test environments");
+        environment = key;
+        let run = ReadRun(folder.Copy(), in meta);
+        foreach (row in run.Items) { rows.Add(row.Clone()); }
+    }
+    Summary(in rows);
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let done = try Work(in args);
+    done catch (e) => {
+        let message = match e.As<Stop>() { Some(s) => s.Message, None => e.Is<JsonError>() ? "invalid measurement JSON" : "cannot read or run trial" };
+        Complain($"response: {message}\n");
+        return 1;
+    };
+    return 0;
+}

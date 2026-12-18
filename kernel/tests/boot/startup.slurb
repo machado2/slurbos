@@ -1,0 +1,354 @@
+// A system disk through restarts, a failing shell, damage and shutdown.
+//
+// Every boot starts from the disk alone. The image differs from the
+// normal one in a single shell command, `crash`, which divides by zero.
+// After the first boot the image tool installs the normal kernel on the
+// same disk.
+module Boot;
+import Rig.Failure;
+import Rig.Machine;
+import Rig.Quoted;
+import Rig.Shown;
+import Rig.MarkText;
+import Rig.Size;
+import Rig.Since;
+import Rig.Unix;
+import Rig.Plain;
+import Rig.EndsWith;
+import Rig.Await;
+import Rig.After;
+import Fixture.BootVolume;
+import Fixture.SlotOf;
+import Fixture.SlotNamed;
+import Fixture.Refit;
+import Fixture.CopyKits;
+import Fixture.UserImage;
+import Fixture.KernelIn;
+import Build.Efi;
+import Build.Translated;
+import Media.VolumeStart;
+import Media.FlatFile;
+import Media.Update;
+import Host.Under;
+import Host.Compiler;
+import Host.Combine;
+import Host.MakeFolders;
+import Host.Micros;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Text;
+import Host.Bytes;
+import Host.Lines;
+import Host.Cut;
+import Host.BytesAt;
+import Host.FindBytes;
+import Host.Unsigned;
+import Host.ReadAt;
+import Host.WriteAt;
+import Host.Sha256;
+
+string Loaded() => "SlurbOS loader: UEFI\nExitBootServices OK\n";
+string Locked() => "locked, use users or login NAME\n> ";
+string Recovery(string reason) => $"SlurbOS recovery\n{reason}\nType help for the recovery commands.\nrecovery> ";
+string DamagedEntry() => "1 directory entry is damaged";
+
+// A text with one occurrence of the old part replaced.
+string Swapped(string text, string old, string next) {
+    let parts = text.Split(old);
+    if (parts.Count != 2) { fail Failure("AssertionError", Quoted(old)); }
+    return $"{parts[0]}{next}{parts[1]}";
+}
+
+// Link a separate kernel whose boot volume holds the failing shell.
+Vector<byte> StartupKernel() {
+    let out = Under("build/startup");
+    MakeFolders(out);
+    let mut package = BootVolume();
+    let slot = SlotOf("shell");
+    if (!SlotNamed(in package, slot, "shell")) { fail Failure("AssertionError", "the shell is not in its slot"); }
+    let mut source = Text(in ReadFile(Combine(Efi(), "shell.slurb")));
+    // Giving up two diagnostics keeps the new image within the old size.
+    source = Swapped(source, "\"selfhost\") == 1) { return 32; }", "\"crash\") == 1) { return 1 / (length - 5); }");
+    source = Swapped(source, "    if (Matches(length, \"ipcbench\") == 1) { return 51; }\n", "");
+    source = Swapped(source, "    if (Matches(length, \"waitchain\") == 1) { return 55; }\n", "");
+    WriteText(Combine(out, "crashing.slurb"), source);
+    CopyKits(out);
+    _ = Translated(Compiler(), Combine(out, "crashing.slurb"), Combine(out, "crashing.asm"));
+    let image = UserImage(out, "crashing", "sl_Shell.Main");
+    Refit(ref package, slot, in image, 16, 192);
+    WriteFile(Combine(out, "programs.pak"), in package);
+    return KernelIn(out);
+}
+
+// The shell and the recovery console of the startup session.
+class Startup {
+    Machine vm;
+    string log;
+    public Startup(Machine machine) { log = machine.SerialLog(); vm = machine; }
+    Vector<byte> Transcript(int offset) => Unix(in Since(log, offset));
+    // The kernel started after an offset and printed the ending.
+    public void Started(int after, string ending) {
+        Await(log, $"{MarkText()}{ending}", 150, after);
+        let said = Transcript(after);
+        if (!EndsWith(in said, in Bytes($"{Loaded()}{MarkText()}{ending}"))) { fail Failure("AssertionError", Shown(in said)); }
+    }
+    // Send a line, answer each prompt with its code and wait for the
+    // prompt of the shell or of the recovery console.
+    public string Run(string line, in Vector<string> codes, string prompt) {
+        let offset = Size(log);
+        vm.Send(line);
+        let mut i = 0;
+        while (i + 1 < codes.Count) {
+            Await(log, codes[i].Copy(), 20, offset);
+            vm.Send(codes[i + 1].Copy());
+            i += 2;
+        }
+        Await(log, prompt, 60, offset);
+        return Plain(in Transcript(offset));
+    }
+    public void Coded(string line, in Vector<string> codes, string expected, string prompt) {
+        let reply = Run(line, in codes, prompt);
+        if (!reply.EndsWith($"\n{expected}{prompt.After("\n")}")) {
+            fail Failure("AssertionError", $"({Quoted(line)}, {Quoted(reply)}, {Quoted(expected)})");
+        }
+    }
+    public string Ask(string line) => Run(line, in Vector<string>(), "\n> ");
+    public void Command(string line, string expected) { Coded(line, in Vector<string>(), expected, "\n> "); }
+    public void Recover(string line, string expected) { Coded(line, in Vector<string>(), expected, "\nrecovery> "); }
+    public void Add(string line, string code, string expected) {
+        Coded(line, in ["Code: ", code, "Repeat code: ", code], expected, "\n> ");
+    }
+    public void Login(string name, string code) {
+        Coded($"login {name}", in ["Code: ", code], $"signed in as {name}\n", "\n> ");
+    }
+    public int Reboot() {
+        let offset = Size(log);
+        vm.Send("reboot");
+        Await(log, "restarting\n", 20, offset);
+        return Size(log);
+    }
+    public void PowerOff() {
+        let offset = Size(log);
+        vm.Send("poweroff");
+        let limit = After(30);
+        while (vm.Running()) {
+            if (Micros() > limit) { fail Failure("TimeoutError", "the guest did not turn the machine off"); }
+            Timer.Sleep(500);
+        }
+        let said = Transcript(offset);
+        if (!EndsWith(in said, in Bytes("powering off\n"))) { fail Failure("AssertionError", Shown(in said)); }
+    }
+}
+
+string SecondLine(string reply) {
+    let lines = Lines(in Bytes(reply));
+    if (lines.Count < 2) { fail Failure("IndexError", "list index out of range"); }
+    return lines[1].Copy();
+}
+
+void FirstStart(in Startup shell) {
+    shell.Started(0, "> ");
+    shell.Command("disk", "ide\n");
+    shell.Command("volume", "v4 entries 1024 data sectors 260095\n");
+    shell.Command("swap", "swap 256/256 pages enabled\n");
+    let free = shell.Ask("pages");
+    shell.Command("write spare notes", "");
+    shell.Add("setowner op", "operator-one", "operator account saved\n");
+    shell.Add("adduser ana", "first-ana", "account saved\n");
+    shell.Add("adduser bia", "first-bia", "account saved\n");
+    shell.Command("lock", "locked\n");
+    shell.Login("ana", "first-ana");
+    shell.Command("write page salad", "");
+    shell.Command("mkdir drafts", "");
+    shell.Command("logout", "signed out\n");
+    shell.Login("bia", "first-bia");
+    shell.Command("write page soup", "");
+    foreach (path in ["/Users/ana/page", "../ana/page"]) {
+        if (shell.Ask($"cat {path}").Contains("salad")) { fail Failure("AssertionError", path.Copy()); }
+    }
+    // A fault in the shell costs one command, not the session.
+    let mut round = 0;
+    while (round < 4) {
+        shell.Command("crash", "\nthe shell stopped and was started again\n");
+        shell.Command("whoami", "bia\n");
+        round += 1;
+    }
+    shell.Command("cat page", "soup\n");
+    shell.Command("lock", "locked\n");
+    shell.Login("op", "operator-one");
+    if (SecondLine(shell.Ask("pages")) != SecondLine(free)) {
+        fail Failure("AssertionError", "the failed shells kept pages");
+    }
+    let after = shell.Reboot();
+    // The firmware starts the same disk again, and it is locked.
+    shell.Started(after, Locked());
+    shell.Command("cat spare", "locked, use users or login NAME\n");
+    shell.Login("ana", "first-ana");
+    shell.Command("cat page", "salad\n");
+    if (!shell.Ask("list").Contains("drafts")) { fail Failure("AssertionError", ""); }
+    shell.Command("logout", "signed out\n");
+    shell.Login("bia", "first-bia");
+    shell.Command("cat page", "soup\n");
+    // Three failures in a row open the recovery console, still locked out
+    // of every file. A retry returns to the same account.
+    shell.Command("crash", "\nthe shell stopped and was started again\n");
+    shell.Command("crash", "\nthe shell stopped and was started again\n");
+    shell.Coded("crash", in Vector<string>(), "\nSlurbOS recovery\nthe shell stopped three times in a row\nType help for the recovery commands.\n", "\nrecovery> ");
+    shell.Recover("cat page", "unknown recovery command\n");
+    shell.Command("retry", "");
+    shell.Command("cat page", "soup\n");
+    shell.PowerOff();
+}
+
+void StartupSession(in Machine vm, int boot) {
+    let shell = Startup(vm.Clone());
+    let yes = ["Type yes to continue: ", "yes"];
+    if (boot == 0) {
+        FirstStart(in shell);
+    } else if (boot == 1) {
+        shell.Started(0, Recovery(DamagedEntry()));
+        shell.Recover("ram", "unknown recovery command\n");
+        shell.Recover("retry", "1 directory entry is damaged\n");
+        shell.Coded("repair", in ["Type yes to continue: ", "no"], "nothing changed\n", "\nrecovery> ");
+        shell.Coded("repair", in yes, "damaged entries removed\nlocked, use users or login NAME\n", "\n> ");
+        shell.Login("op", "operator-one");
+        if (shell.Ask("cat spare").Contains("notes")) { fail Failure("AssertionError", ""); }
+        shell.Command("cat Users/ana/page", "salad\n");
+        shell.Command("cat Users/bia/page", "soup\n");
+        shell.PowerOff();
+    } else if (boot == 2) {
+        // The damaged entry is the account table, so a repair must not run.
+        shell.Started(0, Recovery(DamagedEntry()));
+        shell.Coded("repair", in yes, "no account table can be read on this disk, nothing changed\n", "\nrecovery> ");
+        let after = shell.Reboot();
+        shell.Started(after, Recovery(DamagedEntry()));
+        shell.PowerOff();
+    } else {
+        shell.Started(0, Recovery("the SlurbOS volume on this disk is missing or invalid"));
+        shell.Recover("repair", "unknown recovery command\n");
+        shell.Command("ram", "");
+        shell.Command("disk", "ram\n");
+        shell.Command("write page only", "");
+        shell.PowerOff();
+    }
+    Print($"System disk checks passed on boot {boot + 1} in {vm.Folder}\n");
+}
+
+long VolumeOffset() => VolumeStart() * 512;
+
+int Piece() => 4194304;
+
+// Whether a file holds the bytes from an offset on: within the next
+// limit bytes, or up to its end when the limit is 0.
+bool HeldFrom(string path, long offset, int limit, string wanted) {
+    let key = Bytes(wanted);
+    if (limit != 0) { return FindBytes(in ReadAt(path, offset, limit), in key, 0) >= 0; }
+    let mut at = offset;
+    while (true) {
+        let data = ReadAt(path, at, Piece());
+        if (FindBytes(in data, in key, 0) >= 0) { return true; }
+        if (data.Count < Piece()) { return false; }
+        // The next piece starts before the end of this one.
+        at += (long)(data.Count - 64);
+    }
+    return false;
+}
+
+// The SHA-256 of a file from an offset to its end.
+string HashFrom(string path, long offset) {
+    let mut hash = Sha256();
+    let mut at = offset;
+    while (true) {
+        let data = ReadAt(path, at, Piece());
+        hash.Add(in data);
+        at += (long)data.Count;
+        if (data.Count < Piece()) { break; }
+    }
+    return hash.Hex();
+}
+
+// Copy a file from an offset to its end into a new file.
+void CopyFrom(string path, long offset, string target) {
+    WriteFile(target, in Vector<byte>());
+    let mut at = offset;
+    while (true) {
+        let data = ReadAt(path, at, Piece());
+        if (data.Count > 0) { WriteAt(target, at - offset, in data); }
+        at += (long)data.Count;
+        if (data.Count < Piece()) { break; }
+    }
+}
+
+// Whether a file from an offset to its end equals another file.
+bool SameFrom(string path, long offset, string other) {
+    let mut at = offset;
+    while (true) {
+        let data = ReadAt(path, at, Piece());
+        if (data != ReadAt(other, at - offset, Piece())) { return false; }
+        at += (long)data.Count;
+        if (data.Count < Piece()) { return true; }
+    }
+    return true;
+}
+
+// The offset of both generations of one directory entry: the one with
+// the name, or the first of a kind when the name is empty.
+long EntryOf(string path, string name, int kind) {
+    let volume = VolumeOffset();
+    let headers = (int)Unsigned(in ReadAt(path, volume + 28, 4), 0, 4);
+    let table = ReadAt(path, volume + 512, headers * 512);
+    let wanted = Bytes(name);
+    let mut block = 0;
+    while (block < headers) {
+        foreach (place in [block * 512, block * 512 + 512]) {
+            if (table[place.Copy()] == 0) { continue; }
+            let named = (int)table[place + 12] == wanted.Count && BytesAt(in table, place + 16, in wanted);
+            if (name == "" ? (int)table[place + 15] == kind : named) { return volume + 512 + (long)(block * 512); }
+        }
+        block += 2;
+    }
+    fail Failure("AssertionError", "no such entry");
+}
+
+// Flip one bit in both generations of an entry.
+void Flip(string path, long both) {
+    foreach (place in [both, both + 512]) {
+        let old = ReadAt(path, place + 40, 1);
+        WriteAt(path, place + 40, in [(byte)((int)old[0] ^ 8)]);
+    }
+}
+
+// Damage the disk while the machine is off.
+void StartupBetween(in Machine vm, int boot) {
+    let path = vm.Place(FlatFile());
+    let saved = vm.Place("outside.bin");
+    let volume = VolumeOffset();
+    if (boot == 0) {
+        if (!HeldFrom(path, volume, 0, "salad") || HeldFrom(path, 0, 0, "first-ana")) { fail Failure("AssertionError", ""); }
+        let outside = ReadAt(path, 0, (int)volume);
+        let inside = HashFrom(path, volume);
+        Update(vm.Folder.Copy(), in ReadFile(Under("build/uefi/BOOTX64.EFI")), -1);
+        let updated = ReadAt(path, 0, (int)volume);
+        if (HashFrom(path, volume) != inside || updated == outside) { fail Failure("AssertionError", ""); }
+        // From here on nothing outside the volume may change.
+        WriteFile(saved, in updated);
+        Flip(path, EntryOf(path, "spare", 0));
+    } else if (boot == 1) {
+        if (HeldFrom(path, volume, 4097 * 512, "spare")) {
+            fail Failure("AssertionError", "the damaged entry is still there");
+        }
+        Flip(path, EntryOf(path, "", 8));
+    } else if (boot == 2) {
+        let first = ReadAt(path, volume, 1);
+        WriteAt(path, volume, in [(byte)((int)first[0] ^ 1)]);
+    }
+    if (boot == 3) {
+        // The session in memory left the unusable volume as it was.
+        if (!SameFrom(path, volume, vm.Place("volume.bin"))) { fail Failure("AssertionError", ""); }
+    }
+    if (ReadAt(path, 0, (int)volume) != ReadFile(saved)) {
+        fail Failure("AssertionError", "the system partition or the table changed");
+    }
+    if (boot == 2) { CopyFrom(path, volume, vm.Place("volume.bin")); }
+}

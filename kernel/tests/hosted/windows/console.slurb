@@ -1,0 +1,210 @@
+// What the hosted checks need from Windows beyond the host library: a
+// program started with an output nobody reads, a program started in a
+// hidden console of its own, and the console this program is in: its
+// keys written, its screen read.
+module Host;
+
+extern "native" int CreatePipe(long reader, long writer, long security, int size);
+extern "native" int GetConsoleMode(long console, long mode);
+extern "native" int WriteConsoleInputW(long console, long records, int count, long written);
+extern "native" int GetConsoleScreenBufferInfo(long console, long information);
+extern "native" int ReadConsoleOutputCharacterW(long console, long text, int count, int first, long read);
+extern "native" int GenerateConsoleCtrlEvent(int event, int group);
+extern "native" int SetConsoleCtrlHandler(long handler, int add);
+
+// The command line of a program and its arguments.
+string CommandLine(in Vector<string> command) {
+    let mut line = "";
+    foreach (part in command) { line = line == "" ? Quoted(part) : $"{line} {Quoted(part)}"; }
+    return line;
+}
+
+// Start a program whose output is a pipe with no reader. Its input and
+// its errors are files.
+public Child StartUnread(in Vector<string> command, string input, string errors) {
+    let text = Wide(CommandLine(in command));
+    let startup = Block(104);
+    let information = Block(24);
+    let ends = Block(16);
+    let security = Block(24);
+    let source = Stream(input, false, -10);
+    let report = Stream(errors, true, -12);
+    unsafe {
+        *((int*)security.Data) = 24;
+        *((int*)(security.Data + 16)) = 1;
+        if (CreatePipe(ends.Data, ends.Data + 8, security.Data, 0) == 0) { fail HostError.Launch(command[0].Copy()); }
+        CloseHandle(*((long*)ends.Data));
+        let target = *((long*)(ends.Data + 8));
+        *((int*)startup.Data) = 104;
+        *((int*)(startup.Data + 60)) = 256;
+        *((long*)(startup.Data + 80)) = source;
+        *((long*)(startup.Data + 88)) = target;
+        *((long*)(startup.Data + 96)) = report;
+        let started = CreateProcessW(0, text.Data, 0, 0, 1, 0, 0, 0, startup.Data, information.Data);
+        CloseHandle(source);
+        CloseHandle(target);
+        CloseHandle(report);
+        if (started == 0) { fail HostError.Launch(command[0].Copy()); }
+        CloseHandle(*((long*)(information.Data + 8)));
+        return Child(*((long*)information.Data));
+    }
+}
+
+// Start a program in a new console whose window is not shown. It
+// inherits no handle of this program.
+public Child StartHidden(in Vector<string> command) {
+    let text = Wide(CommandLine(in command));
+    let startup = Block(104);
+    let information = Block(24);
+    unsafe {
+        *((int*)startup.Data) = 104;
+        // STARTF_USESHOWWINDOW with SW_HIDE, and CREATE_NEW_CONSOLE.
+        *((int*)(startup.Data + 60)) = 1;
+        *((int*)(startup.Data + 64)) = 0;
+        if (CreateProcessW(0, text.Data, 0, 0, 0, 16, 0, 0, startup.Data, information.Data) == 0) {
+            fail HostError.Launch(command[0].Copy());
+        }
+        CloseHandle(*((long*)(information.Data + 8)));
+        return Child(*((long*)information.Data));
+    }
+}
+
+// The input or the screen of this program's console, whatever its
+// standard streams are, as a handle programs started here can inherit.
+long ConsoleEnd(string name) {
+    let path = Wide(name);
+    let security = Block(24);
+    unsafe {
+        *((int*)security.Data) = 24;
+        *((int*)(security.Data + 16)) = 1;
+        // GENERIC_READ and GENERIC_WRITE, shared, OPEN_EXISTING.
+        let handle = CreateFileW(path.Data, -1073741824, 3, security.Data, 3, 0, 0);
+        if (handle == -1) { fail HostError.File(name); }
+        return handle;
+    }
+}
+
+// The console of this program.
+public class Console : Drop {
+    long input;
+    long output;
+    public Console() { input = ConsoleEnd("CONIN$"); output = ConsoleEnd("CONOUT$"); }
+    mut void Drop() {
+        unsafe {
+            CloseHandle(input);
+            CloseHandle(output);
+        }
+    }
+    // The input mode: 1 is processed input, 2 line input, 4 echo.
+    public int Mode() {
+        let mode = Block(4);
+        unsafe {
+            if (GetConsoleMode(input, mode.Data) == 0) { fail HostError.File("CONIN$"); }
+            return *((int*)mode.Data);
+        }
+    }
+    // Put keys in the input, each pressed and released: its UTF-16 unit,
+    // its virtual-key code, and the state of the control keys for all.
+    public void Press(in Vector<int> units, in Vector<int> keys, int modifiers) {
+        let count = 2 * units.Count;
+        let records = Block(20 * count);
+        let written = Block(4);
+        unsafe {
+            let mut i = 0;
+            while (i < count) {
+                // A key event: down or up, one repeat and the key, a scan
+                // code of zero and the unit, the control keys.
+                let at = records.Data + 20 * i;
+                *((int*)at) = 1;
+                *((int*)(at + 4)) = i % 2 == 0 ? 1 : 0;
+                *((int*)(at + 8)) = 1 + keys[i / 2].Copy() * 65536;
+                *((int*)(at + 12)) = (units[i / 2].Copy() & 32767) * 65536;
+                *((int*)(at + 16)) = modifiers;
+                i += 1;
+            }
+            if (WriteConsoleInputW(input, records.Data, count, written.Data) == 0 || *((int*)written.Data) != count) {
+                fail HostError.File("CONIN$");
+            }
+        }
+    }
+    // The text of the screen buffer in UTF-8: its rows without the blanks
+    // at their ends, up to the last row that is not blank.
+    public Vector<byte> Screen() {
+        let information = Block(24);
+        let read = Block(4);
+        let mut text = Vector<byte>();
+        unsafe {
+            if (GetConsoleScreenBufferInfo(output, information.Data) == 0) { fail HostError.File("CONOUT$"); }
+            let size = *((int*)information.Data);
+            let width = size & 65535;
+            let height = (size >> 16) & 65535;
+            if (width == 0 || height == 0) { return text; }
+            let cells = Block(2 * width * height + 8);
+            if (ReadConsoleOutputCharacterW(output, cells.Data, width * height, 0, read.Data) == 0) {
+                fail HostError.File("CONOUT$");
+            }
+            let p = (byte*)cells.Data;
+            let mut last = *((int*)read.Data);
+            // Four blanks at a time, then one at a time.
+            let blanks: long = 0x0020002000200020;
+            while (last >= 4 && *((long*)(cells.Data + 2 * (last - 4))) == blanks) { last -= 4; }
+            while (last > 0 && *(p + 2 * (last - 1)) == 32 && *(p + (2 * (last - 1) + 1)) == 0) { last -= 1; }
+            let mut row = 0;
+            while (row * width < last) {
+                let first = row * width;
+                let mut end = first + width < last ? first + width : last;
+                while (end > first && *(p + 2 * (end - 1)) == 32 && *(p + (2 * (end - 1) + 1)) == 0) { end -= 1; }
+                if (row > 0) { text.Add((byte)10); }
+                let mut i = first;
+                while (i < end) {
+                    let unit = (int)*(p + 2 * i) + 256 * (int)*(p + (2 * i + 1));
+                    if (unit < 128) { text.Add((byte)unit); }
+                    else if (unit < 2048) {
+                        text.Add((byte)(192 + (unit >> 6)));
+                        text.Add((byte)(128 + (unit & 63)));
+                    } else if (unit >= 55296 && unit < 57344) {
+                        // Half of a pair: no character of its own.
+                        text.Add((byte)63);
+                    } else {
+                        text.Add((byte)(224 + (unit >> 12)));
+                        text.Add((byte)(128 + ((unit >> 6) & 63)));
+                        text.Add((byte)(128 + (unit & 63)));
+                    }
+                    i += 1;
+                }
+                row += 1;
+            }
+        }
+        return text;
+    }
+    // Raise Ctrl+C in every program of this console.
+    public void Interrupt() {
+        unsafe {
+            if (GenerateConsoleCtrlEvent(0, 0) == 0) { fail HostError.File("the console"); }
+        }
+    }
+    // Let this program ignore Ctrl+C. Programs started later inherit that.
+    public void Ignore() {
+        unsafe {
+            if (SetConsoleCtrlHandler(0, 1) == 0) { fail HostError.File("the console"); }
+        }
+    }
+    // Start a program with this console as its input, output and errors.
+    public Child Launch(string program) {
+        let text = Wide(Quoted(program));
+        let startup = Block(104);
+        let information = Block(24);
+        unsafe {
+            *((int*)startup.Data) = 104;
+            *((int*)(startup.Data + 60)) = 256;
+            *((long*)(startup.Data + 80)) = input;
+            *((long*)(startup.Data + 88)) = output;
+            *((long*)(startup.Data + 96)) = output;
+            if (CreateProcessW(0, text.Data, 0, 0, 1, 0, 0, 0, startup.Data, information.Data) == 0) {
+                fail HostError.Launch(program);
+            }
+            CloseHandle(*((long*)(information.Data + 8)));
+            return Child(*((long*)information.Data));
+        }
+    }
+}

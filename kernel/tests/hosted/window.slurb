@@ -1,0 +1,139 @@
+module Display;
+import Host.Conversation;
+import Host.Micros;
+import Host.Text;
+import Host.SetVariable;
+import Build.Shell;
+import Check.Expect;
+import Check.Failure;
+import Models.Event;
+import Models.Script;
+import Models.PointerKind;
+import Models.EndKind;
+import Models.Paint;
+import Models.PaintEvents;
+import Models.PaintTop;
+import Models.PaintHash;
+import Models.Form;
+import Models.FormSession;
+import Models.FormExpected;
+import Models.Prediction;
+import Models.Compositor;
+import Models.WindowsSession;
+import Models.TestPicture;
+import Models.PictureHash;
+import Models.FrameHash;
+import Models.HashText;
+import Models.Canvas;
+import Models.Font;
+import Models.Widget;
+import Models.TallyWindow;
+import Models.Window;
+import Models.Card;
+import Models.Sketch;
+import Models.Points;
+
+void Send(ref View view, Event event) {
+    if (event.Kind == PointerKind()) { view.Pointer(event.X, event.Y, event.Buttons); }
+    else if (event.Kind != EndKind()) { view.Key(event.X); }
+}
+
+void Until(ref View view, in Vector<int> wanted, int skip, int x, int y, int buttons) {
+    let limit = Micros() + 8000000;
+    while (true) {
+        if (x >= 0) { view.Pointer(x, y, buttons); Timer.Sleep(50); }
+        let pixels = view.Capture();
+        let mut i = skip * 1024;
+        while (i < wanted.Count && pixels[i] == wanted[i]) { i += 1; }
+        if (i == wanted.Count) { return; }
+        if (Micros() > limit) { fail Failure($"first difference at {i % 1024},{i / 1024}, got {pixels[i]}, expected {wanted[i]}"); }
+        Timer.Sleep(100);
+    }
+}
+
+void Finish(ref View view, string expected, long hash) {
+    view.Process.SendText("screen\nhalt\n");
+    view.Process.CloseInput();
+    let output = Text(in view.Process.ReceiveAll(30000));
+    Expect(view.Process.Wait(1000) == 0 && output.Contains(expected) && output.Contains($"last frame {HashText(hash)}") &&
+        output.Trim().EndsWith("halted"), output);
+}
+
+void Picture() {
+    let began = Micros();
+    let mut view = View(Shell(), "run picture");
+    Until(ref view, in TestPicture(), 0, -1, 0, 0);
+    Finish(ref view, "halted", PictureHash());
+    let elapsed = Micros() - began;
+    Expect(elapsed > 9000000 && elapsed < 20000000, $"test picture stayed {elapsed} us");
+}
+
+void Painting() {
+    let mut view = View(Shell(), "paint");
+    let mut model = Paint();
+    Until(ref view, in model.Frame(0), PaintTop(), 512, 384, 0);
+    let events = PaintEvents();
+    foreach (event in events) { Send(ref view, event.Copy()); model.Take(event.Copy()); }
+    Until(ref view, in model.Frame(0), PaintTop(), model.X, model.Y, model.Buttons);
+    let limit = Micros() + 5000000;
+    let mut frames = Vector<long>();
+    while (frames.Count < 3) {
+        Expect(Micros() < limit, "the ticker did not move");
+        let pixels = view.Capture();
+        let mut bar = Vector<int>();
+        let mut i = 0;
+        while (i < PaintTop() * 1024) { bar.Add(pixels[i].Copy()); i += 1; }
+        let hash = FrameHash(in bar);
+        let mut seen = false;
+        foreach (previous in frames) { if (previous == hash) { seen = true; } }
+        if (!seen) { frames.Add(hash); }
+        Timer.Sleep(200);
+    }
+    view.Key(113);
+    Finish(ref view, "paint 0, ticker kept running", PaintHash(in events));
+}
+
+void Filling(string name) {
+    let events = FormSession(name);
+    let mut view = View(Shell(), "run form");
+    let mut model = Form(false);
+    Until(ref view, in model.Frame(), 0, 512, 384, 0);
+    let mut i = 0;
+    while (i + 1 < events.Count) {
+        Send(ref view, events[i].Copy()); model.Take(events[i].Copy()); i += 1;
+    }
+    Until(ref view, in model.Frame(), 0, model.X, model.Y, model.Buttons);
+    Send(ref view, events[i].Copy());
+    let expected = FormExpected(in events);
+    Finish(ref view, expected.Printed.Copy(), expected.Frame);
+}
+
+void Composing() {
+    let mut view = View(Shell(), "windows");
+    let mut model = Compositor(false);
+    Until(ref view, in model.Frame(), 0, 512, 384, 0);
+    foreach (part in [0, 1, 2, 3]) {
+        let mut steps = Script();
+        if (part == 0) { steps.All(in WindowsSession("focus")); }
+        else if (part == 1) { steps.Click(600, 478); }
+        else if (part == 2) { steps.Keys("Al"); steps.Click(150, 260); }
+        else { steps.Click(469, 93); }
+        foreach (event in steps.Events) {
+            if (event.Kind == EndKind()) { continue; }
+            Send(ref view, event.Copy());
+            if (!model.Ended) { model.Take(event.Copy()); }
+        }
+        if (part != 3) { Until(ref view, in model.Frame(), 0, model.X, model.Y, model.Buttons); }
+    }
+    Finish(ref view, $"{model.Printed}{model.Report()}", FrameHash(in model.Frame()));
+}
+
+public void WindowTest() {
+    SetVariable("SLURB_SCREEN", "");
+    Picture();
+    Painting();
+    Filling("mouse");
+    Filling("keyboard");
+    Composing();
+    Print("Passed native screen capture, ticker, input and compositor checks.\n");
+}

@@ -1,0 +1,20 @@
+[package]
+name = "guide"
+version = "0.1.0"
+
+[dependencies]
+graphics = { path = "../../desktop/graphics", target = "graphics" }
+gui = { path = "../../desktop/gui", target = "gui" }
+
+[[target]]
+name = "guide"
+kind = "exe"
+entry = "Guides.Main"
+sources = ["guide.slurb", "../../desktop/native/host.slurb", "../../desktop/native/memory.slurb", "../../desktop/native/store.slurb", "../../desktop/native/chooser.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../desktop/native/windows.slurb", "../../desktop/native/composition.slurb", "../../desktop/native/access.slurb", "../../desktop/native/access-windows.slurb", "../../desktop/native/store-windows.slurb", "../../desktop/native/chooser-windows.slurb"]
+native = ["user32", "imm32", "gdi32", "kernel32", "ole32", "oleacc", "oleaut32", "shell32"]
+[target.platform.linux]
+sources = ["../../desktop/native/linux.slurb", "../../desktop/native/monitors.slurb", "../../desktop/native/atspi.slurb", "../../desktop/native/access.slurb", "../../desktop/native/dbus.slurb", "../../desktop/native/access-linux.slurb", "../../desktop/native/store-linux.slurb", "../../desktop/native/chooser-linux.slurb"]
+native = ["X11"]

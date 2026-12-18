@@ -1,0 +1,21 @@
+# Pattern coverage against a finite-domain oracle, under both compiler
+# stages. The check is the one of the edition suite, on its own:
+#
+#     build/<host>/slurb test compiler/tests/patterns
+[package]
+name = "patterns"
+version = "0.1.0"
+
+[[target]]
+name = "patterns"
+kind = "test"
+entry = "PatternCoverage.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb",
+    "../../host/capture.slurb", "../../driver/toolchain.slurb", "../edition/kit.slurb", "../edition/numbers.slurb",
+    "../edition/generated.slurb", "../common.slurb", "patterns.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

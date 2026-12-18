@@ -1,0 +1,160 @@
+// Collect the built toolchain into one installable archive.
+//
+//     slurb run compiler/tools/package [DIRECTORY]
+//
+// Run it after the build. It writes slurb-0.1-<host>-x86_64.tar.gz into
+// DIRECTORY, by default build/<host>, and prints the archive's path and
+// SHA-256. The archive unpacks to one folder that holds the self-hosted
+// compiler, the driver in bin, the runtime and profile sources the driver
+// assembles for each program, and the examples. The folder works from
+// any place: bin/slurb takes the same commands as the driver in the
+// source tree and finds the folder from its own path. A machine that
+// uses it needs NASM and GNU binutils on the path, as the build does.
+// The same inputs give the same archive.
+module Package;
+import Host.Stop;
+import Host.HostError;
+import Host.PackError;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.Compiler;
+import Host.DriverProgram;
+import Host.Combine;
+import Host.Absolute;
+import Host.Suffix;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.HashOf;
+import Host.Table;
+import Host.TarWriter;
+import Host.GzipCompress;
+import Host.Complain;
+
+// The folder the archive unpacks to, and the archive's name without its suffix.
+string Name() => $"slurb-0.1-{HostName()}-x86_64";
+
+// Where the unpacked driver looks for its compiler.
+string CompilerPlace() => $"build/{HostName()}/stage3{Exe()}";
+
+string DriverPlace() => $"bin/slurb{Exe()}";
+
+// Paths inside the archive with the file each one comes from.
+Table Members() {
+    let mut files = Table();
+    foreach (path in ["LICENSE", "compiler/mvp/profile.inc", "language/docs/specification.md", "language/docs/language.md",
+        "language/docs/compiler.md"]) {
+        files.Set(path.Copy(), Under(path.Copy()));
+    }
+    // The sources the driver assembles with each program, and the examples.
+    let folders = ["compiler/runtime", "compiler/runtime", "compiler/bootstrap/src", "compiler/examples"];
+    let suffixes = [".asm", ".inc", ".inc", ".slurb"];
+    let mut i = 0;
+    while (i < folders.Count) {
+        let folder = folders[i].Copy();
+        foreach (leaf in Sorted(Under(folder))) {
+            let source = Combine(Under(folder), leaf.Copy());
+            if (Suffix(leaf.Copy()) == suffixes[i] && !IsFolder(source)) { files.Set($"{folder}/{leaf}", source); }
+        }
+        i += 1;
+    }
+    files.Set(CompilerPlace(), Compiler());
+    files.Set(DriverPlace(), DriverProgram());
+    files.Set("README.md", Under("compiler/tools/INSTALL.md"));
+    return files;
+}
+
+// The bytes with each part replaced by another.
+Vector<byte> Replaced(in Vector<byte> data, string part, string other) {
+    let wanted = Bytes(part);
+    let fresh = Bytes(other);
+    let mut out = Vector<byte>();
+    out.Reserve(data.Count);
+    let mut at = 0;
+    while (at < data.Count) {
+        if (BytesAt(in data, at, in wanted)) {
+            foreach (b in fresh) { out.Add(b); }
+            at += wanted.Count;
+        } else {
+            out.Add(data[at].Copy());
+            at += 1;
+        }
+    }
+    return out;
+}
+
+bool Program(string name) => name.StartsWith("bin/") || name.StartsWith("build/");
+
+// A member's content as the archive holds it on every host.
+Vector<byte> Content(string name, string source) {
+    let data = ReadFile(source);
+    if (Program(name)) { return data; }
+    // A checkout may give its text files the line ends of its host.
+    let plain = Replaced(in data, "\r\n", "\n");
+    // The installation guide moves from compiler/tools to the archive root.
+    return name == "README.md" ? Replaced(in plain, "](../../", "](") : plain;
+}
+
+// Write the archive into a folder and give its path.
+string Archive(string folder) {
+    let files = Members();
+    let mut tar = TarWriter();
+    foreach (name in files.SortedKeys()) {
+        let content = Content(name.Copy(), files.Or(name.Copy(), ""));
+        tar.Add($"{Name()}/{name}", Program(name.Copy()) ? 493 : 420, in content);
+    }
+    let path = Combine(folder, $"{Name()}.tar.gz");
+    MakeFolders(folder);
+    // No name or time in the header: the archive depends on its content only.
+    WriteFile(path, in GzipCompress(in tar.Finish()));
+    return path;
+}
+
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a name that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => match error.As<PackError>() {
+                Some(pack) => pack.Message,
+                None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+            },
+        },
+    };
+}
+
+int Failed(AnyError error) {
+    Complain($"package: {Reason(error)}\n");
+    return 1;
+}
+
+int Work(string folder) {
+    let path = Archive(folder);
+    Print($"{path} {HashOf(in ReadFile(path))}\n");
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 1 || (args.Count == 1 && args[0].StartsWith("-"))) {
+        Complain("usage: slurb run compiler/tools/package [DIRECTORY]\n");
+        return 2;
+    }
+    if (!Exists(Compiler()) || !Exists(DriverProgram())) {
+        Complain("package: build the compiler and the driver first\n");
+        return 1;
+    }
+    let done = try Work(args.Count == 1 ? Absolute(args[0].Copy()) : Output());
+    return done catch (e) => Failed(e);
+}

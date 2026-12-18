@@ -1,0 +1,53 @@
+// What the suites of the desktop tests share: where the packages are,
+// how they are built, and the pixels a render must have.
+module Suite;
+import Host.Root;
+import Host.Under;
+import Host.Exe;
+import Host.HostName;
+import Host.DriverProgram;
+import Host.Combine;
+import Host.Leaf;
+import Host.Sorted;
+import Host.Sort;
+import Host.Join;
+import Host.HashFile;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Passes;
+
+public string Apps() => Under("desktop/apps");
+public string Viewer() => Under("desktop/viewer");
+
+// Where the driver puts what it builds of a package.
+public string Installed(string package) => Combine(Combine(package, "build"), "slurb");
+
+// The programs of the apps package, and the renders kept for inspection.
+public string Built() => Installed(Apps());
+
+public string Executable(string target, string output) => Combine(output, $"{target}{Exe()}");
+
+public string App(string target) => Executable(target, Built());
+
+// A render of this host among the built apps.
+public string Kept(string name) => Combine(Built(), $"{HostName()}-{name}");
+
+public void Build(string target, string package) {
+    Passes(in [DriverProgram(), "build", package, "--target", target], Root(), 0);
+}
+
+public void BuildApp(string target) { Build(target, Apps()); }
+
+public void VerifyPixels(string path, string expected) {
+    let actual = HashFile(path);
+    Expect(actual == expected, $"{path} rendered {actual}, expected {expected}");
+    Print($"{Leaf(path)} {actual}\n");
+}
+
+// A folder must hold exactly the named files.
+public void Holds(string folder, in Vector<string> names, string message) {
+    let mut wanted = names.Clone();
+    Sort(ref wanted);
+    let found = Sorted(folder);
+    Expect(Join(in found, "\n") == Join(in wanted, "\n"), $"{message}: {Join(in found, ", ")}");
+}

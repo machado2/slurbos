@@ -1,0 +1,256 @@
+module Response;
+import Host.Stop;
+import Host.Samples;
+import Host.Json;
+import Host.JObject;
+import Host.JInt;
+import Host.JText;
+import Host.JList;
+import Host.Decode;
+import Host.Encode;
+import Host.Text;
+import Host.Bytes;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.HashOf;
+import Host.Number;
+import Host.Words;
+import Host.Lines;
+import Host.Join;
+import Host.Combine;
+import Host.Length;
+import Host.Part;
+import Host.Under;
+import Host.Exists;
+
+void Require(bool ok, string message) { if (!ok) { fail Stop(message); } }
+
+public int Flags(string key) {
+    let keys = "ipabcfrmudgnehwvxsyjklz";
+    let values = [0, 1, 3, 6, 7, 11, 19, 31, 39, 71, 103, 63, 95, 127, 267, 551, 615, 575, 639, 147, 1043, 1055, 1663];
+    let mut i = 0;
+    while (i < values.Count) {
+        if (Part(keys, i, i + 1) == key && values[i] >= 0) { return values[i].Copy(); }
+        i += 1;
+    }
+    fail Stop($"unknown trial {key}");
+}
+
+long Sum() {
+    let mut checksum: long = 0;
+    let mut i = 0;
+    while (i < 960) {
+        let mut value = 0;
+        foreach (n in [120, 80]) {
+            let t = i % n;
+            value += (t < n - t ? t : n - t) * 48000 / n - 12000;
+        }
+        checksum += (long)((value & 255) + ((value >> 8) & 255));
+        i += 1;
+    }
+    return checksum * 128;
+}
+
+long Integer(string word) {
+    let negative = word.StartsWith("-");
+    let mut n = Number(word);
+    if (negative) { n = Number(word.After("-").Copy()); }
+    Require(n >= 0, $"invalid number {word}");
+    return negative ? -n : n;
+}
+
+Json Record(string line) {
+    let mut data = JObject();
+    foreach (word in Words(line.After(" ").Copy())) {
+        let key = word.Before("=").Copy();
+        Require(word.Contains("=") && key != "" && !data.Has(key), $"invalid or repeated field {word}");
+        foreach (b in key.Utf8Bytes()) {
+            Require((b >= 97 && b <= 122) || (b >= 48 && b <= 57), $"invalid field {word}");
+        }
+        data.Set(key, JInt(Integer(word.After("=").Copy())));
+    }
+    return data;
+}
+
+long N(in Json row, string field) {
+    Require(row.Has(field), $"missing {field}");
+    return row.Get(field).Long();
+}
+
+void Workloads(in Json row, int flags, in Json expected) {
+    let ticks = N(in row, "ticks");
+    if ((flags & 2) != 0) {
+        let late = N(in row, "late");
+        Require(N(in row, "pcm") == Sum() && late >= 0 && late <= 128 && (late == 0) == (N(in row, "worst") < 2)
+            && N(in row, "audio") >= 254, "bad PCM run");
+    }
+    if ((flags & 4) != 0) {
+        Require(N(in row, "assembly") == expected.At(0).Long() && N(in row, "sum1") == expected.At(1).Long() &&
+            N(in row, "sum2") == expected.At(2).Long() && N(in row, "build") > 0 && N(in row, "build") <= ticks, "compiler output or completion mismatch");
+    }
+    if ((flags & 8) != 0) {
+        Require(N(in row, "copied") == 0 && N(in row, "copy") >= 0 && N(in row, "copy") <= ticks, "copy failed");
+    }
+    if ((flags & 16) != 0) {
+        if ((flags & 128) != 0) {
+            Require(N(in row, "cold") == 0 && N(in row, "compressed") == 0 && N(in row, "saved") == 0, "unexpected compression");
+        }
+        if ((flags & 1024) != 0) { Require(N(in row, "cold") == 1024, "missing cold hints"); }
+        Require(N(in row, "held") > 0 && N(in row, "minimum") <= 1536 && N(in row, "check") == 267776 &&
+            N(in row, "memory") >= 0 && N(in row, "memory") <= ticks, "pressure test failed");
+    }
+}
+
+Json Trial(string key, string chunk, long free, in Json expected) {
+    let flags = Flags(key);
+    let mut ready = 0;
+    let mut began = 0;
+    let mut result = "";
+    let mut points = "";
+    foreach (line in Lines(in Bytes(chunk.Trim()))) {
+        if (line == $"start {flags}") { began += 1; }
+        if (line == "studio ready") { ready += 1; }
+        if (line.StartsWith("result ")) { Require(result == "", "duplicate result"); result = line.Copy(); }
+        if (line == "points" || line.StartsWith("points ")) { Require(points == "", "duplicate points"); points = line.Copy(); }
+    }
+    Require(began == 1 && ready == 1 && result != "" && points != "", $"incomplete trial {key}");
+    let mut row = Record(result);
+    let ticks = N(in row, "ticks");
+    Require(N(in row, "flags") == (long)flags && N(in row, "phase") == 6 && N(in row, "windows") == 0 && N(in row, "draw") == 0, "incomplete guest job");
+    Require(N(in row, "free") == free && N(in row, "pending") == 0, "unreleased pages");
+    Require(ticks >= 260 && N(in row, "dispatches") > 0 && N(in row, "minimum") >= 0 && N(in row, "bytes") >= 0, "invalid observation interval");
+    let scan = N(in row, "scan");
+    Require((flags & 256) == 0 ? scan <= 1 : scan > 1000, "wrong sector scan");
+    let records = Words(points);
+    let n = (flags & 1) == 1 ? 128 : 0;
+    Require(records.Count == n + 1 && N(in row, "input") == (long)n && N(in row, "shown") == (long)n, "lost pencil position");
+    let mut delays = Samples();
+    let mut polls = Samples();
+    let mut pairs = JList();
+    let mut lastPoll: long = 0;
+    let mut lastInk: long = 0;
+    let mut over = 0;
+    let mut i = 0;
+    while (i < n) {
+        let point = records[i + 1].Copy();
+        let poll = Integer(point.Before("/"));
+        let ink = Integer(point.After("/"));
+        let due = (long)i * 2;
+        Require(point.Contains("/") && poll >= 0 && ink >= poll && due + poll >= lastPoll && due + ink >= lastInk && due + ink <= ticks, $"incorrect event order at point {i}");
+        lastPoll = due + poll; lastInk = due + ink;
+        if (ink > 2) { over += 1; }
+        polls.Add(poll); delays.Add(ink);
+        let mut pair = JList(); pair.Add(JInt(poll)); pair.Add(JInt(ink)); pairs.Add(pair);
+        i += 1;
+    }
+    let frames = N(in row, "frames");
+    Require((n == 0 || (frames > 0 && frames <= (long)n)) && N(in row, "last") == lastInk, "unconfirmed frame");
+    Workloads(in row, flags, in expected);
+    row.Set("key", JText(key));
+    row.Set("points", pairs);
+    if (n > 0) {
+        foreach (p in [50, 95, 99]) { row.Set($"p{p}", JInt(delays.Rank(p.Copy()))); }
+        row.Set("poll95", JInt(polls.Rank(95)));
+        row.Set("over20", JInt((long)over));
+        row.Set("maximum", JInt(delays.Rank(100)));
+    }
+    return row;
+}
+
+public Json Verify(in Vector<byte> raw, string trials, in Json expected) {
+    let text = Join(in Lines(in raw), "\n");
+    let mark = "response 1 pages=";
+    Require(raw.Count > 0 && raw[raw.Count - 1] == 10 && (text.StartsWith(mark) || text.Contains($"\n{mark}")), "missing boot or shutdown");
+    let tail = text.After(mark);
+    let free = Number(tail.Before("\n").Copy());
+    let chunks = tail.After("\n").Split("trial> ");
+    Require(free >= 0 && chunks.Count == Length(trials) + 2 && chunks[0] == "" && chunks[chunks.Count - 1] == "halted", "missing trial or unclean shutdown");
+    let mut rows = JList();
+    let mut i = 0;
+    while (i < Length(trials)) {
+        rows.Add(Trial(Part(trials, i, i + 1), chunks[i + 1].Copy(), free, in expected));
+        i += 1;
+    }
+    return rows;
+}
+
+Json Load(string path) => Decode(in ReadFile(path));
+
+Json ReadRun(string folder, in Json meta) {
+    let manifest = Load(Combine(folder, "image.json"));
+    Require(manifest.Member("build/response/SlurbOS.iso") == meta.Member("image"), "wrong image manifest");
+    Require(N(in meta, "cpus") == 1 && N(in meta, "memory_mib") > 0, "invalid VM");
+    let path = Combine(folder, "serial.log");
+    let raw = ReadFile(Exists(path) ? path : Combine(folder, "COM1.log"));
+    if (meta.Has("serial_sha256")) { Require(HashOf(in raw) == meta.Member("serial_sha256"), "changed transcript"); }
+    return Verify(in raw, meta.Member("trials"), meta.Get("compiler"));
+}
+
+Samples Values(in Json rows, string key, string field) {
+    let mut values = Samples();
+    foreach (row in rows.Items) {
+        if (row.Member("key") == key && row.Has(field)) { values.Add(N(in row, field)); }
+    }
+    return values;
+}
+
+string Budget(in Json rows, string a, string b) {
+    let mut reasons = Vector<string>();
+    let mut order = "";
+    foreach (row in rows.Items) {
+        let key = row.Member("key");
+        if (key == a || key == b) { order = $"{order}{key}"; }
+    }
+    let mut left = 0;
+    let mut right = 0;
+    let mut i = 0;
+    while (i + 2 <= Length(order)) {
+        let pair = Part(order, i, i + 2);
+        if (pair == $"{a}{b}") { left += 1; }
+        if (pair == $"{b}{a}") { right += 1; }
+        i += 2;
+    }
+    if (left == 0 || right == 0 || left + right < 4 || (left + right) * 2 != Length(order)) { reasons.Add("insufficient counterbalanced pairs"); }
+    let before = Values(in rows, a, "p95").TwiceMedian();
+    let after = Values(in rows, b, "p95").TwiceMedian();
+    if (before - after < 2 || (before - after) * 10 < before) { reasons.Add("p95 improvement below budget"); }
+    if (Values(in rows, b, "p99").TwiceMedian() > Values(in rows, a, "p99").TwiceMedian() + 2) { reasons.Add("p99 regression"); }
+    if (Values(in rows, b, "late").Sum > Values(in rows, a, "late").Sum) { reasons.Add("more missed audio deadlines"); }
+    foreach (field in ["build", "copy"]) {
+        let waits = Values(in rows, b, $"{field}wait");
+        if (waits.Count() > 0 && waits.Rank(100) > 25) { reasons.Add("long runnable wait"); }
+        let old = Values(in rows, a, field.Copy());
+        if (old.Count() == 0) { continue; }
+        let fresh = Values(in rows, b, field.Copy());
+        if (fresh.TwiceMedian() * 100 > old.TwiceMedian() * 105) { reasons.Add($"{field} slowed by more than 5%"); }
+    }
+    return Join(in reasons, ", ");
+}
+
+public void Summary(in Json rows) {
+    let mut seen = "";
+    Print("Ticks of 10 ms, medians across trials\ncase n p50 p95 p99 worst frames late/blocks build [min,max] copy\n");
+    foreach (row in rows.Items) {
+        let key = row.Member("key");
+        if (seen.Contains(key)) { continue; }
+        seen = $"{seen}{key}";
+        let n = Values(in rows, key, "frames").Count();
+        let mut line = $"{key} {n}";
+        foreach (field in ["p50", "p95", "p99", "maximum", "frames", "late", "build", "copy"]) {
+            let series = Values(in rows, key, field.Copy());
+            if (series.Count() == 0) { line = $"{line} -"; }
+            else if (field == "late") { line = $"{line} {series.Sum}/{128 * n}"; }
+            else if (field == "build") { line = $"{line} {series.Median()} [{series.Rank(1)},{series.Rank(100)}]"; }
+            else { line = $"{line} {series.Median()}"; }
+        }
+        Print($"{line}\n");
+    }
+    foreach (pair in ["cu", "cd", "cg", "cv", "cx", "mn", "me", "mh", "ms", "my", "lz"]) {
+        let a = Part(pair.Copy(), 0, 1);
+        let b = Part(pair.Copy(), 1, 2);
+        if (seen.Contains(a) && seen.Contains(b)) {
+            let reasons = Budget(in rows, a, b);
+            Print($"{a} -> {b}  {reasons == "" ? "within these limits" : reasons}\n");
+        }
+    }
+}

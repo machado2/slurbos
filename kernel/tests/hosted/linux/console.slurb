@@ -1,0 +1,175 @@
+// What the hosted checks need from Linux beyond the host library: a
+// program started with an output nobody reads, and a pseudo-terminal
+// with a program on its other side.
+//
+// Nothing here has run yet: the suite was written on Windows.
+module Host;
+
+extern "native" int posix_openpt(int flags);
+extern "native" int grantpt(int descriptor);
+extern "native" int unlockpt(int descriptor);
+extern "native" int ptsname_r(int descriptor, long name, ulong size);
+extern "native" int setsid();
+extern "native" int ioctl(int descriptor, ulong request, long argument);
+extern "native" int tcgetattr(int descriptor, long settings);
+
+// Start a program whose output is a pipe with no reader. Its input and
+// its errors are files.
+public Child StartUnread(in Vector<string> command, string input, string errors) {
+    let mut texts = Vector<Block>();
+    let list = Block(8 * (command.Count + 1));
+    let mut i = 0;
+    foreach (part in command) {
+        let text = Utf8(part);
+        unsafe { *((long*)(list.Data + 8 * i)) = text.Data; }
+        texts.Add(text);
+        i += 1;
+    }
+    let source = Utf8(input);
+    let report = Utf8(errors);
+    let ends = Block(8);
+    unsafe {
+        // O_CLOEXEC: the program gets the writing end only as its output.
+        if (pipe2(ends.Data, 524288) != 0) { fail HostError.Launch(command[0].Copy()); }
+        let reader = *((int*)ends.Data);
+        let writer = *((int*)(ends.Data + 4));
+        close(reader);
+        let id = fork();
+        if (id < 0) {
+            close(writer);
+            fail HostError.Launch(command[0].Copy());
+        }
+        if (id == 0) {
+            // The new process only redirects its streams and replaces itself.
+            let from = open(source.Data, 0, 0);
+            if (from < 0 || dup2(from, 0) < 0) { _exit(126); }
+            close(from);
+            if (dup2(writer, 1) < 0) { _exit(126); }
+            // O_WRONLY | O_CREAT | O_TRUNC, mode 0644
+            let to = open(report.Data, 577, 420);
+            if (to < 0 || dup2(to, 2) < 0) { _exit(126); }
+            close(to);
+            execvp(*((long*)list.Data), list.Data);
+            _exit(127);
+        }
+        close(writer);
+        return Child(id);
+    }
+}
+
+// A pseudo-terminal: this program holds the side of the keyboard and the
+// screen, a program started on it the side of the terminal.
+public class Pseudo : Drop {
+    int master;
+    int slave;
+    public Pseudo(int ours, int theirs) { master = ours; slave = theirs; }
+    mut void Drop() {
+        unsafe {
+            close(master);
+            close(slave);
+        }
+    }
+    // The settings of the terminal: the 60 bytes of its termios, of which
+    // the four from 12 are the local modes.
+    public Vector<byte> Settings() {
+        let settings = Block(64);
+        let mut bytes = Vector<byte>();
+        unsafe {
+            if (tcgetattr(slave, settings.Data) != 0) { fail HostError.File("the terminal"); }
+            let p = (byte*)settings.Data;
+            let mut i = 0;
+            while (i < 60) { bytes.Add(*(p + i)); i += 1; }
+        }
+        return bytes;
+    }
+    // Type bytes.
+    public void Send(in Vector<byte> data) {
+        if (data.Count == 0) { return; }
+        let block = Block(data.Count);
+        unsafe {
+            let p = (byte*)block.Data;
+            let mut i = 0;
+            while (i < data.Count) { *(p + i) = data[i].Copy(); i += 1; }
+            let mut sent = 0;
+            while (sent < data.Count) {
+                let wrote = write(master, block.Data + sent, (ulong)(data.Count - sent));
+                if (wrote <= 0) { fail HostError.File("the terminal"); }
+                sent += (int)wrote;
+            }
+        }
+    }
+    // Up to 4096 bytes the program wrote. Waits up to the limit in
+    // milliseconds for the first. Nothing comes back when the time is up
+    // or the program has closed the terminal.
+    public Vector<byte> Receive(int limit) {
+        let mut data = Vector<byte>();
+        let entry = Block(8);
+        let buffer = Block(4096);
+        unsafe {
+            // POLLIN
+            *((int*)entry.Data) = master;
+            *((byte*)(entry.Data + 4)) = (byte)1;
+            if (poll(entry.Data, 1, limit) <= 0) { return data; }
+            let got = read(master, buffer.Data, 4096);
+            let p = (byte*)buffer.Data;
+            let mut i = 0;
+            while (i < got) { data.Add(*(p + i)); i += 1; }
+        }
+        return data;
+    }
+    // Start a program as the leader of a new session with this terminal as
+    // its controlling terminal and as its input, output and errors. Ctrl+C
+    // raises SIGINT only in a terminal's foreground process group.
+    public Child Launch(in Vector<string> command) {
+        let mut texts = Vector<Block>();
+        let list = Block(8 * (command.Count + 1));
+        let mut i = 0;
+        foreach (part in command) {
+            let text = Utf8(part);
+            unsafe { *((long*)(list.Data + 8 * i)) = text.Data; }
+            texts.Add(text);
+            i += 1;
+        }
+        let name = Block(128);
+        unsafe {
+            if (ptsname_r(master, name.Data, 128) != 0) { fail HostError.File("the terminal"); }
+            let id = fork();
+            if (id < 0) { fail HostError.Launch(command[0].Copy()); }
+            if (id == 0) {
+                // The first terminal a session leader opens becomes its
+                // controlling terminal. TIOCSCTTY asks for the same, and
+                // its result does not matter then.
+                if (setsid() < 0) { _exit(126); }
+                let fd = open(name.Data, 2, 0);
+                if (fd < 0) { _exit(126); }
+                ioctl(fd, 21518, 0);
+                if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) { _exit(126); }
+                if (fd > 2) { close(fd); }
+                execvp(*((long*)list.Data), list.Data);
+                _exit(127);
+            }
+            return Child(id);
+        }
+    }
+}
+
+// A new pseudo-terminal. Programs started later do not get its
+// descriptors, except the one Launch starts.
+public Pseudo OpenPseudo() {
+    let name = Block(128);
+    unsafe {
+        // O_RDWR | O_NOCTTY | O_CLOEXEC
+        let master = posix_openpt(524546);
+        if (master < 0) { fail HostError.File("/dev/ptmx"); }
+        if (grantpt(master) != 0 || unlockpt(master) != 0 || ptsname_r(master, name.Data, 128) != 0) {
+            close(master);
+            fail HostError.File("/dev/ptmx");
+        }
+        let slave = open(name.Data, 524546, 0);
+        if (slave < 0) {
+            close(master);
+            fail HostError.File("the terminal");
+        }
+        return Pseudo(master, slave);
+    }
+}

@@ -1,0 +1,187 @@
+// Scenario transcripts for applications that are installed, moved, copied
+// and removed without a network. The two hosts check the graph. A guest
+// also executes the relocated code.
+module Models;
+import Host.Bytes;
+import Host.FindBytes;
+import Host.TextOf;
+
+// Shell commands and everything the kernel prints for them.
+public class Transcript {
+    public Vector<string> Commands;
+    public Vector<byte> Expected;
+    public Transcript(Vector<string> commands, Vector<byte> expected) { Commands = commands; Expected = expected; }
+    // The commands as the shell reads them, one on each line.
+    public Vector<byte> Input() {
+        let mut data = Vector<byte>();
+        foreach (command in Commands) {
+            foreach (b in command.Utf8Bytes()) { data.Add(b); }
+            data.Add((byte)10);
+        }
+        return data;
+    }
+}
+
+// Commands with the reply expected for each, nothing for a silent one.
+class Steps {
+    public Vector<string> Commands;
+    public Vector<string> Replies;
+    public bool Guest;
+    public Steps(bool guest) { Commands = Vector<string>(); Replies = Vector<string>(); Guest = guest; }
+    public mut void Add(string command, string expected) {
+        Commands.Add(command);
+        Replies.Add(expected);
+    }
+    public mut void Silent(in Vector<string> commands) {
+        foreach (command in commands) { Add(command.Copy(), ""); }
+    }
+    // A command that runs code: only a guest executes it.
+    public mut void Execute(string command, string expected) {
+        Add(command, Guest ? expected : "cannot run here");
+    }
+    public Transcript Whole() {
+        let mut expected = Bytes("SlurbOS kernel\n");
+        let mut i = 0;
+        while (i < Commands.Count) {
+            foreach (b in $"> {Commands[i]}\n".Utf8Bytes()) { expected.Add(b); }
+            if (Replies[i] != "") {
+                foreach (b in Replies[i].Utf8Bytes()) { expected.Add(b); }
+                expected.Add((byte)10);
+            }
+            i += 1;
+        }
+        return Transcript(Commands.Clone(), expected);
+    }
+}
+
+// The text with every occurrence of one part replaced by another.
+string Swapped(string text, string from, string to) {
+    let data = Bytes(text);
+    let wanted = Bytes(from);
+    let mut out = "";
+    let mut at = 0;
+    while (true) {
+        let found = FindBytes(in data, in wanted, at);
+        if (found < 0) { return $"{out}{TextOf(in data, at, data.Count)}"; }
+        out = $"{out}{TextOf(in data, at, found)}{to}";
+        at = found + wanted.Count;
+    }
+    return out;
+}
+
+// Applications with private, system and shared libraries: the commands and
+// the transcript of a host, or of a guest, which also runs the programs.
+public Transcript OfflineScenario(bool guest) {
+    let mut steps = Steps(guest);
+    steps.Silent(in ["mkdir A", "mkdir A/Libraries", "install swatch A/Run", "install ink A/Libraries/Ink",
+        "install tone A/Libraries/Tone", "install copper A/Libraries/Console", "touch sample"]);
+    let path = "Swatch -> /A/Run\nConsole -> SlurbOS/Console\n";
+    let private_ = $"{path}Ink -> /A/Libraries/Ink\nTone -> /A/Libraries/Tone";
+    steps.Add("libraries A", private_);
+    steps.Add("allow read A sample", "read access for this session");
+    let paint = "Tone ready\nInk ready\nSwatch ready\nswatch indigo";
+    steps.Execute("launch read A sample", paint);
+    // Moving the same objects keeps their entry and dependency grants.
+    // Copies have the same bytes and a different installation identity.
+    steps.Silent(in ["mkdir Apps", "mkdir Applications", "mkdir A/Resources", "write A/Resources/name ocean"]);
+    steps.Add("pin A", "pinned for this boot");
+    steps.Add("apps", "pinned /A/Run");
+    steps.Add("copyapp A Applications/Copy", "application copied");
+    steps.Add("cmp A/Resources/name Applications/Copy/Resources/name", "equal");
+    steps.Add("launch read Applications/Copy sample", "access denied");
+    steps.Add("moveapp A Apps/Tools", "application moved");
+    steps.Add("permissions", "Apps/Tools/Run read sample [session]");
+    steps.Add("libraries Apps/Tools", Swapped(private_, "/A/", "/Apps/Tools/"));
+    steps.Execute("launch read Apps/Tools sample", paint);
+    steps.Add("moveapp Apps/Tools Apps/Tools/Sub", "invalid path or file kind");
+    steps.Add("moveapp Apps/Tools Applications/Copy", "already exists");
+    steps.Add("apps clear", "application index cleared");
+    steps.Execute("run Apps/Tools", paint);
+    steps.Add("apps refresh", "pinned /Apps/Tools/Run\n/Applications/Copy/Run");
+    steps.Add("unpin Apps/Tools", "unpinned");
+    steps.Add("moveapp Apps/Tools A", "application moved");
+    steps.Add("apps", "/Applications/Copy/Run");
+    steps.Silent(in ["mkdir B", "mkdir B/Libraries", "install picker B/Run", "install copper B/Libraries/Ink",
+        "mkdir System", "mkdir System/Libraries", "install system System/Libraries/Ink", "mkdir Shared",
+        "mkdir Shared/Ink", "mkdir Shared/Ink/12", "install system Shared/Ink/12/Ink", "install shared A/sh",
+        "install private A/local", "install syscolor A/sys", "mkdir work", "cd work", "mkdir Libraries",
+        "install copper Libraries/Ink"]);
+    steps.Add("libraries /A", private_);
+    steps.Add("libraries /B", "Picker -> /B/Run\nInk -> /B/Libraries/Ink\nConsole -> SlurbOS/Console");
+    steps.Execute("run /A", paint);
+    steps.Execute("run /B", "Copper ready\npicker copper");
+    steps.Add("libraries /A/sys", $"{Swapped(path, "Run", "sys")}Ink -> /System/Libraries/Ink");
+    steps.Add("libraries /A/sh", $"{Swapped(path, "Run", "sh")}Ink -> /Shared/Ink/12/Ink");
+    let system = "Swatch ready\nswatch system";
+    steps.Execute("run /A/sh", system);
+    steps.Execute("run /A/sys", system);
+    let providers = ["contrast", "delayed"];
+    let errors = ["incompatible signature", "incompatible suspension effect"];
+    let mut i = 0;
+    while (i < providers.Count) {
+        steps.Add($"install {providers[i]} /A/Libraries/Tone", "");
+        // The transcript contains no initializer, even for Ink or Swatch.
+        steps.Add("run /A", $"load /A/Libraries/Tone Tone.Level: {errors[i]}\nnot executable");
+        i += 1;
+    }
+    steps.Add("permissions", "A/Run read sample [stale]");
+    steps.Add("launch read /A /sample", "access denied");
+    steps.Add("install cycle /A/Libraries/Tone", "");
+    steps.Add("run /A", "load /A/Run: dependency cycle\nnot executable");
+    steps.Add("install tone /A/Libraries/Tone", "");
+    steps.Add("launch read /A /sample", "access denied");
+    steps.Add("install copper /A/Libraries/Ink", "");
+    steps.Add("run /A", "load /A/Libraries/Ink Ink.Color: incompatible signature\nnot executable");
+    steps.Add("rm /A/Libraries/Ink", "");
+    steps.Add("libraries /A", $"{path}Ink -> /System/Libraries/Ink");
+    steps.Execute("run /A", system);
+    steps.Add("run /A/local", "missing /A/Libraries/Ink\nload /A/local Ink.Color: missing library\nnot executable");
+    steps.Add("cd /", "");
+    steps.Add("revoke all", "grants revoked");
+    steps.Add("install settings", "");
+    steps.Add("allow read settings sample", "read access for this session");
+    steps.Execute("launch read settings sample", "saved preference");
+    steps.Execute("launch read settings sample", "found preference");
+    steps.Add("revoke all", "grants revoked");
+    steps.Add("halt", "halted");
+    return steps.Whole();
+}
+
+// Releases of one application on a clean volume: replace, roll back, a
+// portable copy and removal.
+public Transcript OfflineLifecycle() {
+    let mut steps = Steps(false);
+    steps.Add("mkdir Applications", "");
+    steps.Add("install reader Applications/book", "");
+    steps.Add("install hello other", "");
+    steps.Add("touch note", "");
+    steps.Add("allow edit Applications/book note", "edit access for this session");
+    steps.Add("pin Applications/book", "pinned for this boot");
+    steps.Add("apps", "pinned /Applications/book");
+    steps.Add("replacekeep Applications/book other", "application replaced, current grants retained");
+    steps.Add("releases Applications/book", "active 2\navailable 1");
+    steps.Add("cat Releases/513.1", "reserved file");
+    steps.Add("cp Releases/513.1 leak", "reserved file");
+    steps.Add("which Releases/513.1", "not found");
+    steps.Add("portable Applications/book Away",
+        "portable settings and saves are readable by anyone with this copy\nportable data /Away/Data/1/State");
+    steps.Add("ls Away", "Program/\nData/");
+    steps.Add("ls Away/Program", "Run");
+    steps.Add("runportable Away", "Hello, world!");
+    steps.Add("touch Away/keep", "");
+    steps.Add("removeportable Away", "check unrelated files before removal");
+    steps.Add("runportable Away", "Hello, world!");
+    steps.Add("rm Away/keep", "");
+    steps.Add("removeportable Away", "portable copy and its data removed");
+    steps.Add("ls Away", "not a directory");
+    steps.Add("rollbackapp Applications/book 1", "release restored, grants cleared");
+    steps.Add("permissions", "no grants");
+    steps.Add("rollbackapp Applications/book 2", "release restored, grants cleared");
+    steps.Add("run Applications/book", "Hello, world!");
+    steps.Add("removeapp Applications/book", "application removed, saved data kept");
+    steps.Add("ls Releases", "");
+    steps.Add("apps", "no applications");
+    steps.Add("appdata", "no saved data");
+    steps.Add("halt", "halted");
+    return steps.Whole();
+}

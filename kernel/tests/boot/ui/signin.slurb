@@ -1,0 +1,143 @@
+module Rig;
+
+bool SigninGate(in Vector<int> picture) =>
+    (At(in picture, 318, 220) == 0x9675f && At(in picture, 320, 531) == 0xa7167);
+bool SigninMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 772, 487) == 0xe2f2ef);
+bool SigninEmpty(in Vector<int> picture) =>
+    (At(in picture, 865, 752) == 0x33455a && At(in picture, 512, 400) == 0x2f4f6f);
+bool SigninCoffee(in Vector<int> picture) =>
+    (At(in picture, 85, 83) == 0x6a7686 && At(in picture, 426, 323) == 0x3060a0);
+
+void SigninSession(ref Guest g) {
+    g.ClickPause = 150; g.TypePause = 120;
+    Expect(g.Coded("setowner op", "3952").Contains("enabled"), "Signin / setowner op");
+    Expect(g.Coded("adduser ana", "7168").Contains("added"), "Signin / adduser ana");
+    Expect(g.Command("lock").Contains("locked"), "Signin / lock");
+    Expect(g.Coded("login ana", "7168").Contains("signed in as ana"), "Signin / login ana");
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    _ = g.Command("logout");
+    _ = g.Coded("login op", "3952");
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    _ = g.Command("mkdir Apps");
+    _ = g.Command("install reader Apps/r");
+    _ = g.Command("touch secret");
+    Expect(g.Command("allow read Apps/r secret").Contains("read access"), "Signin / allow read Apps/r secret");
+    let pages = g.Command("pages");
+    _ = g.Command("lock");
+    g.Desktop();
+    {
+        let mut shot = g.Look("welcome");
+        while (!(SigninGate(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("1234");
+    g.Press(13);
+    {
+        let mut shot = g.Look("retry");
+        while (!(SigninGate(in shot.Pixels) && Occurs(in shot.Pixels, 0x9e3521, 0, 1024, 466, 482))) { g.Again(ref shot); }
+    }
+    g.Write("3952");
+    g.Click(392, 524);
+    {
+        let mut shot = g.Look("desktop");
+        while (!(SigninMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(51);
+    let mut shot4 = g.Look("work");
+    while (!(SigninCoffee(in shot4.Pixels))) { g.Again(ref shot4); }
+    let prior = shot4.Pixels.Clone();
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("apps");
+        while (!(SigninMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(113);
+    {
+        let mut shot = g.Look("protected");
+        while (!(SigninMenu(in shot.Pixels) && Occurs(in shot.Pixels, 0x9e3521, 0, 1024, 526, 542))) { g.Again(ref shot); }
+    }
+    g.Click(848, 490);
+    {
+        let mut shot = g.Look("locked");
+        while (!(SigninGate(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(9);
+    g.Write("7168");
+    g.Press(13);
+    {
+        let mut shot = g.Look("wrong-user");
+        while (!(SigninGate(in shot.Pixels) && Occurs(in shot.Pixels, 0x9e3521, 0, 1024, 466, 482))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    g.Write("3952");
+    g.Press(13);
+    {
+        let mut shot = g.Look("resume");
+        while (!(Area(in prior, 0, 1024, 80, 630, 1) == Area(in shot.Pixels, 0, 1024, 80, 630, 1))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("first");
+        while (!(At(in shot.Pixels, 85, 83) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(SigninEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("finish");
+        while (!(SigninMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(115);
+    {
+        let mut shot = g.Look("settings");
+        while (!(At(in shot.Pixels, 85, 84) == 0x3060a0 && At(in shot.Pixels, 85, 112) == 0xf7f8fa)) { g.Again(ref shot); }
+    }
+    foreach (entry in [112, 100, 2]) {
+        let k = entry;
+        g.Press(k);
+        Timer.Sleep(350);
+    }
+    g.Ctrl("s");
+    Timer.Sleep(600);
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("finish-settings");
+        while (!(SigninEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("sign-out");
+        while (!(SigninMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(113);
+    {
+        let mut shot = g.Look("logout");
+        while (!(At(in shot.Pixels, 140, 112) == 0x9675f && At(in shot.Pixels, 158, 605) == 0xa7167)) { g.Again(ref shot); }
+    }
+    g.Click(862, 310);
+    g.Write("7168");
+    g.Click(186, 625);
+    {
+        let mut shot = g.Look("ana");
+        while (!(SigninMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("ready");
+        while (!(SigninEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("whoami") == "whoami\nana\n> ", "Signin command('whoami') == 'whoami\\nana\\n> '");
+    Expect(g.Command("pwd") == "pwd\n/\n> ", "Signin command('pwd') == 'pwd\\n/\\n> '");
+    Expect(g.Command("cat secret").Contains("not found"), "Signin / cat secret");
+    Expect(g.Command("pages") == pages, "Signin / pages");
+    _ = g.Command("logout");
+    _ = g.Coded("login op", "3952");
+    Expect(g.Command("permissions").Contains("Apps/r read secret [session]"), "Signin / permissions");
+    Expect((!Said(g.Log, 0).Contains("3952") && !Said(g.Log, 0).Contains("7168") && !Said(g.Log, 0).Contains("1234")), "private input in serial log");
+    g.Halt();
+}

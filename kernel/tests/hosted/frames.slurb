@@ -1,0 +1,131 @@
+module Frames;
+import Host.Under;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Bytes;
+import Host.Text;
+import Host.Output;
+import Host.HostName;
+import Host.ObjectSuffix;
+import Host.Exe;
+import Host.Capture;
+import Host.Outcome;
+import Host.Unsigned;
+import Host.PutZeros;
+import Host.BytesAt;
+import Host.Crc32;
+import Host.PngEncode;
+import Host.MakeFolders;
+import Build.HostedOrder;
+import Build.Link;
+import Build.Assembled;
+import Check.Expect;
+import Models.FrameHash;
+import Models.HashText;
+import Models.Script;
+import Models.Event;
+import Models.ScriptBytes;
+
+Vector<byte> Commands(string name) {
+    let mut script = Script();
+    if (name != "apps") { script.Keys("3Ana"); }
+    if (name != "apps" && name != "order") {
+        script.Key(7); script.Key(32); script.Keys("2abc");
+        if (name == "resized") { script.Drag(512, 360, 606, 360); script.Key(11); }
+        if (name == "floating") { script.Key(20); script.Click(142, 91); }
+    }
+    script.End();
+    return Bytes($"desktop\n{Text(in ScriptBytes(in script.Events))}screen\npages\nhalt\n");
+}
+
+Vector<int> Pixels(in Vector<byte> rows) {
+    let mut image = Vector<int>();
+    image.Reserve(1024 * 768);
+    let mut i = 0;
+    while (i < rows.Count) {
+        image.Add((int)rows[i] | ((int)rows[i + 1] << 8) | ((int)rows[i + 2] << 16));
+        i += 4;
+    }
+    return image;
+}
+
+void Save(string path, in Vector<byte> rows) {
+    let mut rgb = Vector<byte>();
+    rgb.Reserve(1024 * 768 * 3);
+    let mut i = 0;
+    while (i < rows.Count) {
+        rgb.Add(rows[i + 2].Copy()); rgb.Add(rows[i + 1].Copy()); rgb.Add(rows[i].Copy());
+        i += 4;
+    }
+    WriteFile(path, in PngEncode(1024, 768, in rgb, 3));
+}
+
+// The damage rectangle describes the update. The trace contains every
+// pixel in the affected rows, even those outside the rectangle.
+void Record(string exe, string path, string name, string wanted, in Vector<byte> commands, bool every) {
+    let result = Capture(in [exe], "", in commands, 45000);
+    Expect(result.Status == 0, $"trace exited with {result.Status}");
+    let stream = result.Errors.Clone();
+    let mut rows = Vector<byte>();
+    PutZeros(ref rows, 4096 * 768);
+    let mut offset = 0;
+    let mut count = 0;
+    let mut copied: long = 0;
+    let mut log = "";
+    let mut small = 0;
+    while (offset < stream.Count) {
+        Expect(offset + 20 <= stream.Count && BytesAt(in stream, offset, in Bytes("SRF1")), $"bad presentation at {offset}");
+        let x = Unsigned(in stream, offset + 4, 4);
+        let y = Unsigned(in stream, offset + 8, 4);
+        let w = Unsigned(in stream, offset + 12, 4);
+        let h = Unsigned(in stream, offset + 16, 4);
+        Expect(w > 0 && h > 0 && x + w <= 1024 && y + h <= 768, $"bad bounds at {offset}");
+        offset += 20;
+        let size = (int)h * 4096;
+        Expect(size <= stream.Count - offset, $"short presentation at {offset}");
+        let mut i = 0;
+        while (i < size) { rows.Set((int)y * 4096 + i, stream[offset + i]); i += 1; }
+        offset += size;
+        copied += w * h * 4;
+        count += 1;
+        let fits = name == "order" ? w <= 358 && h <= 30 : w <= 248 && h <= 44;
+        small = fits ? small + 1 : 0;
+        log = $"{log}{count} {x} {y} {w} {h} {HashText(Crc32(in rows))}\n";
+        if (every) { Save($"{path}-{count < 10 ? "00" : count < 100 ? "0" : ""}{count}.png", in rows); }
+    }
+    Expect(count > 0, "no presentations recorded");
+    WriteFile($"{path}.in", in commands);
+    WriteText($"{path}.txt", log);
+    Save($"{path}.png", in rows);
+    let actual = HashText(FrameHash(in Pixels(in rows)));
+    Expect(Text(in result.Output).Contains($"last frame {actual}\n"), "captured pixels differ from kernel hash");
+    Expect(wanted == "" || actual == wanted, $"{name}: got {actual}, expected {wanted}");
+    Expect((name != "order" && name != "beside") || small >= 3, $"{name}: excessive damage, see {path}.txt");
+    Print($"{name}  {count} presentations  {copied} bytes  {actual}\n");
+}
+
+public void Verify(in Vector<string> objects, string custom, bool every) {
+    let folder = Combine(Output(), "screen-traces");
+    MakeFolders(folder);
+    let adapter = Under($"kernel/platform/{HostName()}/entry.asm");
+    let trace = Assembled(adapter, "trace-platform", HostName(), in ["-DTRACE_SCREEN"]);
+    let mut parts = objects.Clone();
+    if (parts.Count == 0) {
+        foreach (name in HostedOrder()) { parts.Add(Combine(Output(), $"{name}{ObjectSuffix()}")); }
+    }
+    parts.Set(0, trace);
+    let exe = Combine(Output(), $"screen-trace{Exe()}");
+    Link(exe, in parts, HostName(), true);
+    if (custom != "") { Record(exe, Combine(folder, "custom"), "custom", "", in ReadFile(custom), every); }
+    else {
+        let hashes = ["05ea52ea", "84ad6b94", "721a8093", "db1a2300", "ffec5960"];
+        let mut i = 0;
+        foreach (name in ["apps", "order", "beside", "resized", "floating"]) {
+            Record(exe, Combine(folder, name.Copy()), name.Copy(), hashes[i].Copy(), in Commands(name.Copy()), every);
+            i += 1;
+        }
+    }
+    Print($"{folder}\n");
+}

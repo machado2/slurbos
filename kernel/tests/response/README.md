@@ -1,6 +1,6 @@
 # Desktop response experiment
 
-This experiment boots a private UEFI image with one virtual CPU. The [builder](build_image.py) copies the normal boot archive, puts a test worker in Coffee's slot, links a [heap probe](heap.asm) in the off-screen sample's slot and adds a test driver. The probe dirties and releases 1 MiB, then checks every page after allocation. It runs the guest allocator linked into Slurb programs. The ordinary SlurbOS image, scheduler and programs on disk stay unchanged. The test refuses an attached SlurbOS storage volume. It uses the guest RAM volume for copies.
+This experiment boots a private UEFI image with one virtual CPU. The [builder](fixture.slurb) copies the normal boot archive, puts a test worker in Coffee's slot, links a [heap probe](heap.asm) in the off-screen sample's slot and adds a test driver. The probe dirties and releases 1 MiB, then checks every page after allocation. It runs the guest allocator linked into Slurb programs. The ordinary SlurbOS image, scheduler and programs on disk stay unchanged. The test refuses an attached SlurbOS storage volume. It uses the guest RAM volume for copies.
 
 ## Before comparing policies
 
@@ -27,24 +27,24 @@ Under memory pressure the controller reserves otherwise available memory until 1
 
 ## Repeat the comparisons
 
-Use the [build prerequisites](../README.md) and run from the repository root. The saved observations can be checked with Python only.
+Use the [build prerequisites](../README.md) and run from the repository root. The saved observations can be checked with the Slurb response tool.
 
 ```sh
-python kernel/tests/response/test_results.py
-python kernel/tests/response/results.py kernel/tests/evidence/response
-python kernel/tests/response/sharing.py --read kernel/tests/evidence/response/windows.json kernel/tests/evidence/response/linux.json
+slurb run kernel/tests/response --test
+slurb run kernel/tests/response kernel/tests/evidence/response
+slurb run kernel/tests/response sharing --read kernel/tests/evidence/response/windows.json kernel/tests/evidence/response/linux.json
 ```
 
-For a fresh run, first build the ordinary image. Use `python3` on Linux. The first three commands can run in Ubuntu on the same checkout as the Windows VMware runner. Keep the entire `build/uefi` directory from one build together. Do not rebuild during a trial.
+For a fresh run, first build the ordinary image. The first three commands can run in Ubuntu on the same checkout as the Windows VMware runner. Keep the entire `build/uefi` directory from one build together. Do not rebuild during a trial.
 
 ```sh
-python build.py
-python kernel/tests/response/build_image.py
-python kernel/tests/response/test_results.py
-python kernel/tests/response/run.py ipabudgnehvsrjkkjrrjkkjrfwwffwwfcxmylzzlymxcxcymzllzmycx
+slurb run .
+slurb run kernel/tests/response image
+slurb run kernel/tests/response --test
+slurb run kernel/tests/response run ipabudgnehvsrjkkjrrjkkjrfwwffwwfcxmylzzlymxcxcymzllzmycx
 ```
 
-The final command runs VMware and prints the directory under `build/response-*` with the image, hashes of inputs, machine settings, compiler signature, serial transcript and per-trial results. Use `results.py` with that directory. It verifies the expected image and output, recalculates all percentiles from the individual points, and tests budgets. Several directories from the same image and VM settings may be supplied in order. Keep shorter runs for diagnosis. Failed runs have no valid summary.
+The final command runs VMware and prints the directory under `build/response-*` with the image, hashes of inputs, machine settings, compiler signature, serial transcript and per-trial results. Use `results.slurb` with that directory. It verifies the expected image and output, recalculates all percentiles from the individual points, and tests budgets. Several directories from the same image and VM settings may be supplied in order. Keep shorter runs for diagnosis. Failed runs have no valid summary.
 
 | Workload | Baseline | Experiment keys |
 | --- | --- | --- |
@@ -64,8 +64,8 @@ The raw log stores `poll/ink` delays per point, in guest ticks. `stalls` sums me
 On each host, build the normal hosted OS before running the isolated [block experiment](blocks.slurb). The test links against the local hosted objects. It has no persistent disk, host file inputs, network or installation access.
 
 ```sh
-python build.py
-python kernel/tests/response/sharing.py 01100110
+slurb run .
+slurb run kernel/tests/response sharing 01100110
 ```
 
 Each digit starts a new process. Zero keeps independent blocks and one shares equal blocks. The script writes `build/windows/sharing.json` or `build/linux/sharing.json`. Each row records the elapsed microseconds between received records, cumulative sector I/O, barriers and occupied data sectors. Host scheduling and pipe delivery affect the wall times. Both versions use the same manifest and immutable 16 KiB block representation. Compare these two variants only. Neither is a timing baseline for the ordinary single-file loader.

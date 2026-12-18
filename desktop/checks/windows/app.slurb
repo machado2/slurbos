@@ -1,0 +1,151 @@
+// A started desktop program and its window, driven with posted messages.
+// Nothing touches the pointer, the keyboard or another program's windows.
+module Windowed;
+import Host.Conversation;
+import Host.Launching;
+import Host.Launch;
+import Host.WindowOwner;
+import Host.WindowOf;
+import Host.WindowTitle;
+import Host.WindowDpi;
+import Host.ClientWidth;
+import Host.PostTo;
+import Host.AwareOfDpi;
+import Host.Micros;
+import Host.Combine;
+import Host.Parent;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.ReadFile;
+import Host.Lossy;
+import Host.Join;
+import Checks.Failed;
+import Checks.Expect;
+
+// The nearest whole number, the even one for a half.
+long Rounded(double value) {
+    let whole = (long)value;
+    let rest = value - (double)whole;
+    if (rest > 0.5 || (rest == 0.5 && (whole & 1) == 1)) { return whole + 1; }
+    return whole;
+}
+
+public class App : Drop {
+    Conversation process;
+    int id;
+    string work;
+    public long Handle;
+    public App(Conversation started, int processId, string scratch) {
+        process = started; id = processId; work = scratch; Handle = 0;
+    }
+
+    // What the program wrote to its error stream so far.
+    string Complaints() => Lossy(in ReadFile(Combine(work, "errors")));
+
+    // A window of this program with a title, or 0. No title finds any.
+    public mut long Named(string title) => WindowOf(id, "Slurb.Client", title);
+
+    // Look for the window once. True when it is there with its size.
+    public mut bool Appeared(string title) {
+        if (process.Poll()) { fail Failed($"the program ended with status {process.Status}: {Complaints()}"); }
+        Handle = Named(title);
+        return Handle != 0 && Width() > 0.0;
+    }
+
+    void Owned() {
+        Expect(WindowOwner(Handle) == id, "the window belongs to another program");
+    }
+
+    // Interface units are 96 to the inch.
+    double Scale() {
+        Owned();
+        return (double)WindowDpi(Handle) / 96.0;
+    }
+
+    // The width of the client area in interface units. The handle can
+    // appear before the final client area is set, so a right-aligned
+    // control is resolved against the current bounds.
+    public mut double Width() {
+        let scale = Scale();
+        let right = ClientWidth(Handle);
+        Expect(right >= 0, "the window has no client area");
+        return scale > 0.0 ? (double)right / scale : 0.0;
+    }
+
+    public mut string WidthText() => $"{Width()}";
+
+    public mut string Title() {
+        Owned();
+        return WindowTitle(Handle);
+    }
+
+    void Post(int message, long w, long l) {
+        Owned();
+        Expect(PostTo(Handle, message, w, l), $"the window refused message {message}");
+    }
+
+    void Press(double x, double y) {
+        let scale = Scale();
+        Expect(scale > 0.0, "the window has no scale");
+        let point = Rounded(x * scale) + (Rounded(y * scale) << 16);
+        Post(513, 1, point);
+        Post(514, 0, point);
+    }
+
+    // Press and release the first button at a place in interface units.
+    public mut void Click(int x, int y) { Press((double)x, (double)y); }
+
+    // The same, so far left of the right edge.
+    public mut void ClickFromRight(int inset, int y) {
+        let x = Width() - (double)inset;
+        Press(x, (double)y);
+    }
+
+    public mut void Key(int code) { Post(256, (long)code, 1); }
+
+    public mut void Type(string value) {
+        foreach (c in value.Scalars()) { Post(258, (long)(int)c, 1); }
+    }
+
+    // Ask the window to close. The program must then end well and
+    // without a complaint.
+    public mut void Close() {
+        Post(16, 0, 0);
+        let output = process.ReceiveAll(10000);
+        let status = process.Wait(1000);
+        let complaints = Complaints();
+        Expect(status == 0 && complaints == "", $"the program closed with status {status}: {Lossy(in output)}{complaints}");
+    }
+
+    mut void Drop() {
+        process.Stop();
+        RemoveTree(work);
+    }
+}
+
+// Start a program on a page, with a title of its own when one is given,
+// and wait for its window. Windows found before are of no account here:
+// a window is told apart by the process that made it.
+public App Opened(string exe, string page, string title, in Vector<long> existing) {
+    AwareOfDpi();
+    let work = Scratch("app-");
+    let mut how = Launching(Parent(page));
+    how.Hidden = true;
+    how.Output = true;
+    how.Errors = Combine(work, "errors");
+    let mut command = [exe];
+    if (title != "") { command.Add(title); }
+    command.Add(page);
+    let started = try Launch(in command, ref how);
+    let process = started catch (e) => {
+        RemoveTree(work);
+        fail e;
+    };
+    let mut app = App(process, how.Id, work);
+    let end = Micros() + 15000000;
+    while (!app.Appeared(title)) {
+        if (Micros() >= end) { fail Failed("Timed out waiting for the application window"); }
+        Timer.Sleep(50);
+    }
+    return app;
+}

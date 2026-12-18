@@ -1,0 +1,22 @@
+module Host;
+
+public void Check(bool held, string message) { if (!held) { fail Stop(message); } }
+
+public void Private(string program, string scale) {
+    let root = Scratch("slurb-bus-");
+    let display = Variable("DISPLAY");
+    SetVariable("SLURB_TEST_DISPLAY", display);
+    SetVariable("XDG_RUNTIME_DIR", root);
+    SetVariable("SLURB_UI_SCALE", "100");
+    foreach (name in ["DISPLAY", "SLURB_OUTPUT_SCALES", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE", "DBUS_SESSION_BUS_ADDRESS"]) {
+        SetVariable(name.Copy(), "");
+    }
+    let file = Combine(root, "Xdefaults");
+    WriteText(file, $"Xft.dpi: {scale}\n");
+    SetVariable("XENVIRONMENT", file);
+    let command = ["dbus-run-session", "--", ProgramPath(), program, "--private", scale];
+    let status = try Run(in command, "", "", "", "", 60000);
+    SetVariable("DISPLAY", display);
+    RemoveTree(root);
+    Check(status.OrPropagate() == 0, "private test bus");
+}

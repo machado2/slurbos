@@ -1,0 +1,98 @@
+module Rig;
+
+void ReaderSession(ref Guest g) {
+    Expect(g.Coded("setowner op", "5930").Contains("enabled"), "Reader / setowner op");
+    _ = g.Command("write secret private");
+    Expect(g.Coded("adduser ana", "6102").Contains("added"), "Reader / adduser ana");
+    _ = g.Command("lock");
+    Expect(g.Coded("login ana", "6102").Contains("signed in as ana"), "Reader / login ana");
+    _ = g.Command("write first hello");
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("off");
+        while (!(shot.Pixels[((204 * 1024) + 311)].Copy() == 0x8766c && CaptionArea(in shot.Pixels) == "")) { g.Again(ref shot); }
+    }
+    g.CtrlShift("r");
+    _ = Hear(ref g, "menu", "F Files");
+    g.Write("f"); Timer.Sleep(230);
+    _ = Hear(ref g, "files", "first");
+    g.Press(13);
+    _ = Hear(ref g, "open", "Document, editor");
+    g.CtrlShift("j");
+    _ = Hear(ref g, "line", "hello");
+    g.Ctrl("a");
+    g.CtrlShift("a");
+    _ = Hear(ref g, "selected", "Selected hello");
+    g.Write("green "); Timer.Sleep(230);
+    Timer.Sleep(900);
+    _ = Hear(ref g, "word", "green");
+    g.CtrlShift("u");
+    _ = Hear(ref g, "draft", "Draft kept");
+    g.Write("fox"); Timer.Sleep(230);
+    g.CtrlShift("p");
+    _ = Hear(ref g, "position", "Line 1, column 10");
+    g.Ctrl("s");
+    _ = Hear(ref g, "saved", "Saved first");
+    g.Ctrl("g");
+    _ = Hear(ref g, "again", "T Terminal");
+    g.Write("t"); Timer.Sleep(230);
+    _ = Hear(ref g, "term", "Shell command");
+    g.Write("edit first\n"); Timer.Sleep(230);
+    _ = Hear(ref g, "normal", "Normal");
+    g.CtrlShift("j");
+    _ = Hear(ref g, "reload", "green fox");
+    g.Write("iother "); Timer.Sleep(230);
+    g.Press(27);
+    g.Write(":wq\n"); Timer.Sleep(230);
+    _ = Hear(ref g, "written", "Editor closed");
+    g.Ctrl("w");
+    _ = Hear(ref g, "return", "Document, editor");
+    g.Ctrl("a");
+    g.Write("orange"); Timer.Sleep(230);
+    g.Ctrl("s");
+    _ = Hear(ref g, "conflict", "Changed elsewhere");
+    g.CtrlShift("u");
+    _ = Hear(ref g, "status", "Use Save as");
+    g.CtrlShift("s");
+    _ = Hear(ref g, "picker", "New name");
+    g.Write("copy\n"); Timer.Sleep(230);
+    _ = Hear(ref g, "kept", "Saved copy");
+    g.Ctrl("g");
+    _ = Hear(ref g, "apps", "F Files");
+    g.Write("l"); Timer.Sleep(230);
+    {
+        let mut shot = g.Look("lock");
+        while (!(shot.Pixels[((220 * 1024) + 318)].Copy() == 0x9675f && CaptionArea(in shot.Pixels) == "")) { g.Again(ref shot); }
+    }
+    g.CtrlShift("r");
+    let protected = Hear(ref g, "protected", "Protected field");
+    g.Write("6102"); Timer.Sleep(230);
+    g.CtrlShift("b");
+    Expect(Hear(ref g, "redacted", "Protected field") == protected, "Reader hear('redacted', 'Protected field') == protected");
+    g.Press(13);
+    {
+        let mut shot = g.Look("resume");
+        while (!(shot.Pixels[((220 * 1024) + 318)].Copy() != 0x9675f && CaptionArea(in shot.Pixels) == "")) { g.Again(ref shot); }
+    }
+    g.CtrlShift("r");
+    _ = Hear(ref g, "focused", "Document, editor");
+    g.Ctrl("w");
+    _ = Hear(ref g, "closed", "Files.");
+    g.Ctrl("w");
+    _ = Hear(ref g, "empty", "Control G");
+    g.CtrlShift("r");
+    {
+        let mut shot = g.Look("quiet");
+        while (!(CaptionArea(in shot.Pixels) == "")) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("cat first").Contains("\nother green fox\n"), "Reader / cat first");
+    Expect(g.Command("cat copy").Contains("\norange\n"), "Reader / cat copy");
+    Expect(g.Command("cat secret").Contains("not found"), "Reader / cat secret");
+    Expect(g.Command("pages") == pages, "Reader / pages");
+    Expect((!Said(g.Log, 0).Contains("6102") && !Said(g.Log, 0).Contains("5930")), "private input in serial log");
+    g.Halt();
+}

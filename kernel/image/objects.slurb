@@ -1,0 +1,451 @@
+// Consume the ELF64 relocations NASM emits on both build hosts.
+//
+// All host object processing ends here. A guest file has just two regions,
+// local offsets and indexed imports. No host addresses survive the build.
+module Image;
+import Host.Stop;
+import Host.ReadFile;
+import Host.TextOf;
+import Host.Unsigned;
+import Host.Cut;
+import Host.PutZeros;
+import Host.PutPadding;
+import Host.Overwrite;
+import Host.Names;
+import Host.Sort;
+import Host.Join;
+
+// Where a section goes by its name: 0 .entry, 1 .text, 2 .rodata and
+// 3 sltrace are read-only, 4 .data and 5 .bss are writable state, and -1
+// takes no part in a guest file.
+int RegionOf(string name) {
+    if (name == ".entry") { return 0; }
+    if (name == ".text") { return 1; }
+    if (name == ".rodata") { return 2; }
+    if (name == "sltrace") { return 3; }
+    if (name == ".data") { return 4; }
+    if (name == ".bss") { return 5; }
+    return -1;
+}
+
+// The next multiple of a boundary, which is a power of two up to sixteen.
+public int Aligned(int n, int boundary) {
+    if (boundary <= 0 || boundary > 16 || (boundary & (boundary - 1)) != 0) {
+        fail Stop($"unsupported section alignment {boundary}");
+    }
+    return (n + boundary - 1) / boundary * boundary;
+}
+
+int Boundary(long alignment) {
+    if (alignment <= 0 || alignment > 16) { fail Stop($"unsupported section alignment {alignment}"); }
+    return (int)alignment;
+}
+
+// One section of an object. Data holds the bytes of a section that enters
+// the guest file; Base is its offset in its region once the group is laid
+// out.
+public class Section {
+    public string Name;
+    public int Size;
+    public long Alignment;
+    public Vector<byte> Data;
+    public int Base;
+    public int Region;
+    public Section(string name, int size, long alignment, Vector<byte> data) {
+        Name = name; Size = size; Alignment = alignment; Data = data; Base = 0; Region = RegionOf(name);
+    }
+    public bool Placed() => Region >= 0;
+    public bool Writable() => Region >= 4;
+    // The offset in the section's region of a position inside it.
+    public int Address(long value) {
+        if (Region < 0 || value < 0 || value > Size) { fail Stop($"bad address in {Name}"); }
+        return Base + (int)value;
+    }
+}
+
+// A field to fill: where it is, the symbol it names, the section that
+// defines the symbol (-1 when no section of its object does), the symbol's
+// value, the addend, and whether the field is a 64-bit address rather than
+// a 32-bit displacement.
+public class Relocation {
+    public int Part;
+    public int At;
+    public string Name;
+    public int Target;
+    public long Value;
+    public long Addend;
+    public bool Absolute;
+    public Relocation(int part, int at, string name, int target, long value, long addend, bool absolute) {
+        Part = part; At = at; Name = name; Target = target; Value = value; Addend = addend; Absolute = absolute;
+    }
+}
+
+// A field the guest loader fills: its offset in the payload, the target
+// offset or import slot, and the kind: twice the target's region (0 code,
+// 1 state, 2 import) plus one for a 64-bit address.
+public class Patch : Copy {
+    public int At;
+    public int Target;
+    public int Kind;
+    public Patch(int at, int target, int kind) { At = at; Target = target; Kind = kind; }
+}
+
+bool Earlier(Patch a, Patch b) {
+    if (a.At != b.At) { return a.At < b.At; }
+    if (a.Target != b.Target) { return a.Target < b.Target; }
+    return a.Kind < b.Kind;
+}
+
+void SortPatches(ref Vector<Patch> items, ref Vector<Patch> spare, int first, int end) {
+    if (end - first < 2) { return; }
+    let mid = (first + end) / 2;
+    SortPatches(ref items, ref spare, first, mid);
+    SortPatches(ref items, ref spare, mid, end);
+    let mut a = first;
+    let mut b = mid;
+    let mut at = first;
+    while (a < mid || b < end) {
+        if (b == end || (a < mid && !Earlier(items[b].Copy(), items[a].Copy()))) {
+            spare.Set(at, items[a].Copy()); a += 1;
+        } else {
+            spare.Set(at, items[b].Copy()); b += 1;
+        }
+        at += 1;
+    }
+    at = first;
+    while (at < end) { items.Set(at, spare[at].Copy()); at += 1; }
+}
+
+// The objects of one guest file: their sections, the relocations between
+// them and their global symbols. Layout places the sections and binds what
+// the host can bind; the rest becomes patches for the guest loader.
+public class Group {
+    public Vector<Section> Parts;
+    public Vector<Relocation> Relocations;
+    // The global symbols of code and state sections, in the order read.
+    public Vector<string> Symbols;
+    Vector<int> homes;
+    Vector<long> values;
+    Dictionary<string, int> index;
+    // The symbols no object of the group defines.
+    public Names Imports;
+    // Set by Layout: the offset and size of the stack trace table, the size
+    // of the read-only region, the size of the writable state, the patches
+    // in order and the bytes of the file: code, then initialized state.
+    public int Trace;
+    public int TraceSize;
+    public int CodeSize;
+    public int StateSize;
+    public Vector<Patch> Patches;
+    public Vector<byte> Payload;
+    public Group() {
+        Parts = Vector<Section>(); Relocations = Vector<Relocation>(); Symbols = Vector<string>();
+        homes = Vector<int>(); values = Vector<long>(); index = Dictionary<string, int>(); Imports = Names();
+        Trace = 0; TraceSize = 0; CodeSize = 0; StateSize = 0; Patches = Vector<Patch>(); Payload = Vector<byte>();
+    }
+    public bool Has(string name) => index.ContainsKey(name);
+    // Record a global symbol as a value in a section of the group.
+    public mut void Define(string name, int part, long value) {
+        let at = index.Get(name) ?? -1;
+        if (at >= 0) { homes.Set(at, part); values.Set(at, value); return; }
+        index.Insert(name, Symbols.Count);
+        Symbols.Add(name);
+        homes.Add(part);
+        values.Add(value);
+    }
+    int Find(string name) {
+        let at = index.Get(name) ?? -1;
+        if (at < 0) { fail Stop($"{name}: no such symbol in the group"); }
+        return at;
+    }
+    int Home(string name) {
+        let at = Find(name);
+        return homes[at].Copy();
+    }
+    // The name of the section that defines a symbol.
+    public string SectionOf(string name) {
+        let home = Home(name);
+        return Parts[home].Name.Copy();
+    }
+    // Whether a symbol lies in writable state rather than in code.
+    public bool Stateful(string name) {
+        let home = Home(name);
+        return Parts[home].Writable();
+    }
+    // The offset of a symbol in its region.
+    public int Location(string name) {
+        let at = Find(name);
+        let home = homes[at].Copy();
+        let value = values[at].Copy();
+        return Parts[home].Address(value);
+    }
+    // The offset of a symbol that must be code.
+    public int Function(string name) {
+        let home = Home(name);
+        let region = Parts[home].Region;
+        let offset = Location(name);
+        if (region != 0 && region != 1) { fail Stop($"{name}: expected code"); }
+        return offset;
+    }
+    // Name the imports once all objects are read.
+    public mut void Close() {
+        let mut found = Names();
+        foreach (item in Relocations) {
+            if (item.Target < 0 && !index.ContainsKey(item.Name.Copy())) { found.Add(item.Name.Copy()); }
+        }
+        Imports = found;
+    }
+    // Bind same-region PC-relative references on the host. Only address
+    // constants and cross-region references depend on placement. The calls
+    // are the imports, each once, in the order of their slots.
+    public mut void Layout(in Vector<string> calls) {
+        let mut slots = Dictionary<string, int>();
+        let mut next = 0;
+        foreach (name in calls) {
+            if (slots.ContainsKey(name.Copy()) || !Imports.Has(name.Copy())) { fail Stop("inconsistent import table"); }
+            slots.Insert(name.Copy(), next);
+            next += 1;
+        }
+        if (next != Imports.Count()) { fail Stop("inconsistent import table"); }
+        let mut text = Vector<byte>();
+        let mut region = 0;
+        while (region < 4) {
+            if (region == 3) {
+                PutPadding(ref text, 8);
+                Trace = text.Count;
+            }
+            let mut p = 0;
+            while (p < Parts.Count) {
+                if (Parts[p].Region == region) {
+                    let base = Aligned(text.Count, Boundary(Parts[p].Alignment));
+                    let gap = base - text.Count;
+                    PutZeros(ref text, gap);
+                    foreach (b in Parts[p].Data) { text.Add(b); }
+                    let part = Parts.GetMut(p);
+                    part.Base = base;
+                }
+                p += 1;
+            }
+            region += 1;
+        }
+        TraceSize = text.Count - Trace;
+        if (TraceSize % 24 != 0) { fail Stop("misaligned stack trace table"); }
+        PutPadding(ref text, 16);
+        CodeSize = text.Count;
+        let mut used = 0;
+        region = 4;
+        while (region < 6) {
+            let mut p = 0;
+            while (p < Parts.Count) {
+                if (Parts[p].Region == region) {
+                    let base = Aligned(used, Boundary(Parts[p].Alignment));
+                    used = base + Parts[p].Size;
+                    if (region == 4) {
+                        let gap = CodeSize + base - text.Count;
+                        PutZeros(ref text, gap);
+                        foreach (b in Parts[p].Data) { text.Add(b); }
+                    }
+                    let part = Parts.GetMut(p);
+                    part.Base = base;
+                }
+                p += 1;
+            }
+            region += 1;
+        }
+        StateSize = Aligned(used, 16);
+        let mut patches = Vector<Patch>();
+        let mut r = 0;
+        while (r < Relocations.Count) {
+            let item = Relocations[r];
+            r += 1;
+            let absolute = item.Absolute;
+            let name = item.Name.Copy();
+            let writable = Parts[item.Part].Writable();
+            let field = Parts[item.Part].Address(item.At);
+            let at = (writable ? CodeSize : 0) + field;
+            let mut state = 2;
+            let mut target = 0;
+            if (item.Target < 0 && slots.ContainsKey(name)) {
+                target = slots.Get(name) ?? 0;
+                if (item.Addend != (absolute ? 0 : -4)) { fail Stop($"nonzero import displacement for {name}"); }
+            } else {
+                let mut home = item.Target;
+                let mut value = item.Value;
+                if (home < 0) {
+                    let known = Find(name);
+                    home = homes[known].Copy();
+                    value = values[known].Copy();
+                }
+                state = Parts[home].Writable() ? 1 : 0;
+                target = Parts[home].Address(value + item.Addend + (absolute ? 0 : 4));
+            }
+            let mut i = at;
+            while (i < at + (absolute ? 8 : 4) && i < text.Count) {
+                if (text[i] != 0) { fail Stop($"occupied relocation in {Parts[item.Part].Name}"); }
+                i += 1;
+            }
+            if (!absolute && state == (writable ? 1 : 0)) {
+                Overwrite(ref text, at, target - (field + 4), 4);
+            } else {
+                patches.Add(Patch(at, target, 2 * state + (absolute ? 1 : 0)));
+            }
+        }
+        let mut spare = patches.Clone();
+        let count = patches.Count;
+        SortPatches(ref patches, ref spare, 0, count);
+        Patches = patches;
+        Payload = text;
+    }
+}
+
+// One section header of an object.
+class Header {
+    public int Name;
+    public long Kind;
+    public long Flags;
+    public long Offset;
+    public long Size;
+    public int Link;
+    public int Info;
+    public long Alignment;
+    public Header(in Vector<byte> data, int at) {
+        Name = (int)Unsigned(in data, at, 4); Kind = Unsigned(in data, at + 4, 4); Flags = Unsigned(in data, at + 8, 4);
+        Offset = Unsigned(in data, at + 24, 8); Size = Unsigned(in data, at + 32, 8);
+        Link = (int)Unsigned(in data, at + 40, 4); Info = (int)Unsigned(in data, at + 44, 4);
+        Alignment = Unsigned(in data, at + 48, 8);
+    }
+}
+
+// The name at an offset of a string table that lies in the object's bytes.
+string NameAt(in Vector<byte> data, long table, long size, long offset, string path) {
+    let first = (int)(table + offset);
+    let limit = (int)(table + size);
+    let mut end = first;
+    while (end < limit && data[end] != 0) { end += 1; }
+    if (offset < 0 || end >= limit) { fail Stop($"{path}: name outside the string table"); }
+    return TextOf(in data, first, end);
+}
+
+// A signed integer of eight bytes.
+long Addend(in Vector<byte> data, int at) {
+    let low = Unsigned(in data, at, 4);
+    let mut high = Unsigned(in data, at + 4, 4);
+    if (high >= 2147483648) { high -= 4294967296; }
+    return high * 4294967296 + low;
+}
+
+// Add the sections, global symbols and relocations of one object. The
+// input is a build artifact, never supplied by a running app.
+void ReadObject(string path, ref Group group) {
+    let data = ReadFile(path);
+    let mut plain = data.Count >= 64 && data[0] == 127 && data[1] == 69 && data[2] == 76 && data[3] == 70 &&
+        data[4] == 2 && data[5] == 1 && data[6] == 1;
+    if (plain) {
+        plain = Unsigned(in data, 16, 2) == 1 && Unsigned(in data, 18, 2) == 62 && Unsigned(in data, 58, 2) == 64;
+    }
+    if (!plain) { fail Stop($"{path}: expected a relocatable x64 ELF object"); }
+    let table = Unsigned(in data, 40, 8);
+    let count = (int)Unsigned(in data, 60, 2);
+    let naming = (int)Unsigned(in data, 62, 2);
+    if (table > data.Count || table + 64 * count > data.Count || naming >= count) {
+        fail Stop($"{path}: truncated section table");
+    }
+    let mut headers = Vector<Header>();
+    let mut i = 0;
+    while (i < count) {
+        let header = Header(in data, (int)table + 64 * i);
+        if (header.Kind != 8 && (header.Offset > data.Count || header.Size > data.Count - header.Offset)) {
+            fail Stop($"{path}: truncated section");
+        }
+        headers.Add(header);
+        i += 1;
+    }
+    let first = group.Parts.Count;
+    let mut symtab = -1;
+    i = 0;
+    while (i < count) {
+        let header = headers[i];
+        let name = NameAt(in data, headers[naming].Offset, headers[naming].Size, header.Name, path);
+        let region = RegionOf(name);
+        if ((header.Flags & 2) != 0 && region < 0 && name != ".slmeta" && name != ".eh_frame") {
+            fail Stop($"{path}: unsupported allocated section {name}");
+        }
+        if (header.Kind == 2) {
+            if (symtab >= 0) { fail Stop($"{path}: expected one symbol table"); }
+            symtab = i;
+        }
+        let mut content = Vector<byte>();
+        if (region >= 0 && header.Kind != 8) {
+            content = Cut(in data, (int)header.Offset, (int)(header.Offset + header.Size));
+        }
+        group.Parts.Add(Section(name, (int)header.Size, header.Alignment, content));
+        i += 1;
+    }
+    if (symtab < 0) { fail Stop($"{path}: expected one symbol table"); }
+    let symbols = (int)headers[symtab].Offset;
+    let total = headers[symtab].Size;
+    let strings = headers[symtab].Link;
+    if (strings >= count || total % 24 != 0 || headers[symtab].Kind == 8) { fail Stop($"{path}: invalid symbol table"); }
+    let mut labels = Vector<string>();
+    let mut homes = Vector<int>();
+    let mut values = Vector<long>();
+    let mut own = Vector<int>();
+    let mut s = 0;
+    while (s < total / 24) {
+        let at = symbols + 24 * s;
+        let name = NameAt(in data, headers[strings].Offset, headers[strings].Size, Unsigned(in data, at, 4), path);
+        let section = (int)Unsigned(in data, at + 6, 2);
+        let part = section > 0 && section < count ? first + section : -1;
+        if (Unsigned(in data, at + 4, 1) / 16 == 1 && part >= 0 && group.Parts[part].Placed()) { own.Add(s); }
+        labels.Add(name);
+        homes.Add(part);
+        values.Add(Unsigned(in data, at + 8, 8));
+        s += 1;
+    }
+    i = 0;
+    while (i < count) {
+        let header = headers[i];
+        i += 1;
+        if (header.Kind != 4 && header.Kind != 9) { continue; }
+        if (header.Info >= count) { fail Stop($"{path}: unsupported relocation table"); }
+        let part = first + header.Info;
+        if (!group.Parts[part].Placed()) { continue; }
+        if (header.Kind != 4 || header.Link != symtab || group.Parts[part].Name == ".bss" || header.Size % 24 != 0) {
+            fail Stop($"{path}: unsupported relocation table");
+        }
+        let size = group.Parts[part].Size;
+        let mut at = (int)header.Offset;
+        let end = at + (int)header.Size;
+        while (at < end) {
+            let spot = Unsigned(in data, at, 8);
+            let kind = Unsigned(in data, at + 8, 4);
+            let symbol = (int)Unsigned(in data, at + 12, 4);
+            if ((kind != 1 && kind != 2 && kind != 4) || spot + (kind == 1 ? 8 : 4) > size) {
+                fail Stop($"{path}: unsupported x64 relocation {kind}");
+            }
+            if (symbol >= labels.Count) { fail Stop($"{path}: relocation against a missing symbol"); }
+            group.Relocations.Add(Relocation(part, (int)spot, labels[symbol].Copy(), homes[symbol].Copy(),
+                values[symbol].Copy(), Addend(in data, at + 16), kind == 1));
+            at += 24;
+        }
+    }
+    let mut repeated = Vector<string>();
+    foreach (number in own) {
+        if (group.Has(labels[number.Copy()].Copy())) { repeated.Add($"'{labels[number.Copy()]}'"); }
+    }
+    if (repeated.Count > 0) {
+        Sort(ref repeated);
+        fail Stop($"{path}: duplicate symbols [{Join(in repeated, ", ")}]");
+    }
+    foreach (number in own) {
+        group.Define(labels[number.Copy()].Copy(), homes[number.Copy()].Copy(), values[number.Copy()].Copy());
+    }
+}
+
+// Read the objects of one guest file, in link order.
+public Group ReadGroup(in Vector<string> paths) {
+    let mut group = Group();
+    foreach (path in paths) { ReadObject(path.Copy(), ref group); }
+    group.Close();
+    return group;
+}

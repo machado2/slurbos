@@ -1,0 +1,208 @@
+module Rig;
+import Host.Digits;
+import Host.Length;
+import Host.Names;
+import Models.ReadPng;
+import Models.Image;
+import Models.Centre;
+import Models.Centred;
+import Models.TestPicture;
+import Models.PictureHash;
+import Models.HashText;
+import Models.FrameHash;
+import Models.Event;
+import Models.Script;
+import Models.PointerKind;
+import Models.EndKind;
+import Models.SwitchKey;
+import Models.ClickAt;
+import Models.KeysOf;
+import Models.Paint;
+import Models.PaintTop;
+import Models.PaintEvents;
+import Models.PaintHash;
+import Models.Form;
+import Models.FormSession;
+import Models.FormExpected;
+import Models.Prediction;
+import Models.Compositor;
+import Models.WindowsSession;
+import Models.Canvas;
+import Models.Widget;
+import Models.Card;
+import Models.Window;
+import Models.TallyWindow;
+import Models.Sketch;
+import Models.SketchView;
+import Models.SketchReference;
+import Models.SketchFocus;
+import Models.SketchStroke;
+import Models.SketchCrash;
+import Models.SketchInk;
+import Models.Points;
+import Models.Font;
+
+void Reply(in Guest g, string line, string expected) {
+    let actual = g.Command(line);
+    Expect(actual == $"{line}\n{expected}> ", actual);
+}
+
+string FinishCommand(in Guest g, int before) {
+    Await(g.Log, "\n> ", 60, before);
+    return SaidUnix(g.Log, before);
+}
+
+void LastFrame(in Guest g, long hash) { Reply(in g, "screen", $"last frame {HashText(hash)}\n"); }
+
+void Matching(in Guest g, string name, in Vector<int> wanted, int skip) {
+    let mut shot = g.Look(name);
+    while (!SameRows(in shot.Pixels, in wanted, skip, 768)) { g.Again(ref shot); }
+}
+
+void ScreenSession(ref Guest g) {
+    Reply(in g, "screen", "no frame shown\n");
+    let expected = TestPicture();
+    foreach (cancel in [true, false]) {
+        let before = g.Mark();
+        g.Send("run picture");
+        let mut shot = g.Look(cancel ? "picture" : "again");
+        while (shot.Pixels != expected) { g.Again(ref shot); }
+        let image = ReadPng(shot.Saved.Copy());
+        Expect(Centred(image.Width, image.Height, in image.Pixels).Border, "picture border");
+        if (cancel) {
+            g.Vm.Break();
+            Expect(FinishCommand(in g, before) == "run picture\n^C\n> ", "interrupted picture");
+        } else { _ = FinishCommand(in g, before); }
+        LastFrame(in g, PictureHash());
+        let console = g.Picture(cancel ? "stopped" : "ended");
+        let mut changed = 0;
+        let mut i = 0;
+        while (i < console.Count) { if (console[i] != expected[i]) { changed += 1; } i += 1; }
+        Expect(changed >= console.Count / 2 && CountOf(in console, 0x131613) != 0, "console did not return");
+    }
+    g.Halt();
+}
+
+void Calibrate(ref Guest g) {
+    g.Move(511, 383, 0); Timer.Sleep(300); g.Move(512, 384, 0); Timer.Sleep(300);
+}
+
+void InputEvent(ref Guest g, Event event) {
+    if (event.Kind == PointerKind()) { g.Move(event.X, event.Y, event.Buttons); }
+    else if (event.X == SwitchKey()) { g.Ctrl("k"); }
+    else { g.Press(event.X); }
+    Timer.Sleep(150);
+}
+
+void Events(ref Guest g, in Vector<Event> events) {
+    foreach (event in events) { InputEvent(ref g, event.Copy()); }
+}
+
+void PaintSession(ref Guest g) {
+    let before = g.Mark();
+    g.Send("paint");
+    let mut model = Paint();
+    Matching(in g, "start", in model.Frame(0), PaintTop());
+    g.Connect(); Calibrate(ref g);
+    let events = PaintEvents();
+    foreach (event in events) { InputEvent(ref g, event.Copy()); model.Take(event.Copy()); }
+    Matching(in g, "painted", in model.Frame(0), PaintTop());
+    let mut bars = Names();
+    foreach (i in [0, 1, 2, 3, 4]) {
+        let pixels = g.Picture($"bar{i}");
+        _ = bars.Add(HashText(FrameHash(in Area(in pixels, 0, 1024, 0, PaintTop(), 1))));
+    }
+    Expect(bars.Sorted().Count >= 3, "ticker did not move");
+    g.Tap("q"); g.Close();
+    Expect(FinishCommand(in g, before) == "paint\npaint 0, ticker kept running\n> ", "paint exit");
+    LastFrame(in g, PaintHash(in events));
+    Expect(g.Command("pointer").EndsWith("absolute\n> "), "absolute pointer");
+    g.Halt();
+}
+
+void FormSessionTest(ref Guest g) {
+    g.Connect();
+    foreach (name in ["mouse", "keyboard"]) {
+        let events = FormSession(name.Copy());
+        let expected = FormExpected(in events);
+        let before = g.Mark();
+        g.Send("run form");
+        let mut model = Form(false);
+        Calibrate(ref g);
+        Matching(in g, $"{name}-start", in model.Frame(), 0);
+        let mut i = 0;
+        foreach (event in events) {
+            i += 1;
+            if (i == events.Count) { Matching(in g, $"{name}-filled", in model.Frame(), 0); }
+            InputEvent(ref g, event.Copy()); model.Take(event.Copy());
+        }
+        let reply = FinishCommand(in g, before);
+        Expect(reply == $"run form\n{expected.Printed}> ", reply);
+        LastFrame(in g, expected.Frame);
+    }
+    g.Close(); g.Halt();
+}
+
+void TallyStatus(string reply, string prefix, bool crash) {
+    Expect(reply.StartsWith(prefix) && reply.EndsWith("\n> "), reply);
+    let status = reply.After(prefix).Before("\n").Copy();
+    Expect(crash ? status.StartsWith("-") && Length(status) > 1 && Digits(status.After("-").Copy()) : status == "0", reply);
+}
+
+void WindowsSessionTest(ref Guest g) {
+    g.Connect();
+    let before = g.Mark(); g.Send("windows");
+    let mut model = Compositor(false);
+    Calibrate(ref g);
+    Matching(in g, "start", in model.Frame(), 0);
+    foreach (n in [0, 1, 2, 3]) {
+        let mut steps = Script();
+        if (n == 0) { steps.All(in WindowsSession("focus")); }
+        if (n == 1) { steps.Click(600, 478); }
+        if (n == 2) { steps.Keys("Al"); steps.Click(150, 260); }
+        if (n == 3) { steps.Click(469, 93); }
+        foreach (event in steps.Events) {
+            if (event.Kind == EndKind()) { continue; }
+            InputEvent(ref g, event.Copy());
+            if (!model.Ended) { model.Take(event.Copy()); }
+        }
+        if (n < 3) { Matching(in g, $"windows-{n}", in model.Frame(), 0); }
+    }
+    TallyStatus(FinishCommand(in g, before), $"windows\n{model.Printed}windows 0, form 0, tally ", true);
+    LastFrame(in g, FrameHash(in model.Frame()));
+    g.Close(); g.Halt();
+}
+
+void DrawSession(ref Guest g) {
+    Reply(in g, "touch page", ""); Reply(in g, "touch temp", "");
+    g.Connect();
+    foreach (reopen in [false, true]) {
+        let before = g.Mark(); g.Send("draw page temp");
+        Calibrate(ref g);
+        let mut initial = Compositor(false);
+        initial.ShowSketch(Sketch(reopen ? SketchInk() : Points(), "Pencil", ""));
+        Matching(in g, reopen ? "load" : "new", in initial.Frame(), 0);
+        Events(ref g, in SketchFocus());
+        let mut drawing = SketchView();
+        drawing.Neighbor = true;
+        if (reopen) {
+            drawing.PointerX = 142; drawing.PointerY = 91;
+            Matching(in g, "reopened", in SketchReference(SketchInk(), in drawing), 0);
+        } else {
+            g.Tap("l"); Events(ref g, in SketchStroke());
+            drawing.Mode = "Line"; drawing.Status = "Unsaved"; drawing.PointerX = 541; drawing.PointerY = 415;
+            Matching(in g, "line", in SketchReference(SketchInk(), in drawing), 0);
+            Events(ref g, in SketchCrash());
+            drawing.Neighbor = false; drawing.PointerX = 600; drawing.PointerY = 478;
+            Matching(in g, "crash", in SketchReference(SketchInk(), in drawing), 0);
+            g.Tap("s"); drawing.Status = "Saved";
+            Matching(in g, "saved", in SketchReference(SketchInk(), in drawing), 0);
+        }
+        Events(ref g, in ClickAt(749, 93));
+        if (reopen) { Events(ref g, in ClickAt(689, 333)); }
+        let action = reopen ? "opened" : "saved";
+        TallyStatus(FinishCommand(in g, before), $"draw page temp\n{action} drawing\nwindows 0, draw 0, tally ", !reopen);
+        Reply(in g, "cmp page temp", "equal\n");
+    }
+    g.Close(); g.Halt();
+}

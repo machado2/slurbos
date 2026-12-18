@@ -1,0 +1,72 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/shm /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t devpts devpts /dev/pts
+export HOME=/root PATH=/usr/lib/virtualbox:/bin:/usr/bin
+export VBOX_USER_HOME=/root/.config/VirtualBox VBOX_APP_HOME=/usr/lib/virtualbox
+export VBOX_LOG_DEST=nofile
+mkdir -p "$VBOX_USER_HOME"
+fail() {
+    echo 'FAILED SCENARIO'
+    tail -c 2048 /COM1.log
+    tail -50 '/root/VirtualBox VMs/SlurbOS/Logs/VBox.log'
+    poweroff -f
+}
+v() { VBoxManage "$@" || fail; }
+ctl() { v controlvm SlurbOS "$@"; }
+insmod /vboxdrv.ko || fail
+v --version
+sha256sum /SlurbOS.iso
+v createvm --name SlurbOS --ostype Other_64 --register
+v modifyvm SlurbOS --cpus 1 --memory 256 --vram 16 --firmware efi64 --graphicscontroller vmsvga \
+    --nic1 none --boot1 dvd --boot2 none --boot3 none --boot4 none --keyboard ps2 \
+    --uart1 0x3f8 4 --uartmode1 file /COM1.log --vm-execution-engine interpreter
+v storagectl SlurbOS --name IDE --add ide
+v storageattach SlurbOS --storagectl IDE --type dvddrive --port 0 --device 0 --medium /SlurbOS.iso
+v showvminfo SlurbOS --machinereadable
+start() {
+    echo "COLD BOOT $1"
+    v startvm SlurbOS --type headless
+    n=0
+    until grep -q 'SlurbOS kernel' /COM1.log 2>/dev/null; do
+        sleep 1
+        n=$((n+1))
+        if [ $((n%30)) -eq 0 ]; then echo "Waiting for the kernel, $n s"; fi
+        [ "$n" -lt "$boot_limit" ] || fail
+    done
+}
+prompt() {
+    n=0
+    while [ "$(grep -c '^> ' /COM1.log)" -lt "$1" ]; do
+        sleep 0.25
+        n=$((n+1))
+        [ "$n" -lt 120 ] || fail
+    done
+}
+finish() {
+    n=0
+    until grep -q '^halted' /COM1.log; do
+        sleep 1
+        n=$((n+1))
+        [ "$n" -lt 30 ] || fail
+    done
+    ctl screenshotpng /screen.png
+    ctl keyboardputstring hello
+    ctl keyboardputscancode 1c 9c
+    sleep 1
+    ctl screenshotpng /after.png
+    cmp /screen.png /after.png || fail
+    echo "START SERIAL $1"
+    base64 /COM1.log
+    echo "END SERIAL $1"
+    echo "START SCREEN $1"
+    base64 /screen.png
+    echo "END SCREEN $1"
+    ctl poweroff
+    sleep 2
+    mv /COM1.log /COM1-$1.log
+}

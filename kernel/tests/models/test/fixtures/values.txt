@@ -1,0 +1,65 @@
+picture aaae6505
+layers 862a4c54
+paint 5278356d script d827d70e2cf086464626b700664b2e068489766b5b029c03c2ce3a04e474c97d
+cursor -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+cursor -1 0 -1 -1 -1 -1 -1 -1 -1 -1 -1
+cursor -1 0 0 -1 -1 -1 -1 -1 -1 -1 -1
+cursor -1 0 16777215 0 -1 -1 -1 -1 -1 -1 -1
+cursor -1 0 16777215 16777215 0 -1 -1 -1 -1 -1 -1
+cursor -1 0 16777215 16777215 16777215 0 -1 -1 -1 -1 -1
+cursor -1 0 16777215 16777215 16777215 16777215 0 -1 -1 -1 -1
+cursor -1 0 16777215 16777215 16777215 16777215 16777215 0 -1 -1 -1
+cursor -1 0 16777215 16777215 16777215 16777215 16777215 16777215 0 -1 -1
+cursor -1 0 16777215 16777215 16777215 16777215 16777215 16777215 16777215 0 -1
+cursor -1 0 16777215 16777215 16777215 16777215 16777215 16777215 16777215 0 -1
+cursor -1 0 16777215 16777215 16777215 16777215 16777215 16777215 16777215 0 -1
+cursor -1 0 0 0 0 0 0 0 0 0 -1
+cursor -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+mismatches 0 1023 5000 400000 786431
+centred 1024 768 2a456505 True
+centred 1100 800 2a456505 True
+centred 1280 800 2a456505 False
+centred 1040 770 2a456505 False
+png rgb.png 37 23 df904683
+png rgba.png 37 23 d1a5c062
+font 47c14e8ac92a8ddfc3c12013085ffb2b354b59d966142df5a2ef69096f8ccaa6
+form mouse: order: Ada, large, milk| 5fe74218 script f445a78a806ebd656b7055a815de01476d76e742cc508e1c29ff8b9bae66c69e
+form keyboard: order: Zoe, small, no milk| e397154a script 6a8922c943d4ce1fd3ef15d7392d2cacc4fdb8448c0d214cc3e3e71415dc3a34
+form cancel: cancelled| 5b46efb9 script c3e5a640ee6dd0d13b078fa25c990b71b16ad9e5afabe6f547b380e2e75b2b0a
+windows focus: closed|windows -5, form 0, tally 0| 04c410bb script 53e39f35481b363eac226ea1785a026cb3d4665026d95a7ddca9149fb3c3804c
+windows move: closed|windows -5, form 0, tally 0| bc18b8a0 script ed2083a87b5d8c3e36e22076a713862bedcc49102ba395691e555eed13e61948
+windows crash: closed|windows -5, form 0, tally -1| 5e598996 script eec2a7370cc66373304edb4affb83140b649a441200a56f11ba959cc88207380
+windows close: order: Ada, medium, no milk|windows 0, form 0, tally 0| f4436e45 script 3e4994fed7336b5b94a6b97f0ea988400a998f542e1f5cd940d93c3873731778
+service move past left edge: closed|windows -5, form 0, tally 0| 0bdc885f script fd136cebe4aff40c79cc2e09478cadfffd577f107429cc749304f0c6141cb69b
+service minimize and zoom: closed|windows -5, form 0, tally 0| 796bd5e4 script 0907f1abf3bc8a928038e6068698bbb54be03051849886f703e165a4f30113b5
+service both hidden: closed|windows -5, form 0, tally 0| 4a1e1605 script 75d42933a7b992a565ae700837ef03a492db77f21cccba9c8a278be87ee02b13
+service restore bounds: closed|windows -5, form 0, tally 0| 2b978b47 script 651566f54e7429821ea91adec3aafa687207ace9c23070315d943319b9376a9b
+service cancel and reuse: close cancelled|slot replaced|slot replaced|slot replaced|closed|windows -5, form 0, check 0| 9182415a script 4675b9cdd5c7c49d7642ecbacf84266f5f0083e2b7961fd6d6a5fbc0a6602629
+service close one: close cancelled|one closed|closed|windows -5, form 0, check 0| feb9325c script 38514446cb907eeab98a51ea3579686cc141d40facef69699d7199c807adc7c9
+service close all: close cancelled|one closed|one closed|closed|windows 0, form 0, check 0| abb64945 script 6831da84071e8624d8fa8aaa949df8afc250dc1484b69569acb8690947a8e760
+service private frame: paused|closed|windows -5, form 0, check 0| c33b8597 script e8df53ab5266337217e911e9b3a34b73268004d342773db07e3a3ae24afe2b12
+service late frame: paused|late frame released|closed|windows -5, form 0, check 0| a2c51cdf script 7e7ad857b9fe3323b11dc70011ec2fdffc3a649668edbe853528e7f262d3dd84
+service crash while paused: paused|closed|windows -5, form 0, check -1| 0ea1b466 script ef425043f0a98ed35b08aa8f058fd172f46882d1bb6881081ccbd415e1508d88
+service crash after release: paused|late frame released|closed|windows -5, form 0, check 0| f5723c2a script 13ed6c096bf2bea0c015d442c3f17cc693647ce47314ef7030599fbc326f44de
+ink 459 29853360
+sketch saved 9f0fb639
+sketch reopened d36c6c62
+sketch unsaved 7d5800ab
+sketch empty 938dbb66
+sketch plain 42015379
+sketch command 15f6155255349276663d279ad31bd607fdd3ab0e141d1e9e004b885d959f57ed
+sketch bare 93d59bd324becd6e21b1273525779cb560229b186de1281227de10ceb3199194
+workspace initial split: 0add1da9 closed -5 0 script a2bbdb2de53523b8099b37013f251546f3d65dbe7a0774fa41af0a4176992fd4
+workspace mouse focus: ce8a6618 closed -5 0 script c205cc80306f32049afe1842c0617826922e91047affdd4147e7a0a5de9b7d12
+workspace keyboard widths: 68249765 closed -5 0 script dd412be966047318dd680b1be0816093c4fcfcb454270bd137d33c1e50bd9a99
+workspace drag and restore: 6b03dabc closed -5 0 script cd26b0c34aad739b48710b6f940673f2ca39679aee1e337cd3b5926bced0d259
+workspace client capture crosses divider: 9b6425e9 closed -5 0 script 6f2a2186e96d0b94f8e3bcae4a3f7b0be3ac406848b836fb962ee92be254ebbc
+workspace focus switch while expanded: f23066eb closed -5 0 script 0f2a9a6de2c963c80a22d58dff79be371c8d47a4e2f6d27440737381654913d4
+workspace click strip controls: 9d382f5b closed -5 0 script c8e2bbdffa263e7b5753e04c21e915d839c3ae0398cac8bbedaf1fa494338ec3
+workspace crash and survive: 9d2c3173 closed -5 -1 script e94b66f69fe8269ac23d64fc9f170c844e93558de3d4ffb3ba3d3cfa59d92aa7
+workspace close and finish: 783bf113 order: Ben, medium, no milk 0 0 script 58665e3188447d1b628a951120ddb356c1141c6f7a0e6e152b952ad00bf6e59d
+workspace order then close: 022ea04c order: Ada, medium, no milk 0 0 script 09914fceacfd66404e05805ef651e7ba9265373662d404d460a11b5ce6ec7124
+workspace surviving form accepts input: 30a38ffc order: Zoe, medium, no milk 0 -1 script b62cc5c07338dfad8199c5a1de821108be9dbe6ea97a8948f0f44343d693aa59
+offline host 81 edd3a81495eafe3765fdaa80df51288386e1c631930f3f1c2606bc72ef20d006 60585dccb05ec9d2c9631cd369446693f76c587b339aa8aa341b2b1883caad90
+offline guest 81 edd3a81495eafe3765fdaa80df51288386e1c631930f3f1c2606bc72ef20d006 c45c41b128e4de9f9dd8b1bf98124b09e9ff9890d67e20cb0249d157dfb6e3b6
+offline lifecycle 31 296a56d7af6091ef0a3a9b8863b50c32d9c526c45102cf69e43fc9fdc5bac21a e502bd36cbff741774e6b06306241190602c1b7d51cef3d5f820e4fea3ed80e4

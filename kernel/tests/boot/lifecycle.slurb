@@ -1,0 +1,281 @@
+// Two boots on a newly created test disk, with incompatible Notebook formats.
+module Boot;
+import Rig.Failure;
+import Rig.Machine;
+import Rig.Quoted;
+import Rig.MarkText;
+import Rig.Size;
+import Rig.Await;
+import Rig.SaidUnix;
+import Rig.Said;
+import Host.Pattern;
+import Host.Found;
+import Host.Bytes;
+import Host.Length;
+import Host.Part;
+import Host.Tail;
+import Host.TextOf;
+import Host.Unsigned;
+import Host.Cut;
+import Host.BytesAt;
+import Host.PutInteger;
+import Host.PutZeros;
+import Host.ReadAt;
+
+// The shell of the lifecycle session: commands with their whole reply.
+class Releases {
+    Machine vm;
+    string log;
+    public Releases(Machine machine) { log = machine.SerialLog(); vm = machine; }
+    string Response(string command) {
+        let offset = Size(log);
+        vm.Send(command);
+        Await(log, command == "halt" ? "halted\n" : "\n> ", 60, offset);
+        return SaidUnix(log, offset);
+    }
+    // A command that prints exactly the expected lines.
+    public void Check(string command, string expected) {
+        let response = Response(command);
+        let mut wanted = expected == "" ? $"{command}\n" : $"{command}\n{expected}\n";
+        if (command != "halt") { wanted = $"{wanted}> "; }
+        if (response != wanted) {
+            fail Failure("AssertionError", $"({Quoted(command)}, {Quoted(response)}, {Quoted(wanted)})");
+        }
+    }
+    // A command whose reply matches a pattern. The result is its first group.
+    public string Matching(string command, string pattern) {
+        let response = Response(command);
+        if (!response.StartsWith($"{command}\n") || !response.EndsWith("\n> ")) {
+            fail Failure("AssertionError", Quoted(response));
+        }
+        let compiled = Pattern(pattern, "");
+        let found = compiled.FullMatch(Part(response, Length(command) + 1, Length(response) - 3));
+        if (!found.Matched) {
+            fail Failure("AssertionError", $"({Quoted(command)}, {Quoted(response)}, {Quoted(pattern)})");
+        }
+        return found.Text(1);
+    }
+    // A command that asks for a code, twice unless it signs in.
+    public void Login(string command, string code, string reply) {
+        let offset = Size(log);
+        vm.Send(command);
+        Await(log, "Code: ", 10, offset);
+        vm.Send(code);
+        if (!command.StartsWith("login ")) {
+            Await(log, "Repeat code: ", 10, offset);
+            vm.Send(code);
+        }
+        Await(log, "\n> ", 10, offset);
+        let response = Said(log, offset);
+        if (response.Contains(code) || !response.EndsWith($"{reply}\n> ")) {
+            fail Failure("AssertionError", Quoted(response));
+        }
+    }
+    // A portable copy. The result is the path of its saved state.
+    public string Export(string source, string name) {
+        let said = "portable settings and saves are readable by anyone with this copy\n";
+        return Matching($"portable {source} {name}", $"{said}portable data /(?:Users/ana/)?({name}/Data/\\d+/State)");
+    }
+}
+
+void FirstReleases(in Releases shell) {
+    shell.Check("install legacy book", "");
+    shell.Check("install modern new", "");
+    shell.Check("install reject bad", "");
+    shell.Check("install timeout slow", "");
+    shell.Check("touch document", "");
+    shell.Check("allow read book document", "read access for this session");
+    shell.Check("run book", "stored original notebook");
+    shell.Check("launch read book document", "opened original notebook");
+    shell.Check("releases book", "active 1");
+    foreach (name in ["bad", "slow"]) {
+        shell.Check($"replacekeep book {name}", "application replaced, current grants retained");
+        shell.Check("run book", "unchanged defaults");
+        shell.Check("importprevious book", "import cancelled, data unchanged");
+        shell.Check("run book", "unchanged defaults");
+        shell.Check("permissions", "book read document [session]");
+    }
+    shell.Check("replacekeep book new", "application replaced, current grants retained");
+    shell.Check("launch read book document", "new notebook defaults");
+    shell.Check("importprevious book", "data imported");
+    shell.Check("run book", "opened and edited imported notebook");
+    shell.Check("releases book", "active 4\navailable 1\navailable 2\navailable 3");
+    shell.Check("rollbackapp book 1", "release restored, grants cleared");
+    shell.Check("permissions", "no grants");
+    shell.Check("run book", "opened original notebook");
+    let old = shell.Matching("appdata book", "active (/AppData/\\d+\\.1) release 1 settings 1 saves 2 cache 1 local 1\ninactive /AppData/\\d+\\.2 release 4 settings 2 saves 3 cache 0 local 0");
+    shell.Check($"cat {old}", "reserved file");
+    shell.Check($"cp {old} copy", "reserved file");
+    shell.Check($"allow read book {old}", "cannot grant access");
+    let state = shell.Export("book", "Pocket");
+    shell.Check("runportable Pocket", "opened original notebook");
+    shell.Check($"importdata new {state}", "data imported");
+    shell.Check("run new", "opened and edited imported notebook");
+    shell.Check("clearcache book", "cache cleared");
+    shell.Check("run book", "opened original notebook");
+    shell.Check("allow read book document", "read access for this session");
+}
+
+void LaterReleases(in Releases shell) {
+    shell.Check("permissions", "no grants");
+    shell.Check("run book", "opened original notebook");
+    shell.Check("runportable Pocket", "opened original notebook");
+    shell.Check("touch Pocket/unrelated", "");
+    shell.Check("removeportable Pocket", "check unrelated files before removal");
+    shell.Check("runportable Pocket", "opened original notebook");
+    shell.Check("rm Pocket/unrelated", "");
+    shell.Check("removeportable Pocket", "portable copy and its data removed");
+    shell.Check("ls Pocket", "not a directory");
+    shell.Check("rollbackapp book 4", "release restored, grants cleared");
+    shell.Check("run book", "reopened edited notebook");
+    shell.Check("install modern separate", "");
+    shell.Check("run separate", "new notebook defaults");
+    shell.Check("mv book renamed", "");
+    shell.Check("run renamed", "reopened edited notebook");
+    shell.Check("rollbackapp renamed 1", "release restored, grants cleared");
+    shell.Check("run renamed", "opened original notebook");
+    let retained = shell.Matching("appdata renamed", "active (/AppData/\\d+\\.1) release 1 settings 1 saves 2 cache 0 local 1\ninactive /AppData/\\d+\\.2 release 4 settings 2 saves 3 cache 0 local 0");
+    shell.Check("pin renamed", "pinned for this boot");
+    shell.Check("allow edit renamed document", "edit access for this session");
+    shell.Check("removeapp renamed", "application removed, saved data kept");
+    shell.Check("apps", "no applications");
+    shell.Check("permissions", "no grants");
+    shell.Check("ls Releases", "");
+    shell.Check($"importdata separate {retained}", "data imported");
+    shell.Check($"forgetdata {retained}", "saved data removed");
+    shell.Check($"importdata separate {retained}", "invalid import source");
+    shell.Check("run separate", "opened and edited imported notebook");
+    shell.Check("mkdir Apps", "");
+    shell.Check("install legacy Apps/Notebook", "");
+}
+
+void AccountReleases(in Releases shell, int mib) {
+    shell.Login("setowner owner", "7654", "operator account saved");
+    shell.Login("adduser ana", "7651", "account saved");
+    shell.Login("adduser bia", "7652", "account saved");
+    shell.Check("lock", "locked");
+    shell.Login("login ana", "7651", "signed in as ana");
+    shell.Check("run /Apps/Notebook", "stored original notebook");
+    let own = shell.Matching("appdata /Apps/Notebook", "active (/AppData/\\d+\\.1) release \\d+ settings 1 saves 2 cache 1 local 1");
+    let state = shell.Export("/Apps/Notebook", "Trip");
+    shell.Check("runportable Trip", "opened original notebook");
+    shell.Check("logout", "signed out");
+    shell.Login("login bia", "7652", "signed in as bia");
+    shell.Check("appdata /Apps/Notebook", "no saved data");
+    shell.Check($"importdata /Apps/Notebook {own}", "invalid import source");
+    // A secondary user's absolute paths stay under their own home.
+    // In v3 this resolves past the 31-byte limit before lookup.
+    let path = $"Users/bia/Users/ana/{state}";
+    let failure = mib == 16 && Length(path) > 31 ? "invalid path or file kind" : "invalid import source";
+    shell.Check($"importdata /Apps/Notebook /Users/ana/{state}", failure);
+    shell.Check("run /Apps/Notebook", "stored original notebook");
+    shell.Check("logout", "signed out");
+    shell.Login("login owner", "7654", "signed in as owner");
+    shell.Check($"importdata /Apps/Notebook /Users/ana{own}", "invalid import source");
+    shell.Check($"forgetdata /Users/ana{own}", "cannot remove saved data");
+}
+
+void LifecycleSession(in Machine vm, bool second, int mib) {
+    Await(vm.SerialLog(), $"{MarkText()}> ", 150, 0);
+    let shell = Releases(vm.Clone());
+    if (!second) {
+        FirstReleases(in shell);
+    } else {
+        LaterReleases(in shell);
+        AccountReleases(in shell, mib);
+    }
+    shell.Check("halt", "halted");
+    Print($"Notebook release checks passed on boot {second ? 2 : 1} in {vm.Folder}\n");
+}
+
+// The live directory entries of a scratch disk by name.
+class Entries {
+    public Vector<string> Names;
+    public Vector<Vector<byte>> Headers;
+    public Entries() { Names = Vector<string>(); Headers = Vector<Vector<byte>>(); }
+    public int Find(string name) {
+        let mut i = 0;
+        while (i < Names.Count) {
+            if (Names[i] == name) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    // The header of an entry that must exist.
+    public Vector<byte> Of(string name) {
+        let at = Find(name);
+        if (at < 0) { fail Failure("KeyError", Quoted(name)); }
+        return Headers[at].Clone();
+    }
+}
+
+void Hold(bool held) {
+    if (!held) { fail Failure("AssertionError", ""); }
+}
+
+Entries LiveEntries(string medium, int mib) {
+    let mut entries = Entries();
+    let headers = mib * 16 < 4096 ? mib * 16 : 4096;
+    Hold(BytesAt(in ReadAt(medium, 0, 24), 0, in Bytes("SlurbOS scratch disk v")));
+    let table = ReadAt(medium, 512, headers * 512);
+    let magic = Bytes(mib == 16 ? "SFS3" : "SFS4");
+    let mut block = 0;
+    while (block < headers / 2) {
+        let first = block * 1024;
+        block += 1;
+        // The generation with the larger sequence number is the live one.
+        let newer = Unsigned(in table, first + 512 + 4, 4) > Unsigned(in table, first + 4, 4);
+        let header = Cut(in table, newer ? first + 512 : first, newer ? first + 1024 : first + 512);
+        if (header[12] == 0) { continue; }
+        Hold(BytesAt(in header, 0, in magic));
+        let name = TextOf(in header, 16, 16 + (int)header[12]);
+        Hold(entries.Find(name) < 0);
+        entries.Names.Add(name);
+        entries.Headers.Add(header);
+    }
+    return entries;
+}
+
+// Inspect the live generations after shutdown, independently of the guest loader.
+void VerifyLifecycleDisk(in Machine vm, bool second, int mib) {
+    let entries = LiveEntries(vm.Place("scratch-flat.vmdk"), mib);
+    let prefix = second ? "Users/ana/Trip/" : "Pocket/";
+    Hold(entries.Of($"{prefix}Program/Run")[15] == 2);
+    let mut states = Vector<string>();
+    foreach (name in entries.Names) {
+        if (name.StartsWith($"{prefix}Data/") && name.EndsWith("/State")) { states.Add(name.Copy()); }
+    }
+    if (states.Count != 1) { fail Failure("AssertionError", $"{states.Count} saved states"); }
+    let header = entries.Of(states[0].Copy());
+    // Exact 19 bytes. No cache or local-only markers, capability,
+    // directory entry, application identity or account information.
+    let mut expected = Bytes("SPT1");
+    PutInteger(ref expected, 19, 4);
+    PutInteger(ref expected, 1, 4);
+    PutInteger(ref expected, 2, 4);
+    expected.Add((byte)7);
+    expected.Add((byte)79);
+    expected.Add((byte)75);
+    let offset = mib == 16 ? 48 : 144;
+    Hold(header[15] == 0 && Unsigned(in header, 500, 4) == (long)expected.Count && Unsigned(in header, 504, 4) == 0);
+    let pad = 500 - offset - expected.Count;
+    PutZeros(ref expected, pad);
+    Hold(Cut(in header, offset, 500) == expected);
+    if (second) {
+        foreach (name in entries.Names) { Hold(!name.StartsWith("Pocket/") && !name.StartsWith("Releases/")); }
+        foreach (user in ["ana", "bia"]) {
+            let mut matches = 0;
+            let mut kind = 0;
+            let mut i = 0;
+            while (i < entries.Names.Count) {
+                if (entries.Names[i].StartsWith($"Users/{user}/AppData/")) {
+                    matches += 1;
+                    kind = (int)entries.Headers[i][15];
+                }
+                i += 1;
+            }
+            Hold(matches == 1 && kind == 4);
+        }
+    }
+    Print("Checked live disk headers and exact portable payload\n");
+}

@@ -1,0 +1,180 @@
+// Run the same panel checks against a local build or extracted programs.
+module Panels;
+import Host.Bytes;
+import Host.Windows;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Suffix;
+import Host.List;
+import Host.IsFolder;
+import Host.Exists;
+import Host.ReadFile;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.FindBytes;
+import Host.HashOf;
+import Host.Micros;
+import Host.Outcome;
+import Host.Conversation;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Setting;
+import Checks.Captured;
+import Checks.Passes;
+import Checks.Picture;
+import Checks.ReadPng;
+import Windowed.App;
+import Windowed.Opened;
+
+// Inspect the actual runtime and provider copies shipped alongside
+// this executable as well as the program's own direct dependencies.
+void VerifyHeadless(string exe) {
+    let suffix = Windows() ? ".dll" : ".so";
+    let folder = Parent(exe);
+    foreach (name in List(folder)) {
+        let path = Combine(folder, name.Copy());
+        if ((path != exe && Suffix(path) != suffix) || IsFolder(path)) { continue; }
+        let mut dump = Captured(in ["objdump", "-p", path], "", 60).Output.Clone();
+        let mut i = 0;
+        while (i < dump.Count) {
+            if (dump[i] >= 65 && dump[i] <= 90) { dump.Set(i, (byte)((int)dump[i].Copy() + 32)); }
+            i += 1;
+        }
+        foreach (library in ["user32.dll", "gdi32.dll", "libx11.", "libwayland-client.", "application.dll", "libapplication.so"]) {
+            Expect(FindBytes(in dump, in Bytes(library.Copy()), 0) < 0, $"{name} has a display dependency on {library}");
+        }
+    }
+}
+
+// The programs started next find no display.
+Setting NoScreen() {
+    let mut setting = Setting();
+    foreach (name in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]) { setting.Set(name.Copy(), ""); }
+    return setting;
+}
+
+// Run a program that must succeed without a display and keep what it writes.
+Outcome Offscreen(in Vector<string> command) {
+    let mut setting = NoScreen();
+    let ran = try Captured(in command, "", 15);
+    setting.Restore();
+    return ran.OrPropagate();
+}
+
+void Snapshot(string exe, string path) {
+    let result = Offscreen(in [exe, "ana", path]);
+    Expect(result.Said().Trim() == "Hello, ana!" && result.Errors.Count == 0, $"{Leaf(exe)} printed {result.Said()}{result.Complained()}");
+    // Preserve the exact reference pixels across compression strategies.
+    let picture = ReadPng(path, false);
+    Expect(picture.Width == 360 && picture.Height == 100, $"{path}: {picture.Width} x {picture.Height}");
+    Expect(HashOf(in picture.Pixels) == "fc553e0896b760ab316d5549ba6456acccfd4d3ba461434f238db5ac2673f386", $"{path}: unexpected pixels");
+}
+
+void Pairing(string render, string pair, string folder) {
+    let path = Combine(folder, "panel.png");
+    let combined = Combine(folder, "paired.png");
+    Snapshot(render, path);
+    let result = Offscreen(in [pair, "bia", "ana", combined]);
+    Expect(result.Said().Trim() == "Hello, bia! Hello, ana!" && result.Errors.Count == 0,
+           $"{Leaf(pair)} printed {result.Said()}{result.Complained()}");
+    let single = ReadPng(path, false);
+    let both = ReadPng(combined, false);
+    let w = single.Width;
+    Expect(both.Width == 2 * w && both.Height == single.Height, $"{combined}: {both.Width} x {both.Height}");
+    let mut row = 0;
+    while (row < single.Height) {
+        let offset = row * w * 3;
+        let first = row * both.Width * 3 + w * 3;
+        let mut i = 0;
+        while (i < w * 3) {
+            Expect(both.Pixels[first + i] == single.Pixels[offset + i], $"{combined}: the second panel differs in row {row}");
+            i += 1;
+        }
+        row += 1;
+    }
+}
+
+// A worker with a timer and two panels rendered with no display.
+public void Offline(string worker, string render, string pair) {
+    VerifyHeadless(worker);
+    let result = Offscreen(in [worker]);
+    Expect(result.Said().Trim() == "ready" && result.Errors.Count == 0, $"{Leaf(worker)} printed {result.Said()}{result.Complained()}");
+    VerifyHeadless(render);
+    VerifyHeadless(pair);
+    let folder = Scratch("panels-");
+    let done = try Pairing(render, pair, folder);
+    RemoveTree(folder);
+    done.OrPropagate();
+    Print("A worker received a timer event and single and paired panels rendered with no display dependencies.\n");
+}
+
+void UntilTitle(ref App app, string title, string description) {
+    let end = Micros() + 15000000;
+    while (Micros() < end) {
+        if (app.Title() == title) { return; }
+        Timer.Sleep(50);
+    }
+    fail Failed($"Timed out waiting for {description}");
+}
+
+void UntilNamed(ref App app, string title, string description) {
+    let end = Micros() + 15000000;
+    while (Micros() < end) {
+        if (app.Named(title) != 0) { return; }
+        Timer.Sleep(50);
+    }
+    fail Failed($"Timed out waiting for {description}");
+}
+
+void Greeting(string greeting, string title, string actual, string expected) {
+    let none = Vector<long>();
+    let mut app = Opened(greeting, actual, title, in none);
+    Expect(app.Title() == title, $"the form is titled {app.Title()}");
+    app.Type("ana");
+    app.Key(13);
+    UntilTitle(ref app, "Hello, ana!", "the default button's handler");
+    Expect(!Exists(actual), "the form wrote its picture before closing");
+    app.Close();
+    Expect(ReadFile(actual) == ReadFile(expected), "the closed form differs from the standalone snapshot");
+}
+
+void Mirrored(string pair, string title, string mirror, string expected) {
+    let none = Vector<long>();
+    let mut main = Opened(pair, mirror, title, in none);
+    UntilNamed(ref main, $"Peer {title}", "the second presentation");
+    main.Type("ana");
+    main.Key(13);
+    UntilNamed(ref main, $"{title} Hello, ana!", "a handler on the second panel");
+    Expect(!Exists(mirror), "the panels wrote their picture before closing");
+    main.Close();
+    Expect(ReadFile(mirror) == ReadFile(expected), "the retained panel differs from the standalone snapshot");
+}
+
+void Presented(string greeting, string render, string pair, string folder) {
+    let expected = Combine(folder, "direct.png");
+    Snapshot(render, expected);
+    let title = $"Greeting {Leaf(folder)}";
+    Greeting(greeting, title, Combine(folder, "after.png"), expected);
+    if (pair == "") {
+        Print("The extracted form matched the standalone snapshot after closing.\n");
+        return;
+    }
+    Mirrored(pair, title, Combine(folder, "peer.png"), expected);
+    Print("Main retained both panels after native close and reproduced the headless pixels.\n");
+}
+
+// Type into a real form, close it and compare its picture with the
+// off-screen one. With a pair, a second panel does the same.
+public void Interactive(string greeting, string render, string pair) {
+    if (pair != "") {
+        let mut setting = NoScreen();
+        let ran = try Passes(in [pair], "", 15);
+        setting.Restore();
+        ran.OrPropagate();
+    }
+    let folder = Scratch("form-");
+    let done = try Presented(greeting, render, pair, folder);
+    RemoveTree(folder);
+    done.OrPropagate();
+}

@@ -1,0 +1,820 @@
+// Build guest applications and replaceable class libraries.
+//
+// The compiler's own contract records are compared again by SlurbOS. The
+// guest never has to parse an object file, load a host DLL or run a linker
+// from the application directory.
+module Guest;
+import Host.Stop;
+import Host.Under;
+import Host.Tool;
+import Host.Contracts;
+import Host.Provided;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Resuffixed;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Append;
+import Host.Lines;
+import Host.Words;
+import Host.Head;
+import Host.Tail;
+import Host.Length;
+import Host.Compare;
+import Host.Names;
+import Host.Table;
+import Host.Tally;
+import Host.Sort;
+import Host.Join;
+import Host.PutAll;
+import Host.PutInteger;
+import Host.PutZeros;
+import Host.FindBytes;
+import Host.Session;
+import Host.Json;
+import Host.Source;
+import Host.Provider;
+import Host.Declarations;
+import Host.Plan;
+import Host.ModuleUnits;
+import Host.Records;
+import Host.TranslateAll;
+import Host.Metadata;
+import Host.Unhex;
+import Host.TextsOf;
+import Host.Unit;
+import Host.Bind;
+import Host.EncodeUnit;
+import Host.DecodeUnits;
+import Image.Section;
+import Image.Relocation;
+import Image.Patch;
+import Image.Group;
+import Image.ReadGroup;
+import Image.Aligned;
+import Image.Ident;
+import Image.PutSymbol;
+import Image.Seal;
+import Image.Origin;
+import Image.OriginOf;
+
+// The package every guest application and library depends on: the
+// allocator, the exception dispatcher and the system call stubs.
+public string RuntimeName() => "Runtime";
+
+// Names no application or library may take.
+bool Reserved(string name) =>
+    name == "User" || name == "Console" || name == "Platform" || name == "Channel" || name == RuntimeName();
+
+bool Symbolic(string key) => key.StartsWith("&") || key.StartsWith("@");
+
+// A key for a message: its first 80 bytes, the unprintable ones replaced.
+string Shown(string key) {
+    let mut plain = Vector<byte>();
+    foreach (b in key.Utf8Bytes()) {
+        if (plain.Count < 80) { plain.Add(b >= 32 && b < 127 ? b : (byte)63); }
+    }
+    return Text(in plain);
+}
+
+// Guest records by key, in the order the keys were first set. A contract
+// line has the value -1. A symbol, "@" and its name for code or "&" for
+// state, has its offset when it is offered and its call slot when it is
+// needed.
+public class Entries {
+    public Vector<string> Keys;
+    public Vector<int> Values;
+    Dictionary<string, int> index;
+    public Entries() { Keys = Vector<string>(); Values = Vector<int>(); index = Dictionary<string, int>(); }
+    public bool Has(string key) => index.ContainsKey(key);
+    public int Or(string key, int fallback) {
+        let at = index.Get(key) ?? -1;
+        return at < 0 ? fallback : Values[at].Copy();
+    }
+    public mut void Set(string key, int value) {
+        let at = index.Get(key) ?? -1;
+        if (at >= 0) { Values.Set(at, value); return; }
+        index.Insert(key, Keys.Count);
+        Keys.Add(key);
+        Values.Add(value);
+    }
+    public int Count() => Keys.Count;
+    public Vector<string> SortedKeys() {
+        let mut copy = Keys.Clone();
+        Sort(ref copy);
+        return copy;
+    }
+    // The records as one table sorted by key: for each the length of the
+    // key, the value and the key.
+    public Vector<byte> Encoded() {
+        let mut out = Vector<byte>();
+        foreach (key in SortedKeys()) {
+            let label = Bytes(key.Copy());
+            let mut plain = label.Count >= 1 && label.Count <= 65535;
+            foreach (b in label) { if (b < 32 || b > 126) { plain = false; } }
+            if (!plain) { fail Stop($"invalid guest record {Shown(key.Copy())}"); }
+            PutInteger(ref out, label.Count, 4);
+            PutInteger(ref out, Or(key.Copy(), 0), 4);
+            PutAll(ref out, in label);
+        }
+        return out;
+    }
+}
+
+// What a package requires of each package it depends on.
+public class Requirements {
+    public Vector<string> Owners;
+    public Vector<Entries> Records;
+    public Requirements() { Owners = Vector<string>(); Records = Vector<Entries>(); }
+    public int Find(string owner) {
+        let mut i = 0;
+        while (i < Owners.Count) {
+            if (Owners[i] == owner) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Set(string owner, string key, int value) {
+        let mut at = Find(owner);
+        if (at < 0) {
+            at = Owners.Count;
+            Owners.Add(owner);
+            Records.Add(Entries());
+        }
+        Records.GetMut(at).Set(key, value);
+    }
+    public int Count() => Owners.Count;
+    // The positions of the owners in the order of their names.
+    public Vector<int> Sorted() {
+        let mut order = Vector<int>();
+        let mut i = 0;
+        while (i < Owners.Count) {
+            let mut j = order.Count;
+            order.Add(i);
+            while (j > 0 && Compare(Owners[order[j - 1].Copy()].Copy(), Owners[i].Copy()) > 0) {
+                order.Set(j, order[j - 1].Copy());
+                j -= 1;
+            }
+            order.Set(j, i);
+            i += 1;
+        }
+        return order;
+    }
+}
+
+// The records of one provider that belong to each public declaration.
+class Relations {
+    Dictionary<string, int> index;
+    Vector<Vector<string>> lists;
+    public Relations() { index = Dictionary<string, int>(); lists = Vector<Vector<string>>(); }
+    public mut void Add(string name, string key) {
+        let at = index.Get(name) ?? -1;
+        if (at >= 0) { lists.GetMut(at).Add(key); return; }
+        index.Insert(name, lists.Count);
+        let mut list = Vector<string>();
+        list.Add(key);
+        lists.Add(list);
+    }
+    public Vector<string> Of(string name) {
+        let at = index.Get(name) ?? -1;
+        return at < 0 ? Vector<string>() : lists[at].Clone();
+    }
+}
+
+// Who offers what in one set of packages and interfaces. A later provider
+// of a record or a symbol replaces an earlier one.
+class Directory {
+    public Vector<string> Owners;
+    Vector<Relations> related;
+    Tally contracts;
+    Tally symbols;
+    Table keys;
+    public Directory() {
+        Owners = Vector<string>(); related = Vector<Relations>(); contracts = Tally(); symbols = Tally(); keys = Table();
+    }
+    public mut void Add(string owner, in Entries offers) {
+        let at = Owners.Count;
+        Owners.Add(owner);
+        let mut relations = Relations();
+        foreach (key in offers.Keys) {
+            if (Symbolic(key.Copy())) {
+                symbols.Set(Tail(key.Copy(), 1), at);
+                keys.Set(Tail(key.Copy(), 1), key.Copy());
+            } else {
+                relations.Add(Head(Head(key.Copy(), 32), (int)'/'), key.Copy());
+                contracts.Set(key.Copy(), at);
+            }
+        }
+        related.Add(relations);
+    }
+    // The position of the provider of a contract line, or -1.
+    public int OwnerOf(string key) => (int)contracts.Or(key, -1);
+    public Vector<string> Related(int owner, string name) => related[owner].Of(name);
+    public bool Defines(string symbol) => symbols.Has(symbol);
+    public string SymbolOwner(string symbol) => Owners[(int)symbols.Or(symbol, 0)].Copy();
+    public string SymbolKey(string symbol) => keys.Or(symbol, "");
+}
+
+// A symbol without its sl_ prefix and the mark of a reference entry, an
+// asynchronous entry or a name table.
+string Bare(string symbol) {
+    if (!symbol.StartsWith("sl_")) { return symbol; }
+    let rest = Tail(symbol, 3);
+    if (rest.StartsWith("ref.")) { return Tail(rest, 4); }
+    if (rest.StartsWith("async.")) { return Tail(rest, 6); }
+    if (rest.StartsWith("names.")) { return Tail(rest, 6); }
+    return rest;
+}
+
+// One guest package: an application, a class library or the runtime. Units
+// hold its typed metadata, Offers what it provides and Needs what it takes
+// from each package it depends on. Handlers has the entry of an
+// application, Open the public declarations and Records the link
+// contracts of its modules.
+public class Package {
+    public string Name;
+    public Vector<Json> Units;
+    public Group Code;
+    public Entries Offers;
+    public Requirements Needs;
+    public Vector<string> Handlers;
+    public Names Open;
+    public Vector<string> Records;
+    public Package(string name, Group group) {
+        Name = name; Units = Vector<Json>(); Code = group; Offers = Entries(); Needs = Requirements();
+        Handlers = Vector<string>(); Open = Names(); Records = Vector<string>();
+    }
+    // Offer the contract lines, with those of an interface the package
+    // stands for, and the public symbols of its objects.
+    public mut void Describe(in Vector<string> api) {
+        foreach (line in Records) {
+            if (line.StartsWith("+")) { Offers.Set(Tail(line.Copy(), 1), -1); }
+        }
+        foreach (line in api) {
+            if (line.StartsWith("+")) { Offers.Set(Tail(line.Copy(), 1), -1); }
+        }
+        foreach (symbol in Code.Symbols) {
+            if (Name != RuntimeName() && !Open.Has(Bare(symbol.Copy())) && !symbol.StartsWith("sl_names.")) { continue; }
+            if (!symbol.StartsWith("sl_")) { continue; }
+            let mark = Code.Stateful(symbol.Copy()) ? "&" : "@";
+            Offers.Set($"{mark}{symbol}", 0);
+        }
+    }
+    // The package as a guest file: an SLX3 application or an SLL2
+    // library. The origins give a policy per dependency that is not
+    // ordinary; display marks an application that needs a display.
+    public Vector<byte> Encode(in Table origins, bool display) {
+        let exports = Offers.Encoded();
+        let mut metadata = exports.Clone();
+        foreach (at in Needs.Sorted()) {
+            let owner = Needs.Owners[at.Copy()].Copy();
+            let data = Needs.Records[at.Copy()].Encoded();
+            let origin = OriginOf(owner == RuntimeName() ? "system" : origins.Or(owner, "ordinary"));
+            PutSymbol(ref metadata, Ident(owner), "ABI", "0", 0, origin.Place, origin.Release, data.Count);
+            PutAll(ref metadata, in data);
+        }
+        foreach (patch in Code.Patches) {
+            PutInteger(ref metadata, patch.At, 4);
+            PutInteger(ref metadata, patch.Target, 4);
+            PutInteger(ref metadata, patch.Kind, 4);
+        }
+        let offset = Aligned(112 + metadata.Count, 16);
+        let size = offset + Code.Payload.Count;
+        if (Needs.Count() > 15 || size > 4194304) { fail Stop($"{Name}: module exceeds guest limits"); }
+        let main = Handlers.Count > 0;
+        let mut entry = -1;
+        let mut init = -1;
+        let mut migrate = -1;
+        let mut handler = -1;
+        if (main) {
+            let words = Words(Handlers[0].Copy());
+            if (Handlers.Count != 1 || words.Count == 0) { fail Stop($"{Name}: expected one entry"); }
+            entry = Code.Function($"sl_{words[0]}");
+            foreach (line in Records) {
+                if (line == $"+{Name}.Import 0") { migrate = Code.Function($"sl_{Name}.Import"); }
+            }
+            if (Code.Has("sl_unhandled_handler")) { handler = Code.Location("sl_unhandled_handler"); }
+        } else if (Name == RuntimeName()) {
+            entry = Code.Function("guest_entry");
+        }
+        if (Code.Has("sl_initialize")) { init = Code.Function("sl_initialize"); }
+        let mut result = Bytes(main ? "SLX3" : "SLL2");
+        result.Reserve(size);
+        PutInteger(ref result, size, 4);
+        PutInteger(ref result, entry, 4);
+        PutInteger(ref result, init, 4);
+        PutInteger(ref result, main ? 16 : 0, 4);
+        PutInteger(ref result, main ? 24576 : 0, 4);
+        PutInteger(ref result, 0, 4);
+        Append(ref result, "S642");
+        let name = Bytes(Ident(Name));
+        PutAll(ref result, in name);
+        PutZeros(ref result, 32 - name.Count);
+        PutInteger(ref result, Needs.Count(), 4);
+        PutInteger(ref result, exports.Count, 4);
+        PutInteger(ref result, Code.Patches.Count, 4);
+        PutInteger(ref result, offset, 4);
+        PutInteger(ref result, Code.CodeSize, 4);
+        PutInteger(ref result, Code.Payload.Count - Code.CodeSize, 4);
+        PutInteger(ref result, Code.StateSize, 4);
+        PutInteger(ref result, Code.Trace, 4);
+        PutInteger(ref result, Code.TraceSize, 4);
+        PutInteger(ref result, display ? 1 : 0, 4);
+        PutInteger(ref result, migrate, 4);
+        PutInteger(ref result, handler, 4);
+        PutAll(ref result, in metadata);
+        let gap = offset - result.Count;
+        PutZeros(ref result, gap);
+        foreach (b in Code.Payload) { result.Add(b); }
+        Seal(ref result);
+        return result;
+    }
+}
+
+// Find the provider of every import of a package, number its call slots,
+// lay out its objects and give each offered symbol its offset. Self is the
+// package's position in the directory.
+void Connect(ref Package package, int self, in Directory directory) {
+    let name = package.Name.Copy();
+    // One sorted table per dependency. Include all shape, layout and
+    // effect records associated with each imported public declaration.
+    foreach (line in package.Records.Clone()) {
+        if (!line.StartsWith("-")) { continue; }
+        let key = Tail(line.Copy(), 1);
+        let owner = directory.OwnerOf(key);
+        if (owner < 0) { fail Stop($"{name}: no provider of {key}"); }
+        if (owner == self) { continue; }
+        foreach (related in directory.Related(owner, Head(Head(key, 32), (int)'/'))) {
+            package.Needs.Set(directory.Owners[owner].Copy(), related.Copy(), -1);
+        }
+    }
+    foreach (symbol in package.Code.Imports.Sorted()) {
+        if (!directory.Defines(symbol.Copy())) { fail Stop($"{name}: no public SlurbOS provider of {symbol}"); }
+        package.Needs.Set(directory.SymbolOwner(symbol.Copy()), directory.SymbolKey(symbol.Copy()), 0);
+    }
+    if (name != RuntimeName()) {
+        // Every application has one protected allocator, exception
+        // dispatcher and set of OS call stubs, even a trivial Main.
+        package.Needs.Set(RuntimeName(), "!stack16-x64-1", -1);
+    }
+    let mut calls = Vector<string>();
+    foreach (at in package.Needs.Sorted()) {
+        foreach (key in package.Needs.Records[at.Copy()].SortedKeys()) {
+            if (Symbolic(key.Copy())) {
+                package.Needs.Records.GetMut(at.Copy()).Set(key.Copy(), calls.Count);
+                calls.Add(Tail(key.Copy(), 1));
+            }
+        }
+    }
+    package.Code.Layout(in calls);
+    let mut i = 0;
+    while (i < package.Offers.Keys.Count) {
+        let key = package.Offers.Keys[i].Copy();
+        if (Symbolic(key)) { package.Offers.Values.Set(i, package.Code.Location(Tail(key, 1))); }
+        i += 1;
+    }
+}
+
+// The published interface of a class library: compiler input only. These
+// records are never installed on the guest.
+public class Interface {
+    public string Path;
+    public string Name;
+    public Entries Offers;
+    public Vector<Json> Units;
+    // The ABI headers and definitions the link check reads.
+    public Vector<string> Records;
+    // The declaration texts of its public classes, each under its name.
+    public Vector<string> Classes;
+    public Vector<Vector<byte>> Texts;
+    public Names Open;
+    public Interface(string path) {
+        Path = path; Name = ""; Offers = Entries(); Units = Vector<Json>(); Records = Vector<string>();
+        Classes = Vector<string>(); Texts = Vector<Vector<byte>>(); Open = Names();
+    }
+}
+
+// Read a library's .slmd file.
+public Interface ReadInterface(string path) {
+    let mut item = Interface(path);
+    let units = DecodeUnits(in ReadFile(path), "slurbos");
+    let mut reserved = false;
+    foreach (unit in units) {
+        let package = unit.Member("package");
+        if (item.Name != "" && item.Name != package) { fail Stop($"{path}: units of more than one package"); }
+        item.Name = package;
+        if (Reserved(unit.Member("module"))) { reserved = true; }
+    }
+    _ = Ident(item.Name.Copy());
+    if (reserved || Reserved(item.Name.Copy())) { fail Stop($"{path}: protected package or module"); }
+    foreach (unit in units) {
+        foreach (line in TextsOf(unit.Get("contracts"))) {
+            if (line.StartsWith("=")) {
+                let words = Words(Tail(line.Copy(), 1));
+                if (words.Count != 2) { fail Stop($"{path}: invalid class declaration record"); }
+                item.Classes.Add(words[0].Copy());
+                item.Texts.Add(Unhex(words[1].Copy()));
+            }
+            if (line.StartsWith("SLM1 ") || line.StartsWith("+")) { item.Records.Add(line.Copy()); }
+            if (line.StartsWith("+")) { item.Offers.Set(Tail(line.Copy(), 1), -1); }
+        }
+        foreach (body in unit.Get("functions").Items) {
+            if (!body.Get("public").Bool()) { continue; }
+            item.Open.Add(body.Member("name"));
+            foreach (symbol in body.Get("native").Items) { item.Offers.Set($"@{symbol.Text()}", 0); }
+        }
+        foreach (data in unit.Get("data").Items) {
+            if (!data.Get("public").Bool()) { continue; }
+            item.Open.Add(data.Member("name"));
+            item.Offers.Set($"&{data.Member("native")}", 0);
+        }
+        foreach (kind in unit.Get("types").Items) {
+            if (kind.Get("public").Bool() && kind.Member("kind") == "enum") {
+                item.Offers.Set($"@sl_names.{kind.Member("name")}", 0);
+            }
+        }
+    }
+    item.Units = units;
+    return item;
+}
+
+// An interface as the library the compiler driver's records are made from.
+Provider AsProvider(in Interface item) {
+    let mut provider = Provider("interface.slmd");
+    provider.Path = item.Path.Copy();
+    provider.FileName = Leaf(item.Path.Copy());
+    provider.Name = item.Name.Copy();
+    provider.Records = item.Records.Clone();
+    provider.Units = item.Units.Clone();
+    let mut i = 0;
+    while (i < item.Classes.Count) {
+        provider.Classes.Add(item.Classes[i].Copy(), item.Texts[i].Clone());
+        i += 1;
+    }
+    return provider;
+}
+
+// The sources of the Toolkit library: graphics, gui, the guest's ports and
+// the application framework.
+public Vector<string> Toolkit(string work) {
+    let mut files = Library("graphics");
+    foreach (file in Library("gui")) { files.Add(file.Copy()); }
+    foreach (file in Ports(work, false)) { files.Add(file.Copy()); }
+    files.Add(Under("desktop/application/view.slurb"));
+    files.Add(Under("desktop/application/application.slurb"));
+    return files;
+}
+
+// The objects of the Runtime package, in link order, with the stubs of
+// every user call among them.
+class Base {
+    public Vector<string> Objects;
+    public CallStubs Stubs;
+    public Base(Vector<string> objects, CallStubs stubs) { Objects = objects; Stubs = stubs; }
+}
+
+Base Runtime(string work) {
+    let stubs = SystemCalls(work, in Vector<string>(), true);
+    let object = AssembleGuest(Under("compiler/runtime/linux.asm"), Combine(work, "runtime.o"), in ["-DENTRY=sl_loaded_main"]);
+    let entry = AssembleGuest(Combine(GuestSources(), "entry.asm"), Combine(work, "entry.o"), in ["-DLOADED_MODULES"]);
+    let first = AssembleGuest(Combine(GuestSources(), "modules.asm"), Combine(work, "modules.o"), in Vector<string>());
+    let mut objects = Vector<string>();
+    objects.Add(first);
+    objects.Add(object);
+    objects.Add(stubs.Object.Copy());
+    objects.Add(entry);
+    return Base(objects, stubs);
+}
+
+// The typed unit of the user calls. The reference entry macro also
+// publishes the asynchronous spelling for the stack16 ABI. The guest
+// profile itself runs synchronously.
+Json UserApi(in Vector<string> records) {
+    let mut lines = Vector<string>();
+    foreach (line in records) {
+        if (!line.StartsWith("+") || line.Contains("/")) { continue; }
+        let words = Words(Tail(line.Copy(), 1));
+        if (words.Count != 2) { fail Stop("invalid user call record"); }
+        let name = words[0].Copy();
+        let mut types = Vector<byte>();
+        let mut spaced = Vector<byte>();
+        foreach (b in words[1].Utf8Bytes()) {
+            if (b == 48) { continue; }
+            if (types.Count > 0) { spaced.Add((byte)32); }
+            types.Add(b);
+            spaced.Add(b);
+        }
+        let node = lines.Count;
+        lines.Add($"; public {name}");
+        lines.Add($"; md function {name} {node} 1 0 {Text(in spaced)}");
+        lines.Add($"; md signature {node} g0_{Text(in types)}");
+        lines.Add($"; md effect {node} 0");
+        lines.Add($"sl_reference_enter {name}");
+    }
+    return Unit("slurbos", RuntimeName(), in Bytes(Join(in lines, "\n")), in records);
+}
+
+// Every occurrence of one text in bytes replaced by another.
+Vector<byte> Replaced(in Vector<byte> data, string before, string after) {
+    let wanted = Bytes(before);
+    let mut out = Vector<byte>();
+    let mut first = 0;
+    while (first < data.Count) {
+        let found = FindBytes(in data, in wanted, first);
+        let end = found < 0 ? data.Count : found;
+        let mut i = first;
+        while (i < end) { out.Add(data[i].Copy()); i += 1; }
+        if (found >= 0) { Append(ref out, after); }
+        first = end + wanted.Count;
+    }
+    return out;
+}
+
+// Whether an entry is an int Main() of some module: Module.Main 1.
+bool MainEntry(string handler) {
+    let home = Head(handler, (int)'.');
+    return WordAt(home) == home && home != "" && handler == $"{home}.Main 1";
+}
+
+// Source files by the library each belongs to, in the order first named.
+public class Libraries {
+    public Vector<string> Labels;
+    public Vector<Vector<string>> Files;
+    public Libraries() { Labels = Vector<string>(); Files = Vector<Vector<string>>(); }
+    public int Find(string name) {
+        let mut i = 0;
+        while (i < Labels.Count) {
+            if (Labels[i] == name) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    // Add files to a library, which exists from then on.
+    public mut void Add(string name, in Vector<string> files) {
+        let mut at = Find(name);
+        if (at < 0) {
+            at = Labels.Count;
+            Labels.Add(name);
+            Files.Add(Vector<string>());
+        }
+        foreach (file in files) { Files.GetMut(at).Add(file.Copy()); }
+    }
+}
+
+// Packages by name: the runtime first, then the libraries and the
+// application in the order their modules were compiled.
+public class PackageSet {
+    public Vector<string> Labels;
+    public Vector<Package> Items;
+    public PackageSet() { Labels = Vector<string>(); Items = Vector<Package>(); }
+    public int Find(string name) {
+        let mut i = 0;
+        while (i < Labels.Count) {
+            if (Labels[i] == name) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Add(string name, Package package) { Labels.Add(name); Items.Add(package); }
+}
+
+// Build one complete set: the runtime, each library and the application
+// that the app sources make. Replacing a library does not relink clients.
+// Interfaces are .slmd files of libraries to compile against without their
+// sources. With a library name the app sources make that library and
+// there is no application. The work folder receives the assembly and the
+// objects; the cache is the folder "cache" beside it.
+public PackageSet Packages(string work, in Vector<string> app, in Libraries given, in Vector<string> interfaces,
+    string asLibrary) {
+    MakeFolders(work);
+    let mut supplied = Vector<Interface>();
+    foreach (path in interfaces) { supplied.Add(ReadInterface(path.Copy())); }
+    let mut libraries = Libraries();
+    let mut l = 0;
+    while (l < given.Labels.Count) {
+        libraries.Add(given.Labels[l].Copy(), in given.Files[l]);
+        l += 1;
+    }
+    let mut own = app.Clone();
+    if (asLibrary != "") {
+        if (libraries.Find(asLibrary) >= 0) { fail Stop($"duplicate library {asLibrary}"); }
+        libraries.Add(asLibrary, in app);
+        own = Vector<string>();
+    }
+    foreach (name in libraries.Labels) { _ = Ident(name.Copy()); }
+    let mut known = Names();
+    foreach (item in supplied) {
+        if (!known.Add(item.Name.Copy()) || libraries.Find(item.Name.Copy()) >= 0) { fail Stop("duplicate library"); }
+    }
+    let mut owners = Table();
+    let mut files = Vector<string>();
+    l = 0;
+    while (l < libraries.Labels.Count) {
+        let mut valid = !Reserved(libraries.Labels[l].Copy());
+        foreach (file in libraries.Files[l]) {
+            if (owners.Has(file.Copy())) { valid = false; }
+            owners.Set(file.Copy(), libraries.Labels[l].Copy());
+            files.Add(file.Copy());
+        }
+        if (!valid) { fail Stop("invalid source ownership or reserved library name"); }
+        l += 1;
+    }
+    foreach (file in own) {
+        if (owners.Has(file.Copy())) { fail Stop("invalid source ownership or reserved library name"); }
+        files.Add(file.Copy());
+    }
+    let sources = ModuleUnits(in files, work);
+    let cache = Combine(Parent(work), "cache");
+    let mut providers = Vector<Provider>();
+    foreach (item in supplied) { providers.Add(AsProvider(in item)); }
+    let mut plan = Records(in sources, in providers, work);
+    let outputs = TranslateAll(in sources, ref plan, cache, work);
+    let mut session = Session();
+    // The packages in the order their first module was compiled, with the
+    // objects and the modules of each. The application has no name yet.
+    let mut groups = Vector<string>();
+    let mut objects = Vector<Vector<string>>();
+    let mut members = Vector<Vector<int>>();
+    let mut facts = Vector<Facts>();
+    let mut handlers = Vector<string>();
+    let mut s = 0;
+    while (s < sources.Count) {
+        let found = Scan(in outputs[s]);
+        let home = found.Home.Copy();
+        let mut owner = "";
+        let mut f = 0;
+        foreach (file in sources[s].Files) {
+            let library = owners.Or(file.Copy(), "");
+            if (f > 0 && library != owner) { fail Stop($"{home}: sources of more than one package"); }
+            owner = library;
+            f += 1;
+        }
+        foreach (item in supplied) {
+            foreach (unit in item.Units) {
+                if (unit.Member("module") == home) { fail Stop($"duplicate module {home}"); }
+            }
+        }
+        if (Reserved(home) || (owner != "" && (found.Handlers.Count > 0 || found.Custom))) {
+            fail Stop($"{home}: reserved module or library entry");
+        }
+        foreach (line in found.Handlers) { handlers.Add(line.Copy()); }
+        let assembly = Combine(work, $"{home}.asm");
+        WriteFile(assembly, in outputs[s]);
+        let object = GuestObject(ref session, cache, assembly, Resuffixed(assembly, ".o"), in ["-DAPPLICATION"]);
+        let mut g = 0;
+        while (g < groups.Count && groups[g] != owner) { g += 1; }
+        if (g == groups.Count) {
+            groups.Add(owner);
+            objects.Add(Vector<string>());
+            members.Add(Vector<int>());
+        }
+        objects.GetMut(g).Add(object);
+        members.GetMut(g).Add(s);
+        facts.Add(found);
+        s += 1;
+    }
+    let mut application = "";
+    if (asLibrary == "") {
+        if (handlers.Count != 1 || !MainEntry(handlers[0].Copy())) {
+            fail Stop($"expected one [OnUnhandled] int Main(), found [{Join(in handlers, ", ")}]");
+        }
+        application = Head(handlers[0].Copy(), (int)'.');
+        if (libraries.Find(application) >= 0 || known.Has(application)) {
+            fail Stop($"{application}: app and library have the same name");
+        }
+    }
+    let base = Runtime(work);
+    let mut extras = Vector<Provided>();
+    extras.Add(base.Stubs.Api());
+    foreach (item in supplied) { extras.Add(Provided(item.Path.Copy(), item.Records.Clone())); }
+    let mut checked = Vector<string>();
+    checked.Add(base.Objects[1].Copy());
+    foreach (group in objects) {
+        foreach (object in group) { checked.Add(object.Copy()); }
+    }
+    Contracts(in checked, Abi(), in extras);
+    let mut core = Package(RuntimeName(), ReadGroup(in base.Objects));
+    core.Records = Lines(in Metadata(base.Objects[1].Copy()));
+    core.Offers.Set("!stack16-x64-1", -1);
+    let api = UserApi(in base.Stubs.Records);
+    core.Describe(in TextsOf(api.Get("contracts")));
+    let mut built = PackageSet();
+    built.Add(RuntimeName(), core);
+    let mut units = Vector<Json>();
+    let mut g = 0;
+    while (g < groups.Count) {
+        let name = groups[g] != "" ? groups[g].Copy() : application;
+        let mut binaries = objects[g].Clone();
+        let mut order = Order();
+        let mut entries = Vector<string>();
+        let mut open = Names();
+        foreach (member in members[g]) {
+            let found = facts[member.Copy()];
+            order.Add(in found);
+            foreach (line in found.Handlers) { entries.Add(line.Copy()); }
+            open.AddAll(in found.Open.Items);
+        }
+        if (order.Inits.Count() > 0) {
+            let source = Combine(work, $"startup-{name}.asm");
+            WriteFile(source, in Replaced(in StartupOf(in order, true), "sl_startup", "sl_initialize"));
+            binaries.Add(AssembleGuest(source, Resuffixed(source, ".o"), in Vector<string>()));
+        }
+        let mut package = Package(name, ReadGroup(in binaries));
+        package.Handlers = entries;
+        package.Open = open;
+        let mut i = 0;
+        while (i < objects[g].Count) {
+            let lines = Lines(in Metadata(objects[g][i].Copy()));
+            foreach (line in lines) { package.Records.Add(line.Copy()); }
+            units.Add(Unit("slurbos", name, in outputs[members[g][i].Copy()], in lines));
+            i += 1;
+        }
+        built.Add(name, package);
+        g += 1;
+    }
+    // Match the full contracts that the Windows and Linux driver checks,
+    // including nested field layouts, effects, loan origins and transfers.
+    let mut resident = Vector<Json>();
+    resident.Add(api.Clone());
+    foreach (item in supplied) {
+        foreach (unit in item.Units) { resident.Add(unit.Clone()); }
+    }
+    Bind(ref units, in resident);
+    let mut next = 0;
+    g = 0;
+    while (g < groups.Count) {
+        let package = built.Items.GetMut(g + 1);
+        let mut records = Vector<string>();
+        let mut i = 0;
+        while (i < objects[g].Count) {
+            foreach (line in TextsOf(units[next].Get("contracts"))) { records.Add(line.Copy()); }
+            package.Units.Add(units[next].Clone());
+            next += 1;
+            i += 1;
+        }
+        package.Records = records;
+        package.Describe(in Vector<string>());
+        g += 1;
+    }
+    let mut directory = Directory();
+    let mut p = 0;
+    while (p < built.Items.Count) {
+        directory.Add(built.Labels[p].Copy(), in built.Items[p].Offers);
+        p += 1;
+    }
+    foreach (item in supplied) { directory.Add(item.Name.Copy(), in item.Offers); }
+    p = 0;
+    while (p < built.Items.Count) {
+        let package = built.Items.GetMut(p);
+        Connect(ref package, p, in directory);
+        p += 1;
+    }
+    return built;
+}
+
+// The palette example: the Palette application with the Toolkit and
+// Swatches libraries.
+public PackageSet Palette(string work) {
+    let mut libraries = Libraries();
+    libraries.Add("Toolkit", in Toolkit(work));
+    libraries.Add("Swatches", in [Under("desktop/examples/palette/swatches.slurb")]);
+    return Packages(work, in [Under("desktop/examples/palette/palette.slurb")], in libraries, in Vector<string>(), "");
+}
+
+// Write each package but the runtime as a guest file named after it, and
+// the interface of each library beside it as <name>.slmd. The origins give
+// a policy per library; display marks the application as one that needs a
+// display.
+public void Write(string directory, in PackageSet built, in Table origins, bool display) {
+    let mut needed = Names();
+    foreach (package in built.Items) {
+        foreach (owner in package.Needs.Owners) {
+            if (owner != RuntimeName()) { needed.Add(owner.Copy()); }
+        }
+    }
+    foreach (name in origins.Keys) {
+        if (!needed.Has(name.Copy())) { fail Stop("unknown library name"); }
+    }
+    MakeFolders(directory);
+    let mut p = 0;
+    while (p < built.Items.Count) {
+        let name = built.Labels[p].Copy();
+        let package = built.Items[p];
+        p += 1;
+        // The runtime is a system-only service with a fixed ABI.
+        if (name == RuntimeName()) { continue; }
+        let main = package.Handlers.Count > 0;
+        if (!main) {
+            let mut published = Vector<byte>();
+            foreach (unit in package.Units) { PutAll(ref published, in EncodeUnit(in unit, "slurbos")); }
+            WriteFile(Combine(directory, $"{name}.slmd"), in published);
+        }
+        let binary = package.Encode(in origins, display && main);
+        WriteFile(Combine(directory, name), in binary);
+        Print($"{name} {binary.Count} bytes\n");
+    }
+}

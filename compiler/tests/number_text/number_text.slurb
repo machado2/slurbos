@@ -1,0 +1,29 @@
+// Generated checks of number text: a literal must have the bits of the
+// nearest value, parsing must round correctly and printing must give
+// the shortest text that reads back as the same value. Exact integer
+// arithmetic gives the expected results.
+module NumberText;
+import Host.Combine;
+import Host.Scratch;
+import Host.RemoveTree;
+import EditionKit.Suite;
+import EditionKit.TargetFile;
+import EditionGenerated.LiteralBits;
+import EditionGenerated.NumberText;
+import Checks.Failed;
+
+int Check(in Suite suite) {
+    LiteralBits(in suite);
+    Print("Literals of both widths have the bits of the nearest values under both stages.\n");
+    NumberText(in suite, Combine(suite.Root, "case.slurb"), TargetFile(suite.Root, "case"));
+    Print("Parsed doubles and singles print as the shortest texts of the nearest values.\n");
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let suite = Suite(Scratch("numbers-"), false);
+    let done = try Check(in suite);
+    RemoveTree(suite.Root);
+    return done catch (e) => Failed("number_text", e);
+}

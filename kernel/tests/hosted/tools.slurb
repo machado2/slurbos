@@ -1,0 +1,180 @@
+// The Slurb prompt of the shell and the compiler, assembler and linker
+// the system carries.
+module Tools;
+import Check.Failure;
+import Check.Expect;
+import Check.Raw;
+import Check.Cat;
+import Check.Banner;
+import Check.Free;
+import Check.QuotedAll;
+import Check.Ran;
+import Check.Session;
+import Check.Talk;
+import Check.TalkFor;
+import Check.Steps;
+import Build.Shell;
+import Host.Under;
+import Host.Compiler;
+import Host.ReadFile;
+import Host.Lines;
+import Host.Bytes;
+import Host.Join;
+import Host.PutAll;
+import Host.Outcome;
+
+// Cells of the prompt and the reply of each without its line end, in
+// turns, on an empty system that must be left with every page free.
+void Cell(in Vector<string> pairs) {
+    let mut s = Steps();
+    s.Lines(in pairs);
+    s.Run("pages\nhalt\n", Free(), 40);
+}
+
+public void InteractiveSlurb() {
+    _ = Session(Shell(), in ReadFile(Under("kernel/tests/repl.in")), in ReadFile(Under("kernel/tests/repl.out")), 0,
+        in Vector<byte>(), 40);
+
+    Cell(in ["mkdir \"my folder\"", "", "cd \"my folder\"", "", "pwd", "/my folder", "echo keep > original", "",
+        "echo abc > \"a; remove original\"", "", "let path = \"a; remove original\";", "", "copy {path} new", "",
+        "Files.Copy(path,\"newer\");", "", "read original", "keep", "read newer", "abc",
+        "move new original", "already exists", "cp new original", "already exists", "move new /", "",
+        "read new", "not found", "read /new", "abc", "rmdir \"/my folder\"", "current directory",
+        "remove .", "current directory", "cd ../..", "invalid path or file kind", "pwd", "/my folder",
+        "read original", "keep", "if (true) { copy missing b; remove original; }", "not found",
+        "read original", "keep", "write \"hello code\" module App; int Main() => 0;", "",
+        "build \"hello code\" \"hello program\"", "built", "which \"hello program\"", "disk",
+        "runrw upper \"a; remove original\"", "", "read {path}", "ABC", "install hello", "", "which hello", "disk",
+        "cd /", "", "which hello", "boot", "run \"my folder/hello\"", "Hello, world!"]);
+
+    Cell(in ["echo abc > a.txt", "", "echo hello > \"b b.txt\"", "", "mkdir d", "",
+        "list *.txt | where size > 0 | sort size desc", "Bytes       Name\n6           b b.txt\n4           a.txt",
+        "let files = previous;", "", "remove a.txt", "", "files.Count", "2", "files[1].Name", "\"a.txt\"",
+        "files[0].Size", "6", "files[2].Size", "index out of range", "let mut sum = 0;", "",
+        "foreach (f in files) { sum += f.Size; }", "", "sum", "10", "list d | count", "0", "previous", "0",
+        "sum += 1;", "", "sum", "11", "reset", "", "bindings", "", "sum", "unknown command", "list *.missing", "",
+        "previous", "[]", "previous.Count", "0"]);
+
+    Cell(in ["mkdir \"some dir\"", "", "echo z > \"some dir/a}\"", "", "echo a >> \"some dir/a}\"", "",
+        "let dir = \"some dir\";", "", "list {dir} | sort name", "Bytes       Name\n4           a}",
+        "previous[0].Name", "\"a}\"", "let sourcePath = $\"{dir}/a}}\"", "", "read {sourcePath} | sort > sorted", "",
+        "save job 1", "saved", "remove sorted", "", "source job", "", "read sorted", "a\nz",
+        "list {dir} | count", "1", "list {2}", "expected a path string", "previous", "1",
+        "read {\"some dir/a}\"} | sort", "a\nz", "read {3} | sort", "expected a path string",
+        "list {}", "expected a path expression"]);
+
+    // Take an immutable selection from the prompt into a typed loop, then
+    // replay that same selection after the directory has changed.
+    Cell(in ["echo apple > \"apple pie.txt\"", "", "echo banana > banana.txt", "", "mkdir backup", "",
+        "list *.txt | sort name", "Bytes       Name\n6           apple pie.txt\n7           banana.txt",
+        "let files = previous;", "", "foreach (f in files) { copy {f.Name} backup; }", "",
+        "save copy.slurb 1", "saved", "compare \"apple pie.txt\" \"backup/apple pie.txt\"", "equal",
+        "compare banana.txt backup/banana.txt", "equal", "remove \"backup/apple pie.txt\"", "",
+        "remove backup/banana.txt", "", "echo new > later.txt", "", "source copy.slurb", "",
+        "list backup | count", "2", "read backup/later.txt", "not found"]);
+
+    Cell(in ["echo TODO z > notes", "", "echo other >> notes", "", "echo TODO a >> notes", "",
+        "echo TODO a >> notes", "", "cat notes | grep TODO | sort > tasks", "",
+        "read tasks", "TODO a\nTODO a\nTODO z", "read tasks | unique | count", "2",
+        "read notes | lines | find \"TODO \" | sort desc | unique | save \"result file\"", "",
+        "read \"result file\"", "TODO z\nTODO a", "read notes | sort | save tasks", "already exists",
+        "read missing | sort > tasks", "source not found",
+        "read notes | bad > tasks", "read supports lines, find, sort, unique, count and save",
+        "read tasks", "TODO a\nTODO a\nTODO z", "read notes | find absent > tasks", "", "read tasks", "",
+        "let text = File.ReadText(\"notes\");", "", "remove notes", "", "File.WriteText(\"notes\",text);", "",
+        "read notes | count", "4"]);
+
+    Cell(in ["echo TODO z > notes", "", "echo other >> notes", "", "echo TODO a >> notes", "",
+        "cat notes | grep TODO | sort > \"saved tasks\"", "", "save \"sort it.slurb\" 1", "saved",
+        "remove \"saved tasks\"", "", "echo TODO b >> notes", "", "source \"sort it.slurb\"", "",
+        "read \"saved tasks\"", "TODO a\nTODO b\nTODO z", "TextFile(\"notes\").Count()", "4",
+        "{ let f = TextFile(\"notes\"); f.Find(\"TODO\"); f.SortDescending(); f.Show(); }", "TODO z\nTODO b\nTODO a",
+        "{ let a = TextFile(\"notes\"); let b = TextFile(\"saved tasks\"); a.Show(); }", "inactive text file",
+        "read notes | sort | unique | count | save number", "", "read number", "4",
+        "read notes | lines | find \"TODO \" | sort | unique | save fresh", "", "save repeat 1", "saved",
+        "source repeat", "already exists", "save repeat", "already exists",
+        "save absent 1000", "invalid history range"]);
+
+    Cell(in ["echo safe > keep", "", "write memo text; remove keep;", "",
+        "echo \"one; two >\" >> \"more space\"", "", "cp \"more space\" \"sp ace\"", "", "save job 3", "saved",
+        "read \"sp ace\"", "one; two >", "remove \"sp ace\"", "", "source job", "",
+        "read \"sp ace\"", "one; two >\none; two >", "read memo", "text; remove keep;", "read keep", "safe",
+        "let dest = \"my copy\"", "", "copy keep {dest}", "", "save again 2", "saved", "remove \"my copy\"", "",
+        "source again", "", "read \"my copy\"", "safe", "let mut x = 1; let msg = \"a; b\";", "", "x += 3", "",
+        "x == 4", "true", "let previous = 1", "previous is reserved for the last result",
+        "Inspect(2);", "unexpected inspection", "previous", "true", "msg", "\"a; b\"",
+        "[Command(\"show\")] void Show(string p) { read {p}; }", "",
+        "help show", "[Command(\"show\")] void Show(string p)", "show keep", "safe"]);
+
+    Cell(in ["let mut n = 4;", "", "n = n / 0;", "division by zero", "n", "4", "2147483647 + 1", "integer overflow",
+        "previous", "4", "int F(int x) => x * 2;", "", "F(n)", "8", "int F(int x) => x * 3;", "", "F(n)", "12",
+        "int F(int x) => ;", "1:17: type mismatch\nint F(int x) => ;\n                ^", "F(n)", "12", "n", "4",
+        "class Item { public int N; public Item(int n){ N=n; } public int Twice() => N*2; }", "",
+        "Item(6).Twice()", "12", "let name = \"ok\";", "", "$\"{name} {n}\"", "\"ok 4\""]);
+
+    Cell(in ["let mut x = \"a\"", "",
+        "{ let mut i=0; while (i<14) { x=$\"{x}{x}\"; i+=1; } }", "session exceeds 16 KiB", "x == \"a\"", "true",
+        "1 + 1", "2"]);
+
+    // not literal at line 631
+    let mut files = Steps();
+    let mut rows = Vector<string>();
+    let mut i = 0;
+    while (i < 32) {
+        files.Line($"touch file{i}", "");
+        rows.Add($"0           file{i}");
+        i += 1;
+    }
+    let table = Join(in rows, "\n");
+    files.Line("list", $"Bytes       Name\n{table}");
+    files.Lines(in ["let a = previous", "", "let b = a", "", "let c = b", "", "c.Count", "32",
+        "let d = a", "session exceeds 96 saved entries", "b[31].Name", "\"file31\""]);
+    files.Run("pages\nhalt\n", Free(), 40);
+
+    TalkFor(Cat(in ["int Add(int a, int b) {\r\n  return a + b;\r\n}\r\nAdd(20,22)\n",
+            "if (true) {\n:cancel\necho hi > sample\ncop\t sam\t a\nread a\n\u0010\nhalt\n"]),
+        Cat(in [Banner(), "int Add(int a, int b) {\n..   return a + b;\n.. }\n> Add(20,22)\n42\n",
+            "> if (true) {\n.. :cancel\n> echo hi > sample\n> copy sample a\n> read a\nhi\n> read a\nhi\n> halt\nhalted\n"]),
+        30);
+}
+
+// A file written a line at a time: the first line with write, the others
+// with append.
+void Typed(ref Steps steps, string name, string path) {
+    let mut first = true;
+    foreach (line in Lines(in ReadFile(path))) {
+        steps.Add($"{first ? "write" : "append"} {name} {line}", "");
+        first = false;
+    }
+}
+
+public void NativeTools() {
+    // Compare all emitted bytes to the standalone compiler. Hosted shells
+    // may link a fresh image but cannot execute it in the host process.
+    let source = "module App; int Twice(int x) => 2 * x; int Main() { Print(\"ok\"); return Twice(21); }";
+    let compiled = Ran(Compiler(), in Bytes(source), 5);
+    Expect(compiled.Status == 0, $"the compiler ended with {compiled.Status}: {QuotedAll(in compiled.Errors)}");
+    let mut s = Steps();
+    s.Add("pages", "65520 pages free\n");
+    s.Add($"write src {source}", "");
+    s.Add("compile src out", "compiled\n");
+    s.AddBytes(in Raw("cat out"), in compiled.Output);
+    s.Adds(in ["build src demo", "built\n", "run demo", "cannot run here\n",
+        "build src src", "output would replace source\n", "cat src", $"{source}\n",
+        "write bad module Issue; int Main() { let n = 1; let n = 2; return n; }", "",
+        "build bad demo", "1:43: duplicate local\n1:32: note: previous declaration\n",
+        "write bad module Bad; int Missing(", "", "build bad demo", "1:25: expected type\n",
+        "write other module Other; int Add() => 4;", "", "build other demo", "cannot link program\n",
+        "write mismatch module App; import User.Yield; int Main() => Yield(1);", "",
+        "build mismatch demo", "unsupported instruction: sl_import User.Yield,1\ncannot link program\n",
+        "write wrong module App; bool Main() => true;", "", "build wrong demo", "cannot link program\n",
+        "which demo", "disk\n",
+        "write check module Check; import User.Yield; int Main() { Yield(); return 0; }", "",
+        "test check", "cannot run here\n"]);
+    Typed(ref s, "wide", Under("kernel/tests/wide.slurb"));
+    s.Add("test wide", "cannot run here\n");
+    Typed(ref s, "src2", Under("kernel/tests/tickets.slurb"));
+    s.Adds(in ["build src2 requests", "built\n", "selfhost", "compiler assembled\n",
+        "pages", "65520 pages free\n"]);
+    s.Run("halt\n", "halt\nhalted\n", 60);
+}

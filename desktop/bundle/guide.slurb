@@ -1,0 +1,73 @@
+// The README of the bundle: how to start each program on this host.
+module Bundle;
+import Host.Windows;
+import Host.Exe;
+import Host.Spelled;
+import Host.Join;
+
+string Display() => Windows() ? "Windows x64" : "Linux x86-64 (interactive apps use libX11 and a 24-bit TrueColor X11 display)";
+
+// One program and the arguments its command shows.
+string Command(string app, string options) => $"    {Spelled($"./{app}{Exe()}{options}")}";
+
+public string Guide() {
+    let mut lines = [$"Slurb Desktop     {Display()}", "",
+        "Extract the whole folder before launching. Keep the libraries beside the apps.",
+        $"From this folder run these commands in {Windows() ? "PowerShell" : "a terminal"}", "",
+        Command("Apps/draw", " Examples/Cove.sdraw"),
+        Command("Apps/coffee", ""),
+        Command("Viewer/viewer", " Examples/Cove.sdraw"),
+        Command("Worker/worker", ""),
+        Command("Panels/snapshot", " Ana greeting.png"),
+        Command("Panels/paired", " Bia Ana paired.png"),
+        Command("Greeting/greeting", ""),
+        "",
+        "Draw",
+        "    Use Ctrl+Shift+S to save your own copy of Cove before editing.",
+        "    Omit the file name for a blank page. Add --contrast for high contrast.",
+        "    Ctrl+Shift+I enlarges the interface. Ctrl+Shift+L shows the Layers panel.",
+        "    Try Examples/Cove-Layers.sdraw to edit the lighthouse, sea and sky.",
+        "    Use the eye to hide a layer. Drag its opacity slider to preview changes.",
+        "    Release to apply, press Escape to cancel or click the percent to type it.",
+        "    Choose Pencil (P), Line (L), Eraser (E) or Pan (H). Drag on the page.",
+        "    Scroll to zoom. F fits the page and 0 returns to 100%.",
+        "    Ctrl+Z undoes a stroke and Ctrl+Y redoes it.",
+        "    Ctrl+S saves the current revision. Newer edits stay marked unsaved.",
+        "    Ctrl+E exports the visible layers to an unused PNG path.",
+        "    Opening a PNG imports one editable layer. Save creates a new Slurb drawing.",
+        "    Ctrl+N and Ctrl+O each open a separate window.",
+        "    Type a path or click Browse, then confirm the name in Draw.",
+        "    Cancel the file chooser to keep your typed name.",
+        "    If another window has changed the file, Save As offers a new name.",
+        "    Press Escape to keep editing or Enter to create the new copy.",
+        "    Further saves in that window follow the copy.",
+        "",
+        "Coffee",
+        "    Tab moves between controls. Enter places an order.",
+        "    The counter has its own window and can stay open after the form closes.",
+        "",
+        "Viewer",
+        "    Drag or use the arrow keys to rotate the cube. Reset restores the view.",
+        "    Pass your own .sdraw, .png or .ppm file to use it as the texture.",
+        "    The button beside Render 3D selects Automatic, a graphics card or CPU only.",
+        "    If a card fails, the viewer stays on the CPU. Choose Retry graphics to",
+        "    run the image checks again. Clearing Render 3D hides the scene.",
+        "",
+        "Programs and panels",
+        "    Worker waits for a timer event on a pipe and prints ready.",
+        "    Snapshot and Paired fill and paint forms without connecting to a display.",
+        "    Choose unused PNG names. These small examples write the paths you supply.",
+        "    Greeting presents the same form interactively. Type a name and press Enter.",
+        "    Closing that view returns control to the program.",
+        "",
+        "Examples",
+        "    Cove.sdraw is an editable pixel drawing. Draw.png and Contrast.png show",
+        "    both themes. SaveAs.png shows the prompt after a conflicting save.",
+        "    Enlarged.png and Menu.png show the 200% interface. Layers.png shows the",
+        "    three editable layers in Cove-Layers.sdraw.",
+        "    Texture.png shows Cove on the cube. Harbor.png uses Slurb's software",
+        "    curves, strokes, affine transforms and gradients.",
+        ""];
+    // A text file has the line ends of its host.
+    return Join(in lines, Windows() ? "\r\n" : "\n");
+}

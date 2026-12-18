@@ -1,0 +1,266 @@
+module Host;
+extern "native" long dlopen(long name, int mode);
+extern "native" long dlsym(long library, long symbol);
+
+class Spi {
+    long lib;
+    public Spi() {
+        let name = Utf8("libatspi.so.0");
+        unsafe { lib = dlopen(name.Data, 2); }
+        Check(lib != 0, "libatspi.so.0");
+    }
+    public long Symbol(string key) {
+        // The AT-SPI handle also resolves its GLib dependencies.
+        let name = Utf8(key.StartsWith("g_") ? key : $"atspi_{key}");
+        unsafe {
+            let fnptr = dlsym(lib, name.Data);
+            Check(fnptr != 0, key);
+            return fnptr;
+        }
+    }
+    public int Count(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> int)Symbol("accessible_get_child_count"); return f(p0, p1); }
+    }
+    public long Child(long p0, int p1, long p2) {
+        unsafe { let f = (native fn(long, int, long) -> long)Symbol("accessible_get_child_at_index"); return f(p0, p1, p2); }
+    }
+    public int Role(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> int)Symbol("accessible_get_role"); return f(p0, p1); }
+    }
+    public long Name(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> long)Symbol("accessible_get_name"); return f(p0, p1); }
+    }
+    public long States(long p0) {
+        unsafe { let f = (native fn(long) -> long)Symbol("accessible_get_state_set"); return f(p0); }
+    }
+    public int Has(long p0, int p1) {
+        unsafe { let f = (native fn(long, int) -> int)Symbol("state_set_contains"); return f(p0, p1); }
+    }
+
+    public int Focus(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> int)Symbol("component_grab_focus"); return f(p0, p1); }
+    }
+    public long Extents(long p0, int p1, long p2) {
+        unsafe { let f = (native fn(long, int, long) -> long)Symbol("component_get_extents"); return f(p0, p1, p2); }
+    }
+
+    public long ActionName(long p0, int p1, long p2) {
+        unsafe { let f = (native fn(long, int, long) -> long)Symbol("action_get_name"); return f(p0, p1, p2); }
+    }
+    public int Activate(long p0, int p1, long p2) {
+        unsafe { let f = (native fn(long, int, long) -> int)Symbol("action_do_action"); return f(p0, p1, p2); }
+    }
+
+    public double Current(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> double)Symbol("value_get_current_value"); return f(p0, p1); }
+    }
+    public double Minimum(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> double)Symbol("value_get_minimum_value"); return f(p0, p1); }
+    }
+    public double Maximum(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> double)Symbol("value_get_maximum_value"); return f(p0, p1); }
+    }
+    public double Increment(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> double)Symbol("value_get_minimum_increment"); return f(p0, p1); }
+    }
+    public int Adjust(long p0, double p1, long p2) {
+        unsafe { let f = (native fn(long, double, long) -> int)Symbol("value_set_current_value"); return f(p0, p1, p2); }
+    }
+
+    public int Size(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> int)Symbol("text_get_character_count"); return f(p0, p1); }
+    }
+    public long GetText(long p0, int p1, int p2, long p3) {
+        unsafe { let f = (native fn(long, int, int, long) -> long)Symbol("text_get_text"); return f(p0, p1, p2, p3); }
+    }
+    public int Select(long p0, int p1, int p2, long p3) {
+        unsafe { let f = (native fn(long, int, int, long) -> int)Symbol("text_add_selection"); return f(p0, p1, p2, p3); }
+    }
+    public long Selection(long p0, int p1, long p2) {
+        unsafe { let f = (native fn(long, int, long) -> long)Symbol("text_get_selection"); return f(p0, p1, p2); }
+    }
+    public int Caret(long p0, long p1) {
+        unsafe { let f = (native fn(long, long) -> int)Symbol("text_get_caret_offset"); return f(p0, p1); }
+    }
+    public void Clear(long p0) {
+        unsafe { let f = (native fn(long) -> void)Symbol("accessible_clear_cache"); f(p0); }
+    }
+}
+
+string SpiText(long pointer) {
+    Check(pointer != 0, "missing AT-SPI string");
+    unsafe { return Native(pointer, (int)strlen(pointer)); }
+}
+long Interface(in Spi api, long obj, string kind) {
+    unsafe { let f = (native fn(long) -> long)api.Symbol($"accessible_get_{kind}_iface"); return f(obj); }
+}
+bool State(in Spi api, long obj, int id) => api.Has(api.States(obj), id) != 0;
+
+void Applied(ref Conversation child, int status, string expected) {
+    Check(status != 0 && Text(in child.Receive(5000)).Trim() == expected, expected);
+}
+
+int Edge(int n, int scale) => (n * scale + 50) / 100;
+
+// AT-SPI dispatches these callbacks on the main context we iterate below.
+// Keep one pending flag per event, including the two directions of a toggle.
+int EventSlot(string name, int detail) {
+    if (name == "object:text-selection-changed" && detail == 0) { return 0; }
+    if (name == "object:property-change:accessible-value" && detail == 0) { return 1; }
+    if (name == "object:state-changed:focused" && detail == 1) { return 2; }
+    if (name == "object:state-changed:checked" && (detail == 0 || detail == 1)) { return 3 + detail; }
+    if (name == "object:children-changed:remove" && detail == 0) { return 5; }
+    if (name == "object:children-changed:add" && detail == 0) { return 6; }
+    return -1;
+}
+
+extern "native" void RecordEvent(long event, long pending) {
+    // AtspiEvent starts with the type string, source pointer and two ints.
+    let slot = EventSlot(SpiText(*((long*)event)), *((int*)(event + 16)));
+    if (slot >= 0) { *((byte*)pending + slot) = (byte)1; }
+}
+
+void Notification(in Spi api, in Block pending, string name, int detail) {
+    let slot = EventSlot(name, detail);
+    Check(slot >= 0, name);
+    let limit = Micros() + 2000000;
+    unsafe {
+        let step = (native fn(long, int) -> int)api.Symbol("g_main_context_iteration");
+        let flag = (byte*)pending.Data + slot;
+        while (*flag == (byte)0) {
+            Check(Micros() < limit, $"missing {name} ({detail})");
+            if (step(0, 0) == 0) { Timer.Sleep(5); }
+        }
+        *flag = (byte)0;
+    }
+}
+
+void Inspect(ref Conversation client, int scale) {
+    let api = Spi();
+    let mut desktop: long = 0;
+    unsafe {
+        let init = (native fn() -> int)api.Symbol("init");
+        let get = (native fn(int) -> long)api.Symbol("get_desktop");
+        Check(init() == 0, "atspi_init");
+        desktop = get(0);
+    }
+    let pending = Block(7);
+    let kinds = ["object:state-changed:checked", "object:state-changed:focused", "object:children-changed",
+        "object:text-selection-changed", "object:property-change:accessible-value"];
+    unsafe {
+        let callback: native fn(long, long) -> void = RecordEvent;
+        let make = (native fn(long, long, long) -> long)api.Symbol("event_listener_new");
+        let listen = (native fn(long, long, long) -> int)api.Symbol("event_listener_register");
+        let stop = (native fn(long, long, long) -> int)api.Symbol("event_listener_deregister");
+        let listener = make((long)callback, pending.Data, 0);
+        Check(listener != 0, "AT-SPI listener");
+        foreach (kind in kinds) {
+            let key = Utf8(kind.Copy());
+            Check(listen(listener, key.Data, 0) != 0, kind.Copy());
+        }
+        let result = try Panel(in api, desktop, ref client, scale, in pending);
+        foreach (kind in kinds) {
+            let key = Utf8(kind.Copy());
+            stop(listener, key.Data, 0);
+        }
+        let finish = (native fn() -> int)api.Symbol("exit");
+        finish();
+        result.OrPropagate();
+    }
+}
+
+void Panel(in Spi api, long desktop, ref Conversation client, int scale, in Block pending) {
+    Check(desktop != 0 && api.Count(desktop, 0) == 1, "desktop");
+    let app = api.Child(desktop, 0, 0);
+    Check(app != 0 && api.Role(app, 0) == 75 && api.Count(app, 0) == 1, "application");
+    let frame = api.Child(app, 0, 0);
+    Check(SpiText(api.Name(frame, 0)) == "Order form" && api.Count(frame, 0) == 9, "panel");
+    let mut i = 0;
+    foreach (label in ["Customer", "Customer", "Milk", "Order", "Waiting", "Next", "Balance", "Read", "Edit"]) {
+        let item = api.Child(frame, i, 0);
+        Check(item != 0 && SpiText(api.Name(item, 0)) == label, label.Copy());
+        i += 1;
+    }
+    let field = api.Child(frame, 1, 0);
+    let milk = api.Child(frame, 2, 0);
+    let order = api.Child(frame, 3, 0);
+    let status = api.Child(frame, 4, 0);
+    let advance = api.Child(frame, 5, 0);
+    let level = api.Child(frame, 6, 0);
+    let read = api.Child(frame, 7, 0);
+    let edit = api.Child(frame, 8, 0);
+    Check(api.Role(field, 0) == 79 && State(in api, field, 12), "customer focus");
+    let text = Interface(in api, field, "text");
+    Check(api.Size(text, 0) == 4 && SpiText(api.GetText(text, 0, -1, 0)) == "João", "customer value");
+    Applied(ref client, api.Select(text, 1, 3, 0), "Applied");
+    Notification(in api, in pending, "object:text-selection-changed", 0);
+    let selection = api.Selection(text, 0, 0);
+    let box = api.Extents(Interface(in api, milk, "component"), 0, 0);
+    unsafe {
+        Check(selection != 0 && *((int*)selection) == 1 && *((int*)(selection + 4)) == 3 && api.Caret(text, 0) == 3, "selection");
+        Check(box != 0 && *((int*)(box + 8)) == Edge(105, scale) - Edge(10, scale) &&
+            *((int*)(box + 12)) == Edge(90, scale) - Edge(56, scale), "geometry");
+    }
+    let slider = Interface(in api, level, "value");
+    Check(slider != 0 && api.Role(level, 0) == 51 && api.Minimum(slider, 0) == -20.0 &&
+        api.Maximum(slider, 0) == 80.0 && api.Increment(slider, 0) == 5.0 && api.Current(slider, 0) == 15.0, "slider");
+    Applied(ref client, api.Adjust(slider, -5.0, 0), "Applied");
+    Notification(in api, in pending, "object:property-change:accessible-value", 0);
+    api.Clear(frame);
+    Check(api.Current(slider, 0) == -5.0 && SpiText(api.Name(status, 0)) == "Level -5" && State(in api, level, 12), "adjust");
+    Applied(ref client, api.Focus(Interface(in api, order, "component"), 0), "Applied");
+    Notification(in api, in pending, "object:state-changed:focused", 1);
+    api.Clear(frame);
+    Check(State(in api, order, 12) && SpiText(api.ActionName(Interface(in api, milk, "action"), 0, 0)) == "check", "order focus");
+    Applied(ref client, api.Activate(Interface(in api, milk, "action"), 0, 0), "Applied");
+    Notification(in api, in pending, "object:state-changed:checked", 1);
+    api.Clear(frame);
+    Check(State(in api, milk, 4) && SpiText(api.ActionName(Interface(in api, milk, "action"), 0, 0)) == "uncheck", "milk checked");
+    Check(api.Role(read, 0) == 44 && api.Role(edit, 0) == 44 && State(in api, read, 4) && !State(in api, edit, 4), "radio");
+    Check(SpiText(api.ActionName(Interface(in api, edit, "action"), 0, 0)) == "select", "radio action");
+    Applied(ref client, api.Activate(Interface(in api, edit, "action"), 0, 0), "Applied");
+    Notification(in api, in pending, "object:state-changed:checked", 0);
+    Notification(in api, in pending, "object:state-changed:checked", 1);
+    api.Clear(frame);
+    Check(!State(in api, read, 4) && State(in api, edit, 4) && SpiText(api.Name(status, 0)) == "Editing", "edit");
+    Applied(ref client, api.Activate(Interface(in api, order, "action"), 0, 0), "Applied");
+    api.Clear(frame);
+    Check(SpiText(api.Name(status, 0)) == "Ordered" && !State(in api, order, 8) && api.Activate(Interface(in api, order, "action"), 0, 0) == 0, "disabled");
+    let old = Interface(in api, advance, "action");
+    Applied(ref client, api.Activate(old, 0, 0), "Replaced");
+    Notification(in api, in pending, "object:children-changed:remove", 0);
+    Notification(in api, in pending, "object:children-changed:add", 0);
+    Check(api.Activate(old, 0, 0) == 0, "stale action");
+    api.Clear(app);
+    let next = api.Child(app, 0, 0);
+    Check(SpiText(api.Name(next, 0)) == "Replacement" && SpiText(api.Name(api.Child(next, 5, 0), 0)) == "Next", "replacement");
+    Check(api.Activate(Interface(in api, api.Child(next, 0, 0), "action"), 0, 0) != 0, "close");
+}
+
+public void LaunchProbe(string program, in Vector<string> args) {
+    if (args.Count == 1) {
+        foreach (dpi in ["96", "120", "192"]) { Private(program, dpi.Copy()); }
+        return;
+    }
+    let bus = Capture(in ["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus",
+        "--method", "org.a11y.Bus.GetAddress"], "", in Vector<byte>(), 5000);
+    let address = Text(in bus.Output).After("'").Before("'").Copy();
+    Check(address.StartsWith($"unix:path={Variable("XDG_RUNTIME_DIR")}/"), "expected private accessibility bus");
+    SetVariable("DISPLAY", Variable("SLURB_TEST_DISPLAY"));
+    let mut client = Converse(in [program], "", false);
+    SetVariable("DISPLAY", "");
+    let ready = Words(Text(in client.Receive(10000)));
+    let scale = ((int)Number(args[2].Copy()) * 100 + 48) / 96;
+    Check(ready.Count == 3 && ready[0] == "Ready" && Number(ready[2].Copy()) == (long)scale, "probe scale");
+    let until = Micros() + 4000000;
+    while (true) {
+        let names = Capture(in ["gdbus", "call", "--address", address, "--dest", "org.a11y.atspi.Registry",
+            "--object-path", "/org/a11y/atspi/accessible/root", "--method", "org.a11y.atspi.Accessible.GetChildren"], "", in Vector<byte>(), 5000);
+        if (Text(in names.Output).Contains("':")) { break; }
+        Check(Micros() < until, "registration");
+        Timer.Sleep(25);
+    }
+    Inspect(ref client, scale);
+    Check(client.Wait(8000) == 0, "probe exit");
+    Print($"Passed AT-SPI at {scale}%.\n");
+}

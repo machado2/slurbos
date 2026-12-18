@@ -1,0 +1,257 @@
+// The storage probe against disposable documents: rejected and conflicting
+// saves, two writers at once, a moved or protected destination, every
+// conversion and malformed input.
+module StorageSuite;
+import Host.Bytes;
+import Host.Lossy;
+import Host.Join;
+import Host.Windows;
+import Host.Combine;
+import Host.Leaf;
+import Host.CreateFolder;
+import Host.RemoveFile;
+import Host.RemoveTree;
+import Host.Replace;
+import Host.Scratch;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Cut;
+import Host.Micros;
+import Host.Expired;
+import Host.Conversation;
+import Host.Converse;
+import Host.CreateSized;
+import Host.SymbolicLink;
+import Host.LinkTarget;
+import Host.RunLimited;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Passes;
+import Checks.Workplace;
+import Checks.Record;
+import Checks.Picture;
+import Checks.Drawing;
+import Checks.ReadDrawing;
+import Checks.VerifyPair;
+import Checks.Fixture;
+import Checks.Repeated;
+import Checks.Size;
+import Checks.Conversions;
+import PngChecks.Exercise;
+import Suite.App;
+import Suite.Built;
+import Suite.BuildApp;
+import Suite.Holds;
+
+// A storage probe that has loaded its document and waits to be told to
+// save. It is stopped when the check is over, however that ends.
+class Probe : Drop {
+    Conversation child;
+    Vector<byte> pending;
+    string command;
+    public Probe(Conversation started, string words) { child = started; pending = Vector<byte>(); command = words; }
+
+    // The first line the probe prints, without its line end.
+    public mut string Line(int limit) {
+        let end = Micros() + (long)limit * 1000;
+        while (true) {
+            let held = pending.Clone();
+            let mut i = 0;
+            while (i < held.Count) {
+                if (held[i] == 10) {
+                    let line = Lossy(in Cut(in held, 0, i));
+                    pending = Cut(in held, i + 1, held.Count);
+                    return line.Trim();
+                }
+                i += 1;
+            }
+            let left = (end - Micros()) / 1000;
+            if (left <= 0 || child.Ended) { fail Failed($"storage probe failed to start: {command}"); }
+            let part = child.Receive((int)left);
+            foreach (b in part) { pending.Add(b); }
+        }
+        return "";
+    }
+
+    // Let the probe go on to its save.
+    public mut void Release() { child.SendText("!\n"); }
+
+    // What the probe printed up to its end. It must end well.
+    public mut string Finish() {
+        child.CloseInput();
+        let rest = child.ReceiveAll(15000);
+        foreach (b in rest) { pending.Add(b); }
+        let status = child.Wait(15000);
+        Expect(status != Expired(), $"{command} took longer than 15 s");
+        Expect(status == 0, $"{command} exited with {status}");
+        let all = pending.Clone();
+        return Lossy(in all).Trim();
+    }
+
+    mut void Drop() { child.Stop(); }
+}
+
+Probe Paused(in Vector<string> command) {
+    let mut probe = Probe(Converse(in command, "", false), Join(in command, " "));
+    Expect(probe.Line(12000) == "ready", $"storage probe failed to start: {Join(in command, " ")}");
+    return probe;
+}
+
+Vector<byte> Blank() => Fixture(300, 250, in Repeated(in [(byte)255], 300 * 250 * 3));
+
+// The pixel in the middle of a 300 x 250 drawing.
+bool Middle(in Picture page, int red, int green, int blue) {
+    let offset = (125 * 300 + 150) * 3;
+    return page.Pixels[offset] == red && page.Pixels[offset + 1] == green && page.Pixels[offset + 2] == blue;
+}
+
+// Force the locked branch before a single byte of the original changes.
+void Busy(string exe, string page, string left, in Vector<byte> original) {
+    let mut editor = Paused(in [exe, "--race", page, left, "left"]);
+    let mut holder = Paused(in [exe, "--hold", page]);
+    editor.Release();
+    Expect(editor.Finish() == "kept" && ReadFile(page) == original, "a busy drawing was replaced");
+    holder.Release();
+    Expect(holder.Finish() == "", "unexpected output from held save");
+}
+
+// Both copies have loaded the same source. Exactly one may replace it.
+Vector<string> Raced(string exe, string page, string left, string right) {
+    let mut a = Paused(in [exe, "--race", page, left, "left"]);
+    let mut b = Paused(in [exe, "--race", page, right, "right"]);
+    a.Release();
+    b.Release();
+    let first = a.Finish();
+    let second = b.Finish();
+    return [first, second];
+}
+
+void CompetingSaves(string exe, string directory) {
+    let root = Combine(directory, "competing");
+    Expect(CreateFolder(root), $"{root}: cannot create the folder");
+    let page = Combine(root, "shared.sdraw");
+    let left = Combine(root, "left.sdraw");
+    let right = Combine(root, "right.sdraw");
+    let original = Blank();
+    WriteFile(page, in original);
+    Busy(exe, page, left, in original);
+    Holds(root, in ["shared.sdraw", "left.sdraw"], "unexpected files after a busy save");
+    let reference = ReadDrawing(left);
+    Expect(Middle(in reference.Page, 23, 126, 154), "the left edit is not in its copy");
+    RemoveFile(left);
+
+    let states = Raced(exe, page, left, right);
+    Expect((states[0] == "kept" && states[1] == "saved") || (states[0] == "saved" && states[1] == "kept"),
+           $"unexpected results of two saves: {states[0]}, {states[1]}");
+    let first = states[0] == "kept" ? left : page;
+    let second = states[0] == "kept" ? page : right;
+    Holds(root, in [Leaf(first), Leaf(second)], "unexpected files after two saves");
+    Expect(ReadDrawing(first).Page.Same(in reference.Page), "the left edit changed");
+    Expect(Middle(in ReadDrawing(second).Page, 189, 62, 22), "the right edit is not in its file");
+    Print("Busy file and simultaneous saves both preserved the two drawings.\n");
+}
+
+string Kept(in Vector<string> command) {
+    let mut editor = Paused(in command);
+    editor.Release();
+    return editor.Finish();
+}
+
+// Make the original name disappear while the editor still has a
+// revision. A move must not recreate the file on Save.
+void Moved(string exe, string root) {
+    let page = Combine(root, "drawing.sdraw");
+    let moved = Combine(root, "moved.sdraw");
+    let copy = Combine(root, "copy.sdraw");
+    let original = Blank();
+    WriteFile(page, in original);
+    let mut editor = Paused(in [exe, "--race", page, copy, "left"]);
+    Replace(page, moved);
+    editor.Release();
+    Expect(editor.Finish() == "kept", "a moved drawing was saved under its old name");
+    Holds(root, in ["moved.sdraw", "copy.sdraw"], "unexpected files after a move");
+    Expect(ReadFile(moved) == original, "the moved drawing changed");
+
+    // A second editor sees the same bytes through a name whose
+    // replacement must be refused, even though the comparison matches.
+    let other = Combine(root, "other.sdraw");
+    let reserved = Combine(root, "drawing.sdraw.slurb-save.lock");
+    let mut before = ["moved.sdraw", "copy.sdraw", "drawing.sdraw", "other.sdraw"];
+    if (Windows()) {
+        WriteFile(page, in original);
+        WriteFile(reserved, in Bytes("user data"));
+        before.Add("drawing.sdraw.slurb-save.lock");
+    } else {
+        SymbolicLink("moved.sdraw", page);
+    }
+    Expect(Kept(in [exe, "--race", page, other, "left"]) == "kept", "a protected destination was replaced");
+    Holds(root, in before, "unexpected files beside a protected destination");
+    Expect(ReadFile(moved) == original && ReadFile(page) == original, "a protected drawing changed");
+    Expect(ReadFile(other) == ReadFile(copy) && ReadFile(other) != original, "the edit is not in the other copy");
+    if (Windows()) { Expect(ReadFile(reserved) == Bytes("user data"), "the reserved name was overwritten"); }
+    else { Expect(LinkTarget(page) == "moved.sdraw", "the link was replaced"); }
+}
+
+void ChangedDestination(string exe) {
+    let root = Scratch("storage-");
+    let done = try Moved(exe, root);
+    RemoveTree(root);
+    done.OrPropagate();
+    Print("Moved file and protected destination both preserved.\n");
+}
+
+void Imports(string exe, string folder) {
+    let done = try Exercise(exe, folder);
+    RemoveTree(folder);
+    done.OrPropagate();
+}
+
+void Documents(string exe, string root) {
+    let page = Combine(root, "página.sdraw");
+    Passes(in [exe, page], "", 15);
+    VerifyPair(page);
+    let mut published = ["página.sdraw", "página.sdraw.png"];
+    Holds(root, in published, "a staging file survived a rejected save");
+    let original = Combine(root, "external.sdraw");
+    let alternate = Combine(root, "external.sdraw.copy.sdraw");
+    Passes(in [exe, "--conflict", original], "", 15);
+    let a = ReadDrawing(original).Page;
+    let b = ReadDrawing(alternate).Page;
+    Expect(a.Width == 300 && a.Height == 250 && b.Width == 300 && b.Height == 250, "the conflicting drawings are not 300 x 250");
+    Expect(Size(original) == Size(alternate) && Size(original) > 3 * 65536, "the conflicting drawings have unexpected sizes");
+    let count = a.Pixels.Count;
+    Expect(Cut(in a.Pixels, count - 1600, count) != Cut(in b.Pixels, count - 1600, count) &&
+           Cut(in a.Pixels, 0, 65536) != Cut(in b.Pixels, 0, 65536), "the conflicting drawings hold the same pixels");
+    published.Add("external.sdraw");
+    published.Add("external.sdraw.copy.sdraw");
+    Holds(root, in published, "a staging file survived a revision conflict");
+    if (!Windows()) {
+        // Limit only the child. A real short write occurs after its small
+        // first save and partway through staging the second revision.
+        let limited = Combine(root, "limited.sdraw");
+        let status = RunLimited(in [exe, "--limited", limited], 15000, 32768);
+        Expect(status == 0, $"the probe with a file size limit exited with {status}");
+        published.Add("limited.sdraw");
+        Holds(root, in published, "leak after a short write");
+    }
+    CompetingSaves(exe, root);
+    ChangedDestination(exe);
+    Conversions(exe, root);
+    Imports(exe, Workplace(root));
+    let malformed = Combine(root, "invalid.ppm");
+    let size: long = 33629233;
+    CreateSized(malformed, size);
+    Passes(in [exe, "--invalid", malformed], "", 10);
+    foreach (text in ["", "P6\n100 100\n255\nxyz", "P6\n1 1\n255\n1234", "P6\n99999999999999 1\n255\nabc", "P6\n1 1\n127\nabc"]) {
+        WriteFile(malformed, in Bytes(text.Copy()));
+        Passes(in [exe, "--invalid", malformed], "", 5);
+    }
+}
+
+public void Storage() {
+    BuildApp("storage");
+    let root = Workplace(Built());
+    let done = try Documents(App("storage"), root);
+    RemoveTree(root);
+    done.OrPropagate();
+}

@@ -1,0 +1,33 @@
+# The hosted checks of SlurbOS: sessions of the kernel as a program of
+# this machine, its tools, its device models and its terminal.
+#
+#     build/<host>/slurb run kernel/tests/hosted NAME
+#     build/<host>/slurb run kernel/tests/hosted --list
+#     build/<host>/slurb run kernel/tests/hosted --all OBJECT...
+[package]
+name = "hosted"
+version = "0.1.0"
+
+[[target]]
+name = "hosted"
+kind = "exe"
+entry = "Hosted.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb",
+    "../../../compiler/host/sha256.slurb", "../../../compiler/host/binary.slurb",
+    "../../../compiler/host/capture.slurb", "../../../compiler/kit/zlib.slurb", "../../../compiler/kit/png.slurb",
+    "../../../compiler/driver/toolchain.slurb", "../../image/system.slurb",
+    "../models/screen.slurb", "../models/events.slurb", "../models/paint.slurb", "../models/form.slurb",
+    "../models/windows.slurb", "../models/sketch.slurb", "../models/workspace.slurb", "../models/offline.slurb",
+    "check.slurb", "screens.slurb", "sessions.slurb", "tools.slurb", "digests.slurb",
+    "kernels.slurb", "probe.slurb", "frames.slurb", "endurance.slurb", "window.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb", "../../../compiler/kit/windows/files.slurb",
+    "../../../compiler/kit/windows/talk.slurb", "../../../desktop/checks/windows/native.slurb",
+    "windows/console.slurb", "windows/terminal.slurb", "windows/window.slurb"]
+native = ["kernel32", "user32", "gdi32", "ws2_32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb", "../../../compiler/kit/linux/files.slurb",
+    "../../../compiler/kit/linux/talk.slurb", "../../../desktop/checks/linux/x11.slurb",
+    "linux/console.slurb", "linux/terminal.slurb", "linux/window.slurb"]
+native = ["X11"]

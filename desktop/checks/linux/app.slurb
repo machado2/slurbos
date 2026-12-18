@@ -1,0 +1,56 @@
+module Windowed;
+import Host.XDisplay;
+import Host.Conversation;
+import Host.Converse;
+import Host.Parent;
+import Host.Leaf;
+import Host.Micros;
+import Checks.Expect;
+import Checks.Failed;
+
+public class App {
+    Conversation child;
+    Vector<long> previous;
+    public long Handle;
+    public App(Conversation process, Vector<long> exclude) {
+        child = process; previous = exclude; Handle = 0;
+    }
+    public mut long Named(string title) { let screen = XDisplay(); return screen.Named(title, in previous.Clone()); }
+    public mut void Find(string title) {
+        let limit = Micros() + 15000000;
+        while (Handle == 0) {
+            Expect(!child.Poll() && Micros() < limit, $"missing window {title}");
+            Handle = Named(title);
+            Timer.Sleep(50);
+        }
+    }
+    public mut string Title() { let screen = XDisplay(); return screen.Title(Handle); }
+    public mut string WidthText() { let screen = XDisplay(); return $"{screen.Width(Handle)}"; }
+    public mut void Key(int code) { let screen = XDisplay(); screen.Key(Handle, code); }
+    public mut void Type(string text) { foreach (c in text.Scalars()) { Key((int)c); } }
+    public mut void Click(int x, int y) {
+        let screen = XDisplay();
+        screen.Pointer(Handle, x, y, 1, 0);
+        screen.Pointer(Handle, x, y, 0, 1);
+    }
+    public mut void ClickFromRight(int inset, int y) {
+        let screen = XDisplay();
+        let width = screen.Width(Handle);
+        Click(width - inset, y);
+    }
+    public mut void Close() {
+        let screen = XDisplay();
+        screen.Close(Handle);
+        let output = child.ReceiveAll(10000);
+        Expect(child.Wait(1000) == 0 && output.Count == 0, "desktop application did not close cleanly");
+    }
+}
+
+public App Opened(string exe, string page, string title, in Vector<long> existing) {
+    let mut command = [exe];
+    if (title != "") { command.Add(title); }
+    command.Add(page);
+    let mut app = App(Converse(in command, Parent(page), true), existing.Clone());
+    app.Find(title == "" ? $"Slurb Draw - {Leaf(page)}" : title.Copy());
+    return app;
+}

@@ -1,0 +1,77 @@
+module Bundle;
+import Host.Under;
+import Host.Root;
+import Host.Exe;
+import Host.DriverProgram;
+import Host.Combine;
+import Host.MakeFolders;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.Json;
+import Host.ParseToml;
+import Host.Exists;
+import Host.Absolute;
+import Host.WriteText;
+import Host.Replace;
+import Host.Windows;
+import Host.MarkExecutable;
+import Checks.Passes;
+
+// Build each target into its own package, then collect the executable
+// and the shared libraries needed beside it.
+string Program(string root, string group, string name) => Combine(Combine(root, group), $"{name}{Exe()}");
+
+// Other targets and earlier runs can leave libraries in build/slurb.
+// Follow only dependencies of the package just built by the driver.
+void Libraries(string folder, string source, string dest) {
+    let manifest: Json = ParseToml(in ReadFile(Combine(folder, "slurb.toml")));
+    if (!manifest.Has("dependencies")) { return; }
+    foreach (entry in manifest.Get("dependencies").Items) {
+        let target = entry.Member("target");
+        let file = Windows() ? $"{target}.dll" : $"lib{target}.so";
+        if (Exists(Combine(dest, file))) { continue; }
+        CopyFile(Combine(source, file), Combine(dest, file));
+        Libraries(Absolute(Combine(folder, entry.Member("path"))), source, dest);
+    }
+    if (Windows() && !Exists(Combine(dest, "slurbrt.dll"))) {
+        CopyFile(Combine(source, "slurbrt.dll"), Combine(dest, "slurbrt.dll"));
+    }
+}
+
+string Build(string package, string name, string root, string group) {
+    let folder = Under($"desktop/{package}");
+    Passes(in [DriverProgram(), "build", folder, "--target", name], Root(), 0);
+    let source = Combine(Combine(folder, "build"), "slurb");
+    let dest = Combine(root, group);
+    MakeFolders(dest);
+    let exe = Program(root, group, name);
+    CopyFile(Combine(source, $"{name}{Exe()}"), exe);
+    MarkExecutable(exe);
+    Libraries(folder, source, dest);
+    return exe;
+}
+
+string Stage(string work) {
+    let root = Combine(work, "SlurbDesktop");
+    let examples = Combine(root, "Examples");
+    MakeFolders(examples);
+    Build("apps", "draw", root, "Apps");
+    Build("apps", "coffee", root, "Apps");
+    let viewer = Build("viewer", "viewer", root, "Viewer");
+    Build("examples/events", "worker", root, "Worker");
+    Build("examples/offscreen", "snapshot", root, "Panels");
+    Build("examples/offscreen", "paired", root, "Panels");
+    Build("examples", "greeting", root, "Greeting");
+    let preview = Build("apps", "preview", work, "preview");
+    let harbor = Build("graphics", "harbor", work, "harbor-bin");
+    let page = Combine(examples, "Cove.sdraw");
+    Passes(in [preview, Combine(work, "page.ppm"), Combine(examples, "Draw.png"), Combine(examples, "Contrast.png"),
+        page, Combine(examples, "SaveAs.png"), Combine(examples, "Enlarged.png"), Combine(examples, "Menu.png"),
+        Combine(examples, "Layers.png"), Combine(examples, "Cove-Layers.sdraw")], work, 45);
+    Passes(in [viewer, page, Combine(examples, "Texture.png")], work, 45);
+    Passes(in [harbor], work, 45);
+    Replace(Combine(work, "harbor.png"), Combine(examples, "Harbor.png"));
+    CopyFile(Under("LICENSE"), Combine(root, "LICENSE"));
+    WriteText(Combine(root, "README.txt"), Guide());
+    return root;
+}

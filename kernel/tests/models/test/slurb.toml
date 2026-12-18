@@ -1,0 +1,23 @@
+# The models of what SlurbOS programs draw and print, checked against
+# values recorded from their first implementation.
+#
+#     build/<host>/slurb test kernel/tests/models/test
+[package]
+name = "models"
+version = "0.1.0"
+
+[[target]]
+name = "models"
+kind = "test"
+entry = "ModelsTest.Main"
+sources = ["../../../../compiler/host/text.slurb", "../../../../compiler/host/paths.slurb",
+    "../../../../compiler/host/sha256.slurb", "../../../../compiler/host/binary.slurb",
+    "../../../../compiler/kit/zlib.slurb", "../../../../compiler/kit/png.slurb",
+    "../../../../compiler/driver/toolchain.slurb",
+    "../screen.slurb", "../events.slurb", "../paint.slurb", "../form.slurb", "../windows.slurb", "../sketch.slurb", "../workspace.slurb", "../offline.slurb", "test.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../../compiler/host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../../../compiler/host/linux/host.slurb"]

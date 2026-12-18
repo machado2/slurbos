@@ -20,11 +20,11 @@ The [Linux](linux.log) and [Windows](windows.log) executables ran the [same inpu
 
 [Reference screen](reference.png) · [Scrolled screen](scroll.png) · [Linux EFI link map](BOOTX64.map) · [Windows EFI link map](win-BOOTX64.map) · [Capture hashes](captures.sha256)
 
-The [VMware configuration](../../../../image/SlurbOS.vmx) used Workstation 26.0.1 build 25688693, virtual hardware 20, UEFI, a PS/2 keyboard, an IDE optical drive, COM1 and no network. Both diskless configurations used one CPU and 256 MiB of RAM. The [VirtualBox runner](../../../virtualbox_linux.py) used Ubuntu VirtualBox 7.2.6 r172322 with EFI64, VMSVGA and 16 MiB VRAM. The VirtualBox interpreter ran in a disposable Linux 7.0.0-14 guest under QEMU/KVM. The link maps omit local checkout prefixes. Under load, the interpreter was still in EFI initialization at the initial 300-second deadline. The completed runs used `--boot-timeout 720` for startup. The prompt, transcript, image and halt checks stayed the same.
+The [VMware configuration](../../../../image/SlurbOS.vmx) used Workstation 26.0.1 build 25688693, virtual hardware 20, UEFI, a PS/2 keyboard, an IDE optical drive, COM1 and no network. Both diskless configurations used one CPU and 256 MiB of RAM. The [VirtualBox runner](../../../machine) used Ubuntu VirtualBox 7.2.6 r172322 with EFI64, VMSVGA and 16 MiB VRAM. The VirtualBox interpreter ran in a disposable Linux 7.0.0-14 guest under QEMU/KVM. The link maps omit local checkout prefixes. Under load, the interpreter was still in EFI initialization at the initial 300-second deadline. The completed runs used `--boot-timeout 720` for startup. The prompt, transcript, image and halt checks stayed the same.
 
 ## VMware storage and scheduling
 
-The [runner](../../../boot.py) created a new marked disk for each pair of boots. The first boot built a Slurb program, checked that the compiler located both declarations of a duplicate local and that two failed builds left the saved executable runnable, rebuilt the compiler from source, and compared two files after a queued copy. The second boot reran the saved program, verified the surviving bytes and recovered the ledger. The free-page count returned to its initial value within each boot. The timings are observations in PIT ticks on this machine.
+The [runner](../../../boot) created a new marked disk for each pair of boots. The first boot built a Slurb program, checked that the compiler located both declarations of a duplicate local and that two failed builds left the saved executable runnable, rebuilt the compiler from source, and compared two files after a queued copy. The second boot reran the saved program, verified the surviving bytes and recovered the ledger. The free-page count returned to its initial value within each boot. The timings are observations in PIT ticks on this machine.
 
 | Build | CPUs | RAM | Disk | Digest on one CPU and all CPUs, first boot | IDE interrupts / fallback checks / timeouts | Serial logs |
 | --- | ---: | ---: | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ The [paging run](paging.log) resized a separate 4,096-slot extent, checked diffe
 
 ## Long hosted sessions
 
-The [endurance workload](../../../endurance.py) ran with `--rounds 1024` on both hosts. Each run checked 51,308 commands, 8,192 receipts, 65,536 reads in groups of 64 and 262,144 thread resumes. Both hosts produced the same [transcript digest](endurance.log) for all 2,047,611 bytes. Free pages returned to 65,520 after each round. Deposits stopped at 2,147,483,647 and retries still returned each client's last receipt.
+The [endurance workload](../../../hosted/endurance.slurb) ran with `--rounds 1024` on both hosts. Each run checked 51,308 commands, 8,192 receipts, 65,536 reads in groups of 64 and 262,144 thread resumes. Both hosts produced the same [transcript digest](endurance.log) for all 2,047,611 bytes. Free pages returned to 65,520 after each round. Deposits stopped at 2,147,483,647 and retries still returned each client's last receipt.
 
 ## Scope
 

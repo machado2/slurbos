@@ -78,7 +78,7 @@ void Gather(string folder, ref Vector<string> files) {
 Vector<string> Tagged() {
     let mut files = Vector<string>();
     Gather(Under("compiler/tests/edition"), ref files);
-    foreach (name in ["build.slurb", "build.py", "compiler/tests/clean.py"]) {
+    foreach (name in ["build.slurb", "compiler/tests/clean/clean.slurb"]) {
         if (Exists(Under(name.Copy()))) { files.Add(Under(name.Copy())); }
     }
     return files;

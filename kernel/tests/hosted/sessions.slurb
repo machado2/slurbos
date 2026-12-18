@@ -1,0 +1,410 @@
+// Sessions of the shell: files, programs, accounts, paging, services and
+// the applications that work without a network.
+module Sessions;
+import Check.Failure;
+import Check.Expect;
+import Check.Raw;
+import Check.Cat;
+import Check.Times;
+import Check.Swapped;
+import Check.Holds;
+import Check.Banner;
+import Check.Greeting;
+import Check.Free;
+import Check.QuotedAll;
+import Check.Compare;
+import Check.Ran;
+import Check.Session;
+import Check.Talk;
+import Check.TalkFor;
+import Check.TalkBytes;
+import Check.TalkTo;
+import Check.Steps;
+import Build.Shell;
+import Host.Under;
+import Host.Output;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.RemoveFile;
+import Host.Exists;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.Words;
+import Host.Join;
+import Host.Cut;
+import Host.PutAll;
+import Host.BytesAt;
+import Host.FindBytes;
+import Host.Child;
+import Host.Outcome;
+import Host.StartUnread;
+import Models.Transcript;
+import Models.OfflineScenario;
+import Models.OfflineLifecycle;
+
+public void OfflineApplications() {
+    let scenario = OfflineScenario(false);
+    _ = Session(Shell(), in scenario.Input(), in scenario.Expected, 0, in Vector<byte>(), 20);
+    // A separate clean volume keeps the release numbers deterministic.
+    // The hosts execute the immutable twins but do not run disk code.
+    let lifecycle = OfflineLifecycle();
+    _ = Session(Shell(), in lifecycle.Input(), in lifecycle.Expected, 0, in Vector<byte>(), 15);
+}
+
+public void ApplicationSessions() {
+    // All credentials here are disposable test codes on an in-memory
+    // boot. Exact output also checks they never reach the transcript.
+    let mut s = Steps();
+    s.Lines(in ["permissions", "no grants",
+        "mkdir art", "", "write art/one salada", "", "touch artist", "",
+        "install reader", "", "allow read reader art", "read access for this session",
+        "launch read reader artist", "access denied",
+        "launch edit reader art/one", "access denied",
+        "launch read reader art/one", "salada", "mv reader show", "",
+        "permissions", "show read art/ [session]", "cp show art/other", "",
+        "launch read art/other art/one", "access denied",
+        "launch read show art/one", "salada",
+        "revoke show missing", "not found",
+        "launch read show art/one", "salada",
+        "install iocheck", "", "allow edit show art", "edit access for this session",
+        "replacekeep show iocheck", "application replaced, current grants retained",
+        "launch edit show art/one", "", "cat art/one", "OK",
+        "replaceapp show art/other", "application replaced, grants cleared",
+        "launch read show art/one", "access denied",
+        "allow read show art/one", "read access for this session",
+        "mv art/one away", "", "launch read show away", "??",
+        "rm away", "", "touch away", "",
+        "launch read show away", "access denied",
+        "permissions", "show read <removed> [stale]",
+        "revoke all", "grants revoked", "permissions", "no grants",
+        "mkdir Apps", "", "mv show Apps/reader", "",
+        "setowner op\n7251\n7252", "Code: \nRepeat code: \ncodes differ",
+        "setowner op\n7251\n7251", "Code: \nRepeat code: \nsession operator enabled",
+        "adduser ana\n1011\n1011", "Code: \nRepeat code: \nlocal session account added",
+        "adduser bia\n3421\n3421", "Code: \nRepeat code: \nlocal session account added",
+        "lock", "locked", "whoami", "locked", "cat away", "locked, use users or login NAME",
+        "login ana\n1212", "Code: \nsign-in failed",
+        "users", "op (operator)\nana\nbia",
+        "login ana\n1011", "Code: \nsigned in as ana",
+        "pwd", "/", "write file salada", "",
+        "allow read /Apps/reader file", "read access for this session",
+        "launch read /Apps/reader file", "salada",
+        "allow read /Apps/../iocheck file", "invalid path or file kind",
+        "cd ..", "invalid path or file kind", "cat /Users/bia/file", "not found",
+        "mkdir drawings", "", "cd drawings", "", "pwd", "/drawings",
+        "cat ../file", "salada", "lock", "locked",
+        "login bia\n3421", "Code: \nsigned in as bia",
+        "pwd", "/", "permissions", "no grants", "write file ada", "",
+        "launch read /Apps/reader file", "access denied",
+        "cat ../ana/file", "invalid path or file kind", "cat /Users/ana/file", "not found",
+        "replaceapp /Apps/reader file", "operator required", "logout", "signed out",
+        "login ana\n1011", "Code: \nsigned in as ana",
+        "launch read /Apps/reader file", "salada", "logout", "signed out",
+        // Signing out ends the live ticket. The saved decision stays.
+        "login ana\n1011", "Code: \nsigned in as ana",
+        "permissions", "Apps/reader read Users/ana/file [session]",
+        "launch read /Apps/reader file", "salada",
+        "passwd\n1011\n2022\n2022", "Your current code: \nNew code: \nRepeat code: \ncode changed",
+        "passwd\n1011\n3033\n3033", "Your current code: \nNew code: \nRepeat code: \ncurrent code not accepted",
+        "passwd bia\n2022\n3033\n3033", "Your current code: \nNew code: \nRepeat code: \noperator required",
+        "rmuser bia", "operator required",
+        "revoke /Apps/reader file", "access revoked", "logout", "signed out",
+        "login ana\n1011", "Code: \nsign-in failed",
+        "login ana\n2022", "Code: \nsigned in as ana",
+        "launch read /Apps/reader file", "access denied",
+        "lock", "locked", "login op\n7251", "Code: \nsigned in as op",
+        "cat Users/ana/file", "salada", "cat Users/bia/file", "ada",
+        "rmuser op", "no such account", "rmuser eva", "no such account",
+        "rmuser ana", "account removed, documents kept", "users", "op (operator)\nbia",
+        "cat Users/ana/file", "salada",
+        "adduser ana\n4455\n4455", "Code: \nRepeat code: \ncannot create a new private home",
+        "passwd bia\n7251\n8899\n8899", "Your current code: \nNew code: \nRepeat code: \ncode changed",
+        "lock", "locked", "login bia\n3421", "Code: \nsign-in failed",
+        "login bia\n8899", "Code: \nsigned in as bia", "cat file", "ada",
+        "lock", "locked", "login op\n7251", "Code: \nsigned in as op",
+        "pages", "65520 pages free"]);
+    s.Run("halt\n", "halt\nhalted\n", 25);
+}
+
+// The digits of a number that starts at a place and does not start with
+// zero, or nothing.
+int Counted(in Vector<byte> data, int at) {
+    if (at >= data.Count || data[at] < 49 || data[at] > 57) { return 0; }
+    let mut end = at + 1;
+    while (end < data.Count && data[end] >= 48 && data[end] <= 57) { end += 1; }
+    return end - at;
+}
+
+// The first line of measurements the benchmark printed: four counts
+// above zero under their names.
+Vector<byte> Timing(in Vector<byte> output) {
+    let names = [Raw("31 calls each, median TSC direct "), Raw(" process "), Raw(" trace "), Raw(" probe ")];
+    let mut first = FindBytes(in output, in names[0], 0);
+    while (first >= 0) {
+        let mut at = first;
+        let mut whole = true;
+        foreach (name in names) {
+            if (!whole) { break; }
+            if (!BytesAt(in output, at, in name)) { whole = false; break; }
+            at += name.Count;
+            let digits = Counted(in output, at);
+            if (digits == 0) { whole = false; }
+            at += digits;
+        }
+        if (whole && at < output.Count && output[at] == 10) { return Cut(in output, first, at + 1); }
+        first = FindBytes(in output, in names[0], first + 1);
+    }
+    fail Failure($"no measurements in {QuotedAll(in output)}");
+}
+
+// The system's shell with a pipe nobody reads as its output: its exit
+// status and what it wrote to its errors.
+void Unread() {
+    let folder = Scratch("hosted");
+    let input = Combine(folder, "input");
+    let errors = Combine(folder, "errors");
+    WriteFile(input, in Raw("halt\n"));
+    let mut child = StartUnread(in [Shell()], input, errors);
+    let status = child.Wait(5000);
+    let written = ReadFile(errors);
+    RemoveTree(folder);
+    Expect(status == 1, $"exit status {status} with no reader of the output, expected 1");
+    Compare(in written, in Raw("fatal: output\n"));
+}
+
+public void SystemSessions() {
+    let nothing = Vector<byte>();
+    Talk("ioaccount\nwrite io test\nrun iocheck io\nrunrw iocheck io\ncat io\niostat\nioaccount\npages\nhalt\n",
+        Cat(in [Banner(), "ioaccount\nno file requests\n> write io test\n> run iocheck io\nexit -2\n> runrw iocheck io\n> cat io\nOK\n",
+            "> iostat\nfile requests 11 retired 11 pending 0 peak 4 concurrent dispatches 11\n",
+            "active waits 0 timers 0 sleeps 0 timeouts 0\nlast wait process 0 state 6 ticks 0\n",
+            "IDE interrupts 0 fallback samples 0 sleeps 0 timeouts 0\n",
+            "> ioaccount\nprogram 21 requests 11 read 13 written 4096 cancelled 2 errors 1 max ticks 0\n",
+            "> ", Free()]));
+    Talk(Cat(in ["touch empty\nwrite dest stale\nrun transfer empty dest\ncmp empty dest\n",
+            "write src example\nrun transfer src dest\nrm src\ncat dest\nioaccount\npages\nhalt\n"]),
+        Cat(in [Banner(), "touch empty\n> write dest stale\n> run transfer empty dest\n> cmp empty dest\nequal\n",
+            "> write src example\n> run transfer src dest\n> rm src\n> cat dest\nexample\n",
+            "> ioaccount\nprogram 15 requests 2 read 7 written 7 cancelled 0 errors 0 max ticks 0\n",
+            "> ", Free()]));
+    let script = ReadFile(Under("kernel/tests/shell.in"));
+    let expected = ReadFile(Under("kernel/tests/shell.out"));
+    let mut round = 0;
+    while (round < 2) {
+        let result = Session(Shell(), in script, in expected, 0, in nothing, 5);
+        WriteFile(Combine(Output(), "shell.log"), in result);
+        round += 1;
+    }
+    foreach (ending in ["\r\n", "\r"]) {
+        TalkBytes(in Swapped(in script, in Raw("\n"), in Raw(ending)), in expected, 5);
+    }
+    Talk("\n\u0008\u007fhelx\u0008lo\nhalx\u007ft\nhello\n",
+        Cat(in [Banner(), "\n> helx\u0008 \u0008lo\n", Greeting(), "> halx\u0008 \u0008t\nhalted\n"]));
+    Talk("echo\necho  space \nHELLO\nechoed\n\u0001\u00ffha\tlt\n",
+        Cat(in [Banner(), "echo\n\n> echo  space \n space \n> HELLO\nunknown command\n",
+            "> echoed\nunknown command\n> halt\nhalted\n"]));
+    let letters = Times("z", 122);
+    let full = $"echo {letters}";
+    Talk(Cat(in [full, "\n", full, "x\u0008\nhello\nhalt\n"]),
+        Cat(in [Banner(), full, "\n", letters, "\n> ", full, "\nline too long\n",
+            "> hello\n", Greeting(), "> halt\nhalted\n"]));
+    Talk("disk\npages\nwrite note sample text\nls\ncat note\nrm note\ncat note\nhalt\n",
+        Cat(in [Banner(), "disk\nram\n> pages\n65520 pages free\n> write note sample text\n",
+            "> ls\nnote\n> cat note\nsample text\n> rm note\n> cat note\nnot found\n> halt\nhalted\n"]));
+    // Keep an unrelated service alive across repeated faults, slot
+    // reuse and reclamation, then check every accounting counter.
+    let asked = Ran(Shell(), in Raw("vmstat\nhalt\n"), 5);
+    Expect(asked.Status == 0, $"exit status {asked.Status} from vmstat");
+    let maximum = Holds(in asked.Output, "swap 0/8192 ") ? 8192 : 0;
+    let mut swaps = Steps();
+    foreach (amount in [0, 1, 2, 3, 256, 257, 8192, 8193, maximum]) {
+        swaps.Add($"swap {amount}", amount <= maximum ? $"swap {amount}/{maximum} pages enabled\n" : "invalid swap size\n");
+        swaps.Add("pagecheck", "paging ok\n");
+    }
+    swaps.Run("pages\nhalt\n", Free(), 5);
+    Talk("pagecheck\npagecheck\npages\nhalt\n",
+        Cat(in [Banner(), "pagecheck\npaging ok\n> pagecheck\npaging ok\n> ", Free()]));
+    TalkFor(Cat(in ["pages\nserve\n", Times("memcheck\n", 200), "call 7\nstop\nvmstat\npages\nhalt\n"]),
+        Cat(in [Banner(), "pages\n65520 pages free\n> serve\nserving\n> ",
+            Times("memcheck\nmemory ok\n> ", 200),
+            "call 7\ntotal 7\n> stop\nservice ended 0\n> vmstat\n",
+            "4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\n",
+            "available 65456 system reserve 64 pressure normal\n",
+            "demand fills 3200 decommitted 600 evicted 400 refused 200\n",
+            $"compressed 0 saved bytes 0 swap 0/{maximum} writes 0 restored 0 stall ticks 0\n",
+            "> ", Free()]), 30);
+    Talk("queues\naffinity\nqueues\nqueues\npages\nhalt\n",
+        Cat(in [Banner(), "queues\nno foreground job\n> affinity\n16 threads, 256 resumes, identity and accounting ok\n",
+            "> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n",
+            "> queues\njob 3\ncpu 0 dispatches 800 migrations 0 peak 16 ticks 0\n",
+            "> ", Free()]));
+    let workers = "64 file requests retired, 16 threads, 256 resumes, identity and accounting ok\n";
+    Talk("affinity missing\ntouch data\naffinity data\nwrite data text\naffinity data\ncat data\npages\nhalt\n",
+        Cat(in [Banner(), "affinity missing\ninvalid file grant\n> touch data\n> affinity data\n", workers,
+            "> write data text\n> affinity data\n", workers, "> cat data\ntext\n> ", Free()]));
+    Talk("swarm\nswarm\npages\nhalt\n",
+        Cat(in [Banner(), "swarm\n128 processes on 1 online\n> swarm\n128 processes on 1 online\n",
+            "> ", Free()]));
+    Talk(Cat(in ["write text MiXeD words!\nrun upper text\ncat text\nrunrw upper text\ncat text\n",
+            "runrw upper\nrunrw upper text text\nrm text\npages\nhalt\n"]),
+        Cat(in [Banner(), "write text MiXeD words!\n> run upper text\nexit 4\n> cat text\nMiXeD words!\n",
+            "> runrw upper text\n> cat text\nMIXED WORDS!\n> runrw upper\ninvalid file grant\n",
+            "> runrw upper text text\ninvalid file grant\n> rm text\n> ", Free()]));
+    // Redirection writes exactly one LF, even when the file is missing.
+    // Syntax errors and mismatched file kinds must leave the target intact.
+    let mut s = Steps();
+    s.Adds(in ["mkdir d", "", "mkdir d", "already exists\n",
+        "touch d/x", "", "cat d/x", "", "echo old>d/x", "",
+        "touch d/x", "", "cat d/x", "old\n",
+        "echo \"one > two\" > d/x", "", "echo>>d/x", "",
+        "echo 'three four' >>d/x  ", "", "rmdir d/x", "not a directory\n",
+        "echo bad > d/x other", "expected one output path\n",
+        "echo bad >>> d/x", "expected one output path\n",
+        "echo bad >", "expected one output path\n",
+        "echo bad >> d", "invalid path or file kind\n",
+        "echo bad > missing/x", "invalid path or file kind\n",
+        "cat d/x", "one > two\n\nthree four\n",
+        "echo new >> d/y", "", "cat d/y", "new\n",
+        "echo > d/y", "", "cat d/y", "\n",
+        "echo replace > d/x", "", "cat d/x", "replace\n"]);
+    let line = Times("a", 115);
+    s.Repeat($"echo {line} >> d/y", "", 9);
+    s.Add("cat d/y", Cat(in ["\n", Times($"{line}\n", 9)]));
+    s.Run("halt\n", "halt\nhalted\n", 5);
+    Talk("timers\ntimers\nrun waitcheck\npages\nhalt\n",
+        Cat(in [Banner(), "timers\ntimers ok\n> timers\ntimers ok\n> run waitcheck\n", "> ", Free()]));
+    // Directory traversal, copy independence and append across a block boundary.
+    let chunk = Times("x", 96);
+    let whole = Cat(in ["abc", Times(chunk, 8), "\n"]);
+    s = Steps();
+    s.Adds(in ["mkdir docs", "", "mkdir docs/a", "", "write docs/a/x abc", ""]);
+    s.Repeat($"append docs/a/x {chunk}", "", 8);
+    s.Adds(in ["cp docs/a/x docs/copy", "", "ls docs", "a/\ncopy\n",
+        "affinity docs/copy", workers,
+        "rm docs/a", "invalid path or file kind\n", "rm docs/a/x", "",
+        "rm docs/a", "", "cat docs/copy", whole,
+        "write dest stale", "", "run transfer docs/copy dest", "",
+        "cmp docs/copy dest", "equal\n", "cmp docs/copy docs/a/x", "not found\n",
+        "cat dest", whole, "run transfer docs/copy", "exit -2\n",
+        "run transfer dest dest", "invalid file grant\n",
+        "run transfer docs dest", "invalid file grant\n",
+        "write src new", "", "run memcheck src", "private mapping ok\n",
+        "run transfer src dest", "", "cat dest", "new\n", "cmp docs/copy dest", "different\n",
+        "rm src", "", "rm dest", "",
+        "write ../x bad", "invalid path or file kind\n",
+        "mkdir missing/x", "invalid path or file kind\n",
+        "rm docs/copy", "", "rm docs", "", "ls", ""]);
+    s.Run("halt\n", "halt\nhalted\n", 5);
+    let path = Times("a", 110);
+    Talk(Cat(in ["volume\nwrite ", path, " value\ncat ", path, "\nhalt\n"]),
+        Cat(in [Banner(), "volume\nv4 entries 512 data sectors 31743\n> write ", path,
+            " value\n> cat ", path, "\nvalue\n> halt\nhalted\n"]));
+    let measured = Ran(Shell(), in Raw("ipcbench\ntrace\naccount\nhalt\n"), 10);
+    Expect(measured.Status == 0, $"exit status {measured.Status} from ipcbench");
+    Compare(in measured.Errors, in nothing);
+    let mut report = Raw($"{Banner()}ipcbench\n");
+    PutAll(ref report, in Timing(in measured.Output));
+    PutAll(ref report, in Raw("> trace\n"));
+    let mut request = 56;
+    while (request < 64) {
+        PutAll(ref report, in Raw($"request {request} generation 0 ticks 0 ok\n"));
+        request += 1;
+    }
+    PutAll(ref report, in Raw(Cat(in ["> account\nprogram 4 runs 31 ticks 0 pages 4 status 4146359\n",
+        "disk reads 1026 writes 0 flushes 0\nscrub checked 2 damaged 0\n> halt\nhalted\n"])));
+    Compare(in measured.Output, in report);
+    // K10-K12 on the host: accounting, the explanation of a stalled request,
+    // ledger recovery at each commit step and the one-CPU bench. The hosted
+    // clock advances only on waits, so every count is deterministic.
+    Talk("account\nwaits\nservice\nwaits\nledger\nledger\nbench\nwrite a b\naccount\nhalt\n",
+        Cat(in [Banner(), "account\ndisk reads 1024 writes 0 flushes 0\nscrub checked 0 damaged 0\n",
+            "> waits\nno stalled requests\n> service\nservice recovered\n",
+            "> waits\nshell waited on request 2 for 0 ticks\n",
+            "request 2 waited on a direct digest call, generation 0\n",
+            "the digest was terminated before replying\n",
+            "> ledger\nledger recovered at 4 commit steps, balance 565\n",
+            "> ledger\nledger recovered at 4 commit steps, balance 1130\n",
+            "> bench\none cpu 0 ticks\n> write a b\n",
+            "> account\nprogram 18 runs 20 ticks 0 pages 4 status 0\ndisk reads 17416 writes 11 flushes 9\nscrub checked 8 damaged 0\n> halt\nhalted\n"]));
+    Talk("balance\ndeposit 0\ndeposit 1000001\ndeposit 1000000\nrun bank\nbalance\ndeposit 42\nhalt\n",
+        Cat(in [Banner(), "balance\nbalance 0\n> deposit 0\ninvalid arguments\n> deposit 1000001\ninvalid arguments\n",
+            "> deposit 1000000\nbalance 1000000\n> run bank\nexit -2\n> balance\nbalance 1000000\n",
+            "> deposit 42\nbalance 1000042\n> halt\nhalted\n"]));
+    Talk(Cat(in ["deposit 5 9 1\ndeposit 5 1\ndeposit 5 1 2\ndeposit 5 1 1\ndeposit 9 8 1\n",
+            "deposit 5 1 1\ndeposit 6 1 1\ndeposit 6 1 2\ndeposit 5 1 1\n",
+            "write ledger bad\nrm ledger\ncat ledger\nbalance\npages\nhalt\n"]),
+        Cat(in [Banner(), "deposit 5 9 1\ninvalid arguments\n> deposit 5 1\ninvalid arguments\n",
+            "> deposit 5 1 2\nrequest out of order\n> deposit 5 1 1\ncommitted balance 5\n",
+            "> deposit 9 8 1\ncommitted balance 14\n> deposit 5 1 1\ncommitted balance 5\n",
+            "> deposit 6 1 1\nrequest amount conflict\n> deposit 6 1 2\ncommitted balance 20\n",
+            "> deposit 5 1 1\nstale request\n> write ledger bad\ninvalid path or file kind\n",
+            "> rm ledger\ninvalid path or file kind\n> cat ledger\nreserved file\n> balance\nbalance 20\n",
+            "> ", Free()]));
+    // Processes on the host are coroutines over the same core: a client and
+    // a service exchange messages over channels, two floating-point workers
+    // take turns, every handle check is enforced and a client left without
+    // its service is reported. Preemption and faults need the guest.
+    Talk("tasks\nhandles\nwaits\nfair\nisolate\ntasks\naccount\nstats\nram\nhalt\n",
+        Cat(in [Banner(), "tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n",
+            "> handles\nsealed\nhandles ok\n",
+            "> waits\n1 stalled, first process 0 program 5 receiving on channel 1\n",
+            "wait 7 job 9 process 0 program 5 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 2\n",
+            "matching endpoint held outside the process table\n> fair\nrequires guest\n> isolate\nrequires guest\n",
+            "> tasks\nping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok\n",
+            "> account\nprogram 5 runs 4 ticks 0 pages 4 status 0\n",
+            "program 6 runs 2 ticks 0 pages 4 status 0\n",
+            "program 8 runs 4 ticks 0 pages 4 status 0\n",
+            "program 9 runs 5 ticks 0 pages 4 status 1\n",
+            "disk reads 1055 writes 4 flushes 4\nscrub checked 31 damaged 0\n",
+            "> stats\nruns 15 last ticks 0 pages free 65520\n> ram\nrequires guest\n> halt\nhalted\n"]));
+    Talk("serve\nwaitchain\nwaits\ncall 7\nstop\npages\nhalt\n",
+        Cat(in [Banner(), "serve\nserving\n> waitchain\nwait cycle resolved, all three processes reclaimed\n",
+            "> waits\n1 stalled, first process 1 program 6 receiving on channel 1\n",
+            "wait 2 job 4 process 1 program 6 receive 1 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n",
+            "wait 3 job 4 process 2 program 6 receive 2 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n",
+            "wait 4 job 4 process 3 program 6 receive 3 queued 0 age 0 ticks, CPU 0 pages 3 dispatches 1\n",
+            "cycle to process 1\n> call 7\ntotal 7\n> stop\nservice ended 0\n> ", Free()]));
+    // Programs come from the boot volume through the loader, which refuses
+    // every malformed executable, or from a file an executable was installed
+    // in. A process grows its heap as far as it may, four hold more pages
+    // together than the arena has, and a resident service answers callers
+    // of two jobs through handles they pass it. Stack growth by faults and
+    // the second processor need the guest. The spinner, which only Ctrl+C
+    // stops on a host, runs in the terminal checks.
+    Talk(Cat(in ["programs\nloader\nheap\nfill\ndeep\nserve\ncall 5\nhello\ncall 7\nserve\nstop\ncall 1\nstop\n",
+            "which hello\ninstall hello\nwhich hello\nls\ncat hello\nrun hello\nrun ping\nrun nope\n",
+            "install ping\nrm hello\nwhich hello\npair\naccount\nstats\nhalt\n"]),
+        Cat(in [Banner(), "programs\nhello crash malformed guard digest ping adder spin wave reader keep grow deep ",
+            "counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch slc\n> loader\nloader ok\n> heap\nheap ok\n",
+            "> fill\nfill 1808 pages resident of 65520\n> deep\ndeep ok, stack 1 page\n",
+            "> serve\nserving\n> call 5\ntotal 5\n> hello\nHello, world!\n> call 7\ntotal 12\n",
+            "> serve\nalready serving\n> stop\nservice ended 0\n> call 1\nno service\n> stop\nno service\n",
+            "> which hello\nboot\n> install hello\n> which hello\ndisk\n> ls\nhello\n",
+            "> cat hello\nexecutable\n> run hello\nHello, world!\n> run ping\nexit -2\n",
+            "> run nope\nnot found\n> install ping\n",
+            "> rm hello\n> which hello\nboot\n> pair\nrequires guest\n",
+            "> account\nprogram 0 runs 3 ticks 0 pages 4 status 0\n",
+            "program 5 runs 1 ticks 0 pages 4 status -2\n",
+            "program 11 runs 6 ticks 0 pages 2056 status 0\n",
+            "program 12 runs 1 ticks 0 pages 4 status 0\n",
+            "program 13 runs 1 ticks 0 pages 4 status 0\n",
+            "program 14 runs 2 ticks 0 pages 4 status 0\n",
+            "disk reads 1292 writes 6 flushes 4\nscrub checked 268 damaged 0\n",
+            "> stats\nruns 14 last ticks 0 pages free 65520\n> halt\nhalted\n"]));
+    // The boot controller is the only console reader. The installed
+    // twin must remain ordinary code even when it shadows the boot name.
+    Talk("run shell\ninstall shell\nwhich shell\nrun shell\necho ok\nrm shell\npages\nhalt\n",
+        Cat(in [Banner(), "run shell\nexit -2\n> install shell\n> which shell\ndisk\n> run shell\nexit -2\n",
+            "> echo ok\nok\n> rm shell\n> ", Free()]));
+    // The complete boot volume fits at once, including multi-sector images.
+    let programs = Words("hello digest ping adder wave reader spin grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch slc");
+    s = Steps();
+    foreach (name in programs) { s.Add($"install {name}", ""); }
+    foreach (name in programs) { s.Add($"which {name}", "disk\n"); }
+    s.Run("halt\n", "halt\nhalted\n", 5);
+    TalkTo(Shell(), "", $"{Banner()}\nfatal: EOF before halt\n", 1, 5);
+    TalkTo(Shell(), "hel", $"{Banner()}hel\nfatal: EOF before halt\n", 1, 5);
+    // No reader on the other end of the pipe.
+    Unread();
+}

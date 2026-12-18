@@ -1,0 +1,607 @@
+// A model of programs/compositor.slurb with the form and the tally in its
+// windows: what the programs print and the frame the compositor leaves after
+// a sequence of input events. Every event takes full effect before the next,
+// as the hosted kernel reads a script line only when nothing else can run.
+// The model draws the whole screen from the windows as they end; the
+// compositor redraws only what changes, so a hash that matches shows that
+// what it changes is enough.
+module Models;
+import Host.Part;
+import Host.Length;
+
+public int DeskColour() => 0x2f4f6f;
+
+// Keys the compositor keeps for itself.
+public int SwitchKey() => 11;
+public int MaximizeKey() => 12;
+public int RestoreKey() => 18;
+public int MinimizeKey() => 21;
+public int CloseKey() => 23;
+
+// The programs a window can show.
+public int FormProgram() => 0;
+public int TallyProgram() => 1;
+public int CardProgram() => 2;
+public int SketchProgram() => 3;
+
+// Counts the keys it gets; its Crash button makes it fault.
+public class TallyWindow {
+    public int Count;
+    public int Key;
+    public int Buttons;
+    // The button with the focus and the one held down, or -1.
+    public int Focus;
+    public int Pressed;
+    public Vector<Widget> Widgets;
+    public TallyWindow() {
+        Count = 0; Key = 0; Buttons = 0; Focus = -1; Pressed = -1;
+        Widgets = Vector<Widget>();
+        Widgets.Add(Widget(ButtonKind(), 16, 120, 96, 28, "Clear", 0));
+        Widgets.Add(Widget(ButtonKind(), 136, 120, 96, 28, "Crash", 0));
+    }
+    public int At(int x, int y) {
+        let mut i = 0;
+        while (i < Widgets.Count) {
+            if (Widgets[i].Holds(x, y)) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Press(int key) { Count += 1; Key = key; }
+    // A pointer report. The result is the button chosen, or -1: 0 clears
+    // the count and 1 crashes the program.
+    public mut int Pointer(int x, int y, int buttons) {
+        let was = Buttons;
+        Buttons = buttons;
+        if ((buttons & 1) != 0 && (was & 1) == 0) {
+            let i = At(x, y);
+            if (i >= 0) { Pressed = i; Focus = i; }
+        } else if ((buttons & 1) == 0 && (was & 1) != 0 && Pressed >= 0) {
+            let pressed = Pressed;
+            Pressed = -1;
+            if (At(x, y) == pressed) {
+                if (pressed == 0) { Count = 0; Key = 0; }
+                return pressed;
+            }
+        }
+        return -1;
+    }
+    public string Last() {
+        if (33 <= Key && Key <= 126) { return $"Last: {(char)Key}"; }
+        if (Key == 32) { return "Last: space"; }
+        return Key != 0 ? $"Last: code {Key}" : "Last: none";
+    }
+    public Canvas Surface(in Font font, int w, int h) {
+        let mut canvas = Canvas(w, h, Panel());
+        canvas.Write(in font, 16, 16, $"Keys: {Count}", 0x202020);
+        canvas.Write(in font, 16, 44, Last(), 0x202020);
+        let mut i = 0;
+        while (i < Widgets.Count) {
+            let button = Widgets[i].Clone();
+            DrawButton(ref canvas, in font, in button, Pressed == i, Focus == i);
+            i += 1;
+        }
+        return canvas;
+    }
+}
+
+// What the compositor may show while a client edits its staging area.
+public class Card : Clone {
+    public string Title;
+    public int AreaW;
+    public int AreaH;
+    public int Colour;
+    public bool Paused;
+    public Card(string title, int w, int h, int colour) {
+        Title = title; AreaW = w; AreaH = h; Colour = colour; Paused = false;
+    }
+    public Canvas Surface(int w, int h) {
+        let mut target = Canvas(w, h, Panel());
+        if (Paused) { target.Fill(0, 0, AreaW, AreaH, Colour); }
+        else { target.Fill(0, 0, w, h, Colour); }
+        target.Fill(12, 12, 48, 16, 0xffffff);
+        return target;
+    }
+}
+
+// A window of the compositor: the program it shows, where its frame is
+// and the size of its content. Slot tells the cards apart.
+public class Window : Clone {
+    public int Program;
+    public int Slot;
+    public string Title;
+    public int X;
+    public int Y;
+    public int W;
+    public int H;
+    // The largest content the program accepts.
+    public int MostW;
+    public int MostH;
+    // A maximized window keeps its bounds from before.
+    public bool Zoomed;
+    public int NormalX;
+    public int NormalY;
+    public int NormalW;
+    public int NormalH;
+    public Window(int program, string title, int x, int y, int w, int h) {
+        Program = program; Slot = 0; Title = title; X = x; Y = y; W = w; H = h;
+        MostW = w; MostH = h;
+        Zoomed = false; NormalX = 0; NormalY = 0; NormalW = 0; NormalH = 0;
+    }
+}
+
+Window WindowOfForm(int x, int y) {
+    let mut window = Window(FormProgram(), "Coffee order", x, y, 400, 368);
+    window.MostW = 640; window.MostH = 480;
+    return window;
+}
+
+Window WindowOfTally(int x, int y) {
+    let mut window = Window(TallyProgram(), "Tally", x, y, 280, 168);
+    window.MostW = 480; window.MostH = 360;
+    return window;
+}
+
+Window WindowOfSketch(int x, int y) {
+    let mut window = Window(SketchProgram(), "Slurb Draw", x, y, 680, 476);
+    window.MostW = 896; window.MostH = 640;
+    return window;
+}
+
+Window WindowOfCard(in Card card, int slot, int x, int y) {
+    let mut window = Window(CardProgram(), card.Title, x, y, card.AreaW, card.AreaH);
+    window.Slot = slot;
+    if (card.Title != "Resume") { window.MostW = 360; window.MostH = 240; }
+    return window;
+}
+
+// The compositor with the form in window 0 and the tally in window 1, or,
+// as the check desktop, with two cards beside the form: what "windows
+// check" starts to probe closing, pausing and replacing clients.
+public class Compositor {
+    public Vector<Window> Windows;
+    // The windows shown, from the back to the front, and those minimized.
+    public Vector<int> Order;
+    public Vector<int> Hidden;
+    // The window with the keys, or -1.
+    public int Focus;
+    public int X;
+    public int Y;
+    public int Buttons;
+    // What the programs printed.
+    public string Printed;
+    // The exit status of the form and of the tally or the check.
+    public int FormStatus;
+    public int OtherStatus;
+    // Whether the compositor has ended, and its result then.
+    public bool Ended;
+    public int Result;
+    // The programs in the windows.
+    public Form Coffee;
+    public TallyWindow Counter;
+    public Vector<Card> Cards;
+    public Sketch Drawing;
+    public bool Check;
+    bool cancel;
+    int drag;
+    int dragged;
+    int ox;
+    int oy;
+    Font font;
+    public Compositor(bool check) {
+        Windows = Vector<Window>();
+        Windows.Add(WindowOfForm(80, 80));
+        Cards = Vector<Card>();
+        Check = check;
+        cancel = check;
+        if (check) {
+            let left = Card("Left", 232, 144, 0x209b94);
+            let right = Card("Right", 208, 128, 0xe9a441);
+            Windows.Add(WindowOfCard(in left, 0, 420, 320));
+            Windows.Add(WindowOfCard(in right, 1, 216, 144));
+            Cards.Add(left);
+            Cards.Add(right);
+            Order = [0, 1, 2];
+            Focus = 2;
+        } else {
+            Windows.Add(WindowOfTally(420, 320));
+            Order = [0, 1];
+            Focus = 1;
+        }
+        Hidden = Vector<int>();
+        X = 512; Y = 384; Buttons = 0;
+        drag = 0; dragged = 0; ox = 0; oy = 0;
+        Printed = "";
+        FormStatus = 0; OtherStatus = 0;
+        Ended = false; Result = 0;
+        Coffee = Form(true);
+        Counter = TallyWindow();
+        Drawing = Sketch(Points(), "Pencil", "");
+        font = Font();
+    }
+    // Put the drawing client in window 0 in place of the form.
+    public mut void ShowSketch(Sketch sketch) {
+        Drawing = sketch;
+        Windows.Set(0, WindowOfSketch(80, 80));
+    }
+    int Top() => Order.Count > 0 ? Order[Order.Count - 1].Copy() : -1;
+    bool Shown(int i) {
+        foreach (item in Order) {
+            if (item == i) { return true; }
+        }
+        return false;
+    }
+    bool Minimized(int i) {
+        foreach (item in Hidden) {
+            if (item == i) { return true; }
+        }
+        return false;
+    }
+    mut void Unlist(int i) {
+        let mut at = 0;
+        while (at < Order.Count) {
+            if (Order[at] == i) { _ = Order.RemoveAt(at); return; }
+            at += 1;
+        }
+    }
+    mut void Unhide(int i) {
+        let mut at = 0;
+        while (at < Hidden.Count) {
+            if (Hidden[at] == i) { _ = Hidden.RemoveAt(at); return; }
+            at += 1;
+        }
+    }
+    // Window i goes, closed by the compositor or because its program ended.
+    mut void Gone(int i, bool closed) {
+        if (Check && (i == 1 || i == 2) && closed) {
+            if (cancel) {
+                Printed = $"{Printed}close cancelled\n";
+                cancel = false;
+                return;
+            }
+            Printed = $"{Printed}one closed\n";
+        }
+        if (!Shown(i)) { return; }
+        Unlist(i);
+        if (dragged == i) { drag = 0; }
+        Focus = Top();
+        if (closed && i == 0) { Printed = $"{Printed}closed\n"; }
+        if (Order.Count == 0 && Hidden.Count == 0) { Ended = true; Result = 0; }
+    }
+    mut void Raise(int i) {
+        if (Minimized(i)) { Unhide(i); }
+        else { Unlist(i); }
+        Order.Add(i);
+        Focus = i;
+    }
+    mut void Minimize(int i) {
+        Unlist(i);
+        Hidden.Add(i);
+        Focus = Top();
+    }
+    mut void Maximize(int i) {
+        let w = Windows.GetMut(i);
+        if (w.Zoomed) {
+            w.X = w.NormalX; w.Y = w.NormalY; w.W = w.NormalW; w.H = w.NormalH;
+            w.Zoomed = false;
+        } else {
+            w.NormalX = w.X; w.NormalY = w.Y; w.NormalW = w.W; w.NormalH = w.H;
+            w.Zoomed = true;
+            w.X = 0; w.Y = 0;
+            w.W = w.MostW; w.H = w.MostH;
+        }
+    }
+    // The topmost window whose frame holds a point, or -1.
+    int Under(int x, int y) {
+        let mut at = Order.Count - 1;
+        while (at >= 0) {
+            let i = Order[at].Copy();
+            if (Windows[i].X <= x && x < Windows[i].X + Windows[i].W + 2 &&
+                Windows[i].Y <= y && y < Windows[i].Y + Windows[i].H + 26) { return i; }
+            at -= 1;
+        }
+        return -1;
+    }
+    // A pointer report for the program of window i, in its own coordinates.
+    mut void Forward(int i, int x, int y, int buttons) {
+        if (Check && i != 0) { return; }
+        let cx = Least(Most(x - Windows[i].X - 1, 0), 1023);
+        let cy = Least(Most(y - Windows[i].Y - 25, 0), 1023);
+        if (i == 0) {
+            Deliver(0, PointerEvent(cx, cy, buttons));
+        } else if (Counter.Pointer(cx, cy, buttons) == 1) {
+            OtherStatus = -1;
+            Gone(1, false);
+        }
+    }
+    // A key of a card on the check desktop.
+    mut void Probe(int i, int key) {
+        if (key == 115) {               // "s": the client pauses and opens a window to resume it
+            let paused = Cards.GetMut(Windows[i].Slot);
+            paused.Paused = true;
+            let resume = Card("Resume", 160, 80, 0x676181);
+            Windows.Add(WindowOfCard(in resume, Cards.Count, 260, 180));
+            Cards.Add(resume);
+            Order.Add(3);
+            Focus = 3;
+            Printed = $"{Printed}paused\n";
+        } else if (key == 114 && i == 3) {  // "r"
+            Gone(3, false);
+            let released = Cards.GetMut(Windows[2].Slot);
+            released.Paused = false;
+            Printed = $"{Printed}late frame released\n";
+        } else if (key == 110 && i == 2) {  // "n": a new window in the same slot
+            let slot = Windows[2].Slot;
+            let card = Cards[slot].Clone();
+            Windows.Set(2, WindowOfCard(in card, slot, 216, 144));
+            Printed = $"{Printed}slot replaced\n";
+        } else if (key == 120) {            // "x"
+            OtherStatus = -1;
+            Gone(1, false);
+            Gone(2, false);
+            Gone(3, false);
+        }
+    }
+    mut void Deliver(int i, Event event) {
+        if (i != 0) {
+            if (Check) { Probe(i, event.X); }
+            else { Counter.Press(event.X); }
+            return;
+        }
+        Coffee.Take(event);
+        if (Coffee.Ended()) {
+            Printed = $"{Printed}{Coffee.Result}";
+            Gone(0, false);
+        }
+    }
+    mut void Pointer(int x, int y, int buttons) {
+        let was = Buttons;
+        Buttons = buttons;
+        X = x; Y = y;
+        if (drag != 0) {
+            if (drag == 1) {
+                let w = Windows.GetMut(dragged);
+                w.X = Least(Most(x - ox, 40 - w.W - 2), 984);
+                w.Y = Least(Most(y - oy, 0), 742);
+                if ((buttons & 1) == 0) { drag = 0; }
+            } else if (drag == 2) {
+                let w = Windows.GetMut(dragged);
+                w.W = Least(Most(x + ox - w.X - 1, 160), w.MostW);
+                w.H = Least(Most(y + oy - w.Y - 25, 80), w.MostH);
+                if ((buttons & 1) == 0) { drag = 0; }
+            } else {
+                let target = dragged;
+                if (buttons == 0) { drag = 0; }
+                if (Shown(target)) { Forward(target, x, y, buttons); }
+            }
+            return;
+        }
+        if ((buttons & 1) == 0 || (was & 1) != 0) { return; }
+        let i = Under(x, y);
+        if (i < 0) { return; }
+        Raise(i);
+        let left = Windows[i].X;
+        let top = Windows[i].Y;
+        let right = left + 1 + Windows[i].W;
+        let bottom = top + 25 + Windows[i].H;
+        let zoomed = Windows[i].Zoomed;
+        dragged = i;
+        if (y < top + 25) {
+            let level = top + 5 <= y && y < top + 21;
+            if (right - 20 <= x && x < right - 4 && level) { Gone(i, true); return; }
+            if (right - 40 <= x && x < right - 24 && level) { Maximize(i); return; }
+            if (right - 60 <= x && x < right - 44 && level) { Minimize(i); return; }
+            if (!zoomed) { drag = 1; ox = x - left; oy = y - top; }
+        } else if (right - 12 <= x && x < right && bottom - 12 <= y && y < bottom) {
+            if (!zoomed) { drag = 2; ox = right - x; oy = bottom - y; }
+        } else if (left < x && x < right && y < bottom) {
+            drag = 3;
+            Forward(i, x, y, buttons);
+        }
+    }
+    // The smallest number among the minimized windows.
+    int Lowest() {
+        let mut least = Hidden[0].Copy();
+        foreach (i in Hidden) {
+            if (i < least) { least = i; }
+        }
+        return least;
+    }
+    // One event. The end event is the script ending with windows still
+    // open. A compositor that has ended takes no more.
+    public mut void Take(Event event) {
+        if (Ended) { fail ModelError("the compositor has already ended"); }
+        let key = event.X;
+        if (event.Kind == EndKind()) {
+            Finish();
+        } else if (event.Kind == PointerKind()) {
+            Pointer(event.X, event.Y, event.Buttons);
+        } else if (key == SwitchKey() && Order.Count > 0) {
+            Raise(Order[0].Copy());
+        } else if (key == RestoreKey() || key == SwitchKey()) {
+            if (Hidden.Count > 0) { Raise(Lowest()); }
+        } else if (Focus >= 0) {
+            if (key == MaximizeKey()) { Maximize(Focus); }
+            else if (key == MinimizeKey()) { Minimize(Focus); }
+            else if (key == CloseKey()) { Gone(Focus, true); }
+            else { Deliver(Focus, event); }
+        }
+    }
+    // The script ends with the windows still open.
+    public mut void Finish() {
+        Ended = true;
+        Result = -5;
+        if (Shown(0) || Minimized(0)) { Printed = $"{Printed}closed\n"; }
+    }
+    // What the shell reports when the compositor returns.
+    public string Report() {
+        let result = Ended ? $"{Result}" : "None";
+        return $"windows {result}, form {FormStatus}, {Check ? "check" : "tally"} {OtherStatus}\n";
+    }
+    Canvas SurfaceOf(in Window w) {
+        let glyphs = font.Clone();
+        if (w.Program == FormProgram()) { return Coffee.Surface(w.W, w.H); }
+        if (w.Program == TallyProgram()) { return Counter.Surface(in glyphs, w.W, w.H); }
+        if (w.Program == SketchProgram()) { return Drawing.Surface(in glyphs, w.W, w.H); }
+        return Cards[w.Slot].Surface(w.W, w.H);
+    }
+    // The whole screen: every shown window from the back, then the pointer.
+    public Vector<int> Frame() {
+        let glyphs = font.Clone();
+        let mut screen = Canvas(Width(), Height(), DeskColour());
+        let mut at = 0;
+        while (at < Order.Count) {
+            let i = Order[at].Copy();
+            at += 1;
+            let w = Windows[i].Clone();
+            let x = w.X;
+            let y = w.Y;
+            let active = i == Focus;
+            let ink = active ? 0xffffff : 0xd8dce0;
+            screen.Box(x, y, w.W + 2, w.H + 26, 0x101820);
+            screen.Fill(x + 1, y + 1, w.W, 24, active ? 0x3060a0 : 0x6a7686);
+            let room = (w.W - 80) / 8;
+            let title = room < Length(w.Title) ? Part(w.Title, 0, room) : w.Title.Copy();
+            screen.Write(in glyphs, x + 8, y + 5, title, ink);
+            screen.Fill(x + w.W - 57, y + 17, 12, 2, ink);
+            screen.Box(x + w.W - 37, y + 7, 12, 12, ink);
+            if (w.Zoomed) { screen.Box(x + w.W - 40, y + 10, 12, 12, ink); }
+            screen.Fill(x + w.W - 19, y + 5, 16, 16, active ? 0xc04040 : 0x8a8a96);
+            screen.Write(in glyphs, x + w.W - 14, y + 4, "x", 0xffffff);
+            let surface = SurfaceOf(in w);
+            let mut row = 0;
+            while (row < w.H) {
+                let mut column = 0;
+                while (column < w.W) {
+                    screen.Put(x + 1 + column, y + 25 + row, surface.Pixels[row * w.W + column].Copy());
+                    column += 1;
+                }
+                row += 1;
+            }
+            let mut dy = 0;
+            while (dy < 12) {
+                let mut dx = 0;
+                while (dx < 12) {
+                    if (dx + dy == 11 || dx + dy == 15 || dx + dy == 19) {
+                        screen.Put(x + 1 + w.W - 12 + dx, y + 25 + w.H - 12 + dy, 0x707884);
+                    }
+                    dx += 1;
+                }
+                dy += 1;
+            }
+        }
+        screen.Arrow(X, Y);
+        return screen.Pixels;
+    }
+}
+
+// A sequence for the compositor or for the check desktop.
+public class Service {
+    public bool Check;
+    public Vector<Event> Events;
+    public Service(bool check, Vector<Event> events) { Check = check; Events = events; }
+}
+
+// The sequences that compare every incremental path of the compositor to
+// a clean composition, by name, in order.
+public Vector<string> ServiceNames() => ["move past left edge", "minimize and zoom", "both hidden", "restore bounds",
+    "cancel and reuse", "close one", "close all", "private frame", "late frame", "crash while paused",
+    "crash after release"];
+
+// No input on the first connection is consumed during this sequence.
+// More than two queues of consecutive moves fit by coalescing. Preserve
+// the release, drag the grip twice, switch to the form, then resume.
+Script Stalled(bool resume) {
+    let mut s = Script();
+    s.Keys("s"); s.Drag(278, 190, 746, 62); s.Pointer(270, 220, 1);
+    let mut i = 0;
+    while (i < 80) { s.Pointer(270 + i, 220, 1); i += 1; }
+    s.Pointer(350, 220, 0);
+    s.Drag(419, 291, 444, 308); s.Drag(444, 308, 472, 322); s.Click(144, 93); s.Keys("Amy");
+    if (resume) { s.Click(794, 62); s.Keys("r"); }
+    return s;
+}
+
+public Service ServiceNamed(string name) {
+    let mut s = Script();
+    let mut check = true;
+    if (name == "move past left edge") {
+        check = false;
+        s.Drag(300, 90, 38, 64);
+    } else if (name == "minimize and zoom") {
+        check = false;
+        s.Key(MinimizeKey()); s.Keys("A"); s.Key(RestoreKey()); s.Key(MaximizeKey());
+    } else if (name == "both hidden") {
+        check = false;
+        s.Click(648, 332); s.Key(MinimizeKey());
+    } else if (name == "restore bounds") {
+        check = false;
+        s.Click(669, 332); s.Click(448, 12); s.Key(SwitchKey()); s.Keys("A");
+    } else if (name == "cancel and reuse") {
+        s.Key(CloseKey()); s.Keys("nnn");
+    } else if (name == "close one") {
+        s.Key(CloseKey()); s.Key(CloseKey());
+    } else if (name == "close all") {
+        s.Key(CloseKey()); s.Key(CloseKey()); s.Key(CloseKey()); s.Key(CloseKey());
+        return Service(true, s.Events);
+    } else if (name == "private frame") {
+        s = Stalled(false);
+        s.Click(264, 154);
+    } else if (name == "late frame") {
+        s = Stalled(true);
+        s.Click(264, 154);
+    } else if (name == "crash while paused") {
+        s = Stalled(false);
+        s.Click(794, 62); s.Keys("xJo");
+    } else if (name == "crash after release") {
+        s = Stalled(true);
+        s.Click(264, 154); s.Keys("xJo");
+    } else {
+        fail ModelError($"no window service sequence named {name}");
+    }
+    s.End();
+    return Service(check, s.Events);
+}
+
+// The names of the compositor's sessions, in order.
+public Vector<string> WindowsSessions() => ["focus", "move", "crash", "close"];
+
+public Vector<Event> WindowsSession(string name) {
+    let mut s = Script();
+    if (name == "focus") {
+        // The tally starts on top and has the keys. A click on the form's title
+        // raises it and gives it the keys; a click in the tally gives them back.
+        s.Keys("ab"); s.Click(200, 90); s.Keys("Zoe"); s.Click(600, 400); s.Keys("c"); s.End();
+    } else if (name == "move") {
+        // Move the form by its title, resize the tally by its grip, then move it
+        // partly off the screen.
+        s.Drag(200, 90, 300, 150); s.Drag(695, 507, 760, 560); s.Drag(500, 330, 950, 330); s.Keys("q"); s.End();
+    } else if (name == "crash") {
+        // The tally crashes; the form goes on with the keys and the pointer.
+        s.Keys("x"); s.Click(600, 478); s.Keys("Ada"); s.Click(150, 260); s.Click(120, 309); s.End();
+    } else if (name == "close") {
+        // The tally's close box closes it; the form orders and ends, and with no
+        // window left the compositor ends too.
+        s.Click(689, 333); s.Keys("Ada"); s.Key(EnterKey());
+    } else {
+        fail ModelError($"no windows session named {name}");
+    }
+    return s.Events;
+}
+
+// The compositor, or the check desktop, after the events. An end event
+// stops the sequence.
+public Compositor WindowsRun(bool check, in Vector<Event> events) {
+    let mut compositor = Compositor(check);
+    foreach (event in events) {
+        compositor.Take(event.Copy());
+        if (event.Kind == EndKind()) { break; }
+    }
+    return compositor;
+}
+
+// What the programs and the shell print, and the hash of the last frame.
+public Prediction WindowsExpected(bool check, in Vector<Event> events) {
+    let c = WindowsRun(check, in events);
+    return Prediction($"{c.Printed}{c.Report()}", FrameHash(in c.Frame()));
+}

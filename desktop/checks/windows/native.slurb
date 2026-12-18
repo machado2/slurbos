@@ -1,0 +1,174 @@
+module Host;
+
+// What the desktop checks need from Windows beyond the host library:
+// programs started hidden or on another desktop with their process id
+// known, and the windows of such a program. This file needs talk.slurb
+// and the library user32.
+
+extern "native" long FindWindowExW(long parent, long after, long kind, long title);
+extern "native" int GetWindowThreadProcessId(long window, long process);
+extern "native" int GetClientRect(long window, long bounds);
+extern "native" int GetWindowTextW(long window, long text, int size);
+extern "native" int GetClassNameW(long window, long text, int size);
+extern "native" int PostMessageW(long window, int message, long w, long l);
+extern "native" int GetDpiForWindow(long window);
+extern "native" int SetProcessDpiAwarenessContext(long context);
+extern "native" int IsWindowVisible(long window);
+
+// How a program is started. The process id is known once it runs.
+public class Launching {
+    public string Folder;       // Where it runs, or nothing for this folder.
+    public bool Hidden;         // Its first window is not shown.
+    public bool Silent;         // It gets no console window of its own.
+    public string Desktop;      // The desktop its windows open on, or nothing for this one.
+    public bool Input;          // This program holds its input.
+    public bool Output;         // This program holds its output.
+    public string Errors;       // The file its errors go to, or nothing for ours.
+    public int Id;
+    public Launching(string folder) {
+        Folder = folder; Hidden = false; Silent = false; Desktop = ""; Input = false; Output = false; Errors = ""; Id = 0;
+    }
+}
+
+// Start a program. Streams this program does not hold stay as they are
+// in this process.
+public Conversation Launch(in Vector<string> command, ref Launching how) {
+    let mut line = "";
+    foreach (part in command) { line = line == "" ? Quoted(part) : $"{line} {Quoted(part)}"; }
+    let text = Wide(line);
+    let place = Wide(how.Folder == "" ? "." : how.Folder);
+    let desktop = Wide(how.Desktop == "" ? "." : how.Desktop);
+    let startup = Block(104);
+    let information = Block(24);
+    let down = Block(8);
+    let up = Block(8);
+    let redirected = how.Input || how.Output || how.Errors != "";
+    let mut theirInput = -1;
+    let mut ourInput = -1;
+    let mut ourOutput = -1;
+    let mut theirOutput = -1;
+    unsafe {
+        // Binary pipes. The ends this program keeps must not reach a child.
+        if (how.Input) {
+            if (_pipe(down.Data, 65536, 32768) != 0) { fail HostError.Launch(command[0].Copy()); }
+            theirInput = *((int*)down.Data);
+            ourInput = *((int*)(down.Data + 4));
+            SetHandleInformation(_get_osfhandle(ourInput), 1, 0);
+        }
+        if (how.Output) {
+            if (_pipe(up.Data, 65536, 32768) != 0) { fail HostError.Launch(command[0].Copy()); }
+            ourOutput = *((int*)up.Data);
+            theirOutput = *((int*)(up.Data + 4));
+            SetHandleInformation(_get_osfhandle(ourOutput), 1, 0);
+        }
+        let report = Stream(how.Errors, true, -12);
+        *((int*)startup.Data) = 104;
+        if (how.Desktop != "") { *((long*)(startup.Data + 16)) = desktop.Data; }
+        // The show command stays zero, which hides the window.
+        let mut flags = how.Hidden ? 1 : 0;
+        if (redirected) {
+            flags = flags | 256;
+            *((long*)(startup.Data + 80)) = how.Input ? _get_osfhandle(theirInput) : GetStdHandle(-10);
+            *((long*)(startup.Data + 88)) = how.Output ? _get_osfhandle(theirOutput) : GetStdHandle(-11);
+            *((long*)(startup.Data + 96)) = report;
+        }
+        *((int*)(startup.Data + 60)) = flags;
+        let mut home: long = 0;
+        if (how.Folder != "") { home = place.Data; }
+        let started = CreateProcessW(0, text.Data, 0, 0, redirected ? 1 : 0, how.Silent ? 0x08000000 : 0, 0, home,
+                                     startup.Data, information.Data);
+        if (theirInput >= 0) { _close(theirInput); }
+        if (theirOutput >= 0) { _close(theirOutput); }
+        if (how.Errors != "") { CloseHandle(report); }
+        if (started == 0) {
+            if (ourInput >= 0) { _close(ourInput); }
+            if (ourOutput >= 0) { _close(ourOutput); }
+            fail HostError.Launch(command[0].Copy());
+        }
+        CloseHandle(*((long*)(information.Data + 8)));
+        how.Id = *((int*)(information.Data + 16));
+        return Conversation(*((long*)information.Data), ourInput, ourOutput);
+    }
+}
+
+// The process that made a window.
+public int WindowOwner(long window) {
+    let id = Block(4);
+    unsafe {
+        GetWindowThreadProcessId(window, id.Data);
+        return *((int*)id.Data);
+    }
+}
+
+// The next window after one among the children of a parent, or among the
+// top-level windows of this thread's desktop for no parent. Zero starts
+// and ends the list.
+public long NextWindow(long parent, long after) {
+    unsafe { return FindWindowExW(parent, after, 0, 0); }
+}
+
+// A top-level window of a class that a process made, or 0. A title
+// narrows the search to windows that have it.
+public long WindowOf(int process, string kind, string title) {
+    let name = Wide(kind);
+    let wanted = Wide(title == "" ? "." : title);
+    let mut caption: long = 0;
+    if (title != "") { caption = wanted.Data; }
+    let mut window: long = 0;
+    while (true) {
+        unsafe { window = FindWindowExW(0, window, name.Data, caption); }
+        if (window == 0 || WindowOwner(window) == process) { return window; }
+    }
+    return 0;
+}
+
+public string WindowTitle(long window) {
+    let text = Block(1024);
+    unsafe { GetWindowTextW(window, text.Data, 512); }
+    return Narrow(text.Data);
+}
+
+public string WindowClass(long window) {
+    let text = Block(1024);
+    unsafe { GetClassNameW(window, text.Data, 512); }
+    return Narrow(text.Data);
+}
+
+public bool WindowVisible(long window) {
+    unsafe { return IsWindowVisible(window) != 0; }
+}
+
+public int WindowDpi(long window) {
+    unsafe { return GetDpiForWindow(window); }
+}
+
+// The width of a window's client area in pixels, or -1 without one.
+public int ClientWidth(long window) {
+    let bounds = Block(16);
+    unsafe {
+        if (GetClientRect(window, bounds.Data) == 0) { return -1; }
+        return *((int*)(bounds.Data + 8));
+    }
+}
+
+// Put a message in a window's queue. False when the window refuses it.
+public bool PostTo(long window, int message, long w, long l) {
+    unsafe { return PostMessageW(window, message, w, l) != 0; }
+}
+
+// Sizes and positions are in real pixels on every monitor after this.
+public void AwareOfDpi() {
+    unsafe { SetProcessDpiAwarenessContext(-4); }
+}
+
+// Symbolic links and a limit on the size of the files a program writes
+// are checked on Linux only.
+public void SymbolicLink(string target, string path) {
+    fail HostError.File(path);
+}
+
+public string LinkTarget(string path) => "";
+
+public int RunLimited(in Vector<string> command, int limit, long most) {
+    fail HostError.Launch(command[0].Copy());
+}

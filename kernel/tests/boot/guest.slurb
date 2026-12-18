@@ -1,0 +1,265 @@
+// A disposable guest through its serial console and its visible screen:
+// shell commands, pictures of the screen until they show what is
+// expected, and keys and pointer reports through VNC.
+module Rig;
+import Host.ReadFile;
+import Host.Micros;
+import Host.Bytes;
+import Models.ReadPng;
+import Models.Image;
+import Models.Centred;
+import Models.Centre;
+
+// The pixel at x, y of a 1024 by 768 picture.
+public int At(in Vector<int> p, int x, int y) => p[y * 1024 + x].Copy();
+
+// Whether a colour occurs in the rows from top up to bottom, between the
+// columns from left up to right.
+public bool Occurs(in Vector<int> p, int colour, int left, int right, int top, int bottom) {
+    let mut y = top;
+    while (y < bottom) {
+        let mut at = y * 1024 + left;
+        let end = y * 1024 + right;
+        while (at < end) {
+            if (p[at] == colour) { return true; }
+            at += 1;
+        }
+        y += 1;
+    }
+    return false;
+}
+
+// How many pixels of that part have the colour.
+public int CountIn(in Vector<int> p, int colour, int left, int right, int top, int bottom) {
+    let mut count = 0;
+    let mut y = top;
+    while (y < bottom) {
+        let mut at = y * 1024 + left;
+        let end = y * 1024 + right;
+        while (at < end) {
+            if (p[at] == colour) { count += 1; }
+            at += 1;
+        }
+        y += 1;
+    }
+    return count;
+}
+
+// How many pixels of the whole picture have the colour.
+public int CountOf(in Vector<int> p, int colour) {
+    let mut count = 0;
+    foreach (value in p) {
+        if (value == colour) { count += 1; }
+    }
+    return count;
+}
+
+// The pixels of a part, row by row. With a step above one, every
+// step-th row from the top one.
+public Vector<int> Area(in Vector<int> p, int left, int right, int top, int bottom, int step) {
+    let mut out = Vector<int>();
+    let mut y = top;
+    while (y < bottom) {
+        let mut at = y * 1024 + left;
+        let end = y * 1024 + right;
+        while (at < end) { out.Add(p[at].Copy()); at += 1; }
+        y += step;
+    }
+    return out;
+}
+
+// How many rows of the given width differ between two parts.
+public int RowsChanged(in Vector<int> a, in Vector<int> b, int width) {
+    let mut changed = 0;
+    let mut row = 0;
+    while ((row + 1) * width <= a.Count && (row + 1) * width <= b.Count) {
+        let mut i = row * width;
+        let end = i + width;
+        while (i < end) {
+            if (a[i] != b[i]) { changed += 1; break; }
+            i += 1;
+        }
+        row += 1;
+    }
+    return changed;
+}
+
+// How many different colours a row of a part holds.
+public int Colours(in Vector<int> part, int width, int row) {
+    let mut seen = Vector<int>();
+    let mut i = row * width;
+    while (i < (row + 1) * width) {
+        let value = part[i].Copy();
+        let mut known = false;
+        foreach (other in seen) {
+            if (other == value) { known = true; }
+        }
+        if (!known) { seen.Add(value); }
+        i += 1;
+    }
+    return seen.Count;
+}
+
+// Whether two pictures agree in the rows from top up to bottom.
+public bool SameRows(in Vector<int> a, in Vector<int> b, int top, int bottom) {
+    let mut at = top * 1024;
+    while (at < bottom * 1024) {
+        if (a[at] != b[at]) { return false; }
+        at += 1;
+    }
+    return true;
+}
+
+// The 1024 by 768 pixels in the middle of a PNG file.
+public Vector<int> Middle(string path) {
+    let image = ReadPng(path);
+    return Centred(image.Width, image.Height, in image.Pixels).Inner.Clone();
+}
+
+// A picture of the screen that is taken again until it shows what a
+// session waits for.
+public class Shot {
+    public string Saved;
+    public long Deadline;
+    public Vector<int> Pixels;
+    // More for the message when the wait runs out.
+    public string Note;
+    public Shot(string file, long deadline, Vector<int> pixels) {
+        Saved = file; Deadline = deadline; Pixels = pixels; Note = "";
+    }
+}
+
+public class Guest {
+    public Machine Vm;
+    public string Log;
+    // Pictures are named with this prefix.
+    public string Prefix;
+    // Seconds a picture may take to show what is expected, and the
+    // milliseconds between two pictures.
+    public int Limit;
+    public int Wait;
+    // Milliseconds after a key, a key with Ctrl, each pointer report of a
+    // click and each typed character.
+    public int KeyPause;
+    public int ControlPause;
+    public int ClickPause;
+    public int TypePause;
+    public Vnc Dev;
+    // Where the log ended when the desktop started.
+    public int Before;
+    public Guest(Machine vm, string prefix) {
+        Log = vm.SerialLog();
+        Vm = vm; Prefix = prefix; Limit = 30; Wait = 250;
+        KeyPause = 0; ControlPause = 200; ClickPause = 130; TypePause = 100;
+        Dev = Vnc(); Before = 0;
+    }
+    // Wait for the first prompt of the shell.
+    public void Ready() { Await(Log, $"{MarkText()}> ", 120, 0); }
+    public int Mark() => Size(Log);
+    public void Send(string line) { Vm.Send(line); }
+    // A shell command and all the log holds from it up to the next prompt.
+    public string Command(string line) {
+        let before = Size(Log);
+        Vm.Send(line);
+        Await(Log, "\n> ", 30, before);
+        return Said(Log, before);
+    }
+    // A command that asks for a code, twice unless it signs in.
+    public string Coded(string line, string code) {
+        let before = Size(Log);
+        Vm.Send(line);
+        Await(Log, "Code: ", 10, before);
+        Vm.Send(code);
+        if (!line.StartsWith("login ")) {
+            Await(Log, "Repeat code: ", 10, before);
+            Vm.Send(code);
+        }
+        Await(Log, "\n> ", 30, before);
+        return Said(Log, before);
+    }
+    // An operator and the user ana, who signs in.
+    public void Account() {
+        Expect(Coded("setowner op", "5930").Contains("enabled"), "setowner op");
+        Expect(Coded("adduser ana", "6102").Contains("added"), "adduser ana");
+        _ = Command("lock");
+        Expect(Coded("login ana", "6102").Contains("signed in as ana"), "login ana");
+    }
+    public mut void Connect() { Dev.Open(VncPort()); }
+    // Start the desktop from the shell and connect to the screen.
+    public mut void Desktop() {
+        Before = Size(Log);
+        Vm.Send("desktop");
+        Dev.Open(VncPort());
+    }
+    // Disconnect and wait until the desktop has ended.
+    public mut void Leave() {
+        Dev.Close();
+        Await(Log, "desktop 0\n> ", 30, Before);
+    }
+    public mut void Close() { Dev.Close(); }
+    public string PictureFile(string name) => Vm.Place($"{Prefix}-{name}.png");
+    // The middle of a picture of the screen, kept under the name.
+    public Vector<int> Picture(string name) {
+        let file = PictureFile(name);
+        Vm.Screenshot(file);
+        return Middle(file);
+    }
+    // A first picture that may be taken again for some seconds.
+    public Shot LookFor(string name, int seconds) {
+        let file = PictureFile(name);
+        let deadline = After(seconds);
+        Vm.Screenshot(file);
+        return Shot(file, deadline, Middle(file));
+    }
+    public Shot Look(string name) => LookFor(name, Limit);
+    // The picture did not show what is expected: take it again, unless
+    // the time is up or the shell is back at its prompt.
+    public void Again(ref Shot shot) {
+        let log = Log(Log);
+        if (Micros() >= shot.Deadline || EndsWith(in log, in Bytes("> "))) {
+            let note = shot.Note == "" ? "" : $"{shot.Note}, ";
+            fail Failure("AssertionError", $"({shot.Saved}, {note}{Ending(in log, 180)})");
+        }
+        Timer.Sleep(Wait);
+        Vm.Screenshot(shot.Saved.Copy());
+        shot.Pixels = Middle(shot.Saved.Copy());
+    }
+    public mut void Move(int x, int y, int buttons) { Dev.Pointer(x, y, buttons); }
+    // A key in the console's codes.
+    public mut void Press(int code) {
+        Dev.Press(code);
+        Timer.Sleep(KeyPause);
+    }
+    // The first character of the text as a key.
+    public mut void Tap(string key) { Press((int)Bytes(key)[0]); }
+    public mut void Ctrl(string key) {
+        Dev.Control(key, false);
+        Timer.Sleep(ControlPause);
+    }
+    public mut void CtrlShift(string key) {
+        Dev.Control(key, true);
+        Timer.Sleep(ControlPause);
+    }
+    // Move there, press and release the left button and move away.
+    public mut void Click(int x, int y) {
+        Dev.Pointer(x, y, 0);
+        Timer.Sleep(ClickPause);
+        Dev.Pointer(x, y, 1);
+        Timer.Sleep(ClickPause);
+        Dev.Pointer(x, y, 0);
+        Timer.Sleep(ClickPause);
+        Dev.Pointer(3, 3, 0);
+        Timer.Sleep(ClickPause);
+    }
+    // Every character as a key, a line end as Enter.
+    public mut void Write(string text) {
+        foreach (b in text.Utf8Bytes()) {
+            Dev.Press(b == 10 ? 13 : (int)b);
+            Timer.Sleep(TypePause);
+        }
+    }
+    public void Halt() {
+        Vm.Send("halt");
+        Await(Log, "halted\n", 10, 0);
+    }
+}

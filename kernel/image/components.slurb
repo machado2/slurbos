@@ -1,0 +1,485 @@
+// Build relocatable, synchronous x64 SlurbOS modules from Slurb sources.
+//
+// No ELF or host loader is present on the guest. Each cross-module call
+// uses one checked rel32 jump slot. The compiler supplies both the callable
+// signature and the suspension effect that the caller compiled against.
+module Image;
+import Host.Stop;
+import Host.Under;
+import Host.Compiler;
+import Host.Tool;
+import Host.Capture;
+import Host.Outcome;
+import Host.Combine;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Append;
+import Host.Picked;
+import Host.Pieces;
+import Host.Head;
+import Host.Rest;
+import Host.Tail;
+import Host.Length;
+import Host.Digits;
+import Host.Number;
+import Host.Table;
+import Host.Names;
+import Host.Unsigned;
+import Host.PutInteger;
+import Host.PutAll;
+import Host.PutName;
+import Host.Cut;
+import Host.ZeroEnded;
+import Guest.Palette;
+import Guest.PackageSet;
+import Guest.Package;
+import Guest.Entries;
+import Guest.Requirements;
+import Host.Json;
+
+// The modules the system itself provides.
+bool Protected(string name) => name == "Platform" || name == "User" || name == "Channel" || name == "Console";
+
+bool WordByte(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+
+// Whether a text is one or more letters, digits and underscores.
+bool Word(string text) {
+    let mut any = false;
+    foreach (b in text.Utf8Bytes()) {
+        if (!WordByte((int)b)) { return false; }
+        any = true;
+    }
+    return any;
+}
+
+// Whether a line starts with a word that ends there.
+bool Begins(string line, string word) {
+    if (!line.StartsWith(word)) { return false; }
+    let data = Bytes(line);
+    let end = Length(word);
+    return end == data.Count || !WordByte((int)data[end].Copy());
+}
+
+// A name the guest accepts for a module or a function: a letter or an
+// underscore, then letters, digits and underscores, 31 bytes at most.
+public string Ident(string name) {
+    let data = Bytes(name);
+    let mut valid = data.Count >= 1 && data.Count <= 31;
+    let mut i = 0;
+    while (valid && i < data.Count) {
+        let c = (int)data[i].Copy();
+        if (!WordByte(c) || (i == 0 && c >= 48 && c <= 57)) { valid = false; }
+        i += 1;
+    }
+    if (!valid) { fail Stop($"unsupported SlurbOS component identifier '{name}'"); }
+    return name;
+}
+
+// Stack16 parameter types, 0 for none or up to eight of 1, 2 and 3, then
+// an optional result: > and one of 2, 3 and 5.
+bool StackTypes(string types) {
+    let data = Bytes(types);
+    let mut end = data.Count;
+    if (end >= 2 && data[end - 2] == 62) {
+        if (data[end - 1] != 50 && data[end - 1] != 51 && data[end - 1] != 53) { return false; }
+        end -= 2;
+    }
+    if (end == 1 && data[0] == 48) { return true; }
+    if (end < 1 || end > 8) { return false; }
+    let mut i = 0;
+    while (i < end) {
+        if (data[i] < 49 || data[i] > 51) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// One 96-byte symbol record: two names of 32 bytes, 16 bytes of types and
+// four 32-bit numbers.
+public void PutSymbol(ref Vector<byte> out, string unit, string member, string types, int effect, int place, int release,
+    int value) {
+    PutName(ref out, unit, 32);
+    PutName(ref out, member, 32);
+    PutName(ref out, types, 16);
+    PutInteger(ref out, effect, 4);
+    PutInteger(ref out, place, 4);
+    PutInteger(ref out, release, 4);
+    PutInteger(ref out, value, 4);
+}
+
+// The record of an exported or imported function Module.Name: its stack16
+// types, whether it may suspend, where its library comes from (see
+// OriginOf) and its offset in the component.
+public Vector<byte> SymbolRecord(string name, string types, int effect, int place, int release, int offset) {
+    let parts = Pieces(name, (int)'.');
+    if (parts.Count != 2) { fail Stop($"{name}: expected Module.Function"); }
+    if (!StackTypes(types)) { fail Stop($"{name} requires unsupported stack16 types {types}"); }
+    let mut record = Vector<byte>();
+    PutSymbol(ref record, Ident(parts[0].Copy()), Ident(parts[1].Copy()), types, effect, place, release, offset);
+    return record;
+}
+
+// The two transport sums of a component file, over everything but its
+// magic and the sums themselves, as the four bytes stored at offset 24.
+public Vector<byte> Checksum(in Vector<byte> data) {
+    let mut a = 1;
+    let mut b = 0;
+    let mut i = 4;
+    while (i < data.Count) {
+        if (i < 24 || i >= 28) {
+            a = (a + (int)data[i].Copy()) % 65521;
+            b = (b + a) % 65521;
+        }
+        i += 1;
+    }
+    let mut sums = Vector<byte>();
+    PutInteger(ref sums, a, 2);
+    PutInteger(ref sums, b, 2);
+    return sums;
+}
+
+// Store the sums of a finished component file in it.
+public void Seal(ref Vector<byte> data) {
+    let sums = Checksum(in data);
+    let mut i = 0;
+    while (i < 4) { data.Set(24 + i, sums[i].Copy()); i += 1; }
+}
+
+// A stack16 component file: an SLL1 library, or an SLX2 application when
+// it has an entry. The exports and imports are symbol records; entry and
+// init are offsets in the code, or -1 for none.
+public Vector<byte> ComponentFile(string unit, in Vector<byte> code, in Vector<Vector<byte>> exports,
+    in Vector<Vector<byte>> imports, int entry, int init, int stack, int heap) {
+    if (code.Count == 0 || exports.Count == 0 || exports.Count + imports.Count > 384) {
+        fail Stop("empty module or too many contracts");
+    }
+    let mut table = Vector<byte>();
+    foreach (record in exports) { PutAll(ref table, in record); }
+    foreach (record in imports) { PutAll(ref table, in record); }
+    let total = 80 + table.Count + code.Count;
+    if (total > 4194304) { fail Stop("module exceeds 4 MiB"); }
+    let mut data = Bytes(entry < 0 ? "SLL1" : "SLX2");
+    data.Reserve(total);
+    PutInteger(ref data, total, 4);
+    PutInteger(ref data, entry, 4);
+    PutInteger(ref data, init, 4);
+    PutInteger(ref data, stack, 4);
+    PutInteger(ref data, heap, 4);
+    PutInteger(ref data, 0, 4);
+    Append(ref data, "S641");
+    PutName(ref data, Ident(unit), 32);
+    PutInteger(ref data, exports.Count, 4);
+    PutInteger(ref data, imports.Count, 4);
+    PutInteger(ref data, code.Count, 4);
+    PutInteger(ref data, 0, 4);
+    PutAll(ref data, in table);
+    PutAll(ref data, in code);
+    Seal(ref data);
+    return data;
+}
+
+// Where a client takes a library from: 0 ordinary, 1 private, 2 system,
+// or 3 shared with the release it was built against.
+public class Origin : Copy {
+    public int Place;
+    public int Release;
+    public Origin(int place, int release) { Place = place; Release = release; }
+}
+
+// The origin a hint names: ordinary, private, system or shared/N.
+public Origin OriginOf(string hint) {
+    if (hint.StartsWith("shared/")) {
+        let release = Number(Tail(hint, 7));
+        if (release >= 1 && release <= 2147483647) { return Origin(3, (int)release); }
+    }
+    if (hint == "ordinary") { return Origin(0, 0); }
+    if (hint == "private") { return Origin(1, 0); }
+    if (hint == "system") { return Origin(2, 0); }
+    fail Stop($"unknown library origin '{hint}'");
+}
+
+// Functions by name in the order first seen, each with its stack16
+// signature and whether it may suspend.
+class Contracts {
+    public Vector<string> Labels;
+    public Vector<string> Signatures;
+    public Vector<int> Effects;
+    Dictionary<string, int> index;
+    public Contracts() {
+        Labels = Vector<string>(); Signatures = Vector<string>(); Effects = Vector<int>();
+        index = Dictionary<string, int>();
+    }
+    public int Find(string name) => index.Get(name) ?? -1;
+    public mut void Add(string name, string signature, int effect) {
+        index.Insert(name, Labels.Count);
+        Labels.Add(name);
+        Signatures.Add(signature);
+        Effects.Add(effect);
+    }
+}
+
+// The suspension effect the compiler recorded under a key: 0 or 1.
+int Flag(in Table table, string key, string what) {
+    if (!table.Has(key)) { fail Stop($"{what}: no compiler record of its effect"); }
+    return table.Or(key, "0") == "1" ? 1 : 0;
+}
+
+// Build one stack16 component from a Slurb source: a library, or an
+// application that starts at Main with the given stack and heap pages. The
+// origins give a hint per imported module, for the modules that are not
+// ordinary; the effects name imported functions that may suspend. Work
+// receives the assembly and the flat binary.
+public Vector<byte> Component(string source, string work, bool application, in Table origins, int stack, int heap,
+    in Vector<string> effects) {
+    MakeFolders(work);
+    let mut input = Vector<byte>();
+    foreach (name in effects) { Append(ref input, $"#effect {name}\n"); }
+    PutAll(ref input, in ReadFile(source));
+    let answer = Capture(in [Compiler()], "", in input, 30000);
+    if (answer.Expired()) { fail Stop($"{source}: the compiler took longer than 30 s"); }
+    if (answer.Status != 0) { fail Stop($"{source}: {answer.Complained()}"); }
+    let mut unit = "";
+    let mut headers = 0;
+    let mut nodes = Table();
+    let mut suspend = Table();
+    let mut used = Table();
+    let mut contracts = Vector<string>();
+    foreach (line in Picked(in answer.Output, in ["sl_header ", "sl_static", "sl_layout", "sl_native", "sl_init",
+        "; md function ", "; md effect ", "sl_uses ", "sl_export ", "sl_import "])) {
+        if (line.StartsWith("sl_header ")) {
+            if (Word(Tail(line.Copy(), 10))) { unit = Tail(line.Copy(), 10); headers += 1; }
+        } else if (line.StartsWith("; md function ")) {
+            let words = Pieces(Tail(line.Copy(), 14), 32);
+            if (words.Count >= 3 && words[0] != "" && Digits(words[1].Copy())) { nodes.Set(words[0].Copy(), words[1].Copy()); }
+        } else if (line.StartsWith("; md effect ")) {
+            let words = Pieces(Tail(line.Copy(), 12), 32);
+            if (words.Count == 2 && Digits(words[0].Copy()) && (words[1] == "0" || words[1] == "1")) {
+                suspend.Set(words[0].Copy(), words[1].Copy());
+            }
+        } else if (line.StartsWith("sl_uses ")) {
+            let name = Head(Tail(line.Copy(), 8), (int)',');
+            let effect = Rest(Tail(line.Copy(), 8), (int)',');
+            if (name != "" && (effect == "0" || effect == "1")) { used.Set(name, effect); }
+        } else if (line.StartsWith("sl_export ") || line.StartsWith("sl_import ")) {
+            contracts.Add(line.Copy());
+        } else {
+            foreach (word in ["sl_static", "sl_layout", "sl_native", "sl_init"]) {
+                if (Begins(line.Copy(), word.Copy())) {
+                    fail Stop("the read-only module profile does not support writable statics or native imports");
+                }
+            }
+        }
+    }
+    if (headers != 1) { fail Stop($"{source}: expected one module"); }
+    if (Protected(unit)) { fail Stop($"reserved module {unit}"); }
+    _ = Ident(unit);
+    let mut exports = Contracts();
+    let mut imports = Contracts();
+    foreach (line in contracts) {
+        let fields = Pieces(Tail(line.Copy(), 10), (int)',');
+        if (fields.Count < 2) { fail Stop($"{source}: invalid compiler record {line}"); }
+        let name = fields[0].Copy();
+        let plain = fields.Count == 2 || (fields.Count == 3 && fields[2] == "1");
+        let signature = plain ? fields[1].Copy() : $"{fields[1]}>{fields[2]}";
+        if (line.StartsWith("sl_export ")) {
+            if (exports.Find(name) >= 0 || !name.StartsWith($"{unit}.")) { fail Stop($"invalid export {name}"); }
+            if (!nodes.Has(name)) { fail Stop($"{name}: no compiler record of its effect"); }
+            exports.Add(name, signature, Flag(in suspend, nodes.Or(name, ""), name));
+        } else {
+            let effect = name != "Console.Print" ? Flag(in used, name, name) : 0;
+            let known = imports.Find(name);
+            if (known < 0) {
+                imports.Add(name, signature, effect);
+            } else if (imports.Signatures[known] != signature || imports.Effects[known] != effect) {
+                fail Stop($"conflicting imports of {name}");
+            }
+        }
+    }
+    let mut homes = Names();
+    foreach (name in imports.Labels) { homes.Add(Head(name.Copy(), (int)'.')); }
+    foreach (home in origins.Keys) {
+        if (!homes.Has(home.Copy()) || Protected(home.Copy())) { fail Stop("origin hint for an absent or protected import"); }
+    }
+    // Place one thunk per distinct imported symbol. Keep the offset
+    // directory out of the actual file. NASM resolves all local labels.
+    let mut names = exports.Labels.Clone();
+    foreach (name in imports.Labels) { names.Add(name.Copy()); }
+    let mut body = Bytes("bits 64\ndefault rel\nsection .text\ncomponent_start:\n");
+    PutAll(ref body, in answer.Output);
+    Append(ref body, "\nsection .text\nsl_Platform.Abort: ud2\n");
+    foreach (name in imports.Labels) { Append(ref body, $"sl_{name}: db 0xe9\ndd 0\n"); }
+    Append(ref body, "section .offsets align=1\ndb \"SOFF\"\n");
+    foreach (name in names) { Append(ref body, $"dd sl_{name} - component_start\n"); }
+    let assembly = Combine(work, "unit.asm");
+    WriteFile(assembly, in body);
+    let binary = Combine(work, "unit.bin");
+    Tool(in ["nasm", "-Werror", "-f", "bin", "-I", $"{Under("compiler/mvp")}/", "-DTARGET='user-x64'", "-o", binary,
+        assembly], "");
+    let image = ReadFile(binary);
+    let limit = image.Count - 4 * (1 + names.Count);
+    if (limit <= 0 || image[limit] != 83 || image[limit + 1] != 79 || image[limit + 2] != 70 || image[limit + 3] != 70) {
+        fail Stop("missing offset directory");
+    }
+    let mut offsets = Vector<int>();
+    let mut i = 0;
+    while (i < names.Count) {
+        let offset = Unsigned(in image, limit + 4 + 4 * i, 4);
+        if (offset >= limit) { fail Stop("export or import outside module"); }
+        offsets.Add((int)offset);
+        i += 1;
+    }
+    let first = exports.Labels.Count;
+    i = 0;
+    while (i < imports.Labels.Count) {
+        let at = offsets[first + i].Copy();
+        if (at + 5 > limit || image[at] != 233 || image[at + 1] != 0 || image[at + 2] != 0 || image[at + 3] != 0 ||
+            image[at + 4] != 0) { fail Stop($"invalid call slot {imports.Labels[i]}"); }
+        i += 1;
+    }
+    let mut entry = -1;
+    let mut init = -1;
+    foreach (key in ["Main", "Init"]) {
+        let at = exports.Find($"{unit}.{key}");
+        if (key == "Main" ? !application : at < 0) { continue; }
+        if (at < 0 || exports.Signatures[at] != "0" || exports.Effects[at] != 0) {
+            fail Stop($"expected synchronous int {unit}.{key}()");
+        }
+        if (key == "Main") { entry = offsets[at].Copy(); } else { init = offsets[at].Copy(); }
+    }
+    let mut open = Vector<Vector<byte>>();
+    i = 0;
+    while (i < exports.Labels.Count) {
+        open.Add(SymbolRecord(exports.Labels[i].Copy(), exports.Signatures[i].Copy(), exports.Effects[i].Copy(), 0, 0,
+            offsets[i].Copy()));
+        i += 1;
+    }
+    let mut required = Vector<Vector<byte>>();
+    i = 0;
+    while (i < imports.Labels.Count) {
+        let library = Head(imports.Labels[i].Copy(), (int)'.');
+        let hint = Protected(library) ? Origin(2, 0) : OriginOf(origins.Or(library, "ordinary"));
+        required.Add(SymbolRecord(imports.Labels[i].Copy(), imports.Signatures[i].Copy(), imports.Effects[i].Copy(),
+            hint.Place, hint.Release, offsets[first + i].Copy()));
+        i += 1;
+    }
+    return ComponentFile(unit, in Cut(in image, 0, limit), in open, in required, entry, init, application ? stack : 0,
+        application ? heap : 0);
+}
+
+// Files by name, in the order the names were first set.
+public class ComponentSet {
+    public Vector<string> Labels;
+    public Vector<Vector<byte>> Files;
+    public ComponentSet() { Labels = Vector<string>(); Files = Vector<Vector<byte>>(); }
+    public int Find(string name) {
+        let mut i = 0;
+        while (i < Labels.Count) {
+            if (Labels[i] == name) { return i; }
+            i += 1;
+        }
+        return -1;
+    }
+    public mut void Set(string name, Vector<byte> data) {
+        let at = Find(name);
+        if (at >= 0) { Files.Set(at, data); return; }
+        Labels.Add(name);
+        Files.Add(data);
+    }
+}
+
+// Publish the exact immutable syscall stubs built for the guest compiler:
+// the Console and User libraries, from the tool image and the directory of
+// calls at its end.
+public ComponentSet SystemComponents(in Vector<byte> kit) {
+    let directory = (int)Unsigned(in kit, kit.Count - 8, 4);
+    let mut console = Vector<Vector<byte>>();
+    let mut user = Vector<Vector<byte>>();
+    let mut at = directory;
+    while (kit[at] != 0) {
+        let entry = ZeroEnded(in kit, at);
+        let end = at + Length(entry);
+        let fields = Pieces(entry, (int)',');
+        if (fields.Count != 2) { fail Stop("invalid system call directory"); }
+        let name = fields[0].Copy();
+        let offset = Unsigned(in kit, end + 1, 4);
+        if (offset <= 0 || offset >= directory) { fail Stop($"system call {name} outside the tool image"); }
+        let record = SymbolRecord(name, fields[1].Copy(), 0, 0, 0, (int)offset);
+        let home = Head(name, (int)'.');
+        if (home == "Console") { console.Add(record); }
+        else if (home == "User") { user.Add(record); }
+        else { fail Stop($"system call {name} of an unknown module"); }
+        at = end + 5;
+    }
+    let code = Cut(in kit, 0, directory);
+    let none = Vector<Vector<byte>>();
+    let mut files = ComponentSet();
+    files.Set("Console", ComponentFile("Console", in code, in console, in none, -1, -1, 0, 0));
+    files.Set("User", ComponentFile("User", in code, in user, in none, -1, -1, 0, 0));
+    return files;
+}
+
+Table Hint(string library, string origin) {
+    let mut origins = Table();
+    origins.Set(library, origin);
+    return origins;
+}
+
+// Build the example components and the palette packages, write each as
+// <folder>/components/<name>/component and return the component archive
+// that follows the program directory of a boot volume. The folder holds
+// userkit.bin; the palette packages are built in the modules folder, with
+// their cache beside it.
+public Vector<byte> Examples(string folder, string modules) {
+    let work = Combine(folder, "components");
+    let mut files = SystemComponents(in ReadFile(Combine(folder, "userkit.bin")));
+    let sources = Under("programs/offline");
+    let none = Table();
+    let mut number = 0;
+    foreach (name in ["swatch", "picker", "settings", "legacy", "modern", "reject", "timeout", "ink", "copper", "tone",
+        "contrast", "system", "cycle", "delayed"]) {
+        // The delayed test module was compiled against an operation
+        // allowed to suspend. Even with the same parameters this is
+        // incompatible with Ink's synchronous Tone.Level contract.
+        let mut effects = Vector<string>();
+        if (name == "delayed") { effects.Add("User.Yield"); }
+        files.Set(name.Copy(), Component(Combine(sources, $"{name}.slurb"), Combine(work, name.Copy()), number < 7, in none, 8,
+            64, in effects));
+        number += 1;
+    }
+    let swatch = Combine(sources, "swatch.slurb");
+    let plain = Vector<string>();
+    files.Set("private", Component(swatch, Combine(work, "private"), true, in Hint("Ink", "private"), 8, 64, in plain));
+    files.Set("shared", Component(swatch, Combine(work, "shared"), true, in Hint("Ink", "shared/12"), 8, 64, in plain));
+    files.Set("syscolor", Component(swatch, Combine(work, "syscolor"), true, in Hint("Ink", "system"), 8, 64, in plain));
+    let built = Palette(modules);
+    let mut i = 0;
+    while (i < built.Labels.Count) {
+        files.Set(built.Labels[i].Copy(), built.Items[i].Encode(in none, built.Items[i].Handlers.Count > 0));
+        i += 1;
+    }
+    let palette = built.Find("Palette");
+    if (palette < 0) { fail Stop("the palette example has no Palette package"); }
+    files.Set("localpalette", built.Items[palette].Encode(in Hint("Toolkit", "private"), true));
+    files.Set("syspalette", built.Items[palette].Encode(in Hint("Toolkit", "system"), true));
+    // A separate archive after the fixed boot program directory keeps
+    // library objects out of the executable list and built-in job IDs.
+    let mut offset = 8 + 24 * files.Labels.Count;
+    let mut archive = Bytes("SLCP");
+    PutInteger(ref archive, files.Labels.Count, 4);
+    i = 0;
+    while (i < files.Labels.Count) {
+        let name = files.Labels[i].Copy();
+        if (Length(name) > 16) { fail Stop($"component name {name} is longer than 16 bytes"); }
+        MakeFolders(Combine(work, name));
+        WriteFile(Combine(Combine(work, name), "component"), in files.Files[i]);
+        PutName(ref archive, name, 16);
+        PutInteger(ref archive, offset, 4);
+        PutInteger(ref archive, files.Files[i].Count, 4);
+        offset += files.Files[i].Count;
+        i += 1;
+    }
+    foreach (data in files.Files) { PutAll(ref archive, in data); }
+    return archive;
+}

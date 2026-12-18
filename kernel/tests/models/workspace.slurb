@@ -1,0 +1,168 @@
+// Two independent clients in one SlurbOS workspace: complete frames from
+// final client states, independently of the compositor's damage tracking,
+// event routing and buffer exchanges.
+module Models;
+
+// What a workspace shows at the end of a scenario.
+public class WorkspaceView {
+    // The name typed into the form and the keys typed into the tally.
+    public string Name;
+    public string Typed;
+    // The client with the keys: 0 the form, 1 the tally.
+    public int Focused;
+    // Where the divider is.
+    public int Split;
+    // Whether the focused client has the whole screen.
+    public bool Expanded;
+    public int PointerX;
+    public int PointerY;
+    // The clients that still run, in tab order.
+    public Vector<int> Live;
+    // Whether the tally's first button has the focus.
+    public bool ClearFocus;
+    public WorkspaceView() {
+        Name = ""; Typed = ""; Focused = 0; Split = 512; Expanded = false;
+        PointerX = 512; PointerY = 384; Live = [0, 1]; ClearFocus = false;
+    }
+}
+
+void WorkspaceControl(ref Canvas surface, in Font font, int x, int width, string text, bool active) {
+    if (active) { surface.Fill(x, 740, width, 24, 0x33455a); }
+    surface.Write(in font, x + 10, 744, text, active ? 0xf4f7fa : 0x92a4b8);
+}
+
+Canvas WorkspaceContent(in Form form, in TallyWindow tally, in Font font, int client, int w) {
+    if (client == 0) { return form.Surface(w, 732); }
+    return tally.Surface(in font, w, 732);
+}
+
+// The hash of the frame the workspace leaves.
+public long WorkspaceHash(in WorkspaceView view) {
+    let font = Font();
+    let mut form = Form(true);
+    let mut tally = TallyWindow();
+    foreach (b in view.Name.Utf8Bytes()) { form.Take(KeyEvent((int)b)); }
+    foreach (b in view.Typed.Utf8Bytes()) { tally.Press((int)b); }
+    if (view.ClearFocus) { tally.Focus = 0; }
+    let mut surface = Canvas(1024, 768, 0x354659);
+    surface.Fill(0, 736, 1024, 32, 0x1a2939);
+    let pair = view.Live.Count == 2;
+    let mut tab = 0;
+    while (tab < view.Live.Count) {
+        let i = view.Live[tab].Copy();
+        let active = i == view.Focused;
+        let x = 6 + 232 * tab;
+        tab += 1;
+        if (active) { surface.Fill(x, 740, 228, 24, 0x0d6a65); }
+        surface.Write(in font, x + 10, 744, i == 0 ? "Coffee order" : "Tally", active ? 0xffffff : 0xb4c6d5);
+        if (view.Expanded && !active) { continue; }
+        let mut left = 0;
+        let mut right = 1024;
+        if (pair && !view.Expanded) {
+            if (i == 0) { right = view.Split - 3; } else { left = view.Split + 3; }
+        }
+        let w = right - left - 4;
+        surface.Fill(left, 0, w + 4, 736, active ? 0x28b9a4 : 0x647a8f);
+        let inner = WorkspaceContent(in form, in tally, in font, i, w);
+        let mut row = 0;
+        while (row < 732) {
+            let first = (row + 2) * 1024 + left + 2;
+            let mut column = 0;
+            while (column < w) {
+                surface.Pixels.Set(first + column, inner.Pixels[row * w + column].Copy());
+                column += 1;
+            }
+            row += 1;
+        }
+    }
+    if (pair && !view.Expanded) { surface.Fill(view.Split - 2, 340, 4, 56, 0xb4c6d5); }
+    WorkspaceControl(ref surface, in font, 488, 128, "Ctrl+K Switch", pair);
+    WorkspaceControl(ref surface, in font, 620, 120, "Ctrl+U Width", pair);
+    WorkspaceControl(ref surface, in font, 744, 140, view.Expanded ? "Ctrl+L Restore" : "Ctrl+L Expand", pair);
+    WorkspaceControl(ref surface, in font, 888, 130, "Ctrl+W Close", view.Live.Count > 0);
+    surface.Arrow(view.PointerX, view.PointerY);
+    return FrameHash(in surface.Pixels);
+}
+
+// One scenario of the hosted workspace: the events, the hash of the frame
+// it leaves, what the form prints, and the results the shell reports for
+// the workspace and for the tally.
+public class WorkspaceCase {
+    public string Label;
+    public Vector<Event> Events;
+    public long Frame;
+    public string Printed;
+    public int Result;
+    public int Tally;
+    public WorkspaceCase(string label, Vector<Event> events, long frame, string printed, int result, int tally) {
+        Label = label; Events = events; Frame = frame; Printed = printed; Result = result; Tally = tally;
+    }
+}
+
+WorkspaceCase Open(string label, Script script, in WorkspaceView view) {
+    let mut events = script;
+    events.End();
+    return WorkspaceCase(label, events.Events, WorkspaceHash(in view), "closed", -5, 0);
+}
+
+public Vector<WorkspaceCase> WorkspaceScenarios() {
+    let switch_ = 11;
+    let expand = 12;
+    let width = 21;
+    let close = 23;
+    let mut cases = Vector<WorkspaceCase>();
+
+    cases.Add(Open("initial split", Script(), in WorkspaceView()));
+
+    let mut s = Script();
+    let mut v = WorkspaceView();
+    s.Keys("Ana"); s.Click(672, 225); s.Keys("abc");
+    v.Name = "Ana"; v.Typed = "abc"; v.Focused = 1; v.PointerX = 672; v.PointerY = 225;
+    cases.Add(Open("mouse focus", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Key(width); s.Key(width); s.Keys("Leo");
+    v.Name = "Leo"; v.Split = 407;
+    cases.Add(Open("keyboard widths", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Drag(512, 351, 637, 334); s.Key(switch_); s.Key(expand); s.Key(expand);
+    v.Focused = 1; v.Split = 637; v.PointerX = 637; v.PointerY = 334;
+    cases.Add(Open("drag and restore", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Key(switch_); s.Keys("xy"); s.Drag(560, 135, 300, 138);
+    v.Typed = "xy"; v.Focused = 1; v.PointerX = 300; v.PointerY = 138; v.ClearFocus = true;
+    cases.Add(Open("client capture crosses divider", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Keys("Ana"); s.Key(expand); s.Key(switch_); s.Keys("x");
+    v.Name = "Ana"; v.Typed = "x"; v.Focused = 1; v.Expanded = true;
+    cases.Add(Open("focus switch while expanded", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Click(311, 748); s.Click(803, 748); s.Click(100, 748);
+    v.Expanded = true; v.PointerX = 100; v.PointerY = 748;
+    cases.Add(Open("click strip controls", s, in v));
+
+    s = Script(); v = WorkspaceView();
+    s.Drag(512, 332, 680, 316); s.Keys("Lou"); s.Click(834, 134); s.End();
+    v.Name = "Lou"; v.Live = [0]; v.PointerX = 834; v.PointerY = 134;
+    cases.Add(WorkspaceCase("crash and survive", s.Events, WorkspaceHash(in v), "closed", -5, -1));
+
+    s = Script(); v = WorkspaceView();
+    s.Key(switch_); s.Click(965, 748); s.Keys("Ben"); s.Key(EnterKey());
+    v.Live = Vector<int>(); v.PointerX = 965; v.PointerY = 748;
+    cases.Add(WorkspaceCase("close and finish", s.Events, WorkspaceHash(in v), "order: Ben, medium, no milk", 0, 0));
+
+    s = Script(); v = WorkspaceView();
+    s.Keys("Ada"); s.Key(EnterKey()); s.Key(close);
+    v.Live = Vector<int>();
+    cases.Add(WorkspaceCase("order then close", s.Events, WorkspaceHash(in v), "order: Ada, medium, no milk", 0, 0));
+
+    s = Script(); v = WorkspaceView();
+    s.Click(675, 135); s.Keys("Zoe"); s.Key(EnterKey());
+    v.Live = Vector<int>(); v.PointerX = 675; v.PointerY = 135;
+    cases.Add(WorkspaceCase("surviving form accepts input", s.Events, WorkspaceHash(in v), "order: Zoe, medium, no milk", 0, -1));
+    return cases;
+}

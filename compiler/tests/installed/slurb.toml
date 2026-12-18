@@ -1,0 +1,21 @@
+# The check of a release archive, unpacked in a fresh folder off the
+# source tree:
+#
+#     build/<host>/slurb run compiler/tests/installed [ARCHIVE]
+[package]
+name = "installed"
+version = "0.1.0"
+
+[[target]]
+name = "installed"
+kind = "exe"
+entry = "Installed.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb",
+    "../../host/capture.slurb", "../../driver/toolchain.slurb", "../../kit/zlib.slurb", "../../kit/archive.slurb",
+    "../common.slurb", "installed.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

@@ -1,0 +1,20 @@
+# Every move and reinitialization of two fields across a branch, under
+# both compiler stages:
+#
+#     build/<host>/slurb test compiler/tests/joins
+[package]
+name = "joins"
+version = "0.1.0"
+
+[[target]]
+name = "joins"
+kind = "test"
+entry = "Joins.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb", "../../host/capture.slurb",
+    "../../driver/toolchain.slurb", "../common.slurb", "joins.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

@@ -1,0 +1,66 @@
+module DesktopTests;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.CopyFile;
+import Host.Lines;
+import Host.Words;
+import Host.Text;
+import Host.Join;
+import Host.Under;
+import Host.Combine;
+import Host.DriverProgram;
+import Host.TempFolder;
+import Host.RemoveTree;
+import Checks.Expect;
+import Checks.Passes;
+import Suite.Executable;
+import Suite.Installed;
+
+Vector<string> Blocks(string name, int count) {
+    let mut parts = Vector<string>();
+    let mut inside = false;
+    let mut lines = Vector<string>();
+    foreach (line in Lines(in ReadFile(Under($"desktop/{name}.md")))) {
+        if (!inside) { inside = line == "```slurb"; }
+        else if (line == "```") {
+            parts.Add(Join(in lines, "\n"));
+            lines = Vector<string>();
+            inside = false;
+        } else { lines.Add(line.Copy()); }
+    }
+    Expect(!inside && parts.Count == count, $"expected {count} examples in {name}.md");
+    return parts;
+}
+
+string Insert(string template, in Vector<string> names, in Vector<string> blocks) {
+    let mut result = template;
+    let mut i = 0;
+    foreach (name in names) {
+        let marker = $"{"{"}{name}{"}"}";
+        Expect(result.Contains(marker), $"missing guide marker {name}");
+        result = $"{result.Before(marker)}{blocks[i]}{result.After(marker)}";
+        i += 1;
+    }
+    return result;
+}
+
+void RunGuides(string work) {
+    let excerpt = Blocks("graphics", 1);
+    let source = Text(in ReadFile(Under("desktop/apps/session.slurb")));
+    Expect(Join(in Words(source), " ").Contains(Join(in Words(excerpt[0].Copy()), " ")), "the presentation example differs from Draw");
+    let template = Text(in ReadFile(Under("desktop/tests/guides/template.txt")));
+    let controls = Insert(template, in ["form", "layout", "resize", "command", "chooser", "radio", "slider"], in Blocks("toolkit", 7));
+    let scene = Insert(controls, in ["scene", "badge", "dashes", "mask", "transformed", "clipped", "portable"], in Blocks("rendering", 7));
+    WriteText(Combine(work, "guide.slurb"), Insert(scene, in ["drawing"], in Blocks("drawing", 1)));
+    CopyFile(Under("desktop/tests/guides/manifest.toml"), Combine(work, "slurb.toml"));
+    Passes(in [DriverProgram(), "build", work], work, 0);
+    Passes(in [Executable("guide", Installed(work))], work, 30);
+}
+
+void Guides() {
+    let work = TempFolder(Under("build"), "guides-");
+    let done = try RunGuides(work);
+    RemoveTree(work);
+    done.OrPropagate();
+    Print("Desktop guide examples passed.\n");
+}

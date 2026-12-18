@@ -1,0 +1,120 @@
+// Exhaust the two-field move and reinitialization cases across a branch.
+module Joins;
+import Host.Bytes;
+import Host.Join;
+import Host.Lines;
+import Host.Sha256;
+import Host.SameBytes;
+import Host.Outcome;
+import Checks.Stages;
+import Checks.Must;
+import Checks.Translated;
+import Checks.Failed;
+
+// A program that moves fields of a pair in the arms of a branch, assigns
+// some of them again and then uses one.
+class Probe {
+    public string Source;
+    // The line of the last use.
+    public int Use;
+    // The lines that move the field used last.
+    public Vector<int> Origins;
+    public Probe(string source, int use, Vector<int> origins) { Source = source; Use = use; Origins = origins; }
+}
+
+string Field(int index) => index == 0 ? "A" : "B";
+
+// The moves of one arm. Bit 0 of the set is field A, bit 1 is field B.
+void Moves(ref Vector<string> lines, ref Vector<int> origins, int set, int selected) {
+    foreach (index in [0, 1]) {
+        if ((set & (1 << index)) != 0) {
+            lines.Add($"        Take(pair.{Field(index)});");
+            if (index == selected) { origins.Add(lines.Count); }
+        }
+    }
+}
+
+// The fields each arm moves, the fields assigned after the branch and
+// the field used at the end.
+Probe Program(int left, int right, int replaced, int selected) {
+    let mut lines = ["module Probe;",
+        "class Item { public Item() {} }",
+        "class Pair { public Item A; public Item B; public Pair() { A = Item(); B = Item(); } }",
+        "void Take(Item item) {}",
+        "int Run(bool flag) {",
+        "    let mut pair = Pair();",
+        "    if (flag) {"];
+    let mut origins = Vector<int>();
+    Moves(ref lines, ref origins, left, selected);
+    lines.Add("    } else {");
+    Moves(ref lines, ref origins, right, selected);
+    lines.Add("    }");
+    foreach (index in [0, 1]) {
+        if ((replaced & (1 << index)) != 0) { lines.Add($"    pair.{Field(index)} = Item();"); }
+    }
+    lines.Add($"    Take(pair.{Field(selected)});");
+    lines.Add("    return 0;");
+    lines.Add("}");
+    let use = lines.Count - 2;
+    return Probe($"{Join(in lines, "\n")}\n", use, origins);
+}
+
+// The diagnostic of a use after a move: the use, one of the moves and
+// the binding.
+void Diagnosed(in Probe probe, in Vector<byte> errors) {
+    let lines = Lines(in errors);
+    let mut moved = false;
+    if (lines.Count == 3) {
+        foreach (line in probe.Origins) {
+            if (lines[1] == $"{line}:19: note: moved here") { moved = true; }
+        }
+    }
+    Must(lines.Count == 3 && lines[0] == $"{probe.Use}:15: use after move" && moved &&
+        lines[2] == "6:13: note: binding declared here", $"unexpected diagnostic\n{Join(in lines, "\n")}\nfor\n{probe.Source}");
+}
+
+int Check() {
+    let mut accepted = 0;
+    let mut rejected = 0;
+    let mut diagnostics = Sha256();
+    let mut code = 0;
+    while (code < 128) {
+        let left = code / 32;
+        let right = code / 8 % 4;
+        let replaced = code / 2 % 4;
+        let selected = code % 2;
+        code += 1;
+        // A field is available after the join if both arms preserved it,
+        // or a subsequent assignment restored that specific field.
+        let missing = ((left | right) & ~replaced & (1 << selected)) != 0;
+        let probe = Program(left, right, replaced, selected);
+        let source = Bytes(probe.Source);
+        let mut output = Vector<byte>();
+        let mut errors = Vector<byte>();
+        let mut stage = 0;
+        foreach (compiler in Stages()) {
+            let result = Translated(compiler.Copy(), in source, 10);
+            Must(result.Status == (missing ? 1 : 0), $"{compiler}: status {result.Status} for\n{probe.Source}{result.Complained()}");
+            if (missing) { Diagnosed(in probe, in result.Errors); }
+            if (stage == 0) {
+                output = result.Output.Clone();
+                errors = result.Errors.Clone();
+            } else {
+                Must(SameBytes(in output, in result.Output) && SameBytes(in errors, in result.Errors),
+                    $"the stages answer differently for\n{probe.Source}");
+            }
+            stage += 1;
+        }
+        diagnostics.Add(in errors);
+        if (missing) { rejected += 1; } else { accepted += 1; }
+    }
+    Print($"{accepted + rejected} field ownership joins per stage, {accepted} accepted and {rejected} rejected.\n");
+    Print($"{diagnostics.Hex()}  diagnostic SHA-256\n");
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let done = try Check();
+    return done catch (e) => Failed("joins", e);
+}

@@ -1,0 +1,98 @@
+// Input events for the models and the script lines a hosted kernel
+// without a window reads in their place.
+module Models;
+import Host.Bytes;
+
+public int PointerKind() => 112;    // "p": a pointer report with x, y and buttons
+public int KeyKind() => 107;        // "k": a key code
+public int EndKind() => 101;        // "e": the script ends with the windows still open
+
+// One input event. A key has its code in X.
+public class Event : Copy {
+    public int Kind;
+    public int X;
+    public int Y;
+    public int Buttons;
+    public Event(int kind, int x, int y, int buttons) { Kind = kind; X = x; Y = y; Buttons = buttons; }
+}
+
+public Event KeyEvent(int code) => Event(KeyKind(), code, 0, 0);
+public Event PointerEvent(int x, int y, int buttons) => Event(PointerKind(), x, y, buttons);
+public Event EndEvent() => Event(EndKind(), 0, 0, 0);
+
+// A sequence of events under construction.
+public class Script {
+    public Vector<Event> Events;
+    public Script() { Events = Vector<Event>(); }
+    public mut void Add(Event event) { Events.Add(event); }
+    public mut void Key(int code) { Events.Add(KeyEvent(code)); }
+    // One key for each character of the text.
+    public mut void Keys(string text) {
+        foreach (b in text.Utf8Bytes()) { Events.Add(KeyEvent((int)b)); }
+    }
+    public mut void Pointer(int x, int y, int buttons) { Events.Add(PointerEvent(x, y, buttons)); }
+    // Move there, press the left button and release it.
+    public mut void Click(int x, int y) {
+        Pointer(x, y, 0);
+        Pointer(x, y, 1);
+        Pointer(x, y, 0);
+    }
+    // Press at the first point, pass the middle and release at the second.
+    public mut void Drag(int x0, int y0, int x1, int y1) {
+        Pointer(x0, y0, 0);
+        Pointer(x0, y0, 1);
+        Pointer((x0 + x1) / 2, (y0 + y1) / 2, 1);
+        Pointer(x1, y1, 1);
+        Pointer(x1, y1, 0);
+    }
+    public mut void End() { Events.Add(EndEvent()); }
+    // The events of another sequence, or those from first up to end.
+    public mut void All(in Vector<Event> events) { Section(in events, 0, events.Count); }
+    public mut void Section(in Vector<Event> events, int first, int end) {
+        let mut i = first;
+        while (i < end) { Events.Add(events[i].Copy()); i += 1; }
+    }
+}
+
+public Vector<Event> KeysOf(string text) {
+    let mut script = Script();
+    script.Keys(text);
+    return script.Events;
+}
+
+public Vector<Event> ClickAt(int x, int y) {
+    let mut script = Script();
+    script.Click(x, y);
+    return script.Events;
+}
+
+public Vector<Event> DragFrom(int x0, int y0, int x1, int y1) {
+    let mut script = Script();
+    script.Drag(x0, y0, x1, y1);
+    return script.Events;
+}
+
+void PutNumber(ref Vector<byte> out, int value) {
+    foreach (b in $"{value}".Utf8Bytes()) { out.Add(b); }
+}
+
+// The console lines that stand for the events: "p X Y BUTTONS", "k CODE"
+// and "e", each with a line end.
+public Vector<byte> ScriptBytes(in Vector<Event> events) {
+    let mut out = Vector<byte>();
+    foreach (event in events) {
+        out.Add((byte)event.Kind);
+        if (event.Kind != EndKind()) {
+            out.Add((byte)32);
+            PutNumber(ref out, event.X);
+        }
+        if (event.Kind == PointerKind()) {
+            out.Add((byte)32);
+            PutNumber(ref out, event.Y);
+            out.Add((byte)32);
+            PutNumber(ref out, event.Buttons);
+        }
+        out.Add((byte)10);
+    }
+    return out;
+}

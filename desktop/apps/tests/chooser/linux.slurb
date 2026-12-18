@@ -1,0 +1,21 @@
+module Probes;
+import Host.Conversation;
+import Host.Private;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Combine;
+import Host.MakeFolders;
+import Host.List;
+import Host.Check;
+import Port.Portal;
+
+public void Exercise(string program, in Vector<string> args) {
+    if (args.Count == 1) { Private(program, "96"); return; }
+    let root = Combine(Variable("XDG_RUNTIME_DIR"), "Ação 1");
+    MakeFolders(root);
+    SetVariable("DISPLAY", Variable("SLURB_TEST_DISPLAY"));
+    SetVariable("NO_AT_BRIDGE", "1");
+    Portal(program, root);
+    Check(List(root).Count == 0, "chooser changed files");
+    Print("Passed private portal request, reply and cancellation checks.\n");
+}

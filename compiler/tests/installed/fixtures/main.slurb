@@ -1,0 +1,3 @@
+module App; import Coords.Pair;
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() { let p = Pair(11, 22); Print($"{p.Left} {p.Right}\n"); return 0; }

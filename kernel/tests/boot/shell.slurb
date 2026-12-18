@@ -1,0 +1,96 @@
+// The sessions that compare every byte the shell prints: the reference
+// transcript, editing and scrolling, the Slurb command session and the
+// offline applications.
+module Boot;
+import Rig.Failure;
+import Rig.Machine;
+import Rig.Mark;
+import Rig.Size;
+import Rig.Await;
+import Rig.AwaitEither;
+import Rig.ShellBytes;
+import Rig.Sleep;
+import Host.Under;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Lines;
+import Host.Bytes;
+import Host.Append;
+import Host.PutAll;
+import Models.OfflineScenario;
+import Models.Transcript;
+
+// The lines to type and everything the kernel prints for them.
+class Scenario {
+    public Vector<string> Commands;
+    public Vector<byte> Expected;
+    public Scenario(Vector<string> commands, Vector<byte> expected) { Commands = commands; Expected = expected; }
+}
+
+string Repeated(string text, int count) {
+    let mut out = "";
+    let mut i = 0;
+    while (i < count) { out = $"{out}{text}"; i += 1; }
+    return out;
+}
+
+// The commands of a transcript session and the bytes it must print.
+public Vector<string> ScenarioCommands(string extra) => ScenarioOf(extra).Commands;
+public Vector<byte> ScenarioExpected(string extra) => ScenarioOf(extra).Expected;
+
+Scenario ScenarioOf(string extra) {
+    if (extra == "offline") {
+        let whole = OfflineScenario(true);
+        return Scenario(whole.Commands.Clone(), whole.Expected.Clone());
+    }
+    if (extra == "repl") {
+        return Scenario(Lines(in ReadFile(Under("kernel/tests/repl.in"))), ReadFile(Under("kernel/tests/repl.out")));
+    }
+    if (extra != "") {
+        // A corrected typo, a line that is too long and enough lines to scroll.
+        let back = $"{(char)8}";
+        let mut commands = [$"helx{back}lo", Repeated("q", 128), "?"];
+        let mut i = 0;
+        while (i < 16) { commands.Add("echo scroll"); i += 1; }
+        commands.Add("hello");
+        commands.Add("halt");
+        let mut expected = Mark();
+        Append(ref expected, $"> helx{back} {back}lo\nHello, world!\n> {Repeated("q", 127)}\nline too long\n> ?\nunknown command\n");
+        Append(ref expected, Repeated("> echo scroll\nscroll\n", 16));
+        Append(ref expected, "> hello\nHello, world!\n> halt\nhalted\n");
+        return Scenario(commands, expected);
+    }
+    return Scenario(Lines(in ReadFile(Under("kernel/tests/shell.in"))), ReadFile(Under("kernel/tests/shell.out")));
+}
+
+// Type the commands of a scenario, each after the prompt of the one
+// before, and compare the whole transcript. A halted guest ignores what
+// is typed next and its screen stays as it was.
+public void Exercise(in Machine vm, string name, string extra) {
+    let log = vm.SerialLog();
+    Await(log, "SlurbOS kernel\n> ", 300, 0);
+    let scenario = ScenarioOf(extra);
+    let mut index = 0;
+    while (index < scenario.Commands.Count) {
+        // Wait for an actual new prompt. A slow interpreter may still be
+        // scrolling the framebuffer after accepting the previous command.
+        let before = Size(log);
+        vm.Send(scenario.Commands[index].Copy());
+        let last = index + 1 == scenario.Commands.Count;
+        if (last) { Await(log, "halted\n", 30, before); }
+        else if (extra == "repl") { AwaitEither(log, "\n> ", "\n.. ", 30, before); }
+        else { Await(log, "\n> ", 30, before); }
+        index += 1;
+    }
+    Sleep(500);
+    vm.Screenshot(vm.Place("screen.png"));
+    vm.Send("hello");
+    Sleep(500);
+    vm.Screenshot(vm.Place("after.png"));
+    if (ReadFile(vm.Place("screen.png")) != ReadFile(vm.Place("after.png"))) {
+        fail Failure("AssertionError", "guest framebuffer changed after halt");
+    }
+    let output = ShellBytes(log, in scenario.Expected);
+    WriteFile(vm.Place("serial.log"), in output);
+    Print($"{name} passed, {scenario.Expected.Count} shell bytes. Evidence in {vm.Folder}\n");
+}

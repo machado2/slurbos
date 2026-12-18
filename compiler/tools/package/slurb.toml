@@ -1,0 +1,20 @@
+# The tool that collects the built toolchain into the release archive.
+# Start it through the driver after the build:
+#
+#     build/<host>/slurb run compiler/tools/package [DIRECTORY]
+[package]
+name = "package"
+version = "0.1.0"
+
+[[target]]
+name = "package"
+kind = "exe"
+entry = "Package.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/binary.slurb",
+    "../../driver/toolchain.slurb", "../../kit/zlib.slurb", "../../kit/archive.slurb", "package.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

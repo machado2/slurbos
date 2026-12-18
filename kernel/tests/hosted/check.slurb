@@ -1,0 +1,299 @@
+// What every hosted check uses: sessions that feed bytes to a kernel and
+// compare what it writes byte for byte, and the text helpers around them.
+module Check;
+import Build.Shell;
+import Host.Stop;
+import Host.HostError;
+import Host.PackError;
+import Host.Capture;
+import Host.Outcome;
+import Host.Variable;
+import Host.List;
+import Host.Combine;
+import Host.Leaf;
+import Host.WriteFile;
+import Host.TextOf;
+import Host.Join;
+import Host.FindBytes;
+import Host.PutAll;
+import Host.Cut;
+import Models.ModelError;
+
+// A check that found something wrong, with what it found.
+public class Failure {
+    public string Message;
+    public Failure(string message) { Message = message; }
+}
+
+// What an error says, for the message of a failed check.
+public string Reason(AnyError error) {
+    return match error.As<Failure>() {
+        Some(failure) => failure.Message,
+        None => match error.As<Stop>() {
+            Some(stop) => stop.Message,
+            None => match error.As<ModelError>() {
+                Some(model) => model.Message,
+                None => match error.As<PackError>() {
+                    Some(pack) => pack.Message,
+                    None => match error.As<HostError>() {
+                        Some(HostError.Launch(program)) => $"cannot run {program}",
+                        Some(HostError.File(path)) => $"cannot use {path}",
+                        Some(HostError.Text) => "text that is not UTF-8",
+                        Some(HostError.Path) => "invalid path",
+                        Some(HostError.Memory) => "out of memory or out of range",
+                        None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+                    },
+                },
+            },
+        },
+    };
+}
+
+// The same failure with the name of the case it belongs to.
+public void Named(string label, AnyError error) {
+    fail Failure($"{label}: {Reason(error)}");
+}
+
+public void Expect(bool held, string message) {
+    if (!held) { fail Failure(message); }
+}
+
+// The bytes of a text whose characters are all below 256, one byte for
+// each. Session texts are written this way, with \u00ff for the byte 255.
+public Vector<byte> Raw(string text) {
+    let mut data = Vector<byte>();
+    foreach (c in text.Scalars()) {
+        let code = (int)c;
+        if (code > 255) { fail Failure("a session text holds a character above 255"); }
+        data.Add((byte)code);
+    }
+    return data;
+}
+
+// The text with one character for each byte.
+public string Unraw(in Vector<byte> data) {
+    let mut plain = true;
+    foreach (b in data) {
+        if (b >= 128) { plain = false; }
+    }
+    if (plain) { return TextOf(in data, 0, data.Count); }
+    let mut parts = Vector<string>();
+    foreach (b in data) { parts.Add($"{(char)(int)b}"); }
+    return Join(in parts, "");
+}
+
+// The parts one after the other.
+public string Cat(in Vector<string> parts) => Join(in parts, "");
+
+public string Times(string text, int count) {
+    let mut parts = Vector<string>();
+    let mut i = 0;
+    while (i < count) { parts.Add(text); i += 1; }
+    return Join(in parts, "");
+}
+
+// The bytes with every occurrence of one run replaced by another.
+public Vector<byte> Swapped(in Vector<byte> data, in Vector<byte> from, in Vector<byte> to) {
+    let mut out = Vector<byte>();
+    let mut at = 0;
+    while (true) {
+        let found = FindBytes(in data, in from, at);
+        if (found < 0) { break; }
+        PutAll(ref out, in Cut(in data, at, found));
+        PutAll(ref out, in to);
+        at = found + from.Count;
+    }
+    PutAll(ref out, in Cut(in data, at, data.Count));
+    return out;
+}
+
+// How often a run of bytes appears, counting from the end of each find.
+public int Occurrences(in Vector<byte> data, in Vector<byte> wanted) {
+    let mut count = 0;
+    let mut at = FindBytes(in data, in wanted, 0);
+    while (at >= 0) {
+        count += 1;
+        at = FindBytes(in data, in wanted, at + wanted.Count);
+    }
+    return count;
+}
+
+public bool Holds(in Vector<byte> data, string wanted) => FindBytes(in data, in Raw(wanted), 0) >= 0;
+
+public bool EndsWith(in Vector<byte> data, in Vector<byte> ending) {
+    if (ending.Count > data.Count) { return false; }
+    let mut i = 0;
+    while (i < ending.Count) {
+        if (data[data.Count - ending.Count + i] != ending[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+public string Banner() => "SlurbOS kernel\n> ";
+public string Greeting() => "Hello, world!\n";
+// What every session with nothing left behind ends with.
+public string Free() => "pages\n65520 pages free\n> halt\nhalted\n";
+
+string HexDigit(int value) => $"{(char)(value < 10 ? 48 + value : 87 + value)}";
+
+// Bytes from first up to end as a quoted literal: printable ASCII as it
+// is, \t, \n, \r and \\, and \xNN for every other byte.
+public string Quoted(in Vector<byte> data, int first, int end) {
+    let stop = end < data.Count ? end : data.Count;
+    let mut apostrophe = false;
+    let mut marks = false;
+    let mut i = first;
+    while (i < stop) {
+        if (data[i] == 39) { apostrophe = true; }
+        if (data[i] == 34) { marks = true; }
+        i += 1;
+    }
+    let quote = apostrophe && !marks ? 34 : 39;
+    let mut parts = Vector<string>();
+    parts.Add($"b{(char)quote}");
+    i = first;
+    while (i < stop) {
+        let b = (int)data[i].Copy();
+        if (b == quote || b == 92) { parts.Add($"\\{(char)b}"); }
+        else if (b == 9) { parts.Add("\\t"); }
+        else if (b == 10) { parts.Add("\\n"); }
+        else if (b == 13) { parts.Add("\\r"); }
+        else if (b < 32 || b >= 127) { parts.Add($"\\x{HexDigit(b >> 4)}{HexDigit(b & 15)}"); }
+        else { parts.Add($"{(char)b}"); }
+        i += 1;
+    }
+    parts.Add($"{(char)quote}");
+    return Join(in parts, "");
+}
+
+public string QuotedAll(in Vector<byte> data) => Quoted(in data, 0, data.Count);
+
+// Fail at the first byte that differs, with its line and sixty bytes of
+// each side from there.
+public void Compare(in Vector<byte> actual, in Vector<byte> expected) {
+    let shorter = actual.Count < expected.Count ? actual.Count : expected.Count;
+    let mut first = 0;
+    let mut line = 1;
+    while (first < shorter && actual[first] == expected[first]) {
+        if (actual[first] == 10) { line += 1; }
+        first += 1;
+    }
+    if (first == actual.Count && first == expected.Count) { return; }
+    fail Failure($"line {line}, byte {first}: {Quoted(in actual, first, first + 60)} != {Quoted(in expected, first, first + 60)}");
+}
+
+// With HOSTED_RECORD naming a folder, every session leaves its input and
+// the output it expects there, numbered in order.
+void Record(in Vector<byte> data, in Vector<byte> expected) {
+    let folder = Variable("HOSTED_RECORD");
+    if (folder == "") { return; }
+    let number = List(folder).Count / 2 + 1;
+    let name = $"{number < 100 ? "0" : ""}{number < 10 ? "0" : ""}{number}";
+    WriteFile(Combine(folder, $"{name}.in"), in data);
+    WriteFile(Combine(folder, $"{name}.out"), in expected);
+}
+
+// Run a program to its end with the bytes as its input.
+public Outcome Ran(string exe, in Vector<byte> data, int seconds) {
+    let outcome = Capture(in [exe], "", in data, seconds * 1000);
+    if (outcome.Expired()) { fail Failure($"{Leaf(exe)} took longer than {seconds} s"); }
+    return outcome;
+}
+
+// Give a kernel its input and compare its exit status, its errors and
+// its output with what is expected. The result is the output.
+public Vector<byte> Session(string exe, in Vector<byte> data, in Vector<byte> expected, int status,
+    in Vector<byte> errors, int seconds) {
+    Record(in data, in expected);
+    let outcome = Ran(exe, in data, seconds);
+    if (outcome.Status != status) {
+        fail Failure($"exit status {outcome.Status}, expected {status}; errors {QuotedAll(in outcome.Errors)}; output {QuotedAll(in outcome.Output)}");
+    }
+    Compare(in outcome.Errors, in errors);
+    Compare(in outcome.Output, in expected);
+    return outcome.Output;
+}
+
+// A session of the system's own shell that ends well, within five
+// seconds or within a limit.
+public void Talk(string data, string expected) {
+    _ = Session(Shell(), in Raw(data), in Raw(expected), 0, in Vector<byte>(), 5);
+}
+
+public void TalkFor(string data, string expected, int seconds) {
+    _ = Session(Shell(), in Raw(data), in Raw(expected), 0, in Vector<byte>(), seconds);
+}
+
+public void TalkBytes(in Vector<byte> data, in Vector<byte> expected, int seconds) {
+    _ = Session(Shell(), in data, in expected, 0, in Vector<byte>(), seconds);
+}
+
+// A session of another kernel with its exit status.
+public void TalkTo(string exe, string data, string expected, int status, int seconds) {
+    _ = Session(exe, in Raw(data), in Raw(expected), status, in Vector<byte>(), seconds);
+}
+
+// Shell commands with the reply expected for each. The session's input is
+// every command on a line. Its output is the banner, then for each
+// command its first line as the shell echoes it, the reply and a prompt.
+public class Steps {
+    Vector<byte> input;
+    Vector<byte> output;
+    public Steps() { input = Vector<byte>(); output = Raw(Banner()); }
+    // A command and its reply as printed, line end included.
+    public mut void AddBytes(in Vector<byte> command, in Vector<byte> reply) {
+        let mut echoed = true;
+        foreach (b in command) {
+            input.Add(b);
+            if (b == 10) { echoed = false; }
+            if (echoed) { output.Add(b); }
+        }
+        input.Add((byte)10);
+        output.Add((byte)10);
+        foreach (b in reply) { output.Add(b); }
+        output.Add((byte)62);
+        output.Add((byte)32);
+    }
+    public mut void Add(string command, string reply) {
+        AddBytes(in Raw(command), in Raw(reply));
+    }
+    // A command and its reply without the line end, or nothing.
+    public mut void Line(string command, string reply) {
+        Add(command, reply == "" ? "" : $"{reply}\n");
+    }
+    // Commands and replies in turns, each reply as printed.
+    public mut void Adds(in Vector<string> pairs) {
+        let mut i = 0;
+        while (i + 1 < pairs.Count) { Add(pairs[i].Copy(), pairs[i + 1].Copy()); i += 2; }
+    }
+    // Commands and replies in turns, each reply without its line end.
+    public mut void Lines(in Vector<string> pairs) {
+        let mut i = 0;
+        while (i + 1 < pairs.Count) { Line(pairs[i].Copy(), pairs[i + 1].Copy()); i += 2; }
+    }
+    public mut void Repeat(string command, string reply, int count) {
+        let mut i = 0;
+        while (i < count) { Add(command, reply); i += 1; }
+    }
+    // Run the session with its last input, which gets no prompt after it,
+    // and what the shell prints for that.
+    public void Run(string lastInput, string lastOutput, int seconds) {
+        let mut data = input.Clone();
+        let mut expected = output.Clone();
+        PutAll(ref data, in Raw(lastInput));
+        PutAll(ref expected, in Raw(lastOutput));
+        TalkBytes(in data, in expected, seconds);
+    }
+}
+
+// Commands the terminal checks stop with Ctrl+C, and how long each runs
+// first, in milliseconds. Without a window the picture's clock does not
+// wait, so only a shown picture lasts until Ctrl+C.
+public Vector<string> StopCommands() {
+    let mut commands = ["run spin", "selfhost", "while (true) { }", "run spin"];
+    if (Variable("SLURB_SCREEN") != "none") { commands.Add("run picture"); }
+    return commands;
+}
+
+public Vector<int> StopDelays() => [300, 1000, 300, 50, 500];

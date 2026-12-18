@@ -1,0 +1,127 @@
+module Bundle;
+import Host.Output;
+import Host.HostName;
+import Host.Windows;
+import Host.Combine;
+import Host.Sorted;
+import Host.Leaf;
+import Host.IsFolder;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.TempFolder;
+import Host.RemoveTree;
+import Host.Replace;
+import Host.Complain;
+import Host.Text;
+import Host.HashOf;
+import Host.ZipWriter;
+import Host.ZipUnpack;
+import Host.TarWriter;
+import Host.TarFile;
+import Host.TarUnpack;
+import Host.GzipCompress;
+import Checks.Passes;
+import Checks.Printed;
+import Checks.Expect;
+import Checks.Reason;
+import Checks.Picture;
+import Checks.Drawing;
+import Checks.Layers;
+import Checks.Layer;
+import Checks.Record;
+import Checks.ReadDrawing;
+import Checks.ReadPng;
+import Checks.ReadLayers;
+import Checks.Joined;
+import Checks.PpmHead;
+import Checks.Renders;
+import Checks.Render;
+import Panels.Offline;
+import Panels.Interactive;
+import Editors.TwoEditors;
+
+void Collect(string folder, string prefix, ref ZipWriter zip, ref TarWriter tar) {
+    foreach (file in Sorted(folder)) {
+        let path = Combine(folder, file.Copy());
+        let name = $"{prefix}/{file}";
+        if (IsFolder(path)) { Collect(path, name, ref zip, ref tar); }
+        else if (Windows()) { zip.Add(name, 420, in ReadFile(path)); }
+        else {
+            let mut mode = 420;
+            foreach (app in ["draw", "coffee", "viewer", "worker", "snapshot", "paired", "greeting"]) {
+                if (file == app) { mode = 493; }
+            }
+            tar.Add(name, mode, in ReadFile(path));
+        }
+    }
+}
+
+string Pack(string root, string work) {
+    let mut zip = ZipWriter();
+    let mut tar = TarWriter();
+    Collect(root, "SlurbDesktop", ref zip, ref tar);
+    let path = Combine(work, $"slurb-desktop-{HostName()}-x86_64{Windows() ? ".zip" : ".tar.gz"}");
+    if (Windows()) { WriteFile(path, in zip.Finish()); }
+    else { WriteFile(path, in GzipCompress(in tar.Finish())); }
+    return path;
+}
+
+string Pixels(in Picture picture) {
+    let ppm = Joined(in PpmHead(picture.Width, picture.Height), in picture.Pixels);
+    return HashOf(in ppm);
+}
+
+void Verify(string path, string work, bool native) {
+    let copy = Combine(work, "Extracted copy");
+    MakeFolders(copy);
+    if (Windows()) { ZipUnpack(in ReadFile(path), copy); }
+    else { TarUnpack(in TarFile(path), copy); }
+    let root = Combine(copy, "SlurbDesktop");
+    let snapshot = Program(root, "Panels", "snapshot");
+    Offline(Program(root, "Worker", "worker"), snapshot, Program(root, "Panels", "paired"));
+    foreach (name in ["draw", "coffee", "viewer"]) {
+        let exe = Program(root, name == "viewer" ? "Viewer" : "Apps", name.Copy());
+        Expect(Text(in Printed(in [exe, "--help"], work, 15)).StartsWith($"Usage  {name}"), $"unexpected usage from {name}");
+    }
+    let examples = Combine(root, "Examples");
+    let page = Combine(examples, "Cove.sdraw");
+    let viewer = Program(root, "Viewer", "viewer");
+    let viewed = Combine(work, "Extracted.PnG");
+    Passes(in [viewer, page, viewed], work, 45);
+    Expect(ReadFile(viewed) == ReadFile(Combine(examples, "Texture.png")), "extracted viewer changed the drawing");
+    let layers = Combine(examples, "Cove-Layers.sdraw");
+    Expect(ReadLayers(layers).Items.Count == 3, "expected three layers");
+    let layered = Combine(work, "Layered.png");
+    Passes(in [viewer, layers, layered], work, 45);
+    Expect(ReadFile(layered) == ReadFile(viewed), "compositing changed the texture");
+    foreach (name in Renders()) {
+        let actual = name == "Cove" ? Pixels(in ReadDrawing(page).Page) : Pixels(in ReadPng(Combine(examples, $"{name}.png"), false));
+        Expect(actual == Render(name.Copy()), $"unexpected pixels in {name}");
+    }
+    if (native) {
+        Interactive(Program(root, "Greeting", "greeting"), snapshot, "");
+        TwoEditors(Program(root, "Apps", "draw"), Combine(work, "Save As"));
+    }
+}
+
+void BundleApps(string work, bool native) {
+    let archive = Pack(Stage(work), work);
+    Verify(archive, work, native);
+    let target = Combine(Output(), Leaf(archive));
+    Replace(archive, target);
+    Print($"Verified three apps, four program examples, two drawings and eight PNGs in {target}\n");
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 1 || (args.Count == 1 && args[0] != "--native")) {
+        Complain("usage: slurb run desktop/bundle [--native]\n");
+        return 2;
+    }
+    let work = TempFolder(Output(), "bundle-");
+    let result = try BundleApps(work, args.Count == 1);
+    RemoveTree(work);
+    result catch (e) => { Complain($"bundle: {Reason(e)}\n"); return 1; };
+    return 0;
+}

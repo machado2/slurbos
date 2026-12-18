@@ -10,6 +10,7 @@
 @rem builds and checks the system. Nothing here decides anything: these are
 @rem the commands a person would type, in order.
 @echo off
+setlocal
 mkdir build\windows\first 2>nul
 
 rem The system functions the seed and the first driver import.

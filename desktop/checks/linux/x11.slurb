@@ -1,0 +1,149 @@
+module Host;
+
+// Read and exercise only the selected X11 test window. All coordinates
+// are local to that window. No pointer warps or global keystrokes.
+extern "native" long XOpenDisplay(long name);
+extern "native" int XCloseDisplay(long display);
+extern "native" long XDefaultRootWindow(long display);
+extern "native" int XFetchName(long display, long window, long out);
+extern "native" int XQueryTree(long display, long window, long root, long parent, long children, long count);
+extern "native" int XFree(long data);
+extern "native" int XGetWindowAttributes(long display, long window, long out);
+extern "native" int XSendEvent(long display, long window, int propagate, long mask, long event);
+extern "native" int XFlush(long display);
+extern "native" int XKeysymToKeycode(long display, long symbol);
+extern "native" long XGetImage(long display, long window, int x, int y, int w, int h, long planes, int format);
+extern "native" int XDestroyImage(long image);
+extern "native" long XInternAtom(long display, long name, int only);
+
+public class XDisplay : Drop {
+    long display;
+    long root;
+    public XDisplay() {
+        unsafe {
+            display = XOpenDisplay(0);
+            if (display == 0) { fail HostError.File("DISPLAY"); }
+            root = XDefaultRootWindow(display);
+        }
+    }
+    mut void Drop() { unsafe { if (display != 0) { XCloseDisplay(display); } } }
+    public string Title(long window) {
+        let slot = Block(8);
+        unsafe {
+            if (XFetchName(display, window, slot.Data) == 0) { return ""; }
+            let p = *((long*)slot.Data);
+            if (p == 0) { return ""; }
+            let title = try Native(p, (int)strlen(p));
+            XFree(p);
+            return title catch (e) => "";
+        }
+    }
+    Vector<long> Children(long window) {
+        let info = Block(32);
+        let mut children = Vector<long>();
+        unsafe {
+            let p = info.Data;
+            if (XQueryTree(display, window, p, p + 8, p + 16, p + 24) == 0) { return children; }
+            let ids = *((long*)(p + 16));
+            let mut i = 0;
+            while (i < *((int*)(p + 24))) { children.Add(*((long*)(ids + 8 * i))); i += 1; }
+            if (ids != 0) { XFree(ids); }
+        }
+        return children;
+    }
+    long Search(long window, int depth, string title, in Vector<long> exclude) {
+        let children = Children(window);
+        let mut index = 0;
+        while (index < children.Count) {
+            let child = children[index].Copy();
+            index += 1;
+            let mut known = false;
+            foreach (used in exclude) { if (used == child) { known = true; } }
+            if (!known && Title(child) == title) { return child; }
+            if (depth < 3) {
+                let found = Search(child, depth + 1, title, in exclude);
+                if (found != 0) { return found; }
+            }
+        }
+        return 0;
+    }
+    public long Named(string title, in Vector<long> exclude) => Search(root, 0, title, in exclude);
+    public int Width(long window) {
+        let info = Block(256);
+        unsafe {
+            if (XGetWindowAttributes(display, window, info.Data) == 0) { return 0; }
+            return *((int*)(info.Data + 8));
+        }
+    }
+    void Post(long window, int kind, long mask, long event) {
+        unsafe {
+            *((int*)event) = kind;
+            *((long*)(event + 24)) = display;
+            *((long*)(event + 32)) = window;
+            if (XSendEvent(display, window, 0, mask, event) == 0) { fail HostError.File("XSendEvent"); }
+            XFlush(display);
+        }
+    }
+    void Input(long window, int kind, long mask, int x, int y, int state, int code) {
+        let event = Block(192);
+        unsafe {
+            let p = event.Data;
+            *((long*)(p + 40)) = root;
+            *((int*)(p + 64)) = x;
+            *((int*)(p + 68)) = y;
+            *((int*)(p + 80)) = state;
+            *((int*)(p + 84)) = code;
+            *((int*)(p + 88)) = 1;
+            Post(window, kind, mask, p);
+        }
+    }
+    public void Pointer(long window, int x, int y, int buttons, int before) {
+        let changed = buttons ^ before;
+        let button = (changed & 1) != 0 ? 1 : (changed & 2) != 0 ? 3 : 2;
+        let down = (changed & buttons) != 0;
+        let state = (before & 1) * 256 + (before & 2) * 512 + (before & 4) * 128;
+        Input(window, changed == 0 ? 6 : down ? 4 : 5, (long)(changed == 0 ? 64 : down ? 4 : 8), x, y, state, button);
+    }
+    public void Key(long window, int code) {
+        let keys = [8, 9, 13, 27, 127, 2, 16, 6, 14, 137];
+        let symbols = [0xff08, 0xff09, 0xff0d, 0xff1b, 0xffff, 0xff51, 0xff52, 0xff53, 0xff54, 0xff09];
+        let mut symbol = code;
+        let mut i = 0;
+        while (i < keys.Count) { if (keys[i] == code) { symbol = symbols[i].Copy(); } i += 1; }
+        let shift = code == 137 || (code >= 65 && code <= 90);
+        unsafe {
+            let key = XKeysymToKeycode(display, (long)symbol) & 255;
+            if (key == 0) { fail HostError.File("X11 key"); }
+            Input(window, 2, 1, 0, 0, shift ? 1 : 0, key);
+            Input(window, 3, 2, 0, 0, shift ? 1 : 0, key);
+        }
+    }
+    public void Close(long window) {
+        let protocols = Utf8("WM_PROTOCOLS");
+        let delete = Utf8("WM_DELETE_WINDOW");
+        let event = Block(192);
+        unsafe {
+            *((long*)(event.Data + 40)) = XInternAtom(display, protocols.Data, 0);
+            *((int*)(event.Data + 48)) = 32;
+            *((long*)(event.Data + 56)) = XInternAtom(display, delete.Data, 0);
+            Post(window, 33, 0, event.Data);
+        }
+    }
+    public Vector<int> Capture(long window) {
+        let mut pixels = Vector<int>();
+        pixels.Reserve(1024 * 768);
+        unsafe {
+            let image = XGetImage(display, window, 0, 0, 1024, 768, -1, 2);
+            if (image == 0) { fail HostError.File("XGetImage"); }
+            if (*((int*)(image + 48)) != 32 || *((int*)(image + 44)) != 4096) {
+                XDestroyImage(image);
+                fail HostError.File("expected 32-bit X11 storage");
+            }
+            let data = *((long*)(image + 16));
+            let mut i = 0;
+            while (i < 1024 * 768) { pixels.Add(*((int*)(data + 4 * i)) & 0xffffff); i += 1; }
+            XDestroyImage(image);
+        }
+        return pixels;
+    }
+}

@@ -1,0 +1,153 @@
+module MachineTest;
+import Host.Stop;
+import Host.Complain;
+import Host.Windows;
+import Host.Under;
+import Host.IsFolder;
+import Host.TempFolder;
+import Host.Scratch;
+import Host.MakeFolders;
+import Host.Absolute;
+import Host.Combine;
+import Host.Tool;
+import Host.Run;
+import Host.SetVariable;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Text;
+import Host.Bytes;
+import Host.Words;
+import Host.Join;
+import Host.Base64Decode;
+import Host.GzipDecompress;
+import Host.TarList;
+import Host.TarContent;
+import Host.TarMember;
+import Host.Leaf;
+import Host.Exists;
+import Host.Tail;
+import Host.Number;
+import Host.PngSignature;
+import Host.BytesAt;
+import Rig.Reason;
+import Rig.Unix;
+import Rig.ShellBytes;
+import CleanTree.Watch;
+import CleanTree.Watching;
+import CleanTree.Follow;
+import Boot.ScenarioExpected;
+
+void Need(bool ok, string message) { if (!ok) { fail Stop(message); } }
+
+Vector<byte> Payload(string log, string first, string last) {
+    Need(log.Contains(first) && log.After(first).Contains(last), $"missing {last}");
+    let text = log.After(first).Before(last);
+    return Base64Decode(in Bytes(Join(in Words(text), "")));
+}
+
+void Reports(string report, string log) {
+    let folder = Combine(report, "verification");
+    MakeFolders(folder);
+    let archive = GzipDecompress(in Payload(log, "REPORT START\n", "REPORT END\n"));
+    foreach (member in TarList(in archive)) {
+        let path = member.Name.Copy();
+        Need(member.IsFile() && path == Leaf(path) && (path.EndsWith(".txt") || path.EndsWith(".log")), path);
+        WriteFile(Combine(folder, path), in TarContent(in archive, in member));
+    }
+    let hashes = Combine(folder, "sha256.txt");
+    Need(log.Contains("RELEASE STATUS 0\n") && Exists(hashes), "clean machine check failed");
+    Print(Text(in ReadFile(hashes)));
+}
+
+void Verify(string report, string log, int boots) {
+    let hash = Text(in ReadFile(Combine(report, "iso.sha256"))).Trim();
+    Need(log.Contains($"{hash}  /SlurbOS.iso") && log.Contains("TEST COMPLETE"), "incomplete VirtualBox run");
+    let mut i = 1;
+    while (i <= boots) {
+        let file = Combine(report, $"COM1-{i}.log");
+        WriteFile(file, in Payload(log, $"START SERIAL {i}\n", $"END SERIAL {i}"));
+        WriteFile(Combine(report, $"boot-{i}.log"), in ShellBytes(file, in ScenarioExpected(i == 3 ? "extra" : "")));
+        let png = Payload(log, $"START SCREEN {i}\n", $"END SCREEN {i}");
+        Need(BytesAt(in png, 0, in PngSignature()), "missing screenshot");
+        WriteFile(Combine(report, $"screen-{i}.png"), in png);
+        if (i == 2) { Need(png == ReadFile(Combine(report, "screen-1.png")), "different reference screens"); }
+        i += 1;
+    }
+    Print($"Passed {boots} VirtualBox cold boots for {hash}.\n");
+}
+
+void RunMachine(string work, string report, string tools, string sysroot, string iso, int timeout, int boots) {
+    let clean = boots == 0;
+    let root = Combine(work, "root");
+    let kernel = Unique(Combine(tools, "boot"), "vmlinuz-", "-generic");
+    let libs = Combine(tools, "usr/lib/x86_64-linux-gnu");
+    SetVariable("LD_LIBRARY_PATH", libs);
+    SetVariable("LC_ALL", "C");
+    foreach (part in ["dev", "etc", "proc", "sys", "tmp"]) { MakeFolders(Combine(root, part.Copy())); }
+    if (clean) { CleanGuest(root, sysroot, report); }
+    else { VirtualGuest(root, tools, iso, report, libs); }
+    let init = clean ? Text(in ReadFile(Under("kernel/tests/machine/clean.init"))) : Script(boots, timeout);
+    WriteText(Combine(report, "init"), init);
+    WriteText(Combine(root, "init"), init);
+    Tool(in ["chmod", "755", "init"], root);
+    WriteText(Combine(root, "etc/passwd"), "root:x:0:0:root:/root:/bin/sh\nbuilder:x:1000:1000::/home/builder:/bin/sh\n");
+    WriteText(Combine(root, "etc/group"), "root:x:0:\nbuilder:x:1000:\n");
+    let names = Combine(work, "names");
+    let initrd = Combine(work, "initrd.cpio");
+    Need(Run(in ["find", ".", "-mindepth", "1", "-print0"], root, "", names, "", 0) == 0, "find");
+    Need(Run(in [Combine(tools, "usr/bin/cpio"), "--null", "-o", "-H", "newc", "--owner=0:0", "--quiet"],
+        root, names, initrd, "", 0) == 0, "cpio");
+    let command = [Combine(tools, "usr/bin/qemu-system-x86_64"), "-machine", "pc,accel=kvm", "-cpu", clean ? "host" : "host,-vmx,-svm",
+        "-smp", clean ? "4" : "2", "-m", clean ? "4096" : "2048", "-display", "none", "-nodefaults", "-no-reboot", "-nic", "none",
+        "-L", Combine(tools, "usr/share/qemu"), "-bios", Combine(tools, "usr/share/seabios/bios-256k.bin"),
+        "-kernel", kernel, "-initrd", initrd, "-append", "console=ttyS0 quiet panic=1", "-serial", "stdio"];
+    let path = Combine(report, clean ? "serial.log" : "qemu.log");
+    let mut watch = Watching(path, in ["Offline ", "Build ", "Clean ", "RELEASE "], "VM");
+    Need(Follow(ref watch, in command, "", (clean ? timeout : (timeout + 120) * boots) * 1000) == 0, path);
+    let log = Text(in Unix(in ReadFile(path)));
+    if (clean) { Reports(report, log); } else { Verify(report, log, boots); }
+}
+
+void Work(in Vector<string> args) {
+    if (args.Count == 0 || args[0] == "--help") {
+        Print("machine clean --tools DIR --sysroot DIR [--timeout SEC]\nmachine virtualbox --tools DIR [--iso FILE] [--smoke] [--boot-timeout SEC]\n");
+        return;
+    }
+    let clean = args[0] == "clean";
+    Need(!Windows() && (clean || args[0] == "virtualbox"), "expected clean or virtualbox on Linux");
+    let mut tools = "";
+    let mut sysroot = "";
+    let mut iso = Under("build/uefi/SlurbOS.iso");
+    let mut boots = clean ? 0 : 3;
+    let mut timeout = clean ? 7200 : 300;
+    let mut i = 1;
+    while (i < args.Count) {
+        let key = args[i].Copy();
+        i += 1;
+        if (key == "--smoke" && !clean) { boots = 1; continue; }
+        Need(i < args.Count, key);
+        let value = args[i].Copy();
+        i += 1;
+        if (key == "--tools") { tools = Absolute(value); }
+        else if (key == "--sysroot" && clean) { sysroot = Absolute(value); }
+        else if (key == "--iso" && !clean) { iso = Absolute(value); }
+        else if (key == (clean ? "--timeout" : "--boot-timeout")) { timeout = (int)Number(value); }
+        else { fail Stop(key); }
+    }
+    Need(timeout > 0 && timeout < 700000 && IsFolder(tools) && (!clean || IsFolder(sysroot)), "missing tools, sysroot or invalid timeout");
+    let report = TempFolder(Under("build"), clean ? "clean-machine-" : "virtualbox-kvm-");
+    Print($"Machine reports in {report}\n");
+    let work = Scratch("slurb-initrd-");
+    let done = try RunMachine(work, report, tools, sysroot, iso, timeout, boots);
+    // The copied sysroot contains symlinks. Never follow them during cleanup.
+    Tool(in ["find", "-P", work, "-depth", "-delete"], "");
+    done.OrPropagate();
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let done = try Work(in args);
+    done catch (e) => { Complain($"{Reason(e)}\n"); return 1; };
+    return 0;
+}

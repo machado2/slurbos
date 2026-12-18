@@ -1,0 +1,61 @@
+module Speech;
+import Host.Block;
+import Host.Utf8;
+import Host.Stop;
+import Host.Variable;
+import Host.Under;
+import Host.Combine;
+import Host.TempFolder;
+import Host.RemoveTree;
+import Host.Tool;
+import Host.Conversation;
+import Host.Converse;
+import Host.Base64Encode;
+import Host.Text;
+import Host.Bytes;
+import Host.Number;
+import Host.Micros;
+
+
+class Voice {
+    Conversation child;
+    bool test;
+    public Voice(string exe, bool check) {
+        test = check;
+        child = Converse(in (check ? [exe, "--check"] : [exe]), "", false);
+    }
+    public mut string Reply() {
+        let mut line = "";
+        let until = Micros() + 15000000;
+        while (!line.Contains("\n") && Micros() < until && !child.Ended) {
+            line = $"{line}{Text(in child.Receive(500))}";
+        }
+        return line.Trim();
+    }
+    public mut void Say(string phrase) {
+        child.SendText($"{Text(in Base64Encode(in Bytes(phrase)))}\n");
+        if (test && phrase != "" && Number(Reply()) < 256) { fail Stop("speech engine produced no audio"); }
+    }
+    public mut void Finish() { child.CloseInput(); child.Wait(3000); }
+}
+
+void RunVoice(string work, string path, bool check) {
+    let dotnet = Combine(Variable("SystemRoot"), "Microsoft.NET");
+    let framework = Combine(dotnet, "Framework64\\v4.0.30319");
+    let dll = Combine(dotnet, "assembly\\GAC_MSIL\\System.Speech\\v4.0_4.0.0.0__31bf3856ad364e35\\System.Speech.dll");
+    let exe = Combine(work, "Voice.exe");
+    Tool(in [Combine(framework, "csc.exe"), "/nologo", "/noconfig", "/target:exe", $"/r:{Combine(framework, "System.dll")}",
+        $"/r:{dll}", $"/out:{exe}", Under("desktop/reader/Voice.cs")], work);
+    let mut voice = Voice(exe, check);
+    if (voice.Reply() != "ready") { fail Stop("local Windows speech service unavailable"); }
+    let result = try Listen(path, check, ref voice);
+    voice.Finish();
+    result.OrPropagate();
+}
+
+void Speak(string path, bool check) {
+    let work = TempFolder(Under("build"), "speech-");
+    let result = try RunVoice(work, path, check);
+    RemoveTree(work);
+    result.OrPropagate();
+}

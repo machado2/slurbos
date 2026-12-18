@@ -1,0 +1,27 @@
+# Checks of the guest component and application builders:
+#
+#     build/<host>/slurb run kernel/image/check components <folder>
+#     build/<host>/slurb run kernel/image/check apps <work> <output>
+[package]
+name = "imagecheck"
+version = "0.1.0"
+
+[[target]]
+name = "imagecheck"
+kind = "exe"
+entry = "ImageCheck.Main"
+sources = ["../../../compiler/host/text.slurb", "../../../compiler/host/paths.slurb", "../../../compiler/host/sha256.slurb",
+    "../../../compiler/host/binary.slurb", "../../../compiler/host/json.slurb", "../../../compiler/host/toml.slurb",
+    "../../../compiler/host/capture.slurb", "../../../compiler/driver/toolchain.slurb", "../../../compiler/driver/reader.slurb",
+    "../../../compiler/driver/resolve.slurb", "../../../compiler/driver/units.slurb", "../../../compiler/driver/source.slurb",
+    "../../../compiler/driver/provider.slurb", "../../../compiler/driver/dwarf.slurb", "../../../compiler/driver/link.slurb",
+    "../../../compiler/driver/compile.slurb", "../../../compiler/driver/manifest.slurb", "../system.slurb", "../objects.slurb",
+    "../../../compiler/kit/png.slurb", "../../../compiler/kit/zlib.slurb", "../../../compiler/kit/pattern.slurb",
+    "../../tests/boot/fixture.slurb", "../../tests/boot/rig.slurb", "../../tests/models/screen.slurb", "../iso.slurb", "recovery.slurb",
+    "../components.slurb", "../../../desktop/guest/flat.slurb", "../../../desktop/guest/link.slurb", "../../../desktop/guest/modules.slurb", "check.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../../compiler/host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../../compiler/host/linux/host.slurb"]

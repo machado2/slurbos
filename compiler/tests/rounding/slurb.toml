@@ -1,0 +1,19 @@
+# Float literals on both sides of every power-of-two transition:
+#
+#     build/<host>/slurb test compiler/tests/rounding
+[package]
+name = "rounding"
+version = "0.1.0"
+
+[[target]]
+name = "rounding"
+kind = "test"
+entry = "Rounding.Main"
+sources = ["../../host/text.slurb", "../../host/paths.slurb", "../../host/sha256.slurb", "../../host/capture.slurb",
+    "../../driver/toolchain.slurb", "../common.slurb", "rounding.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["../../host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["../../host/linux/host.slurb"]

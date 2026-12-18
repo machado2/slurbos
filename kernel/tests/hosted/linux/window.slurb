@@ -1,0 +1,36 @@
+module Display;
+import Host.Conversation;
+import Host.Converse;
+import Host.XDisplay;
+import Host.Micros;
+import Check.Expect;
+
+class View {
+    public Conversation Process;
+    XDisplay display;
+    long handle;
+    int buttons;
+    public View(string exe, string command) {
+        let screen = XDisplay();
+        let mut others = Vector<long>();
+        let title = "SlurbOS screen";
+        let mut existing = screen.Named(title, in others);
+        while (existing != 0) { others.Add(existing); existing = screen.Named(title, in others); }
+        Process = Converse(in [exe], "", false);
+        Process.SendText($"{command}\n");
+        let until = Micros() + 8000000;
+        handle = 0; buttons = 0;
+        while (handle == 0) {
+            Expect(Micros() < until && !Process.Poll(), "no screen window");
+            Timer.Sleep(50);
+            handle = screen.Named(title, in others);
+        }
+        display = screen;
+    }
+    public mut void Pointer(int x, int y, int next) {
+        display.Pointer(handle, x, y, next, buttons);
+        buttons = next;
+    }
+    public mut void Key(int code) { display.Key(handle, code); }
+    public Vector<int> Capture() => display.Capture(handle);
+}

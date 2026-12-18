@@ -1,0 +1,45 @@
+module Host;
+
+extern "native" int symlink(long value, long path);
+extern "native" int setrlimit(int resource, long limits);
+extern "native" long signal(int number, long handler);
+public void SymbolicLink(string target, string path) {
+    let from = Utf8(target);
+    let to = Utf8(path);
+    unsafe { if (symlink(from.Data, to.Data) != 0) { fail HostError.File(path); } }
+}
+public string LinkTarget(string path) {
+    let name = Utf8(path);
+    let target = Block(4096);
+    unsafe {
+        let size = readlink(name.Data, target.Data, 4096);
+        if (size < 0 || size == 4096) { fail HostError.File(path); }
+        return Native(target.Data, (int)size);
+    }
+}
+
+// Only the child inherits the file size limit and ignores SIGXFSZ.
+public int RunLimited(in Vector<string> command, int limit, long most) {
+    let bounds = Block(16);
+    let mut parts = Vector<Block>();
+    let args = Block(8 * (command.Count + 1));
+    unsafe {
+        *((long*)bounds.Data) = most;
+        *((long*)(bounds.Data + 8)) = most;
+        foreach (word in command) {
+            let part = Utf8(word.Copy());
+            *((long*)(args.Data + 8 * parts.Count)) = part.Data;
+            parts.Add(part);
+        }
+        let pid = fork();
+        if (pid < 0) { fail HostError.Launch(command[0].Copy()); }
+        if (pid == 0) {
+            signal(25, 1);
+            if (setrlimit(1, bounds.Data) != 0) { _exit(126); }
+            execvp(*((long*)args.Data), args.Data);
+            _exit(127);
+        }
+        let mut child = Child(pid);
+        return child.Wait(limit);
+    }
+}

@@ -1,4 +1,4 @@
-# Where the specification is checked. edition.py verifies this file: every
+# Where the specification is checked. The edition suite verifies that every
 # behavioral case of language/docs/language.md and every section of
 # language/docs/specification.md names at least one fixture of this folder
 # or a tagged test ("# conformance: tag" in the test sources), and every

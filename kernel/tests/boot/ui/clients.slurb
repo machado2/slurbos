@@ -1,0 +1,73 @@
+module Rig;
+
+void ClientFrame(in Guest g, string name) {
+    let mut shot = g.Look(name);
+    while (true) {
+        let check = try CheckClient(in shot.Pixels, name);
+        let mut good = true;
+        check catch (e) => { good = false; shot.Note = Reason(e); };
+        if (good) { return; }
+        g.Again(ref shot);
+    }
+}
+
+void DragPointer(ref Guest g, int x, int y, int right, int bottom) {
+    g.Move(x, y, 0); Timer.Sleep(180); g.Move(x, y, 1); Timer.Sleep(180);
+    g.Move(right, bottom, 1); Timer.Sleep(180); g.Move(right, bottom, 0); Timer.Sleep(180);
+    g.Move(3, 3, 0); Timer.Sleep(180);
+}
+
+void StopClient(ref Guest g, string name, int before, string pages) {
+    g.Ctrl("w");
+    let reply = FinishCommand(in g, before);
+    Expect(reply == $"{name}\nwindows 0, {name} 0\n> " && g.Command("pages") == pages, reply);
+}
+
+Vector<int> ModelCrop(in Vector<int> p) => Area(in p, 150, 710, 190, 543, 1);
+
+void ClientsSession(ref Guest g) {
+    let receipt = "Hello, ana! PNG 11091 bytes CRC32 2682182259\n";
+    Reply(in g, "screen", "no frame shown\n");
+    let original = g.Command("pages");
+    Reply(in g, "run snapshot", receipt);
+    Expect(g.Command("pages") == original, "snapshot pages");
+    foreach (name in ["first", "second"]) {
+        Reply(in g, $"touch {name}", "");
+        Reply(in g, $"runrw snapshot {name}", receipt);
+    }
+    Reply(in g, "runrw snapshot first", "snapshot requires an empty file\nexit 1\n");
+    Reply(in g, "cmp first second", "equal\n");
+    Reply(in g, "screen", "no frame shown\n");
+    let pages = g.Command("pages");
+    g.Connect();
+    let mut before = g.Mark();
+    g.Send("coffee"); Timer.Sleep(1000);
+    g.Move(514, 382, 0); Timer.Sleep(180); g.Move(18, 18, 0);
+    ClientFrame(in g, "initial");
+    g.Tap("7"); ClientFrame(in g, "tally");
+    g.Ctrl("k"); g.Write("ada\n"); ClientFrame(in g, "order");
+    foreach (index in [1, 2, 3, 4]) { g.CtrlShift("I"); }
+    ClientFrame(in g, "order200");
+    g.Ctrl("w"); ClientFrame(in g, "tally200");
+    g.CtrlShift("I"); ClientFrame(in g, "tally");
+    StopClient(ref g, "coffee", before, pages);
+    before = g.Mark(); g.Send("viewer"); Timer.Sleep(1000);
+    g.Move(17, 17, 0); Timer.Sleep(180); g.Move(18, 18, 0);
+    ClientFrame(in g, "model");
+    let home = ModelCrop(in g.Picture("home"));
+    DragPointer(ref g, 383, 304, 493, 380);
+    let mut shot = g.Look("turned");
+    while (RowsChanged(in home, in ModelCrop(in shot.Pixels), 560) <= 90) { g.Again(ref shot); }
+    g.Click(732, 135); shot = g.Look("reset");
+    while (ModelCrop(in shot.Pixels) != home) { g.Again(ref shot); }
+    g.Click(107, 135); shot = g.Look("off");
+    while (true) {
+        let crop = ModelCrop(in shot.Pixels);
+        if (Colours(in crop, 560, 0) == 1 && crop[0] != home[0] && Colours(in crop, 560, 176) <= 2) { break; }
+        g.Again(ref shot);
+    }
+    g.Click(107, 135); shot = g.Look("restored");
+    while (ModelCrop(in shot.Pixels) != home) { g.Again(ref shot); }
+    StopClient(ref g, "viewer", before, pages);
+    g.Close(); g.Halt();
+}

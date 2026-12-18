@@ -1,0 +1,322 @@
+// Boot an isolated VM from a saved ISO and verify its COM1 transcript.
+//
+//     build/<host>/slurb run kernel/tests/boot vmware [--extra | --repl | --disk | ...]
+//     build/<host>/slurb run kernel/tests/boot virtualbox [--extra] [--interpreter]
+//
+// Every session gets a new folder under build with the bytes it boots,
+// their SHA-256 and the evidence it leaves. See kernel/tests/README.md.
+module Boot;
+import Rig.Reason;
+import Rig.Binary;
+import Rig.ReferenceMemory;
+import Rig.Plan;
+import Rig.ScreenChecks;
+import Host.Under;
+import Host.Complain;
+import Host.Combine;
+import Host.Parent;
+import Host.Exists;
+import Host.IsFolder;
+import Host.MakeFolders;
+import Host.TempFolder;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.Text;
+import Host.Digits;
+import Host.Tail;
+import Host.Number;
+import Host.Names;
+import Host.HashOf;
+import Host.HashFile;
+
+string IsoName() => "SlurbOS.iso";
+
+// The flags that take no value.
+Vector<string> Switches() => ["extra", "lifecycle", "accounts", "startup", "system", "offline", "repl", "screen", "paint",
+    "form", "preferences", "modal", "terminal", "recovery", "speech", "picker", "enlargement", "notifications",
+    "reader", "installed", "desk", "signin", "desktop", "workspace", "preview", "clients", "permissions", "studio",
+    "draw", "windows", "interpreter", "swap-only", "disk", "interrupt"];
+
+// The sessions that show something, in the order a choice is reported.
+Vector<string> Graphical() => ["screen", "paint", "form", "windows", "draw", "studio", "permissions", "clients",
+    "workspace", "preview", "desktop", "signin", "desk", "installed", "reader", "speech", "notifications", "picker",
+    "enlargement", "terminal", "modal", "recovery", "preferences"];
+
+bool Among(in Vector<string> names, string name) {
+    foreach (item in names) {
+        if (item == name) { return true; }
+    }
+    return false;
+}
+
+// What the command line asks for.
+class Request {
+    public string Engine;
+    public string Iso;
+    public Names Chosen;
+    // Zero when the flag is absent.
+    public int Smp;
+    public int Memory;
+    public int DiskMib;
+    public bool Help;
+    // The first thing wrong with the arguments, or nothing.
+    public string Refusal;
+    public Vector<string> Unknown;
+    public Request() {
+        Engine = ""; Iso = Under("build/uefi/SlurbOS.iso"); Chosen = Names();
+        Smp = 0; Memory = 0; DiskMib = 0; Help = false; Refusal = ""; Unknown = Vector<string>();
+    }
+    public bool Has(string name) => Chosen.Has(name);
+}
+
+string Choices(in Vector<int> allowed) {
+    let mut text = "";
+    foreach (value in allowed) { text = text == "" ? $"'{value}'" : $"{text}, '{value}'"; }
+    return text;
+}
+
+// A number that must be one of the allowed ones, or -1 with the refusal set.
+int Chosen(ref Request request, string flag, string value, in Vector<int> allowed) {
+    let negative = value.StartsWith("-") && Digits(Tail(value.Copy(), 1));
+    if (!Digits(value.Copy()) && !negative) {
+        request.Refusal = $"argument {flag}: invalid int value: '{value}'";
+        return -1;
+    }
+    foreach (item in allowed) {
+        if (!negative && Number(value.Copy()) == (long)item) { return item; }
+    }
+    request.Refusal = $"argument {flag}: invalid choice: '{value}' (choose from {Choices(in allowed)})";
+    return -1;
+}
+
+Request Parsed(in Vector<string> args) {
+    let mut request = Request();
+    let switches = Switches();
+    let mut i = 0;
+    while (i < args.Count && request.Refusal == "" && !request.Help) {
+        let mut word = args[i].Copy();
+        i += 1;
+        if (word == "-h" || word == "--help") { request.Help = true; continue; }
+        if (!word.StartsWith("--")) {
+            if (word.StartsWith("-") && word != "-") { request.Unknown.Add(word); continue; }
+            if (request.Engine != "") { request.Unknown.Add(word); continue; }
+            if (word != "vmware" && word != "virtualbox") {
+                request.Refusal = $"argument engine: invalid choice: '{word}' (choose from 'vmware', 'virtualbox')";
+                continue;
+            }
+            request.Engine = word;
+            continue;
+        }
+        let mut value = "";
+        let mut given = false;
+        if (word.Contains("=")) {
+            value = word.After("=");
+            word = word.Before("=");
+            given = true;
+        }
+        let name = word.After("--");
+        if (Among(in switches, name)) {
+            if (given) { request.Refusal = $"argument {word}: ignored explicit argument '{value}'"; continue; }
+            _ = request.Chosen.Add(name);
+            continue;
+        }
+        if (word == "--smp") {
+            // The number is optional: two processors without it.
+            if (!given && i < args.Count && !args[i].StartsWith("-")) {
+                value = args[i].Copy();
+                given = true;
+                i += 1;
+            }
+            let smp = given ? Chosen(ref request, word, value, in [2, 4, 8]) : 2;
+            request.Smp = smp;
+            continue;
+        }
+        if (word != "--iso" && word != "--memory" && word != "--disk-mib") { request.Unknown.Add(args[i - 1].Copy()); continue; }
+        if (!given) {
+            if (i >= args.Count || (args[i].StartsWith("-") && args[i] != "-")) {
+                request.Refusal = $"argument {word}: expected one argument";
+                continue;
+            }
+            value = args[i].Copy();
+            i += 1;
+        }
+        if (word == "--iso") { request.Iso = value; }
+        else if (word == "--memory") {
+            let memory = Chosen(ref request, word, value, in [256, 1024, 3072, 5120]);
+            request.Memory = memory;
+        } else {
+            let mib = Chosen(ref request, word, value, in [16, 64, 128, 256]);
+            request.DiskMib = mib;
+        }
+    }
+    if (request.Refusal == "" && !request.Help) {
+        if (request.Engine == "") { request.Refusal = "the following arguments are required: engine"; }
+        else if (request.Unknown.Count > 0) {
+            let mut all = "";
+            foreach (word in request.Unknown) { all = all == "" ? word.Copy() : $"{all} {word}"; }
+            request.Refusal = $"unrecognized arguments: {all}";
+        }
+    }
+    return request;
+}
+
+string Usage() => Text(in ReadFile(Under("kernel/tests/boot/usage.txt")));
+
+int Refused(string message) {
+    Complain($"{Usage()}boot: error: {message}\n");
+    return 2;
+}
+
+// The session the flags name and what is wrong with their combination,
+// or nothing. The session is in Extra: nothing for the reference one.
+class Choice {
+    public string Extra;
+    public bool Disk;
+    public bool System;
+    public string Refusal;
+    public Choice() { Extra = ""; Disk = false; System = false; Refusal = ""; }
+}
+
+Choice ChoiceOf(in Request request) {
+    let mut choice = Choice();
+    let vmware = request.Engine == "vmware";
+    let swap = request.Has("swap-only");
+    let interrupt = request.Has("interrupt");
+    let repl = request.Has("repl");
+    choice.Disk = request.Has("disk");
+    choice.System = request.Has("system");
+    // The plain --extra session until a named one takes its place.
+    let mut extra = request.Has("extra") ? "extra" : "";
+    if (swap && (!vmware || choice.Disk || extra != "")) {
+        choice.Refusal = "--swap-only needs VMware without --disk or --extra";
+        return choice;
+    }
+    if (request.DiskMib != 0 && !choice.Disk) { choice.Refusal = "--disk-mib requires --disk"; return choice; }
+    let mut graphical = Vector<string>();
+    foreach (name in Graphical()) {
+        if (request.Has(name.Copy())) { graphical.Add(name.Copy()); }
+    }
+    if (graphical.Count > 0) {
+        let first = graphical[0].Copy();
+        let disks = graphical.Count == 1 && (first == "desktop" || first == "modal" || first == "preferences" || first == "picker");
+        if (graphical.Count > 1 || extra != "" || repl || (choice.Disk && !disks) || swap || interrupt || !vmware) {
+            choice.Refusal = "choose one graphical test, alone, on vmware";
+            return choice;
+        }
+        extra = first;
+    }
+    if (request.Has("lifecycle")) {
+        if (extra != "" || repl || !choice.Disk || swap || interrupt) {
+            choice.Refusal = "--lifecycle needs a dedicated --disk session";
+            return choice;
+        }
+        extra = "lifecycle";
+    }
+    if (request.Has("startup")) {
+        if (extra != "" || repl || choice.Disk || swap || interrupt) {
+            choice.Refusal = "--startup creates its own system disk";
+            return choice;
+        }
+        extra = "startup";
+        choice.Disk = true;
+        choice.System = true;
+    }
+    if (choice.System && (!choice.Disk || request.DiskMib == 16 || extra == "lifecycle" || extra == "picker")) {
+        choice.Refusal = "--system needs a --disk session without --lifecycle, --picker or a legacy volume";
+        return choice;
+    }
+    if (request.Has("accounts")) {
+        if (extra != "" || repl || !choice.Disk || swap || interrupt) {
+            choice.Refusal = "--accounts needs a dedicated --disk session";
+            return choice;
+        }
+        extra = "accounts";
+    }
+    if (request.Has("offline")) {
+        if (extra != "" || choice.Disk || swap || repl) {
+            choice.Refusal = "--offline runs a separate diskless session";
+            return choice;
+        }
+        extra = "offline";
+    }
+    if (repl) {
+        if (extra != "" || choice.Disk || swap) {
+            choice.Refusal = "--repl runs a separate diskless session";
+            return choice;
+        }
+        extra = "repl";
+    }
+    if (request.Memory != 0 && !vmware) { choice.Refusal = "--memory requires VMware"; return choice; }
+    if (request.Smp != 0 && !choice.Disk) { choice.Refusal = "--smp requires --disk"; return choice; }
+    if (interrupt && !choice.Disk) { choice.Refusal = "--interrupt requires --disk"; return choice; }
+    let withDisk = extra == "" || extra == "desktop" || extra == "modal" || extra == "preferences" || extra == "picker" ||
+        extra == "lifecycle" || extra == "accounts" || extra == "startup";
+    if (choice.Disk && (!vmware || !withDisk)) { choice.Refusal = "--disk requires vmware without --extra"; return choice; }
+    if (!Exists(request.Iso.Copy()) || IsFolder(request.Iso.Copy())) {
+        choice.Refusal = $"missing ISO {request.Iso}";
+        return choice;
+    }
+    let tools = vmware ? ["vmrun", "vmcli"] : ["VBoxManage"];
+    foreach (name in tools) {
+        if (Binary(name.Copy(), vmware ? "VMware/VMware Workstation" : "Oracle/VirtualBox") == "") {
+            choice.Refusal = $"{name} is unavailable for {request.Engine}";
+            return choice;
+        }
+    }
+    choice.Extra = extra;
+    return choice;
+}
+
+void Work(in Request request, in Choice choice) {
+    // Both engines boot exactly the bytes recorded in the test directory.
+    // The source image may be replaced by a concurrent build.
+    let output = Under("build");
+    MakeFolders(output);
+    let dest = TempFolder(output, $"{request.Engine}-");
+    let mut plan = Plan();
+    plan.Extra = choice.Extra.Copy();
+    plan.Disk = choice.Disk;
+    plan.System = choice.System;
+    plan.Smp = request.Smp;
+    plan.DiskMib = request.DiskMib != 0 ? request.DiskMib : 128;
+    plan.Paging = request.Has("swap-only");
+    plan.Interrupt = request.Has("interrupt");
+    if (request.Memory != 0) { plan.Memory = request.Memory; }
+    if (choice.System) {
+        plan.Kernel = choice.Extra == "startup" ? StartupKernel() : ReadFile(Combine(Parent(request.Iso.Copy()), "BOOTX64.EFI"));
+        WriteText(Combine(dest, "kernel.sha256"), $"{HashOf(in plan.Kernel)}\n");
+    } else {
+        let image = Combine(dest, IsoName());
+        CopyFile(request.Iso.Copy(), image);
+        WriteText(Combine(dest, "iso.sha256"), $"{HashFile(image)}\n");
+    }
+    if (request.Engine == "vmware") { Vmware(dest, ref plan); }
+    else { VirtualBox(dest, choice.Extra.Copy(), request.Has("interpreter")); }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && args[0] == "--self-test") {
+        let checked = try ScreenChecks();
+        checked catch (e) => { Complain($"{Reason(e)}\n"); return 1; };
+        Print("Passed guest screen, clock, caption and reader checks.\n");
+        return 0;
+    }
+    let request = Parsed(in args);
+    if (request.Help) {
+        Print($"{Usage()}{Text(in ReadFile(Under("kernel/tests/boot/help.txt")))}");
+        return 0;
+    }
+    if (request.Refusal != "") { return Refused(request.Refusal.Copy()); }
+    let choice = ChoiceOf(in request);
+    if (choice.Refusal != "") { return Refused(choice.Refusal.Copy()); }
+    let ran = try Work(in request, in choice);
+    return match ran {
+        Ok(_) => 0,
+        Err(e) => {
+            Complain($"{Reason(e)}\n");
+            1
+        },
+    };
+}

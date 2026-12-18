@@ -4,7 +4,7 @@ At the prompt, `copy A B` copies the file named `A` to `B`. Add braces when you 
 
 ## Try it
 
-Build from the repository root with `python build.py --host-only` on Windows or `python3 build.py --host-only` on Linux. Start `.\build\windows\slurbos.exe` or `./build/linux/slurbos`. The [UEFI image](../../README.md#boot-the-iso) starts the same shell. Type these lines at its prompt.
+Build from the repository root with `slurb run . --host-only`. Start `.\build\windows\slurbos.exe` or `./build/linux/slurbos`. The [UEFI image](../../README.md#boot-the-iso) starts the same shell. Type these lines at its prompt.
 
 ```text
 echo first > A

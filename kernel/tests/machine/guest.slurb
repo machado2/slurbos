@@ -1,0 +1,140 @@
+module MachineTest;
+import Host.Combine;
+import Host.Under;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.Text;
+import Host.Bytes;
+import Host.Sorted;
+import Host.IsFolder;
+import Host.Exists;
+import Host.Tool;
+import Host.CopyFile;
+import Host.MakeFolders;
+import Host.Capture;
+import Host.Outcome;
+import Host.Lines;
+import Host.Length;
+import Host.Part;
+import Host.Pieces;
+import Host.Tail;
+import Host.Leaf;
+import Host.Parent;
+import Host.SetVariable;
+import Host.Join;
+import Host.HashFile;
+import Host.BytesAt;
+import Host.Suffix;
+import Boot.ScenarioCommands;
+import CleanTree.CopySources;
+
+string Unique(string path, string prefix, string suffix) {
+    let mut found = "";
+    foreach (name in Sorted(path)) {
+        if (name.StartsWith(prefix) && name.EndsWith(suffix)) {
+            Need(found == "", $"ambiguous {prefix} in {path}");
+            found = Combine(path, name.Copy());
+        }
+    }
+    Need(found != "", $"missing {prefix} in {path}");
+    return found;
+}
+
+void Sources(string folder, string prefix, ref Vector<string> manifest) {
+    foreach (name in Sorted(folder)) {
+        let file = Combine(folder, name.Copy());
+        let path = $"{prefix}{name}";
+        if (IsFolder(file)) { Sources(file, $"{path}/", ref manifest); continue; }
+        let data = ReadFile(file);
+        Need(!BytesAt(in data, 0, in [(byte)127, (byte)69, (byte)76, (byte)70]) && !BytesAt(in data, 0, in Bytes("MZ"))
+            && !name.EndsWith(".obj") && !name.EndsWith(".o") && !name.EndsWith(".iso"), $"unexpected artifact {file}");
+        manifest.Add($"{HashFile(file)}  {path}\n");
+    }
+}
+
+void Alias(string root, string name) {
+    if (Exists(Combine(root, name))) { return; }
+    Tool(in ["ln", "-s", $"usr/{name}", name], root);
+}
+
+void CleanGuest(string root, string sysroot, string report) {
+    Tool(in ["cp", "-a", Combine(sysroot, "."), root], "");
+    foreach (name in ["bin", "lib", "lib64"]) { Alias(root, name.Copy()); }
+    let project = Combine(root, "home/builder");
+    CopySources(project);
+    let mut manifest = Vector<string>();
+    Sources(project, "", ref manifest);
+    WriteText(Combine(report, "sources.sha256"), Join(in manifest, ""));
+}
+
+string Quote(string part) => $"'{Join(in Pieces(part, 39), "'\\''")}'";
+
+string Script(int boots, int timeout) {
+    let mut commands = [Text(in ReadFile(Under("kernel/tests/machine/virtualbox.init"))), $"boot_limit={timeout}"];
+    let mut i = 1;
+    while (i <= boots) {
+        commands.Add($"start {i}");
+        let mut row = 0;
+        foreach (line in ScenarioCommands(i == 3 ? "extra" : "")) {
+            row += 1;
+            commands.Add($"prompt {row}");
+            let mut first = true;
+            foreach (part in Pieces(line.Copy(), 8)) {
+                if (!first) { commands.Add("ctl keyboardputscancode 0e 8e"); }
+                first = false;
+                let mut j = 0;
+                let n = Length(part.Copy());
+                while (j < n) {
+                    commands.Add($"ctl keyboardputstring {Quote(Part(part.Copy(), j, j + 8 > n ? n : j + 8))}");
+                    commands.Add("sleep 0.15");
+                    j += 8;
+                }
+            }
+            commands.Add("ctl keyboardputscancode 1c 9c");
+        }
+        commands.Add($"finish {i}");
+        i += 1;
+    }
+    commands.Add("echo 'TEST COMPLETE'\npoweroff -f\n");
+    return Join(in commands, "\n");
+}
+
+void Libraries(string root, string tools, string object) {
+    let libs = Capture(in ["ldd", object], "", in Vector<byte>(), 10000);
+    Need(libs.Status == 0, object);
+    foreach (line in Lines(in libs.Output)) {
+        Need(!line.Contains("not found"), $"{object}: {line}");
+        let item = line.Contains(" => ") ? line.After(" => ").Copy() : line.Copy();
+        let path = item.Trim().Before(" (0x").Copy();
+        if (!path.StartsWith("/")) { continue; }
+        let relative = path.StartsWith($"{tools}/") ? Tail(path, Length(tools) + 1) : Tail(path, 1);
+        Need(!relative.Contains("../"), relative);
+        let dest = Combine(root, relative);
+        if (!Exists(dest)) { MakeFolders(Parent(dest)); Tool(in ["cp", "-p", path, dest], ""); }
+    }
+}
+
+void VirtualGuest(string root, string tools, string iso, string report, string libs) {
+    foreach (folder in ["bin", "run", "root", "usr/lib", "var/tmp"]) { MakeFolders(Combine(root, folder.Copy())); }
+    WriteText(Combine(root, "etc/hosts"), "127.0.0.1 localhost\n");
+    WriteText(Combine(root, "etc/nsswitch.conf"), "passwd: files\ngroup: files\nhosts: files\n");
+    let disc = Combine(root, "SlurbOS.iso");
+    CopyFile(iso, disc);
+    WriteText(Combine(report, "iso.sha256"), $"{HashFile(disc)}\n");
+    Tool(in ["cp", "-p", Combine(tools, "usr/bin/busybox"), Combine(root, "bin/busybox")], "");
+    let source = Unique(Combine(tools, "usr/src"), "virtualbox-", "");
+    CopyFile(Combine(source, "vboxdrv/vboxdrv.ko"), Combine(root, "vboxdrv.ko"));
+    let box = Combine(tools, "usr/lib/virtualbox");
+    Tool(in ["cp", "-a", box, Combine(root, "usr/lib")], "");
+    SetVariable("LD_LIBRARY_PATH", $"{box}:{libs}");
+    foreach (name in ["VBoxManage", "VBoxHeadless", "VBoxHeadless.so", "VBoxSVC", "VBoxVMM.so", "VBoxDD.so",
+        "VBoxDD2.so", "VBoxRT.so", "VBoxXPCOM.so", "VBoxXPCOMIPCD.so", "VBoxVMMPreload.so"]) {
+        Libraries(root, tools, Combine(box, name.Copy()));
+    }
+    let components = Combine(box, "components");
+    foreach (name in Sorted(components)) {
+        if (name.EndsWith(".so")) { Libraries(root, tools, Combine(components, name.Copy())); }
+    }
+    SetVariable("LD_LIBRARY_PATH", libs);
+    Alias(root, "lib");
+}

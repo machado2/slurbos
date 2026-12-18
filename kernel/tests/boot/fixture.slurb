@@ -1,0 +1,147 @@
+// A kernel that differs from the built one, linked in a folder of its
+// own beside build/uefi. The build tool always writes into build/uefi,
+// so the steps that must land elsewhere are here with the folder as an
+// argument.
+module Fixture;
+import Build.Program;
+import Build.Efi;
+import Build.SeedSources;
+import Build.PlatformSources;
+import Build.Translated;
+import Build.Executable;
+import Build.Link;
+import Build.Core;
+import Build.Programs;
+import Rig.Failure;
+import Host.Under;
+import Host.Compiler;
+import Host.Tool;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.Names;
+import Host.Pattern;
+import Host.Found;
+import Host.Text;
+import Host.Bytes;
+import Host.Cut;
+import Host.BytesAt;
+import Host.Unsigned;
+import Host.PutAll;
+import Host.PutZeros;
+
+// Assemble a source of the tree for the UEFI kernel. The object lands
+// in the folder, which is also searched for what the source includes.
+public string AssembledIn(string folder, string source, string name, in Vector<string> defines) {
+    let output = Combine(folder, $"{name}.obj");
+    let mut command = ["nasm", "-Werror", "--reproducible", "-f", "win64"];
+    foreach (include in [SeedSources(), Under("compiler/mvp"), PlatformSources(), Parent(source), folder]) {
+        command.Add($"-I{include}/");
+    }
+    command.Add("-DTARGET='uefi-x64'");
+    foreach (define in defines) { command.Add(define.Copy()); }
+    command.Add("-o");
+    command.Add(output);
+    command.Add(Leaf(source));
+    Tool(in command, Parent(source));
+    return output;
+}
+
+// Translate and assemble one freestanding unit into the folder.
+public string ModuleIn(string folder, string source, string name) {
+    let assembly = Translated(Compiler(), source, Combine(folder, $"{name}.asm"));
+    return AssembledIn(folder, assembly, name, in Vector<string>());
+}
+
+// The flat user image of a unit whose assembly is in the folder, with
+// the system calls it names.
+public Vector<byte> UserImage(string folder, string name, string entry) {
+    let text = Text(in ReadFile(Combine(folder, $"{name}.asm")));
+    let pattern = Pattern("\\b(?:User|Console|Channel)\\.(\\w+)", "");
+    let mut calls = Names();
+    foreach (call in pattern.FindAll(text)) { _ = calls.Add(call.Copy()); }
+    let output = Combine(folder, $"{name}.bin");
+    let mut command = ["nasm", "-Werror", "-f", "bin", "-I", $"{Under("compiler/mvp")}/", "-I", $"{PlatformSources()}/",
+        "-DTARGET='user-x64'", $"-DENTRY={entry}", $"-DSOURCE='{name}.asm'"];
+    foreach (call in calls.Sorted()) { command.Add($"-DUSE_{call}"); }
+    command.Add("-o");
+    command.Add(output);
+    command.Add(Combine(PlatformSources(), "x86_64/user.asm"));
+    Tool(in command, folder);
+    return ReadFile(output);
+}
+
+// The place of a program in the boot volume's directory.
+public int SlotOf(string name) {
+    let mut index = 0;
+    foreach (program in Programs()) {
+        if (program.Name == name) { return index; }
+        index += 1;
+    }
+    fail Failure("ValueError", $"{name} is not in the boot volume");
+}
+
+// The boot volume of the built kernel.
+public Vector<byte> BootVolume() {
+    let package = ReadFile(Combine(Efi(), "programs.pak"));
+    if (!BytesAt(in package, 0, in Bytes("SLPK"))) { fail Failure("ValueError", "missing boot archive"); }
+    return package;
+}
+
+// The bytes a program's slot has for its file.
+public int SlotSize(in Vector<byte> package, int index) => (int)Unsigned(in package, 8 + index * 24 + 20, 4);
+
+// Whether a slot of the directory has the name.
+public bool SlotNamed(in Vector<byte> package, int index, string name) {
+    let slot = 8 + index * 24;
+    let wanted = Bytes(name);
+    return BytesAt(in package, slot, in wanted) && (wanted.Count == 16 || package[slot + wanted.Count] == 0);
+}
+
+// Put another image into the slot of a program, padded to the size of
+// the one it replaces.
+public void Refit(ref Vector<byte> package, int index, in Vector<byte> image, int stack, int heap) {
+    let slot = 8 + index * 24;
+    let position = (int)Unsigned(in package, slot + 16, 4);
+    let size = (int)Unsigned(in package, slot + 20, 4);
+    if (image.Count > size - 32) { fail Failure("AssertionError", $"({image.Count}, {size})"); }
+    let mut padded = image.Clone();
+    PutZeros(ref padded, size - 32 - image.Count);
+    let file = Executable(in padded, stack, heap);
+    if (position < 0 || size != file.Count || position > package.Count - size) {
+        fail Failure("ValueError", "invalid program slot");
+    }
+    let mut i = 0;
+    while (i < size) { package.Set(position + i, file[i]); i += 1; }
+}
+
+// The parts of the kernel that every folder copies as they are.
+public void CopyKits(string folder) {
+    foreach (part in ["kit.bin", "userkit.bin"]) { CopyFile(Combine(Efi(), part.Copy()), Combine(folder, part.Copy())); }
+}
+
+// The built objects of the kernel in link order, without its last unit.
+public Vector<string> KernelUnits() {
+    let core = Core();
+    let mut units = [Combine(Efi(), "devices.obj")];
+    let mut i = 0;
+    while (i + 1 < core.Count) {
+        units.Add(Combine(Efi(), $"{core[i]}.obj"));
+        i += 1;
+    }
+    units.Add(Combine(Efi(), "digest.obj"));
+    return units;
+}
+
+// Link the built kernel with the boot volume that is in the folder.
+public Vector<byte> KernelIn(string folder) {
+    let core = Core();
+    let mut objects = [AssembledIn(folder, Combine(PlatformSources(), "x86_64/entry.asm"), "platform", in Vector<string>())];
+    foreach (unit in KernelUnits()) { objects.Add(unit.Copy()); }
+    objects.Add(Combine(Efi(), $"{core[core.Count - 1]}.obj"));
+    let output = Combine(folder, "BOOTX64.EFI");
+    Link(output, in objects, "uefi", true);
+    return ReadFile(output);
+}

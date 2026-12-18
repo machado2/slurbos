@@ -118,7 +118,7 @@ The [implementation report](../IMPLEMENTATION.md) and [test recipes](tests/READM
 
 K05 establishes page accounting, K06 supplies event timing, K07 provides storage and K08 introduces process boundaries. Plan for stable object identity at K07 and explicit rights on handles at K08. Run the isolated Hello program with a console handle and private memory. Prove it cannot read an unrelated file or another process's memory. The [desktop roadmap](../desktop/roadmap.md) builds on these mechanisms. The application manager, policy UI and selection of library providers belong outside the kernel.
 
-The [architecture notes](architecture.md) describe the post-K08 work. The [service tests](tests/services.slurb) check interrupted writes and copies. The [receipt tests](tests/receipts.slurb) check recovery for independent clients. The [guest sessions](tests/boot.py) record process isolation, request tracing, queue placement, thread identity, disk completion and the effect of adding CPUs.
+The [architecture notes](architecture.md) describe the post-K08 work. The [service tests](tests/services.slurb) check interrupted writes and copies. The [receipt tests](tests/receipts.slurb) check recovery for independent clients. The [guest sessions](tests/boot) record process isolation, request tracing, queue placement, thread identity, disk completion and the effect of adding CPUs.
 
 | Milestone | Work | Required evidence |
 | --- | --- | --- |

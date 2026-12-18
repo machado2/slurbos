@@ -1,0 +1,51 @@
+module Speech;
+import Host.Block;
+import Host.Utf8;
+import Host.Stop;
+import Host.Micros;
+
+extern "native" long CreateFileA(long file, int access, int share, long security, int creation, int flags, long template);
+extern "native" int ReadFile(long pipe, long buffer, int count, long size, long overlapped);
+extern "native" int PeekNamedPipe(long handle, long buffer, int count, long read, long available, long left);
+extern "native" int CloseHandle(long handle);
+
+public class Channel : Drop {
+    long pipe;
+    public Channel(string name) {
+        let file = Utf8($"\\\\.\\pipe\\{name}");
+        let until = Micros() + 10000000;
+        unsafe {
+            pipe = CreateFileA(file.Data, -2147483648, 0, 0, 3, 0, 0);
+            while (pipe == -1 && Micros() < until) {
+                Timer.Sleep(200);
+                pipe = CreateFileA(file.Data, -2147483648, 0, 0, 3, 0, 0);
+            }
+        }
+        if (pipe == -1) { fail Stop("cannot connect to local reader pipe"); }
+    }
+    public mut Vector<byte> Timed(int milliseconds) {
+        let size = Block(4);
+        let until = Micros() + (long)milliseconds * 1000;
+        while (Micros() < until) {
+            unsafe {
+                if (PeekNamedPipe(pipe, 0, 0, 0, size.Data, 0) == 0) { fail Stop("reader pipe closed"); }
+                if (*((int*)size.Data) > 0) { return Next(); }
+            }
+            Timer.Sleep(15);
+        }
+        return Vector<byte>();
+    }
+    public mut Vector<byte> Next() {
+        let data = Block(4096);
+        let size = Block(4);
+        let mut bytes = Vector<byte>();
+        unsafe {
+            if (ReadFile(pipe, data.Data, 4096, size.Data, 0) != 0) {
+                let mut i = 0;
+                while (i < *((int*)size.Data)) { bytes.Add(*((byte*)data.Data + i)); i += 1; }
+            }
+        }
+        return bytes;
+    }
+    mut void Drop() { unsafe { if (pipe != -1) { CloseHandle(pipe); } } }
+}

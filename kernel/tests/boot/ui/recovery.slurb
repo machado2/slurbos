@@ -1,0 +1,134 @@
+module Rig;
+
+bool RecoveryMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 775, 195) == 0xe2f2ef);
+bool RecoveryEmpty(in Vector<int> picture) =>
+    (At(in picture, 865, 752) == 0x33455a && At(in picture, 512, 400) == 0x2f4f6f);
+bool RecoveryActive(in Vector<int> picture, int x, int y) =>
+    (At(in picture, (x + 4), (y + 4)) == 0x3060a0 && At(in picture, (x + 4), (y + 30)) == 0xf7f8fa);
+bool RecoveryFiles(in Vector<int> picture) =>
+    RecoveryActive(in picture, 80, 80);
+bool RecoveryEditor(in Vector<int> picture) =>
+    RecoveryActive(in picture, 121, 85);
+bool RecoveryPanel(in Vector<int> picture) =>
+    At(in picture, 209, 193) == 0x8766c;
+bool RecoveryWarning(in Vector<int> picture) =>
+    Occurs(in picture, 0x455b70, 0, 1024, 506, 522);
+
+void RecoverySession(ref Guest g) {
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("menu");
+        while (!(RecoveryMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(51);
+    {
+        let mut shot = g.Look("stalled");
+        while (!(At(in shot.Pixels, 220, 150) == 0x4b3066)) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("first");
+        while (!(RecoveryMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(101);
+    {
+        let mut shot = g.Look("text");
+        while (!(RecoveryEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("keep");
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("second");
+        while (!(RecoveryMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(102);
+    {
+        let mut shot = g.Look("third");
+        while (!(RecoveryActive(in shot.Pixels, 216, 144))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("more");
+        while (!(RecoveryMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(112);
+    {
+        let mut shot = g.Look("four");
+        while (!(RecoveryActive(in shot.Pixels, 260, 180))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("full");
+        while (!(RecoveryMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(97);
+    {
+        let mut shot = g.Look("list");
+        while (!(RecoveryPanel(in shot.Pixels) && At(in shot.Pixels, 215, 425) == 0xffffff)) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("no-reply");
+        while (!(RecoveryPanel(in shot.Pixels) && At(in shot.Pixels, 642, 554) == 0x9e3521)) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("warning");
+        while (!(RecoveryPanel(in shot.Pixels) && RecoveryWarning(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("cancel");
+        while (!(RecoveryPanel(in shot.Pixels) && !(RecoveryWarning(in shot.Pixels)) && At(in shot.Pixels, 642, 554) == 0x9e3521)) { g.Again(ref shot); }
+    }
+    g.Click(730, 562);
+    {
+        let mut shot = g.Look("again");
+        while (!(RecoveryPanel(in shot.Pixels) && RecoveryWarning(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(102);
+    {
+        let mut shot = g.Look("stopped");
+        while (!(RecoveryPanel(in shot.Pixels) && At(in shot.Pixels, 215, 425) == 0xf5f8fb)) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("foreground");
+        while (!(RecoveryActive(in shot.Pixels, 260, 180))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("remaining");
+        while (!(RecoveryActive(in shot.Pixels, 216, 144))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("alive");
+        while (!(RecoveryEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("ing");
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("save");
+        while (!(RecoveryFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("result");
+    g.Press(13);
+    {
+        let mut shot = g.Look("done");
+        while (!(RecoveryEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(RecoveryEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("cat result").Contains("\nkeeping\n"), "Recovery / cat result");
+    Expect(g.Command("pages") == pages, "Recovery / pages");
+    g.Halt();
+}

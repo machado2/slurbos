@@ -1,0 +1,296 @@
+// Sessions of the programs that draw: the kernel's frame hash and what
+// the programs print against the models of kernel/tests/models. No check
+// opens a window.
+module Screens;
+import Check.Failure;
+import Check.Reason;
+import Check.Named;
+import Check.Banner;
+import Check.Free;
+import Check.Cat;
+import Check.Talk;
+import Check.TalkFor;
+import Host.Text;
+import Models.HashText;
+import Models.FrameHash;
+import Models.PictureHash;
+import Models.LayersHash;
+import Models.Event;
+import Models.KeyEvent;
+import Models.PointerEvent;
+import Models.Script;
+import Models.ScriptBytes;
+import Models.KeysOf;
+import Models.PaintEvents;
+import Models.PaintScript;
+import Models.PaintHash;
+import Models.FormSessions;
+import Models.FormSession;
+import Models.FormExpected;
+import Models.Prediction;
+import Models.WindowsSessions;
+import Models.WindowsSession;
+import Models.WindowsExpected;
+import Models.ServiceNames;
+import Models.ServiceNamed;
+import Models.Service;
+import Models.WorkspaceScenarios;
+import Models.WorkspaceCase;
+import Models.Points;
+import Models.SketchInk;
+import Models.SketchView;
+import Models.SketchReference;
+import Models.SketchFocus;
+import Models.SketchStroke;
+import Models.SketchCrash;
+import Models.SketchClose;
+import Models.SketchSetup;
+import Models.SketchCommand;
+
+// The lines a kernel without a window reads for the events.
+string Lines(in Vector<Event> events) => Text(in ScriptBytes(in events));
+
+public void GraphicsSessions() {
+    // The screen keeps the test picture without a window, and the console
+    // reports the hash of its last frame once the program has ended.
+    let frame = $"last frame {HashText(PictureHash())}\n";
+    Talk("screen\nrun picture\nscreen\nrun picture\nscreen\nhalt\n",
+        Cat(in [Banner(), "screen\nno frame shown\n> run picture\n> screen\n", frame,
+            "> run picture\n> screen\n", frame, "> halt\nhalted\n"]));
+    Talk("run layers\nscreen\npages\nhalt\n",
+        Cat(in [Banner(), "run layers\n> screen\nlast frame ", HashText(LayersHash()),
+            "\n> pages\n65520 pages free\n> halt\nhalted\n"]));
+    // Paint follows a scripted pointer and keys while the ticker computes
+    // beside it, and leaves the frame its model predicts.
+    let strokes = PaintEvents();
+    Talk(Cat(in ["paint\n", Text(in PaintScript(in strokes)), "screen\nhalt\n"]),
+        Cat(in [Banner(), "paint\npaint 0, ticker kept running\n> screen\n",
+            "last frame ", HashText(PaintHash(in strokes)), "\n> halt\nhalted\n"]));
+    // The toolkit's form works with the pointer and with the keyboard
+    // alone, prints the order or the cancellation and leaves the frame its
+    // model predicts.
+    foreach (name in FormSessions()) {
+        let events = FormSession(name.Copy());
+        let expected = FormExpected(in events);
+        Talk(Cat(in ["run form\n", Lines(in events), "screen\nhalt\n"]),
+            Cat(in [Banner(), "run form\n", expected.Printed, "> screen\nlast frame ", HashText(expected.Frame),
+                "\n> halt\nhalted\n"]));
+    }
+    // Two programs in the compositor's windows: keys reach only the focused
+    // one, windows move and resize, and one that crashes or closes leaves
+    // the other usable. "e" ends a script with the windows still open.
+    foreach (name in WindowsSessions()) {
+        let events = WindowsSession(name.Copy());
+        let expected = WindowsExpected(false, in events);
+        Talk(Cat(in ["windows\n", Lines(in events), "screen\nhalt\n"]),
+            Cat(in [Banner(), "windows\n", expected.Printed, "> screen\nlast frame ", HashText(expected.Frame),
+                "\n> halt\nhalted\n"]));
+    }
+}
+
+public void WindowService() {
+    foreach (label in ServiceNames()) {
+        let service = ServiceNamed(label.Copy());
+        let expected = WindowsExpected(service.Check, in service.Events);
+        let command = service.Check ? "windows check" : "windows";
+        let ran = try Talk(Cat(in [command, "\n", Lines(in service.Events), "screen\npages\nhalt\n"]),
+            Cat(in [Banner(), command, "\n", expected.Printed, "> screen\nlast frame ", HashText(expected.Frame),
+                "\n> ", Free()]));
+        ran catch (e) => { Named(label.Copy(), e); };
+    }
+}
+
+public void SplitWorkspace() {
+    foreach (scenario in WorkspaceScenarios()) {
+        let ran = try TalkFor(Cat(in ["pages\nworkspace\n", Lines(in scenario.Events), "screen\npages\nhalt\n"]),
+            Cat(in [Banner(), "pages\n65520 pages free\n> workspace\n", scenario.Printed,
+                $"\nworkspace {scenario.Result}, form 0, tally {scenario.Tally}\n",
+                "> screen\nlast frame ", HashText(scenario.Frame), "\n> ", Free()]), 15);
+        ran catch (e) => { Named(scenario.Label.Copy(), e); };
+    }
+    foreach (line in ["workspace studio", "workspace preview", "workspace preview page output copy"]) {
+        Talk($"{line}\nhalt\n", Cat(in [Banner(), line.Copy(), "\nrequires guest\n> halt\nhalted\n"]));
+    }
+}
+
+void Desktop(string label, in Script script, string printed) {
+    let ran = try TalkFor(Cat(in ["pages\ndesktop\n", Lines(in script.Events), "pages\nhalt\n"]),
+        Cat(in [Banner(), "pages\n65520 pages free\n> desktop\n", printed, "desktop 0\n> ", Free()]), 25);
+    ran catch (e) => { Named(label, e); };
+}
+
+// The two keys that open the form from the launcher and type a letter.
+void First(ref Script s) { s.Keys("3A"); }
+
+// The form and the tally side by side.
+void Pair(ref Script s, int apps, int place) {
+    First(ref s);
+    s.Key(apps); s.Key(place); s.Keys("2abc");
+}
+
+// A name, the order and leaving the desktop.
+void Order(ref Script s) {
+    s.Keys("na"); s.Key(13); s.Key(27);
+}
+
+public void DesktopSession() {
+    let apps = 7;
+    let place = 32;
+    let switch_ = 11;
+    let tile = 20;
+    let minimize = 21;
+    let close = 23;
+    let escape = 27;
+    let success = "order: Ana, medium, no milk\n";
+    // Use the real launch and connection paths. Any missing client,
+    // focus leak or early exit also disturbs the subsequent shell input.
+    let mut s = Script();
+    s.Key(escape); s.Key(escape);
+    Desktop("empty", in s, "");
+
+    s = Script();
+    s.Key(escape); s.Drag(919, 752, 640, 620); s.Key(apps); s.Keys("2"); s.Key(close); s.Key(escape);
+    Desktop("cancel exit", in s, "");
+
+    s = Script();
+    First(ref s); s.Key(apps); s.Keys("xyz"); s.Key(escape); Order(ref s);
+    Desktop("switch and cancel", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Key(close); Order(ref s);
+    Desktop("close right", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Click(675, 136); Order(ref s);
+    Desktop("crash right", in s, success);
+
+    s = Script();
+    First(ref s); s.Key(apps); s.Key(place); s.Key(place); s.Keys("2"); s.Key(close); Order(ref s);
+    Desktop("arm and disarm", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Key(tile); s.Key(minimize); s.Click(464, 752); s.Key(close); Order(ref s);
+    Desktop("restore", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Key(tile); s.Drag(540, 333, 1023, 184); s.Key(tile); s.Click(689, 333); Order(ref s);
+    Desktop("snap and restore", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Key(apps); s.Keys("2"); s.Key(close); s.Key(close); Order(ref s);
+    Desktop("third app", in s, success);
+
+    s = Script();
+    s.Click(559, 330); s.Click(309, 91); s.Click(177, 750); s.Click(350, 92); s.Click(898, 752);
+    Desktop("pointer only", in s, "");
+
+    s = Script();
+    s.Keys("2"); s.Key(apps); s.Key(place); s.Keys("3A"); s.Key(switch_); s.Key(close); Order(ref s);
+    Desktop("form on right", in s, success);
+
+    s = Script();
+    Pair(ref s, apps, place); s.Click(675, 136); s.Key(apps); s.Key(place); s.Keys("2"); s.Key(close); Order(ref s);
+    Desktop("name after crash", in s, success);
+
+    s = Script();
+    s.Keys("2");
+    let mut i = 0;
+    while (i < 3) { s.Key(apps); s.Keys("2"); i += 1; }
+    s.Key(apps); s.Keys("3"); s.Key(escape);
+    s.Key(close); s.Key(close); s.Key(close); s.Key(close); s.Key(escape);
+    Desktop("four clients and denied fifth", in s, "");
+
+    s = Script();
+    s.Keys("2");
+    i = 0;
+    while (i < 10) { s.Key(close); s.Key(apps); s.Keys("2"); i += 1; }
+    s.Key(close); s.Key(escape);
+    Desktop("reused slots", in s, "");
+
+    s = Script();
+    s.Keys("1"); s.Drag(302, 276, 405, 325); s.Keys("s"); s.Key(close); s.Key(escape);
+    s.Key(close); s.Keys("d"); s.Key(escape);
+    Desktop("scratch only", in s, "save failed\nclose cancelled\ndiscarded drawing\n");
+
+    s = Script();
+    s.Keys("1"); s.Pointer(302, 276, 1); s.Key(apps); s.Pointer(405, 325, 0);
+    s.Key(escape); s.Key(close); s.Key(escape);
+    Desktop("menu during capture", in s, "");
+
+    // Killing the compositor closes its entire session. A fresh desktop
+    // must start successfully while an unrelated background job survives.
+    Talk("serve\npages\ndesktop\nk 50\ne\ndesktop\nk 27\nk 27\npages\ncall 7\nstop\npages\nhalt\n",
+        Cat(in [Banner(), "serve\nserving\n> pages\n65516 pages free\n> desktop\ndesktop -5\n> desktop\ndesktop 0\n",
+            "> pages\n65516 pages free\n> call 7\ntotal 7\n> stop\nservice ended 0\n> ", Free()]));
+}
+
+// The lines that start the drawing, with its files or without, and its script.
+string Draw(in Script script, bool granted) => Text(in SketchCommand(in script.Events, granted));
+
+// The focus, the line tool and the stroke.
+Script DrawnLine() {
+    let mut s = Script();
+    s.All(in SketchFocus()); s.Keys("l"); s.All(in SketchStroke());
+    return s;
+}
+
+string Hash(in Vector<int> frame) => HashText(FrameHash(in frame));
+
+public void Drawing() {
+    Talk("touch empty\nrun iocheck empty\nrunrw iocheck empty\ncat empty\npages\nhalt\n",
+        Cat(in [Banner(), "touch empty\n> run iocheck empty\nexit -2\n> runrw iocheck empty\n> cat empty\nOK\n> ", Free()]));
+    let setup = Text(in SketchSetup());
+    let header = Cat(in [Banner(), "touch page\n> touch temp\n> "]);
+    let mut view = SketchView();
+    view.Mode = "Line"; view.Status = "Saved";
+    let saved = Hash(in SketchReference(SketchInk(), in view));
+    view = SketchView();
+    view.Neighbor = true; view.PointerX = 142; view.PointerY = 91;
+    let reopened = Hash(in SketchReference(SketchInk(), in view));
+    // A crash in the other client leaves the canvas editable. A single
+    // process running the shell can start a fresh window service after
+    // the scripted display disappears, then reopen the exact saved page.
+    let mut first = DrawnLine();
+    first.All(in SketchCrash()); first.Keys("s"); first.End();
+    let mut again = Script();
+    again.All(in SketchFocus()); again.End();
+    TalkFor(Cat(in [setup, Draw(in first, true), "screen\ncmp page temp\n", Draw(in again, true), "screen\npages\nhalt\n"]),
+        Cat(in [header, "draw page temp\nsaved drawing\nwindows -5, draw 0, tally -1\n> screen\n",
+            "last frame ", saved, "\n> cmp page temp\nequal\n> draw page temp\nopened drawing\n",
+            "windows -5, draw 0, tally 0\n> screen\nlast frame ", reopened, "\n> ", Free()]), 15);
+    // Only a dirty drawing raises the close question. Cancel it, save
+    // after a second process faults, and close without a second question.
+    let mut asked = DrawnLine();
+    asked.All(in SketchClose()); asked.Key(27); asked.All(in SketchCrash()); asked.Keys("s"); asked.All(in SketchClose());
+    TalkFor(Cat(in [setup, Draw(in asked, true), "cmp page temp\npages\nhalt\n"]),
+        Cat(in [header, "draw page temp\nclose cancelled\nsaved drawing\nwindows 0, draw 0, tally -1\n",
+            "> cmp page temp\nequal\n> ", Free()]), 15);
+
+    let mut edited = DrawnLine();
+    edited.Keys("+h"); edited.Drag(310, 265, 360, 300); edited.Keys("-fe"); edited.Click(211, 235); edited.Keys("zp");
+    edited.End();
+    view = SketchView();
+    view.Status = "Unsaved"; view.Neighbor = true; view.PointerX = 211; view.PointerY = 235;
+    TalkFor(Cat(in [Draw(in edited, false), "screen\npages\nhalt\n"]),
+        Cat(in [Banner(), "draw\nwindows -5, draw 0, tally 0\n> screen\nlast frame ",
+            Hash(in SketchReference(SketchInk(), in view)), "\n> ", Free()]), 10);
+
+    let stroke = SketchStroke();
+    let mut held = Script();
+    held.All(in SketchFocus()); held.Section(in stroke, 0, stroke.Count - 2);
+    held.Key(11); held.Pointer(541, 415, 0); held.Key(11); held.End();
+    view = SketchView();
+    view.Neighbor = true; view.PointerX = 541; view.PointerY = 415;
+    TalkFor(Cat(in [Draw(in held, false), "screen\npages\nhalt\n"]),
+        Cat(in [Banner(), "draw\nwindows -5, draw 0, tally 0\n> screen\nlast frame ",
+            Hash(in SketchReference(Points(), in view)), "\n> ", Free()]), 10);
+
+    let mut unsaved = DrawnLine();
+    unsaved.Keys("s"); unsaved.All(in SketchClose()); unsaved.Keys("d"); unsaved.All(in SketchClose());
+    Talk(Cat(in [Draw(in unsaved, false), "pages\nhalt\n"]),
+        Cat(in [Banner(), "draw\nsave failed\ndiscarded drawing\nwindows 0, draw 0, tally 0\n> ", Free()]));
+    Talk("draw a b\ntouch page\ndraw page page\nwrite bad hello\ndraw bad page\nk 23\ncat bad\npages\nhalt\n",
+        Cat(in [Banner(), "draw a b\ninvalid file grant\n> touch page\n> draw page page\ninvalid file grant\n",
+            "> write bad hello\n> draw bad page\nexpected empty or 160 x 112 P6 file\n",
+            "windows 0, draw 3, tally 0\n> cat bad\nhello\n> ", Free()]));
+}

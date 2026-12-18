@@ -1,0 +1,34 @@
+#!/usr/bin/busybox sh
+export PATH=/usr/bin:/bin
+/usr/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mkdir -p /run /tmp/.X11-unix /var/tmp /var/lib/dbus /var/lib/xkb
+chmod 1777 /tmp /tmp/.X11-unix /var/tmp
+# The full hosted suite exercises real X11 windows and private D-Bus
+# sessions. Both services and the machine ID belong to this RAM disk.
+dbus-uuidgen --ensure
+Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp -noreset &
+export HOME=/home/builder LC_ALL=C
+chown -R 1000:1000 "$HOME"
+cd "$HOME"
+echo 'Offline build as uid 1000'
+busybox su -s /bin/sh builder -c 'set -e; export DISPLAY=:99; test "$(id -u)" = 1000; sh bootstrap.sh; build/linux/slurb test compiler/tests/clean'
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    for f in build/verification/run-*.log; do tail -c 3000 "$f"; done
+fi
+echo "RELEASE STATUS $rc"
+if [ -d build/verification ]; then
+    cd build/verification
+    echo 'REPORT START'
+    tar czf - *.txt *.log | base64
+    echo 'REPORT END'
+    # The final writes can still be in the UART queue at poweroff.
+    sleep 2
+fi
+poweroff -f

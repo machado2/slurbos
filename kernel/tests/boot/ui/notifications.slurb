@@ -1,0 +1,243 @@
+module Rig;
+
+bool NotificationsMenu(in Vector<int> picture) =>
+    At(in picture, 311, 204) == 0x8766c;
+bool NotificationsUnread(in Vector<int> picture) =>
+    (0x81e6d9 == At(in picture, 671, 751) || 0x81e6d9 == At(in picture, 584, 736));
+bool NotificationsOpened(in Vector<int> picture) =>
+    At(in picture, 189, 87) == 0x8766c;
+bool NotificationsEditor(in Vector<int> picture) =>
+    At(in picture, 125, 89) == 0x3060a0;
+bool NotificationsFiles(in Vector<int> picture) =>
+    At(in picture, 84, 84) == 0x3060a0;
+bool NotificationsRed(in Vector<int> picture) =>
+    At(in picture, 673, 689) == 0xb64327;
+bool NotificationsLarge(in Vector<int> picture) =>
+    At(in picture, 86, 91) == 0x8766c;
+
+void NotificationsSession(ref Guest g) {
+    g.Account();
+    _ = g.Command("write first hello");
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("start");
+        while (!(NotificationsMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Tap("n");
+    {
+        let mut shot = g.Look("none");
+        while (!(NotificationsOpened(in shot.Pixels) && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Ctrl("g");
+    g.Tap("f");
+    {
+        let mut shot = g.Look("files");
+        while (!(NotificationsFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("text");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Write("world");
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("saved");
+        while (!(NotificationsEditor(in shot.Pixels) && NotificationsUnread(in shot.Pixels) && !(NotificationsRed(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Click(703, 751);
+    {
+        let mut shot = g.Look("list");
+        while (!(NotificationsOpened(in shot.Pixels) && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Ctrl("g");
+    g.Tap("p");
+    {
+        let mut shot = g.Look("permissions");
+        while (!(At(in shot.Pixels, 220, 148) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Click(787, 670);
+    {
+        let mut shot = g.Look("revoked");
+        while (!(NotificationsUnread(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("back");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("a");
+    g.Write("late");
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("warning");
+        while (!(NotificationsRed(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(781, 705);
+    {
+        let mut shot = g.Look("history");
+        while (!(NotificationsOpened(in shot.Pixels) && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.CtrlShift("r");
+    {
+        let mut shot = g.Look("read");
+        while (!(CaptionArea(in shot.Pixels).Contains("Text could not"))) { g.Again(ref shot); }
+    }
+    g.Press(14);
+    {
+        let mut shot = g.Look("previous");
+        while (!(CaptionArea(in shot.Pixels).Contains("Permissions revoked") || CaptionArea(in shot.Pixels).Contains("Text could not"))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("dismissed");
+        while (!(CaptionArea(in shot.Pixels).Contains("Notifications"))) { g.Again(ref shot); }
+    }
+    g.Tap("c");
+    {
+        let mut shot = g.Look("cleared");
+        while (!(CaptionArea(in shot.Pixels).Contains("No notifications"))) { g.Again(ref shot); }
+    }
+    g.CtrlShift("r");
+    g.Press(27);
+    g.Ctrl("g");
+    g.Tap("s");
+    {
+        let mut shot = g.Look("settings");
+        while (!(At(in shot.Pixels, 220, 148) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Tap("a");
+    g.Press(9);
+    g.Press(13);
+    g.Tap("d");
+    g.Press(2);
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("quiet");
+        while (!(At(in shot.Pixels, 584, 736) == 0x72889a && At(in shot.Pixels, 722, 731) == 0x273b50)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("return");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("no-banner");
+        while (!(NotificationsEditor(in shot.Pixels) && NotificationsUnread(in shot.Pixels) && At(in shot.Pixels, 345, 646) != 0xb64327 && At(in shot.Pixels, 125, 130) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    g.Tap("n");
+    {
+        let mut shot = g.Look("large");
+        while (!(NotificationsLarge(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(471, 541);
+    g.Click(849, 541);
+    {
+        let mut shot = g.Look("resumed");
+        while (!(!(NotificationsLarge(in shot.Pixels)) && NotificationsEditor(in shot.Pixels) && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.CtrlShift("s");
+    {
+        let mut shot = g.Look("picker");
+        while (!(At(in shot.Pixels, 220, 67) == 0x3060a0 && At(in shot.Pixels, 237, 500) == 0xc6660)) { g.Again(ref shot); }
+    }
+    g.Write("rescue\n");
+    {
+        let mut shot = g.Look("rescued");
+        while (!(NotificationsEditor(in shot.Pixels) && NotificationsUnread(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    g.Tap("l");
+    {
+        let mut shot = g.Look("masked");
+        while (!(At(in shot.Pixels, 318, 220) == 0x9675f && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Write("6102\n");
+    {
+        let mut shot = g.Look("unlocked");
+        while (!(NotificationsEditor(in shot.Pixels) && NotificationsUnread(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(838, 109);
+    {
+        let mut shot = g.Look("maximized");
+        while (!(At(in shot.Pixels, 3, 42) == 0x3060a0 && At(in shot.Pixels, 3, 705) == 0x1a2939)) { g.Again(ref shot); }
+    }
+    g.Click(959, 25);
+    {
+        let mut shot = g.Look("normal");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(798, 109);
+    {
+        let mut shot = g.Look("minimized");
+        while (!(NotificationsFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(444, 736);
+    {
+        let mut shot = g.Look("raised");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(941, 736);
+    {
+        let mut shot = g.Look("split");
+        while (!(At(in shot.Pixels, 2, 5) == At(in shot.Pixels, 518, 5) && At(in shot.Pixels, 518, 5) == 0xf7f8fa)) { g.Again(ref shot); }
+    }
+    g.Click(626, 737);
+    {
+        let mut shot = g.Look("floating");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("apps");
+        while (!(At(in shot.Pixels, 74, 70) == 0x8766c)) { g.Again(ref shot); }
+    }
+    g.Click(620, 318);
+    {
+        let mut shot = g.Look("tasks");
+        while (!(At(in shot.Pixels, 82, 77) == 0x8766c)) { g.Again(ref shot); }
+    }
+    g.Click(599, 545);
+    {
+        let mut shot = g.Look("returned");
+        while (!(NotificationsEditor(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(878, 109);
+    {
+        let mut shot = g.Look("again");
+        while (!(NotificationsFiles(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(At(in shot.Pixels, 512, 400) == 0x2f4f6f)) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("cat first").Contains("\nworld\n"), "cat first");
+    Expect(g.Command("cat rescue").Contains("\nlate\n"), "cat rescue");
+    Expect(pages == g.Command("pages"), "pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("restart");
+        while (!(At(in shot.Pixels, 74, 70) == 0x8766c && !(NotificationsUnread(in shot.Pixels)))) { g.Again(ref shot); }
+    }
+    g.Click(630, 496);
+    {
+        let mut shot = g.Look("fresh");
+        while (!(NotificationsLarge(in shot.Pixels) && At(in shot.Pixels, 100, 180) == 0xf5f8fb)) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Press(27);
+    g.Leave();
+    Expect(pages == g.Command("pages"), "pages");
+    Expect(!Said(g.Log, 0).Contains("6102"), "private input in serial log");
+    g.Halt();
+}

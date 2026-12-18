@@ -1,0 +1,5 @@
+module Coords;
+static let Init: int = Ready();
+int Ready() { File.WriteText("initialized", "ok"); return 1; }
+public class Pair { public int Left; public int Right;
+    public Pair(int a, int b) { Left = a; Right = b; } }

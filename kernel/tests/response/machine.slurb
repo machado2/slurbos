@@ -1,0 +1,102 @@
+module Response;
+import Host.Json;
+import Host.Stop;
+import Host.Under;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.CopyFile;
+import Host.Combine;
+import Host.TempFolder;
+import Host.HashFile;
+import Host.HashOf;
+import Host.JObject;
+import Host.JInt;
+import Host.JText;
+import Host.Encode;
+import Host.Length;
+import Host.Part;
+import Host.Lines;
+import Host.Bytes;
+import Rig.Reason;
+import Rig.Prepare;
+import Rig.Machine;
+import Rig.Plan;
+import Rig.PowerOn;
+import Rig.PowerOff;
+import Rig.Size;
+import Rig.SaidUnix;
+import Rig.Now;
+import Rig.After;
+import Rig.Await;
+
+string Prompt(string log, int before) {
+    let until = After(125);
+    while (Now() < until) {
+        let said = SaidUnix(log, before);
+        if (said.EndsWith("trial> ")) { return said; }
+        foreach (word in ["failed ", "fatal:", "timeout phase", "required."]) {
+            Require(!said.Contains(word.Copy()), said);
+        }
+        Timer.Sleep(100);
+    }
+    fail Stop($"trial timed out in {log}");
+}
+
+string Result(string log, int before) {
+    foreach (line in Lines(in Bytes(Prompt(log, before)))) { if (line.StartsWith("result ")) { return line.Copy(); } }
+    fail Stop("missing trial result");
+}
+
+void Trials(in Machine vm, string trials) {
+    let log = vm.SerialLog();
+    Print($"{Prompt(log, 0)}\n");
+    let mut i = 0;
+    while (i < Length(trials)) {
+        let before = Size(log);
+        let key = Part(trials, i, i + 1);
+        i += 1;
+        Print($"{i} {key}\n");
+        vm.Type(key);
+        let read = try Result(log, before);
+        let result = read catch (e) => { vm.Screenshot(vm.Place($"failed-{key}.png")); fail Stop(Reason(e)); };
+        Print($"{result}\n");
+    }
+    vm.Type("q");
+    Await(log, "halted\n", 20, 0);
+}
+
+void Measure(string trials) {
+    Require(trials != "", "expected a sequence of trial keys");
+    let mut i = 0;
+    while (i < Length(trials)) { _ = Flags(Part(trials, i, i + 1)); i += 1; }
+    let manifest = Under("build/response/image.json");
+    let digest = Load(manifest).Member("build/response/SlurbOS.iso");
+    let folder = TempFolder(Under("build"), "response-");
+    Print($"{folder}\n");
+    let image = Combine(folder, "SlurbOS.iso");
+    CopyFile(Under("build/response/SlurbOS.iso"), image);
+    Require(HashFile(image) == digest, "image differs from fixture build");
+    CopyFile(manifest, Combine(folder, "image.json"));
+    let compiler = Load(Under("build/response/compiler.json"));
+    let plan = Plan();
+    let mut data = JObject();
+    data.Set("image", JText(digest));
+    data.Set("cpus", JInt(1));
+    data.Set("memory_mib", JInt((long)plan.Memory));
+    data.Set("trials", JText(trials));
+    data.Set("compiler", compiler.Clone());
+    let file = Combine(folder, "run.json");
+    WriteFile(file, in Encode(in data));
+    let vm = Prepare(folder, in plan);
+    PowerOn(in vm);
+    let ran = try Trials(in vm, trials);
+    PowerOff(in vm);
+    ran.OrPropagate();
+    let raw = ReadFile(vm.SerialLog());
+    WriteFile(vm.Place("serial.log"), in raw);
+    data.Set("serial_sha256", JText(HashOf(in raw)));
+    WriteFile(file, in Encode(in data));
+    let rows = Verify(in raw, trials, in compiler);
+    WriteFile(vm.Place("trials.json"), in Encode(in rows));
+    Summary(in rows);
+}

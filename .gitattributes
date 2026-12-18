@@ -2,7 +2,7 @@
 .gitattributes text eol=lf
 *.asm text eol=lf
 *.inc text eol=lf
-*.py text eol=lf
+*.init text eol=lf
 *.slurb text eol=lf
 *.md text eol=lf
 compiler/tests/conformance/cases.txt text eol=lf

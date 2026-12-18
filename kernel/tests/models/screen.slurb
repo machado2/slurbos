@@ -1,0 +1,200 @@
+// The test picture of programs/picture.slurb, and the frame hash the kernel
+// reports for it, so that every platform can be checked against the same
+// pixels. A frame is 1024 by 768 values of 0x00RRGGBB, row by row.
+module Models;
+import Host.ReadFile;
+import Host.BytesAt;
+import Host.PngSignature;
+import Host.PngDecode;
+import Host.PngPicture;
+
+// A model that was used in a way its program does not allow.
+public class ModelError {
+    public string Message;
+    public ModelError(string message) { Message = message; }
+}
+
+public int Width() => 1024;
+public int Height() => 768;
+
+int Least(int a, int b) => a < b ? a : b;
+int Most(int a, int b) => a > b ? a : b;
+int Distance(int a, int b) => a > b ? a - b : b - a;
+
+// The 0x00RRGGBB value of the test picture at x, y.
+public int Pixel(int x, int y) {
+    if (412 <= x && x < 612 && 334 <= y && y < 434) {
+        if (((x - 412) / 10 + (y - 334) / 10) % 2 == 0) { return 0xffd700; }
+        return 0x202020;
+    }
+    if (x < 4 || y < 4 || x >= 1020 || y >= 764) { return 0xffffff; }
+    return (x / 4) << 16 | (y / 3) << 8 | ((x / 32 + y / 32) % 2) * 96 + 64;
+}
+
+// Every pixel of the test picture, row by row.
+public Vector<int> TestPicture() {
+    let mut pixels = Vector<int>();
+    pixels.Reserve(Width() * Height());
+    let mut y = 0;
+    while (y < Height()) {
+        let mut x = 0;
+        while (x < Width()) { pixels.Add(Pixel(x, y)); x += 1; }
+        y += 1;
+    }
+    return pixels;
+}
+
+// One step of the frame hash: FNV-1a over a pixel's 24-bit value.
+long HashStep(long hash, int value) => ((hash ^ (long)(value & 0xffffff)) * 16777619) & 0xffffffff;
+
+// FNV-1a with one step per pixel's 24-bit value, as ScreenClose.
+public long FrameHash(in Vector<int> pixels) {
+    let mut hash: long = 2166136261;
+    foreach (value in pixels) { hash = HashStep(hash, value); }
+    return hash;
+}
+
+// A frame hash as the kernel prints it: eight hex digits.
+public string HashText(long hash) {
+    let mut text = "";
+    let mut shift = 28;
+    while (shift >= 0) {
+        let digit = (int)((hash >> shift) & 15);
+        text = $"{text}{(char)(digit < 10 ? 48 + digit : 87 + digit)}";
+        shift -= 4;
+    }
+    return text;
+}
+
+// The hash the kernel prints after showing the test picture.
+public long PictureHash() {
+    let mut hash: long = 2166136261;
+    let mut y = 0;
+    while (y < Height()) {
+        let mut x = 0;
+        while (x < Width()) { hash = HashStep(hash, Pixel(x, y)); x += 1; }
+        y += 1;
+    }
+    return hash;
+}
+
+// The pointer's arrow: its colour at dx, dy from the hot spot, or -1.
+public int Cursor(int dx, int dy) {
+    if (dx < 0 || dy < 0 || dy >= 12 || dx > dy || dx >= 9) { return -1; }
+    return dx == 0 || dx == dy || dy == 11 || dx == 8 ? 0x000000 : 0xffffff;
+}
+
+int LayersArtwork(int x, int y) {
+    if (x == 0 && y == 0) { return 0x102030; }
+    if (!(8 <= x && x < 312 && 8 <= y && y < 184)) { return 0xf8f5e9; }
+    if (120 <= x && x < 200 && 72 <= y && y < 120) { return 0xffbd4a; }
+    return x < 160 && y >= 32 ? 0x58b8b0 : 0x205088;
+}
+
+int LayersSample(int x, int y) {
+    if (632 <= x && x < 641 && 452 <= y && y < 464) {
+        let ink = Cursor(x - 632, y - 452);
+        if (ink >= 0) { return ink; }
+    }
+    if (x == 1020 && y == 763) { return 0xffbd4a; }
+    if (608 <= x && x < 736 && 408 <= y && y < 504) {
+        if (614 <= x && x < 730 && 414 <= y && y < 498) { return LayersArtwork(x - 608 + 100, y - 408 + 50); }
+        return 0xd25749;
+    }
+    if (352 <= x && x < 672 && 288 <= y && y < 480) { return LayersArtwork(x - 352, y - 288); }
+    return 0x18283a;
+}
+
+// The hash of the final picture of the layers program, composed in one
+// pass. The program gets there by exposing part of the back image and
+// moving the pointer twice. This model has no saved pixels or damage
+// tracking.
+public long LayersHash() {
+    let mut hash: long = 2166136261;
+    let mut y = 0;
+    while (y < Height()) {
+        let mut x = 0;
+        while (x < Width()) { hash = HashStep(hash, LayersSample(x, y)); x += 1; }
+        y += 1;
+    }
+    return hash;
+}
+
+// Positions whose 24-bit value differs from the test picture, as
+// y * 1024 + x.
+public Vector<int> Mismatches(in Vector<int> pixels) {
+    let mut found = Vector<int>();
+    let count = Least(pixels.Count, Width() * Height());
+    let mut i = 0;
+    while (i < count) {
+        if (((pixels[i].Copy() ^ Pixel(i % Width(), i / Width())) & 0xffffff) != 0) { found.Add(i); }
+        i += 1;
+    }
+    return found;
+}
+
+// A picture read from a file: 0xRRGGBB pixels, row by row.
+public class Image {
+    public int Width;
+    public int Height;
+    public Vector<int> Pixels;
+    public Image(int width, int height, Vector<int> pixels) { Width = width; Height = height; Pixels = pixels; }
+}
+
+// Width, height and 0xRRGGBB pixels of an 8-bit RGB or RGBA PNG that is
+// not interlaced.
+public Image ReadPng(string path) {
+    let data = ReadFile(path);
+    if (!BytesAt(in data, 0, in PngSignature())) { fail ModelError($"{path}: not a PNG file"); }
+    // The header chunk comes first: depth, colour type and interlace
+    // follow the two sizes.
+    if (data.Count < 33) { fail ModelError($"{path}: no PNG header"); }
+    let depth = (int)data[24].Copy();
+    let colour = (int)data[25].Copy();
+    let interlace = (int)data[28].Copy();
+    if (depth != 8 || (colour != 2 && colour != 6) || interlace != 0) {
+        fail ModelError($"{path}: depth {depth}, colour type {colour}, interlace {interlace}");
+    }
+    let picture = PngDecode(in data);
+    let mut pixels = Vector<int>();
+    pixels.Reserve(picture.Width * picture.Height);
+    let mut at = 0;
+    while (at < picture.Pixels.Count) {
+        pixels.Add((int)picture.Pixels[at].Copy() << 16 | (int)picture.Pixels[at + 1].Copy() << 8 |
+            (int)picture.Pixels[at + 2].Copy());
+        at += 4;
+    }
+    return Image(picture.Width, picture.Height, pixels);
+}
+
+// The middle of a larger screen.
+public class Centre {
+    // The 1024 by 768 pixels in the middle.
+    public Vector<int> Inner;
+    // Whether everything around them is black.
+    public bool Border;
+    public Centre(Vector<int> inner, bool border) { Inner = inner; Border = border; }
+}
+
+// The 1024 by 768 pixels in the middle of a larger screen, as the guest
+// places the surface, and whether everything around them is black.
+public Centre Centred(int width, int height, in Vector<int> pixels) {
+    let left = (width - Width()) / 2;
+    let top = (height - Height()) / 2;
+    let mut inner = Vector<int>();
+    inner.Reserve(Width() * Height());
+    let mut border = true;
+    let mut y = 0;
+    while (y < height) {
+        let inside = top <= y && y < top + Height();
+        let mut x = 0;
+        while (x < width) {
+            let value = pixels[y * width + x].Copy();
+            if (inside && left <= x && x < left + Width()) { inner.Add(value); }
+            else if (value != 0) { border = false; }
+            x += 1;
+        }
+        y += 1;
+    }
+    return Centre(inner, border);
+}

@@ -1,0 +1,101 @@
+module Boot;
+import Rig.Machine;
+import Rig.Expect;
+import Host.ReadAt;
+import Host.WriteFile;
+import Host.TextOf;
+import Host.Cut;
+import Host.Unsigned;
+import Host.PutAll;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.Names;
+import Checks.Drawing;
+import Checks.Layers;
+import Checks.Layer;
+import Checks.Record;
+import Checks.Picture;
+import Checks.ReadDrawing;
+import Checks.ReadPng;
+import Checks.ReadLayers;
+
+void CheckSector(in Vector<byte> sector) {
+    Hold(sector.Count == 512);
+    let mut crc = 65535;
+    let mut i = 0;
+    while (i < 510) {
+        crc = crc ^ ((int)sector[i] << 8);
+        let mut bit = 0;
+        while (bit < 8) {
+            crc = ((crc << 1) ^ ((crc & 32768) == 0 ? 0 : 4129)) & 65535;
+            bit += 1;
+        }
+        i += 1;
+    }
+    Hold(Unsigned(in sector, 510, 2) == (long)crc);
+}
+
+void VerifyPickerDisk(in Machine vm, int mib) {
+    let disk = vm.Place("scratch-flat.vmdk");
+    let headers = mib * 16 < 4096 ? mib * 16 : 4096;
+    let table = ReadAt(disk, 512, headers * 512);
+    let mut used = Names();
+    let mut files = Names();
+    let mut slot = 0;
+    while (slot < headers) {
+        let first = slot * 512;
+        let block = slot + (Unsigned(in table, first + 516, 4) > Unsigned(in table, first + 4, 4) ? 1 : 0);
+        slot += 2;
+        let record = Cut(in table, block * 512, (block + 1) * 512);
+        let name = TextOf(in record, 16, 16 + (int)record[12]);
+        if (!name.StartsWith("Users/ana/Drawings/")) { continue; }
+        let file = name.After("Users/ana/Drawings/").Copy();
+        Hold(file == "lake.sdraw" || file == "bank.sdraw" || file == "coast.png" || file == "coast.sdraw");
+        Hold(files.Add(file));
+        CheckSector(in record);
+        let sequence = Unsigned(in record, 4, 4);
+        let birth = Unsigned(in record, 8, 4);
+        Hold(sequence > birth && birth > 0 && record[15] == 0 && BytesAt(in record, 0, in Bytes(mib == 16 ? "SFS3" : "SFS4")));
+        let size = Unsigned(in record, 500, 4);
+        Hold(size > 0 && size <= 1048576);
+        let mut link = Unsigned(in record, 504, 4);
+        let mut data = Cut(in record, mib == 16 ? 48 : 144, 500);
+        let mut part = 0;
+        while (data.Count < (int)size) {
+            Hold(link > 0 && link < (long)(mib * 2048 - headers) && used.Add($"{link}"));
+            let sector = ReadAt(disk, (link + (long)headers) * 512, 512);
+            CheckSector(in sector);
+            Hold(Unsigned(in sector, 0, 4) == sequence && Unsigned(in sector, 4, 4) == (long)(part * headers + block));
+            link = Unsigned(in sector, 8, 4);
+            PutAll(ref data, in Cut(in sector, 12, 510));
+            part += 1;
+        }
+        Hold(link == 0);
+        WriteFile(vm.Place(file), in Cut(in data, 0, (int)size));
+    }
+    Hold(files.Sorted().Count == 4);
+    let lake = ReadDrawing(vm.Place("lake.sdraw"));
+    let bank = ReadDrawing(vm.Place("bank.sdraw"));
+    Hold(ReadPng(vm.Place("coast.png"), false).Same(in bank.Page));
+    let imported = ReadLayers(vm.Place("coast.sdraw"));
+    Hold(imported.Width == 640 && imported.Height == 432 && imported.Notes.Count == 0 && imported.Items.Count == 1);
+    let layer = imported.Items[0].Clone();
+    Hold(layer.Key == 1 && layer.Title == "Image" && layer.Visible == 1 && layer.Opacity == 100);
+    foreach (page in [1, 2, 3]) {
+        let mut expected = Vector<byte>();
+        let mut i = 0;
+        while (i < 640 * 432) {
+            let x = i % 640 + 286;
+            let y = i / 640 + 168;
+            let ink = y >= 400 && y <= 402 && ((x >= 362 && x <= 364) || (page != 1 && x >= 479 && x <= 481) ||
+                (page != 2 && x >= 581 && x <= 583));
+            if (page == 3) { expected.Add(255); }
+            expected.Add(ink ? (byte)24 : (byte)255); expected.Add(ink ? (byte)50 : (byte)255); expected.Add(ink ? (byte)66 : (byte)255);
+            i += 1;
+        }
+        if (page == 1) { Hold(lake.Page.Is(640, 432, in expected)); }
+        if (page == 2) { Hold(bank.Page.Is(640, 432, in expected)); }
+        if (page == 3) { Hold(layer.Pixels == expected); }
+    }
+    Print("Verified drawing sectors, saved layers and exported PNG pixels.\n");
+}

@@ -245,11 +245,18 @@ public void Nested(in Suite suite) {
 // The packaging tool. It writes the installable archive
 // slurb-0.1-<host>-x86_64.tar.gz into the folder and prints two words:
 // the path of the archive and its SHA-256 in hexadecimal.
-//
-// The tool is not written in Slurb yet. When it is, this function runs
-// it with the folder as its argument and gives the two words it prints.
 Vector<string> Packed(in Suite suite, string folder) {
-    fail Stop("package: the packaging tool is not yet available");
+    let command = Drive(in ["run", Under("compiler/tools/package"), folder]);
+    let outcome = LaunchWith(in suite, in command, Root(), 240000, "SLURB_HEAP", "");
+    if (outcome.Status != 0) { fail Stop($"package: {outcome.Complained()}"); }
+    // The output path can contain spaces. Only the final field is a digest.
+    let output = Text(in outcome.Output).Trim();
+    let words = Words(output);
+    let archive = Combine(folder, $"slurb-0.1-{HostName()}-x86_64.tar.gz");
+    if (words.Count < 2 || output != $"{archive} {words[words.Count - 1]}" || !Exists(archive)) {
+        fail Stop($"package: unexpected output {output}");
+    }
+    return [archive, words[words.Count - 1].Copy()];
 }
 
 // Unpack the archive below a folder: every file and folder of it, none
@@ -285,7 +292,8 @@ public void Package(in Suite suite) {
     let homes = Sorted(installed);
     if (homes.Count != 1) { fail Stop($"the archive unpacks to {homes.Count} entries"); }
     let home = Combine(installed, homes[0].Copy());
-    SameAs(in ReadFile(Combine(home, "LICENSE")), in ReadFile(Under("LICENSE")), "the license of the archive");
+    let license = Swapped(in ReadFile(Under("LICENSE")), "\r\n", "\n");
+    SameAs(in ReadFile(Combine(home, "LICENSE")), in license, "the license of the archive");
     if (!Exists(Combine(home, "README.md"))) { fail Stop("the archive has no README.md"); }
     let work = Combine(root, "work");
     CreateFolder(work);

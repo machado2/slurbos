@@ -1,0 +1,176 @@
+// The boot volume and the kernel that embeds it, for the local host and
+// for x64 UEFI. The lists and tools this builds from are in system.slurb.
+module Build;
+import Host.Stop;
+import Host.Root;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Compiler;
+import Host.Tool;
+import Host.Contracts;
+import Host.Provided;
+import Host.Windows;
+import Host.Run;
+import Host.Expired;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Stem;
+import Host.Suffix;
+import Host.Resuffixed;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.RemoveFile;
+import Host.Replace;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Text;
+import Host.TextOf;
+import Host.Bytes;
+import Host.Lines;
+import Host.Words;
+import Host.Number;
+import Host.Names;
+import Host.Sha256;
+import Host.PutInteger;
+import Host.PutAll;
+import Host.PutName;
+import Guest.Applications;
+import Guest.GuestApps;
+import Image.Examples;
+
+// The files of a boot volume in order.
+public class Volume {
+    public Vector<string> Labels;
+    public Vector<Vector<byte>> Files;
+    public Volume() { Labels = Vector<string>(); Files = Vector<Vector<byte>>(); }
+    public mut void Add(string name, Vector<byte> data) {
+        Labels.Add(name);
+        Files.Add(data);
+    }
+}
+
+// Assemble every program as a flat image for the process address space
+// and pack the executables, with a directory of names, into the boot
+// volume the kernel embeds.
+public void BuildVolume(string folder) {
+    let native = Combine(PlatformSources(), "x86_64");
+    Tool(in ["nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", $"{SeedSources()}/", "-o", Combine(folder, "kit.bin"),
+        Combine(native, "compiler.asm")], "");
+    Tool(in ["nasm", "-Werror", "-f", "bin", "-DTOOLKIT", "-I", $"{PlatformSources()}/", "-o",
+        Combine(folder, "userkit.bin"), Combine(native, "user.asm")], "");
+    let mut volume = Volume();
+    foreach (program in Programs()) {
+        let name = program.Name.Copy();
+        let binary = Combine(folder, $"{name}.bin");
+        if (program.Entry != "") {
+            // An image carries the stubs of the calls its module makes.
+            let unit = UnitOf(name);
+            let mut command = Command(in ["nasm", "-Werror", "-f", "bin", "-I", $"{Under("compiler/mvp")}/", "-I",
+                $"{PlatformSources()}/", "-DTARGET='user-x64'", $"-DENTRY=sl_{program.Entry}", $"-DSOURCE='{unit}.asm'"]);
+            foreach (call in SystemCalls(in ReadFile(Combine(folder, $"{unit}.asm")))) { command.Add($"-DUSE_{call}"); }
+            command.Add("-o");
+            command.Add(binary);
+            command.Add(Combine(native, "user.asm"));
+            Tool(in command, folder);
+        } else {
+            Tool(in ["nasm", "-Werror", "-f", "bin", $"-DPROBE={name}", "-o", binary, Combine(native, "probes.asm")], folder);
+        }
+        volume.Add(name, Executable(in ReadFile(binary), program.Stack, program.Heap));
+    }
+    FinishVolume(folder, ref volume);
+}
+
+// Add the compiler and write the volume with its directory.
+public void FinishVolume(string folder, ref Volume volume) {
+    if (folder == Efi()) {
+        // The guest runs these checked multi-module images directly.
+        // Hosted kernels only run their linked twins. Their desktop
+        // clients have separate native launchers.
+        let apps = GuestApps(Combine(Output(), "desktop-port"));
+        let mut a = 0;
+        while (a < apps.Labels.Count) {
+            volume.Add(apps.Labels[a].Copy(), Executable(in apps.Images[a], 16, 24576));
+            a += 1;
+        }
+    }
+    // The compiler is the same program on both targets. The hosted
+    // adapter has an immutable twin and never executes bytes from disk.
+    volume.Add("slc", Executable(in NativeCompiler(), 16, 0));
+    let mut offset = 8 + 24 * volume.Labels.Count;
+    let mut pack = Bytes("SLPK");
+    PutInteger(ref pack, (long)volume.Labels.Count, 4);
+    let mut i = 0;
+    while (i < volume.Labels.Count) {
+        PutName(ref pack, volume.Labels[i].Copy(), 16);
+        PutInteger(ref pack, (long)offset, 4);
+        PutInteger(ref pack, (long)volume.Files[i].Count, 4);
+        offset += volume.Files[i].Count;
+        i += 1;
+    }
+    foreach (file in volume.Files) { PutAll(ref pack, in file); }
+    // The components of the examples follow the programs.
+    PutAll(ref pack, in Examples(folder, Combine(Combine(Output(), "desktop-port"), "modules")));
+    WriteFile(Combine(folder, "programs.pak"), in pack);
+}
+
+// Build the kernel for a target: "uefi" or the local host. The result is
+// the objects of the link in order.
+public Vector<string> System(string target) {
+    let guest = target == "uefi";
+    let adapter = Combine(Combine(PlatformSources(), guest ? "x86_64" : target), "entry.asm");
+    // User programs. Every kernel embeds them as executables in its boot
+    // volume and loads them the same way. The guest runs what it loaded in
+    // ring 3. A host has no such boundary: it links each program too and
+    // runs that twin as a coroutine, except the machine-code probes, which
+    // only a fault can stop.
+    let mut names = Vector<string>();
+    let mut built = Vector<string>();
+    foreach (program in Programs()) {
+        let name = program.Name.Copy();
+        if (program.Entry == "" || UnitOf(name) != name) { continue; }
+        names.Add(name);
+        built.Add(Module(Under($"programs/{name}.slurb"), name, target));
+    }
+    BuildVolume(guest ? Efi() : Output());
+    // Hosted order: platform, console, the core with its process support,
+    // the shell and last the greeting, which link tests replace.
+    names.Add("platform");
+    built.Add(Assembled(adapter, "platform", target, in Vector<string>()));
+    let mut objects = Vector<string>();
+    if (guest) {
+        objects.Add(built[built.Count - 1].Copy());
+        objects.Add(Module(Combine(Parent(adapter), "devices.slurb"), "devices", target));
+    }
+    let core = Core();
+    foreach (name in core) {
+        let object = Module(Under($"kernel/core/{name}.slurb"), name.Copy(), target);
+        if (guest && name == core[core.Count - 1]) { objects.Add(Unit(in names, in built, "digest")); }
+        names.Add(name.Copy());
+        built.Add(object.Copy());
+        if (guest) { objects.Add(object); }
+    }
+    if (!guest) {
+        foreach (unit in ["hostproc", "twinend"]) {
+            names.Add(unit.Copy());
+            built.Add(Assembled(Combine(PlatformSources(), $"{unit}.asm"), unit.Copy(), target, in Vector<string>()));
+        }
+        foreach (name in HostedOrder()) { objects.Add(Unit(in names, in built, name.Copy())); }
+    }
+    Link(guest ? Combine(Efi(), "BOOTX64.EFI") : Shell(), in objects, target, true);
+    return objects;
+}
+
+string Unit(in Vector<string> names, in Vector<string> built, string name) {
+    let mut i = 0;
+    while (i < names.Count) {
+        if (names[i] == name) { return built[i].Copy(); }
+        i += 1;
+    }
+    fail Stop($"no object named {name}");
+}

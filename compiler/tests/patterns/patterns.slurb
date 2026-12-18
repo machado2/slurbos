@@ -1,0 +1,23 @@
+// Finite-domain oracle for pattern coverage, independent of compiler
+// lowering. Both stages must accept each generated match or reject it
+// as the oracle says: an unreachable arm, or a match that is not
+// exhaustive.
+module PatternCoverage;
+import Host.Scratch;
+import Host.RemoveTree;
+import EditionKit.Suite;
+import EditionGenerated.Patterns;
+import Checks.Failed;
+
+int Check(in Suite suite) {
+    Patterns(in suite);
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let suite = Suite(Scratch("patterns-"), false);
+    let done = try Check(in suite);
+    RemoveTree(suite.Root);
+    return done catch (e) => Failed("patterns", e);
+}

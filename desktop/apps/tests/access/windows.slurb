@@ -1,0 +1,157 @@
+module Host;
+extern "native" int CoInitializeEx(long reserved, int mode);
+extern "native" void CoUninitialize();
+extern "native" int AccessibleObjectFromWindow(long window, int id, long iid, long result);
+extern "native" long SysAllocStringLen(long text, int length);
+extern "native" void SysFreeString(long value);
+
+void Check(bool ok, string point) { if (!ok) { fail Stop($"MSAA: {point}"); } }
+
+long Method(long obj, int slot) {
+    unsafe { return *((long*)(*((long*)obj) + 8 * slot)); }
+}
+
+// Win64 passes a VARIANT by address. Its data starts at byte eight.
+Block Variant(int id) {
+    let value = Block(24);
+    unsafe { *((int*)value.Data) = 3; *((int*)(value.Data + 8)) = id; }
+    return value;
+}
+
+int Value(long data) {
+    unsafe { Check(*((int*)data) == 3, "expected VT_I4"); return *((int*)(data + 8)); }
+}
+
+class Accessible : Drop {
+    long obj;
+    public Accessible(long window) {
+        let iid = Block(16);
+        let result = Block(8);
+        unsafe {
+            *((int*)iid.Data) = 0x618736e0;
+            *((int*)(iid.Data + 4)) = 0x11cf3c3d;
+            *((long*)(iid.Data + 8)) = 0x719b3800aa000c81;
+            Check(AccessibleObjectFromWindow(window, -4, iid.Data, result.Data) == 0, "provider");
+            obj = *((long*)result.Data);
+            Check(obj != 0, "empty provider");
+        }
+    }
+    mut void Drop() {
+        unsafe { if (obj != 0) { let release = (native fn(long) -> int)Method(obj, 2); release(obj); } }
+    }
+    int One(int slot, long argument) {
+        unsafe { let call = (native fn(long, long) -> int)Method(obj, slot); return call(obj, argument); }
+    }
+    int Two(int slot, int index, long argument) {
+        let child = Variant(index);
+        unsafe { let call = (native fn(long, long, long) -> int)Method(obj, slot); return call(obj, child.Data, argument); }
+    }
+    public int Count() {
+        let result = Block(4);
+        if (One(8, result.Data) != 0) { return -1; }
+        unsafe { return *((int*)result.Data); }
+    }
+    public string Label(int slot, int index) {
+        let result = Block(8);
+        Check(Two(slot, index, result.Data) == 0, $"label {slot} {index}");
+        unsafe {
+            let value = *((long*)result.Data);
+            let text = Narrow(value);
+            SysFreeString(value);
+            return text;
+        }
+    }
+    public int Read(int slot, int index) {
+        let result = Block(24);
+        Check(Two(slot, index, result.Data) == 0, $"value {slot} {index}");
+        return Value(result.Data);
+    }
+    public int Focus() {
+        let result = Block(24);
+        Check(One(18, result.Data) == 0, "focus");
+        return Value(result.Data);
+    }
+    public int Activate(int index) { let child = Variant(index); return One(25, child.Data); }
+    public int Set(int index, string text) => SetUnits(index, in Wide(text), Length(text));
+    public int SetUnits(int index, in Block value, int count) {
+        unsafe {
+            let bstr = SysAllocStringLen(value.Data, count);
+            Check(bstr != 0, "BSTR");
+            let status = Two(27, index, bstr);
+            SysFreeString(bstr);
+            return status;
+        }
+    }
+    public void SelectOrder() {
+        let child = Variant(4);
+        unsafe {
+            let select = (native fn(long, int, long) -> int)Method(obj, 21);
+            Check(select(obj, 1, child.Data) == 0, "select");
+        }
+    }
+    public void Geometry(int scale) {
+        let rect = Block(16);
+        let milk = Variant(3);
+        let result = Block(24);
+        unsafe {
+            let p = rect.Data;
+            let locate = (native fn(long, long, long, long, long, long) -> int)Method(obj, 22);
+            Check(locate(obj, p, p + 4, p + 8, p + 12, milk.Data) == 0, "location");
+            Check(*((int*)(p + 8)) == Edge(105, scale) - Edge(10, scale) &&
+                *((int*)(p + 12)) == Edge(90, scale) - Edge(56, scale), "geometry");
+            let hit = (native fn(long, int, int, long) -> int)Method(obj, 24);
+            Check(hit(obj, *((int*)p) + 1, *((int*)(p + 4)) + 1, result.Data) == 0 && Value(result.Data) == 3, "hit test");
+        }
+    }
+}
+
+int Edge(int n, int scale) => (n * scale + 50) / 100;
+void Message(ref Conversation child, string expected) { Check(Text(in child.Receive(10000)).Trim() == expected, expected); }
+
+void Probe(string program) {
+    let mut how = Launching("");
+    how.Output = true;
+    let mut child = Launch(in [program], ref how);
+    let ready = Words(Text(in child.Receive(10000)));
+    Check(ready.Count == 3 && ready[0] == "Ready", "startup");
+    let window = Number(ready[1].Copy());
+    let scale = (int)Number(ready[2].Copy());
+    Check(WindowOwner(window) == how.Id, "owner");
+    let a = Accessible(window);
+    Check(a.Count() == 9 && a.Label(10, 0) == "Order form", "form");
+    Check(a.Label(10, 2) == "Customer" && a.Label(11, 2) == "João" && a.Read(13, 2) == 42 && (a.Read(14, 2) & 4) != 0, "customer");
+    Check(a.Focus() == 2 && a.Label(20, 3) == "Check", "initial focus");
+    a.Geometry(scale);
+    Check(a.Read(13, 7) == 51 && a.Label(11, 7) == "15" && a.Set(2, "20") < 0, "slider");
+    foreach (bad in ["81", "-21", "--", "-", "1x", "90000000000"]) { Check(a.Set(7, bad.Copy()) < 0, bad.Copy()); }
+    // A BSTR can contain an embedded zero. Reject the whole value even
+    // when its prefix alone would be a legal number.
+    let embedded = Wide("100");
+    unsafe { *((byte*)(embedded.Data + 2)) = (byte)0; }
+    Check(a.SetUnits(7, in embedded, 3) < 0, "embedded zero");
+    Check(a.Set(7, "-5") == 0, "adjust"); Message(ref child, "Applied");
+    Check(a.Focus() == 7 && a.Label(11, 7) == "-5" && a.Label(10, 5) == "Level -5", "adjusted");
+    a.SelectOrder(); Message(ref child, "Applied");
+    Check(a.Focus() == 4 && (a.Read(14, 4) & 1) == 0, "order");
+    Check(a.Activate(3) == 0, "milk"); Message(ref child, "Applied");
+    Check((a.Read(14, 3) & 16) != 0 && a.Label(20, 3) == "Uncheck", "checked");
+    Check(a.Read(13, 8) == 45 && a.Read(13, 9) == 45 && (a.Read(14, 8) & 16) != 0 &&
+        (a.Read(14, 9) & 16) == 0 && a.Label(20, 9) == "Select", "radio");
+    Check(a.Activate(9) == 0, "edit"); Message(ref child, "Applied");
+    Check((a.Read(14, 8) & 16) == 0 && (a.Read(14, 9) & 16) != 0 && a.Label(10, 5) == "Editing", "editing");
+    Check(a.Activate(4) == 0, "submit"); Message(ref child, "Applied");
+    Check(a.Label(10, 5) == "Ordered" && (a.Read(14, 4) & 1) != 0 && a.Activate(4) != 0 &&
+        a.Activate(2147483647) != 0, "disabled");
+    Check(a.Activate(6) == 0, "advance"); Message(ref child, "Replaced");
+    Check(a.Set(7, "20") < 0 && a.Activate(6) < 0 && a.Count() < 0, "stale panel");
+    let next = Accessible(window);
+    Check(next.Label(10, 0) == "Replacement" && next.Label(10, 6) == "Next" && next.Activate(1) == 0, "replacement");
+    Check(child.Wait(12000) == 0 && next.Count() < 0, "closed");
+    Print($"Passed MSAA at {scale}%.\n");
+}
+
+public void LaunchProbe(string program, in Vector<string> args) {
+    unsafe { Check(CoInitializeEx(0, 2) >= 0, "COM"); }
+    foreach (scale in ["100", "125", "200"]) { SetVariable("SLURB_UI_SCALE", scale.Copy()); Probe(program); }
+    unsafe { CoUninitialize(); }
+}

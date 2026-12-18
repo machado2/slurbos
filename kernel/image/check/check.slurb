@@ -1,0 +1,189 @@
+// Build guest components, packages and applications into chosen folders,
+// so that their bytes can be compared with a reference.
+//
+//     imagecheck components <folder>
+//         <folder>/userkit.bin must exist. Writes every component as
+//         <folder>/components/<name>/component and the archive as
+//         <folder>/programs-components.bin. The palette packages are
+//         built in <folder>/desktop-port/modules.
+//     imagecheck apps <work> <output>
+//         Builds the guest applications in <work> and writes each image
+//         as <output>/<name>.
+//     imagecheck component <source> <output> [--app] [--origin MODULE=private|system|shared/N]...
+//         Builds one stack16 component.
+//     imagecheck packages <directory> [<source>...] [--work FOLDER] [--make-library NAME]
+//             [--use FILE.slmd]... [--library NAME=SOURCE]... [--origin NAME=POLICY]... [--console]
+//         Builds guest packages into <directory>: the palette example
+//         when no source is given, else an application with the Toolkit
+//         (none with --console, --make-library or --use) and the named
+//         libraries, or only a class library and its interface.
+module ImageCheck;
+import Host.Stop;
+import Host.HostError;
+import Host.JsonError;
+import Host.Output;
+import Host.Complain;
+import Host.Combine;
+import Host.Absolute;
+import Host.MakeFolders;
+import Host.RemoveTree;
+import Host.Scratch;
+import Host.WriteFile;
+import Host.Head;
+import Host.Rest;
+import Host.Table;
+import Image.Examples;
+import Image.Component;
+import Image.Group;
+import Image.Section;
+import Image.Relocation;
+import Image.Patch;
+import Host.Names;
+import Guest.Applications;
+import Guest.GuestApps;
+import Guest.Libraries;
+import Guest.PackageSet;
+import Guest.Package;
+import Guest.Entries;
+import Guest.Requirements;
+import Host.Json;
+import Guest.Packages;
+import Guest.Palette;
+import Guest.Toolkit;
+import Guest.Write;
+
+string Usage() {
+    let first = "usage: imagecheck recovery\n       imagecheck components <folder>\n       imagecheck apps <work> <output>\n";
+    let second = "       imagecheck component <source> <output> [--app] [--origin MODULE=HINT]...\n";
+    let third = "       imagecheck packages <directory> [<source>...] [--work FOLDER] [--make-library NAME]\n";
+    return $"{first}{second}{third}           [--use FILE.slmd]... [--library NAME=SOURCE]... [--origin NAME=POLICY]... [--console]\n";
+}
+
+void Components(string folder) {
+    let archive = Examples(folder, Combine(Combine(folder, "desktop-port"), "modules"));
+    WriteFile(Combine(folder, "programs-components.bin"), in archive);
+    Print($"{archive.Count} bytes in the component archive\n");
+}
+
+void Apps(string work, string output) {
+    let apps = GuestApps(work);
+    MakeFolders(output);
+    let mut i = 0;
+    while (i < apps.Labels.Count) {
+        WriteFile(Combine(output, apps.Labels[i].Copy()), in apps.Images[i]);
+        Print($"{apps.Labels[i]} {apps.Images[i].Count} bytes\n");
+        i += 1;
+    }
+}
+
+// A NAME=VALUE word of the command line.
+void Pair(string word, ref Table table, bool once) {
+    let name = Head(word, (int)'=');
+    if (!word.Contains("=") || (once && table.Has(name))) { fail Stop($"expected one NAME=VALUE for each name, got {word}"); }
+    table.Set(name, Rest(word, (int)'='));
+}
+
+void OneComponent(in Vector<string> args) {
+    let mut plain = Vector<string>();
+    let mut origins = Table();
+    let mut application = false;
+    let mut i = 1;
+    while (i < args.Count) {
+        let word = args[i].Copy();
+        i += 1;
+        if (word == "--app") { application = true; }
+        else if (word == "--origin" && i < args.Count) { Pair(args[i].Copy(), ref origins, true); i += 1; }
+        else if (word.StartsWith("--")) { fail Stop($"unrecognized argument {word}"); }
+        else { plain.Add(word); }
+    }
+    if (plain.Count != 2) { fail Stop("component: expected a source and an output"); }
+    let work = Scratch("component-");
+    let built = try Component(plain[0].Copy(), work, application, in origins, 8, 64, in Vector<string>());
+    RemoveTree(work);
+    WriteFile(plain[1].Copy(), in built.OrPropagate());
+}
+
+void SomePackages(in Vector<string> args) {
+    let mut plain = Vector<string>();
+    let mut work = Combine(Combine(Output(), "desktop-port"), "modules");
+    let mut library = "";
+    let mut interfaces = Vector<string>();
+    let mut named = Libraries();
+    let mut origins = Table();
+    let mut console = false;
+    let mut i = 1;
+    while (i < args.Count) {
+        let word = args[i].Copy();
+        let value = i + 1 < args.Count ? args[i + 1].Copy() : "";
+        i += 1;
+        if (word == "--console") { console = true; continue; }
+        if (!word.StartsWith("--")) { plain.Add(word); continue; }
+        if (i >= args.Count) { fail Stop($"{word} needs a value"); }
+        i += 1;
+        if (word == "--work") { work = Absolute(value); }
+        else if (word == "--make-library") { library = value; }
+        else if (word == "--use") { interfaces.Add(value); }
+        else if (word == "--library") {
+            if (!value.Contains("=")) { fail Stop($"expected NAME=SOURCE, got {value}"); }
+            named.Add(Head(value, (int)'='), in [Rest(value, (int)'=')]);
+        } else if (word == "--origin") { Pair(value, ref origins, false); }
+        else { fail Stop($"unrecognized argument {word}"); }
+    }
+    if (plain.Count == 0) { fail Stop("packages: expected a directory"); }
+    let directory = plain.RemoveAt(0);
+    if (plain.Count > 0) {
+        let mut libraries = Libraries();
+        if (!console && library == "" && interfaces.Count == 0) { libraries.Add("Toolkit", in Toolkit(work)); }
+        let mut l = 0;
+        while (l < named.Labels.Count) {
+            libraries.Add(named.Labels[l].Copy(), in named.Files[l]);
+            l += 1;
+        }
+        Write(directory, in Packages(work, in plain, in libraries, in interfaces, library), in origins, !console);
+    } else if (named.Labels.Count == 0 && !console && library == "" && interfaces.Count == 0) {
+        Write(directory, in Palette(work), in origins, !console);
+    } else {
+        fail Stop("provide the application source");
+    }
+}
+
+int Work(in Vector<string> args) {
+    if (args[0] == "components" && args.Count == 2) { Components(Absolute(args[1].Copy())); }
+    else if (args[0] == "apps" && args.Count == 3) { Apps(Absolute(args[1].Copy()), Absolute(args[2].Copy())); }
+    else if (args[0] == "component") { OneComponent(in args); }
+    else if (args[0] == "recovery" && args.Count == 1) { RecoveryImage(); }
+    else if (args[0] == "packages") { SomePackages(in args); }
+    else { fail Stop(Usage()); }
+    return 0;
+}
+
+// The message of a failure, as the tool reports it.
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a tool printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "a file is shorter than its contents say",
+            None => error.Is<IoError>() ? "cannot read or write a file" :
+                error.Is<JsonError>() ? "a metadata unit lacks a member or has one of another kind" : "internal failure",
+        },
+    };
+}
+
+int Failed(AnyError error) {
+    Complain($"imagecheck: {Reason(error)}\n");
+    return 1;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 0) {
+        Complain(Usage());
+        return 2;
+    }
+    let done = try Work(in args);
+    return done catch (e) => Failed(e);
+}

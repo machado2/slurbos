@@ -1,0 +1,128 @@
+// Whole-frame checks for the freestanding drawing client and the tally.
+module Models;
+import Host.Bytes;
+import Host.Length;
+
+// Points of a drawing, in document pixels.
+public class Points : Clone {
+    public Vector<int> Xs;
+    public Vector<int> Ys;
+    public Points() { Xs = Vector<int>(); Ys = Vector<int>(); }
+    public bool Has(int x, int y) {
+        let mut i = 0;
+        while (i < Xs.Count) {
+            if (Xs[i] == x && Ys[i] == y) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    // A point is held once.
+    public mut void Add(int x, int y) {
+        if (Has(x, y)) { return; }
+        Xs.Add(x);
+        Ys.Add(y);
+    }
+    public int Count() => Xs.Count;
+}
+
+// The freestanding drawing client: its page at 300% with the given ink.
+public class Sketch {
+    public Points Ink;
+    public string Mode;
+    public string Status;
+    public Sketch(Points ink, string mode, string status) { Ink = ink; Mode = mode; Status = status; }
+    public Canvas Surface(in Font font, int w, int h) {
+        let mut image = Canvas(w, h, Panel());
+        let lefts = [8, 90, 158, 242, 306, 374, 446, 494, 546];
+        let widths = [74, 60, 76, 54, 60, 60, 40, 40, 70];
+        let texts = ["Pencil", "Line", "Eraser", "Pan", "Undo", "Redo", "-", "+", "Save"];
+        let mut i = 0;
+        while (i < texts.Count) {
+            let x = lefts[i].Copy();
+            let width = widths[i].Copy();
+            let text = texts[i].Copy();
+            image.Fill(x, 8, width, 28, 0xe0e0e0);
+            image.Box(x, 8, width, 28, 0x707070);
+            image.Write(in font, x + (width - Length(text) * 8) / 2, 14, text, 0x101010);
+            i += 1;
+        }
+        image.Write(in font, 8, 44, Mode, 0x096660);
+        image.Write(in font, 90, 44, Status, Status == "Saved" ? 0x096660 : 0x98420c);
+        image.Write(in font, 214, 44, "P L E H   Z Y   - +   [ ] size   F center", 0x445566);
+        image.Write(in font, 564, 44, "Zoom % 300", 0x203848);
+        image.Fill(8, 68, w - 16, h - 76, 0xdce4e9);
+        image.Fill(100, 100, 480, 336, 0xffffff);
+        i = 0;
+        while (i < Ink.Count()) {
+            image.Fill(100 + 3 * Ink.Xs[i].Copy(), 100 + 3 * Ink.Ys[i].Copy(), 3, 3, 0x183242);
+            i += 1;
+        }
+        return image;
+    }
+}
+
+// A click that gives the drawing the keys, a stroke across the page, the
+// tally's crash and the key that closes the window with the keys.
+public Vector<Event> SketchFocus() => ClickAt(142, 91);
+public Vector<Event> SketchStroke() => DragFrom(211, 235, 541, 415);
+
+public Vector<Event> SketchCrash() {
+    let mut s = Script();
+    s.Key(SwitchKey());
+    s.Click(600, 478);
+    return s.Events;
+}
+
+public Vector<Event> SketchClose() => [KeyEvent(CloseKey())];
+
+// The shell lines that make the two files a drawing is granted.
+public Vector<byte> SketchSetup() => Bytes("touch page\ntouch temp\n");
+
+// The shell line that starts the drawing, with its files or without,
+// and the script it reads.
+public Vector<byte> SketchCommand(in Vector<Event> events, bool granted) {
+    let mut lines = Bytes(granted ? "draw page temp\n" : "draw\n");
+    foreach (b in ScriptBytes(in events)) { lines.Add(b); }
+    return lines;
+}
+
+// The ink of the stroke. The page is at screen (181, 205) at 300%. Round
+// the ideal segment at each document column. A three-pixel pencil covers
+// the eight neighbors.
+public Points SketchInk() {
+    let mut ink = Points();
+    let mut x = 10;
+    while (x < 121) {
+        let y = 10 + ((x - 10) * 6 + 5) / 11;
+        let mut i = -1;
+        while (i < 2) {
+            let mut j = -1;
+            while (j < 2) { ink.Add(x + i, y + j); j += 1; }
+            i += 1;
+        }
+        x += 1;
+    }
+    return ink;
+}
+
+// What a reference frame shows beside the ink.
+public class SketchView {
+    public string Mode;
+    public string Status;
+    // Whether the tally's window is open behind the drawing.
+    public bool Neighbor;
+    public int PointerX;
+    public int PointerY;
+    public SketchView() { Mode = "Pencil"; Status = ""; Neighbor = false; PointerX = 600; PointerY = 478; }
+}
+
+// The whole screen with the drawing in front.
+public Vector<int> SketchReference(Points ink, in SketchView view) {
+    let mut scene = Compositor(false);
+    scene.ShowSketch(Sketch(ink, view.Mode, view.Status));
+    scene.Order = view.Neighbor ? [1, 0] : [0];
+    scene.Focus = 0;
+    scene.X = view.PointerX;
+    scene.Y = view.PointerY;
+    return scene.Frame();
+}

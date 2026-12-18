@@ -1,0 +1,143 @@
+module Rig;
+
+bool PreferencesMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 775, 195) == 0xe2f2ef);
+bool PreferencesYellow(in Vector<int> picture) =>
+    (At(in picture, 85, 84) == 0xffea50 && At(in picture, 85, 118) == 0);
+
+void PreferencesSession(ref Guest g, bool again, bool disk) {
+    g.KeyPause = 260; g.ControlPause = 300;
+    if (!(again)) {
+        _ = g.Command("write keyboard.cfg SLK1-00");
+    }
+    let pages = g.Command("pages");
+    g.Desktop();
+    if (again) {
+        {
+            let mut shot = g.Look("return");
+            while (!(At(in shot.Pixels, 775, 195) == 0 && At(in shot.Pixels, 612, 24) == 0x71d34)) { g.Again(ref shot); }
+        }
+        g.Tap("s");
+        {
+            let mut shot = g.Look("reopened");
+            while (!(PreferencesYellow(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        PointAt(ref g, 380, 196);
+        {
+            let mut shot = g.Look("retained");
+            while (!(PreferencesYellow(in shot.Pixels) && MagnifiedArea(in shot.Pixels, 2, 380, 196))) { g.Again(ref shot); }
+        }
+        g.Tap("d");
+        g.Press(2);
+        g.Press(9);
+        g.Press(13);
+        g.Press(9);
+        g.Press(2);
+        g.Tap("i");
+        g.Press(9);
+        g.Press(13);
+        g.Ctrl("s");
+        {
+            let mut shot = g.Look("reset");
+            while (!(At(in shot.Pixels, 85, 84) == 0x3060a0 && At(in shot.Pixels, 85, 112) == 0xf7f8fa && ReadClockArea(in shot.Pixels, true) != -1)) { g.Again(ref shot); }
+        }
+        g.Tap("d");
+        g.Press(2);
+        g.Ctrl("s");
+        Timer.Sleep(600);
+        g.Tap("i");
+        g.Press(13);
+        {
+            let mut shot = g.Look("keyboard");
+            while (!(At(in shot.Pixels, 85, 68) == 0x3060a0 && At(in shot.Pixels, 115, 198) == 0xd2edea && At(in shot.Pixels, 700, 597) == 0xc6660)) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        {
+            let mut shot = g.Look("compact");
+            while (!(At(in shot.Pixels, 85, 84) == 0x3060a0)) { g.Again(ref shot); }
+        }
+    } else {
+        let mut shot7 = g.Look("menu");
+        while (!(PreferencesMenu(in shot7.Pixels))) { g.Again(ref shot7); }
+        let menuShot = shot7.Pixels.Clone();
+        let began = ReadClockArea(in menuShot, false);
+        Expect(began != -1, "unreadable firmware clock");
+        PointAt(ref g, 512, 384);
+        PointAt(ref g, 4, 4);
+        g.Tap("s");
+        {
+            let mut shot = g.Look("display");
+            while (!(At(in shot.Pixels, 85, 84) == 0x3060a0 && At(in shot.Pixels, 85, 112) == 0xf7f8fa)) { g.Again(ref shot); }
+        }
+        g.Tap("l");
+        g.Press(13);
+        g.Press(9);
+        g.Press(13);
+        g.Press(9);
+        g.Press(6);
+        g.Ctrl("s");
+        {
+            let mut shot = g.Look("clock");
+            while (!(ReadClockArea(in shot.Pixels, true) == ((began + 15) % 1440) || ReadClockArea(in shot.Pixels, true) == ((began + 16) % 1440))) { g.Again(ref shot); }
+        }
+        g.Tap("d");
+        g.Press(13);
+        g.Press(9);
+        g.Press(13);
+        g.Press(9);
+        g.Press(13);
+        g.Tap("i");
+        g.Press(9);
+        g.Press(13);
+        g.Tap("d");
+        {
+            let mut shot = g.Look("pending");
+            while (!(At(in shot.Pixels, 85, 84) == 0x3060a0)) { g.Again(ref shot); }
+        }
+        g.Ctrl("s");
+        {
+            let mut shot = g.Look("access");
+            while (!(PreferencesYellow(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        PointAt(ref g, 360, 205);
+        let mut shot12 = g.Look("zoom2");
+        while (!((PreferencesYellow(in shot12.Pixels) && MagnifiedArea(in shot12.Pixels, 2, 360, 205)))) { g.Again(ref shot12); }
+        let picture = shot12.Pixels.Clone();
+        Expect(At(in picture, 364, 221) == 0xffffff, "Preferences pixel(p, 364, 221) == 16777215");
+        g.CtrlShift("m");
+        {
+            let mut shot = g.Look("zoom3");
+            while (!(MagnifiedArea(in shot.Pixels, 3, 360, 205))) { g.Again(ref shot); }
+        }
+        PointAt(ref g, 1018, 761);
+        {
+            let mut shot = g.Look("corner");
+            while (!(MagnifiedArea(in shot.Pixels, 3, 1018, 761))) { g.Again(ref shot); }
+        }
+        g.CtrlShift("m");
+        {
+            let mut shot = g.Look("normal");
+            while (!(PreferencesYellow(in shot.Pixels) && At(in shot.Pixels, 612, 24) != 0x71d34)) { g.Again(ref shot); }
+        }
+        g.Ctrl("g");
+        g.Tap("e");
+        {
+            let mut shot = g.Look("text");
+            while (!(At(in shot.Pixels, 125, 89) == 0xffea50 && At(in shot.Pixels, 125, 120) == 0)) { g.Again(ref shot); }
+        }
+        g.Ctrl("w");
+        {
+            let mut shot = g.Look("back");
+            while (!(PreferencesYellow(in shot.Pixels))) { g.Again(ref shot); }
+        }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(At(in shot.Pixels, 85, 84) == 0xffffff || At(in shot.Pixels, 85, 84) == 0x2f4f6f)) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("pages") == pages, "Preferences / pages");
+    g.Halt();
+}

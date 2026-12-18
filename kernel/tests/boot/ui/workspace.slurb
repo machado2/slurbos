@@ -1,0 +1,164 @@
+module Rig;
+
+Vector<int> PreviewArea(in Vector<int> p) => Area(in p, 650, 952, 185, 520, 1);
+Vector<int> PreviewTitle(in Vector<int> p) => Area(in p, 200, 385, 17, 48, 1);
+int Coral(in Vector<int> p) => CountIn(in p, 0xdd4c51, 650, 952, 185, 520);
+
+int Spots(in Vector<int> p) {
+    let mut previous = false;
+    let mut count = 0;
+    let mut y = 185;
+    while (y < 520) {
+        let mark = Occurs(in p, 0xdd4c51, 650, 952, y, y + 1);
+        if (mark && !previous) { count += 1; }
+        previous = mark;
+        y += 1;
+    }
+    return count;
+}
+
+void SplitReady(in Guest g, string label, int divider, bool first, bool drawing) {
+    let mut shot = g.Look(label);
+    while (!DesktopPair(in shot.Pixels, divider, first) || (drawing && At(in shot.Pixels, 12, 101) != 0xa7b3c0)) {
+        g.Again(ref shot);
+    }
+}
+
+void Alone(in Guest g, string name, bool viewer, bool dots) {
+    let mut shot = g.Look(name);
+    while (At(in shot.Pixels, 902, 0) != 0x28b9a4 || At(in shot.Pixels, 12, viewer ? 101 : 61) != (viewer ? 0xe4eaf0 : 0xa7b3c0)
+        || (dots && CountOf(in shot.Pixels, 0xdd4c51) <= 400)) { g.Again(ref shot); }
+}
+
+int PairStart(ref Guest g, string launch) {
+    let before = g.Mark();
+    g.Send(launch);
+    Await(g.Log, "studio ready\n", 30, before);
+    Calibrate(ref g); g.Move(3, 3, 0);
+    return before;
+}
+
+void ClosePair(ref Guest g, int before, string pages) {
+    g.Ctrl("w");
+    let text = FinishCommand(in g, before);
+    Expect(text.EndsWith("workspace 0, studio 0, viewer 0\n> ") && g.Command("pages") == pages, text);
+}
+
+Vector<int> PairFrame(in Guest g, string name, bool blank) {
+    let mut shot = g.Look(name);
+    while (!DesktopPair(in shot.Pixels, 572, true) || At(in shot.Pixels, 12, 101) != 0xa7b3c0 ||
+        (blank ? CountIn(in shot.Pixels, 0xffffff, 650, 952, 185, 520) <= 20000 : Colours(in PreviewArea(in shot.Pixels), 302, 125) <= 3)) {
+        g.Again(ref shot);
+    }
+    return shot.Pixels;
+}
+
+void Brush(ref Guest g) {
+    g.Click(519, 711); g.Click(36, 510);
+    let mut i = 0;
+    while (i < 15) { g.Tap("]"); Timer.Sleep(70); i += 1; }
+    Timer.Sleep(500);
+}
+
+void PreviewIs(in Guest g, string name, in Vector<int> expected, int x, int y, int colour) {
+    let mut shot = g.Look(name);
+    while (PreviewArea(in shot.Pixels) != expected || (x >= 0 && At(in shot.Pixels, x, y) != colour)) { g.Again(ref shot); }
+}
+
+Vector<int> Rotated(ref Guest g, string name, in Vector<int> old, bool linked, bool large) {
+    DragPointer(ref g, 740, 355, large ? 825 : 798, large ? 420 : 386);
+    let mut shot = g.Look(name);
+    while (!DesktopPair(in shot.Pixels, 572, false) || RowsChanged(in PreviewArea(in shot.Pixels), in old, 302) <= 90 ||
+        (linked && Coral(in shot.Pixels) <= 20)) { g.Again(ref shot); }
+    return PreviewArea(in shot.Pixels);
+}
+
+Vector<int> Dots(ref Guest g, string name, in Vector<int> pattern, bool linked) {
+    g.Click(290, 330); g.Click(466, 454);
+    let mut shot = g.Look(name);
+    while (!DesktopPair(in shot.Pixels, 572, true) || At(in shot.Pixels, 290, 330) != 0xdd4c51 ||
+        At(in shot.Pixels, 378, 392) != 0xdd4c51 || At(in shot.Pixels, 466, 454) != 0xdd4c51 ||
+        (linked ? Spots(in shot.Pixels) != 3 : PreviewArea(in shot.Pixels) != pattern)) { g.Again(ref shot); }
+    return shot.Pixels;
+}
+
+Vector<int> Independent(ref Guest g, string pages) {
+    let before = PairStart(ref g, "workspace studio sample output copy");
+    let initial = PairFrame(in g, "pattern", false);
+    let home = PreviewArea(in initial);
+    Brush(ref g); g.Click(378, 392);
+    PreviewIs(in g, "pattern-one", in home, 378, 392, 0xdd4c51);
+    let turned = Rotated(ref g, "pattern-turned", in home, false, false);
+    let page = Dots(ref g, "independent", in turned, false);
+    Expect(PreviewTitle(in page) != PreviewTitle(in initial), "missing dirty title");
+    g.Ctrl("s"); Await(g.Log, "studio saved drawing\n", 30, before);
+    let mut shot = g.Look("pattern-saved");
+    while (PreviewArea(in shot.Pixels) != turned || At(in shot.Pixels, 466, 454) != 0xdd4c51 ||
+        PreviewTitle(in shot.Pixels) != PreviewTitle(in initial)) { g.Again(ref shot); }
+    g.Ctrl("w"); Alone(in g, "pattern-survivor", true, false);
+    ClosePair(ref g, before, pages);
+    return page;
+}
+
+void Linked(ref Guest g, string pages) {
+    let separate = Independent(ref g, pages);
+    let before = PairStart(ref g, "workspace preview page output copy");
+    let blank = PreviewArea(in PairFrame(in g, "blank", true));
+    Brush(ref g);
+    g.Move(378, 392, 0); Timer.Sleep(180); g.Move(378, 392, 1);
+    PreviewIs(in g, "before-release", in blank, 380, 387, 0xdd4c51);
+    g.Move(378, 392, 0); Timer.Sleep(180); g.Move(3, 3, 0);
+    let mut shot = g.Look("live");
+    while (!DesktopPair(in shot.Pixels, 572, true) || At(in shot.Pixels, 378, 392) != 0xdd4c51 || Coral(in shot.Pixels) <= 60) {
+        g.Again(ref shot);
+    }
+    let dotted = PreviewArea(in shot.Pixels);
+    Expect(!Said(g.Log, before).Contains("studio saved"), "unrequested save");
+    g.Ctrl("z"); PreviewIs(in g, "undone", in blank, 378, 392, 0xffffff);
+    g.Ctrl("y"); PreviewIs(in g, "redone", in dotted, 378, 392, 0xdd4c51);
+    let turned = Rotated(ref g, "turned", in dotted, true, false);
+    let more = Dots(ref g, "three", in turned, true);
+    Expect(Area(in more, 0, 569, 0, 736, 1) == Area(in separate, 0, 569, 0, 736, 1) && Spots(in separate) == 0, "independent canvas");
+    g.Ctrl("z"); g.Ctrl("z"); PreviewIs(in g, "same-angle", in turned, 290, 330, 0xffffff);
+    g.Ctrl("y"); g.Ctrl("y"); PreviewIs(in g, "replayed", in PreviewArea(in more), -1, 0, 0);
+    Expect(!Said(g.Log, before).Contains("studio saved"), "unrequested save");
+    g.Ctrl("s"); Await(g.Log, "studio saved drawing\n", 30, before);
+    g.Ctrl("w"); Alone(in g, "viewer-alone", true, true); ClosePair(ref g, before, pages);
+    let scratch = PairStart(ref g, "workspace preview");
+    _ = PairFrame(in g, "scratch", true);
+    g.Ctrl("k"); g.Ctrl("w"); Alone(in g, "draw-alone", false, false);
+    g.Click(556, 380); _ = Sample(in g, "unlinked-edit", 556, 380, 0x183242);
+    g.Ctrl("z"); _ = Sample(in g, "unlinked-undo", 556, 380, 0xffffff);
+    ClosePair(ref g, scratch, pages);
+}
+
+void WorkspaceSession(ref Guest g, bool linked) {
+    foreach (name in ["page", "output", "copy"]) { Reply(in g, $"touch {name}", ""); }
+    if (linked) { Reply(in g, "touch sample", ""); }
+    let program = linked ? "preview" : "studio";
+    Reply(in g, $"workspace {program} page page", "invalid file grant\n");
+    Reply(in g, $"workspace {program} page output page", "invalid file grant\n");
+    let pages = g.Command("pages");
+    g.Connect();
+    if (linked) { Linked(ref g, pages); }
+    else {
+        let before = PairStart(ref g, "workspace studio page output copy");
+        let home = PreviewArea(in PairFrame(in g, "split", false));
+        _ = Rotated(ref g, "rotated", in home, false, true);
+        g.Click(955, 32); SplitReady(in g, "reset", 572, false, false);
+        PreviewIs(in g, "home", in home, -1, 0, 0);
+        g.Move(572, 361, 0); Timer.Sleep(180); g.Move(572, 361, 1); Timer.Sleep(180); g.Move(535, 361, 1); Timer.Sleep(180);
+        g.Move(498, 361, 1); Timer.Sleep(180); g.Move(498, 361, 0); Timer.Sleep(180); g.Move(3, 3, 0);
+        SplitReady(in g, "moved", 498, false, true);
+        g.Ctrl("k"); SplitReady(in g, "focused", 498, true, false);
+        g.Ctrl("l"); Alone(in g, "expanded", false, false);
+        g.Ctrl("l"); SplitReady(in g, "restored", 498, true, true);
+        DragPointer(ref g, 339, 388, 384, 416);
+        _ = Sample(in g, "mark", 339, 388, 0x183242);
+        g.Ctrl("s"); Await(g.Log, "studio saved drawing\n", 30, before);
+        g.Ctrl("e"); Await(g.Log, "studio exported png\n", 30, before);
+        g.Ctrl("k"); g.Ctrl("w"); Alone(in g, "survivor", false, false);
+        ClosePair(ref g, before, pages);
+    }
+    g.Close(); g.Halt();
+}

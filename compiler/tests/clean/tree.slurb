@@ -1,0 +1,136 @@
+// What the clean-build checks share: the copy of the tree that holds
+// only its sources, and the output of a long program, kept in a file
+// as it arrives.
+module CleanTree;
+import Host.Under;
+import Host.Combine;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.MakeFolders;
+import Host.CopyFile;
+import Host.WriteFile;
+import Host.WriteAt;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.Lossy;
+import Host.Micros;
+import Host.Expired;
+import Host.Conversation;
+import Host.Converse;
+
+// The files of the root that a build from the sources starts with.
+public Vector<string> RootFiles() => ["LICENSE", "bootstrap.sh", "build.slurb", "slurb.toml"];
+
+// The folders of the root that hold sources.
+public Vector<string> Parts() => ["compiler", "desktop", "kernel", "language", "programs"];
+
+// What earlier builds made and the evidence they left stay behind.
+bool Made(string name) => name == "build" || name == "evidence" || name == "__pycache__";
+
+void CopyFolder(string source, string target) {
+    MakeFolders(target);
+    foreach (name in Sorted(source)) {
+        if (Made(name.Copy())) { continue; }
+        let from = Combine(source, name.Copy());
+        if (IsFolder(from)) { CopyFolder(from, Combine(target, name.Copy())); }
+        else { CopyFile(from, Combine(target, name.Copy())); }
+    }
+}
+
+// Copy the sources of this tree into a folder.
+public void CopySources(string target) {
+    MakeFolders(target);
+    foreach (name in RootFiles()) { CopyFile(Under(name.Copy()), Combine(target, name.Copy())); }
+    foreach (part in Parts()) { CopyFolder(Under(part.Copy()), Combine(target, part.Copy())); }
+}
+
+// Seconds with two or three decimals.
+public string Seconds(long micros, int decimals) {
+    let unit: long = decimals == 3 ? 1000 : 10000;
+    let scale: long = decimals == 3 ? 1000 : 100;
+    let rounded = (micros + unit / 2) / unit;
+    let part = rounded % scale;
+    let mut zeros = "";
+    if (part < 10) { zeros = decimals == 3 ? "00" : "0"; }
+    else if (part < 100 && decimals == 3) { zeros = "0"; }
+    return $"{rounded / scale}.{zeros}{part}";
+}
+
+// The log of a program that runs for a long time. Its lines that start
+// with one of the marks are milestones: what came before each is in the
+// file by then, so a run that is cut short leaves its partial results.
+public class Watch {
+    public string Log;
+    public Vector<string> Marks;
+    // What to print before each milestone. Empty prints none of them.
+    public string Label;
+    public long Written;
+    public Vector<byte> Pending;
+    public Vector<byte> Line;
+    public Watch(string log, Vector<string> marks, string label) {
+        Log = log; Marks = marks; Label = label; Written = 0; Pending = Vector<byte>(); Line = Vector<byte>();
+    }
+}
+
+// A new, empty log.
+public Watch Watching(string log, in Vector<string> marks, string label) {
+    WriteFile(log, in Vector<byte>());
+    return Watch(log, marks.Clone(), label);
+}
+
+void Flush(ref Watch watch) {
+    if (watch.Pending.Count == 0) { return; }
+    WriteAt(watch.Log, watch.Written, in watch.Pending);
+    watch.Written += (long)watch.Pending.Count;
+    watch.Pending = Vector<byte>();
+}
+
+void Milestone(ref Watch watch) {
+    let mut marked = false;
+    let marks = watch.Marks.Clone();
+    foreach (mark in marks) {
+        if (BytesAt(in watch.Line, 0, in Bytes(mark.Copy()))) { marked = true; }
+    }
+    if (marked) {
+        Flush(ref watch);
+        if (watch.Label != "") { Print($"{watch.Label}{Lossy(in watch.Line).Trim()}\n"); }
+    }
+    watch.Line = Vector<byte>();
+}
+
+void Take(ref Watch watch, in Vector<byte> data) {
+    foreach (b in data) {
+        watch.Pending.Add(b);
+        watch.Line.Add(b);
+        if (b == 10) { Milestone(ref watch); }
+    }
+    // A program that writes a byte at a time must not wait for the file
+    // at every byte, so the file gets what is pending in large pieces.
+    if (watch.Pending.Count >= 65536) { Flush(ref watch); }
+}
+
+// Run a program in a folder to its end, with no input and with its
+// errors among its output, and add what it writes to the log. The result
+// is its exit status. A limit in milliseconds above zero stops a program
+// that still runs then, and the result is Expired().
+public int Follow(ref Watch watch, in Vector<string> command, string folder, int limit) {
+    let began = Micros();
+    let mut talk = Converse(in command, folder, true);
+    talk.CloseInput();
+    let mut late = false;
+    while (!talk.Ended && !late) {
+        let data = talk.Receive(1000);
+        Take(ref watch, in data);
+        late = limit > 0 && (Micros() - began) / 1000 >= (long)limit;
+    }
+    let mut status = Expired();
+    if (late) {
+        talk.Stop();
+    } else {
+        let left = (long)limit - (Micros() - began) / 1000;
+        status = talk.Wait(limit <= 0 ? 0 : left < 1 ? 1 : (int)left);
+    }
+    if (watch.Line.Count > 0) { Milestone(ref watch); }
+    Flush(ref watch);
+    return status;
+}

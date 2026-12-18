@@ -1,0 +1,81 @@
+module Speech;
+import Host.Stop;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.Text;
+import Host.TextOf;
+import Host.Windows;
+import Host.Length;
+import Host.Complain;
+
+
+bool PipeName(string name) {
+    if (name == "slurb-reader") { return true; }
+    if (!name.StartsWith("slurb-reader-") || Length(name) < 14 || Length(name) > 77) { return false; }
+    foreach (b in name.Utf8Bytes()) {
+        if (!(b == 45 || b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122))) { return false; }
+    }
+    return true;
+}
+
+void Test() {
+    let mut decoder = Decoder();
+    let mark = $"{(char)30}SLR1";
+    let mut valid = "";
+    let mut i = 0;
+    while (i < 110) { valid = $"{valid}é"; i += 1; }
+    let stream = Bytes($"noise{mark}João, ação e café\n{mark}\n{mark}old{mark}new\n{mark}\tbad\n{mark}{valid}x\n{mark}{valid}\n{mark}next\n{mark}cut");
+    let mut got = Vector<string>();
+    foreach (b in stream) {
+        foreach (word in decoder.Feed(in [b])) { got.Add(word.Copy()); }
+    }
+    if (got != ["João, ação e café", "", "new", valid, "next"]) { fail Stop("reader framing"); }
+    foreach (bad in [(byte)0, 27, 127, 192, 255]) {
+        let mut line = Bytes(mark);
+        line.Add(bad); line.Add((byte)10);
+        if (decoder.Feed(in line).Count != 0) { fail Stop("invalid phrase accepted"); }
+    }
+    if (!PipeName("slurb-reader") || !PipeName("slurb-reader-test")) { fail Stop("valid pipe rejected"); }
+    foreach (bad in ["", "../data", "slurb-reader-../x", "host", "slurb-reader-\n", "slurb-reader-"]) {
+        if (PipeName(bad.Copy())) { fail Stop("nonlocal pipe accepted"); }
+    }
+    Print("Reader framing and local pipe checks passed.\n");
+}
+
+void Listen(string path, bool check, ref Voice voice) {
+    if (check) {
+        voice.Say("Slurb. Ação, João. Save changes.");
+        voice.Say("");
+        Print("Local speech synthesis passed in memory.\n");
+        return;
+    }
+    let mut channel = Channel(path);
+    Print("Connected. Enable speech in the guest with Ctrl+Shift+D then Y.\n");
+    let mut decoder = Decoder();
+    while (true) {
+        let bytes = channel.Next();
+        if (bytes.Count == 0) { break; }
+        foreach (phrase in decoder.Feed(in bytes)) { voice.Say(phrase.Copy()); }
+    }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let test = args.Count == 1 && args[0] == "--test";
+    let check = args.Count == 1 && args[0] == "--check";
+    let path = args.Count == 2 && args[0] == "--pipe" ? args[1].Copy() : Windows() && args.Count == 0 ? "slurb-reader" : "";
+    if (!check && !test && (path == "" || (Windows() && !PipeName(path)))) {
+        Complain("usage: slurb run desktop/reader --test | --check | --pipe LOCAL_NAME\n");
+        return 2;
+    }
+    let result = try {
+        if (test) { Test(); }
+        else { Speak(path, check); }
+    };
+    result catch (e) => {
+        let message = match e.As<Stop>() { Some(s) => s.Message, None => "cannot open local voice or channel" };
+        Complain($"Slurb Reader: {message}\n");
+        return 1;
+    };
+    return 0;
+}

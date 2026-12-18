@@ -1,0 +1,56 @@
+module Guest;
+import Host.Under;
+import Host.Combine;
+import Host.Windows;
+import Host.Tool;
+import Host.PutAll;
+import Host.ReadFile;
+import Build.SeedSources;
+import Build.PlatformSources;
+import Build.Command;
+
+// The link profile of guest applications and packages.
+public string Abi() => "slurbos-app";
+public string Desktop() => Under("desktop");
+public string GuestSources() => Under("desktop/guest");
+
+// Assemble a source as an ELF object of the guest profile.
+public string AssembleGuest(string source, string object, in Vector<string> options) {
+    let mut command = Command(in ["nasm", "-Werror", "--reproducible", "-f", "elf64"]);
+    foreach (folder in [Under("compiler/mvp"), SeedSources(), Under("compiler/runtime"), PlatformSources()]) {
+        command.Add($"-I{folder}/");
+    }
+    command.Add("-DSLURBOS");
+    command.Add($"-DTARGET='{Abi()}-x64'");
+    foreach (option in options) { command.Add(option.Copy()); }
+    command.Add("-o");
+    command.Add(object);
+    command.Add(source);
+    Tool(in command, "");
+    return object;
+}
+
+
+public Vector<byte> FlatImage(string work, in Vector<string> objects) {
+    let output = Combine(work, "program");
+    let mut command = Command(in ["ld"]);
+    if (Windows()) {
+        foreach (word in ["-mi386pep", "--image-base", "0x8000000000", "--disable-reloc-section", "--no-insert-timestamp"]) {
+            command.Add(word.Copy());
+        }
+    } else {
+        command.Add("-melf_x86_64");
+        command.Add("--build-id=none");
+    }
+    foreach (word in ["-Map", Combine(work, "program.map"), "-T", Combine(GuestSources(), "program.ld"), "-e", "guest_entry",
+        "-o", output]) { command.Add(word.Copy()); }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    Tool(in command, "");
+    let mut image = Vector<byte>();
+    foreach (name in ["text", "data"]) {
+        let section = Combine(work, $"{name}.bin");
+        Tool(in ["objcopy", "-O", "binary", "-j", $".{name}", output, section], "");
+        PutAll(ref image, in ReadFile(section));
+    }
+    return image;
+}

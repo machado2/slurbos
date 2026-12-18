@@ -1,0 +1,454 @@
+// Kernels linked for one check: a test module in place of the kernel, or
+// the system with an edit to a source. They cover the recovery console,
+// a damaged volume, saved accounts, the kernel's hashing and the
+// firmware calls of the loader.
+module Kernels;
+import Check.Failure;
+import Check.Expect;
+import Check.Raw;
+import Check.Cat;
+import Check.Times;
+import Check.Swapped;
+import Check.Occurrences;
+import Check.Holds;
+import Check.Quoted;
+import Check.QuotedAll;
+import Check.Ran;
+import Check.Talk;
+import Check.TalkTo;
+import Build.Module;
+import Build.Assembled;
+import Build.Link;
+import Build.HostedOrder;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Outcome;
+import Host.Block;
+import Host.Bytes;
+import Host.PutAll;
+import Host.PutInteger;
+import Host.PutZeros;
+import Host.Overwrite;
+import Host.SameBytes;
+import Host.BytesAt;
+import Host.Cut;
+import Host.Crc32;
+import Host.Crc32Part;
+import Host.RandomBytes;
+import Digests.Digest;
+
+// One edit for a check: a core module, a text it holds exactly once and
+// what takes its place.
+public class Change : Clone {
+    public string Unit;
+    public string Text;
+    public string Replacement;
+    public Change(string unit, string text, string replacement) { Unit = unit; Text = text; Replacement = replacement; }
+}
+
+// The object of a source with one edit, built under the name of the
+// check and the unit.
+string Edited(string name, string source, in Change change) {
+    let content = ReadFile(source);
+    let text = Bytes(change.Text.Copy());
+    Expect(Occurrences(in content, in text) == 1, $"{change.Unit} does not hold exactly once: {change.Text}");
+    let path = Combine(Output(), $"{name}-{change.Unit}.slurb");
+    WriteFile(path, in Swapped(in content, in text, in Bytes(change.Replacement.Copy())));
+    return Module(path, $"{name}-{change.Unit}", HostName());
+}
+
+// Link the hosted system with some of its objects replaced.
+string Linked(string name, in Vector<string> units, in Vector<string> objects) {
+    let mut parts = Vector<string>();
+    foreach (unit in HostedOrder()) {
+        let mut part = Combine(Output(), $"{unit}{ObjectSuffix()}");
+        let mut i = 0;
+        while (i < units.Count) {
+            if (units[i] == unit) { part = objects[i].Copy(); }
+            i += 1;
+        }
+        parts.Add(part);
+    }
+    let exe = Combine(Output(), $"{name}{Exe()}");
+    Link(exe, in parts, HostName(), true);
+    return exe;
+}
+
+// Link a test module in place of the kernel, with the built core and
+// edits to core modules.
+public string CoreKernel(string name, in Vector<Change> changes) {
+    let mut units = Vector<string>();
+    let mut objects = Vector<string>();
+    units.Add("kernel");
+    objects.Add(Module(Under($"kernel/tests/{name}.slurb"), name, HostName()));
+    foreach (change in changes) {
+        units.Add(change.Unit.Copy());
+        objects.Add(Edited(name, Under($"kernel/core/{change.Unit}.slurb"), in change));
+    }
+    return Linked(name, in units, in objects);
+}
+
+// The hosted system with edits to its merged or original sources.
+public string Variant(string name, in Vector<Change> changes) {
+    let mut units = Vector<string>();
+    let mut objects = Vector<string>();
+    foreach (change in changes) {
+        let source = change.Unit == "shell" ? Combine(Output(), "shell.slurb") : Under($"kernel/core/{change.Unit}.slurb");
+        units.Add(change.Unit.Copy());
+        objects.Add(Edited(name, source, in change));
+    }
+    return Linked(name, in units, in objects);
+}
+
+// Restart a failed shell, then reach every path of the recovery console.
+public void Startup() {
+    let halt = "if (Matches(length, \"halt\") == 1) { return 1; }";
+    let again = "\nthe shell stopped and was started again\n";
+    let recovery = "SlurbOS recovery\n";
+    let hint = "Type help for the recovery commands.\nrecovery> ";
+    let mut exe = Variant("badshell", in [Change("shell", halt,
+        Cat(in [halt, " if (Matches(length, \"crash\") == 1) { return 200; }"]))]);
+    TalkTo(exe, "crash\necho one\ncrash\ncrash\ncrash\nwhat\nstatus\nretry\ncrash\necho two\npoweroff\n",
+        Cat(in ["SlurbOS kernel\n> crash\n", again, "> echo one\none\n> crash\n", again, "> crash\n", again,
+            "> crash\n\n", recovery, "the shell stopped three times in a row\n", hint,
+            "what\nunknown recovery command\nrecovery> status\nthe shell stopped three times in a row\n",
+            "recovery> retry\n> crash\n", again, "> echo two\ntwo\n> poweroff\npowering off\n"]), 0, 5);
+    // Carriage returns, an overlong line, editing, then the end of input.
+    TalkTo(exe, Cat(in ["crash\r\ncrash\r\ncrash\r\n", Times("x", 40), "\r\nhalx\u0008t\r\n"]),
+        Cat(in ["SlurbOS kernel\n> crash\n", again, "> crash\n", again, "> crash\n\n", recovery,
+            "the shell stopped three times in a row\n", hint, Times("x", 31),
+            "\nunknown recovery command\nrecovery> halx\u0008 \u0008t\nhalted\n"]), 0, 5);
+    TalkTo(exe, "crash\ncrash\ncrash\n",
+        Cat(in ["SlurbOS kernel\n> crash\n", again, "> crash\n", again, "> crash\n\n", recovery,
+            "the shell stopped three times in a row\n", hint, "\n"]), 1, 5);
+    // No volume on the disk the system started from.
+    let missing = "the SlurbOS volume on this disk is missing or invalid\n";
+    exe = Variant("novolume", in [Change("startup", "DiskField(7) == 2", "DiskField(7) == 0")]);
+    TalkTo(exe, "retry\nrepair\nhelp\nram\ndisk\nhalt\n",
+        Cat(in ["SlurbOS kernel\n", recovery, missing, hint,
+            "retry\nunknown recovery command\nrecovery> repair\nunknown recovery command\nrecovery> help\n",
+            "status    explain what went wrong\nram       continue with an empty temporary volume\n",
+            "reboot    poweroff    halt\nrecovery> ram\n> disk\nram\n> halt\nhalted\n"]), 0, 5);
+    // The operator chooses what opens after a start. A volume in memory
+    // keeps the choice only until then.
+    let temporary = "no disk, so this lasts only until the restart\n";
+    let shell = "starts in the shell\n";
+    let desktop = "starts in the desktop\n";
+    Talk("startup\nstartup desktop\nstartup\nstartup desktop\nstartup shell\nstartup both\nhalt\n",
+        Cat(in ["SlurbOS kernel\n> startup\n", shell, "> startup desktop\n", temporary, desktop,
+            "> startup\n", desktop, "> startup desktop\n", temporary, desktop,
+            "> startup shell\n", temporary, shell, "> startup both\nuse startup shell or startup desktop\n",
+            "> halt\nhalted\n"]));
+    // A disk installed to open the desktop does so before the first prompt,
+    // until the operator chooses the shell.
+    exe = Variant("opening", in [Change("startup", "DiskField(8) == 1 ? 2 : 1", "DiskField(8) == 0 ? 2 : 1")]);
+    TalkTo(exe, "k 27\nk 27\nstartup\nstartup shell\nstartup\nhalt\n",
+        Cat(in ["SlurbOS kernel\ndesktop 0\n> startup\n", desktop, "> startup shell\n", temporary, shell,
+            "> startup\n", shell, "> halt\nhalted\n"]), 0, 15);
+}
+
+// The last bytes of an output, for a message.
+string Ending(in Vector<byte> output) => Quoted(in output, output.Count > 400 ? output.Count - 400 : 0, output.Count);
+
+// A test kernel that reads nothing and must end well without a complaint.
+Outcome Quiet(string exe) {
+    let result = Ran(exe, in Vector<byte>(), 20);
+    Expect(result.Status == 0 && result.Errors.Count == 0,
+        $"exit status {result.Status}; errors {QuotedAll(in result.Errors)}; output ends {Ending(in result.Output)}");
+    return result;
+}
+
+// The accounts with a hashing cost that suits a test.
+Vector<Change> Light() => [Change("accounts", "int Rounds() => 600000;", "int Rounds() => 1000;")];
+
+// Mount a damaged directory and repair it, with and without accounts.
+public void DamagedVolume() {
+    _ = Quiet(CoreKernel("damagecheck", in Light()));
+}
+
+// Restart on a saved disk, then edit its private records.
+public void SavedAccounts() {
+    // The full hashing cost is measured by the seals check.
+    let result = Quiet(CoreKernel("accountcheck", in Light()));
+    Expect(!Holds(in result.Output, "-code") && !Holds(in result.Output, "new-ana"),
+        $"a code or a new name reached the output: {QuotedAll(in result.Output)}");
+}
+
+// One request to the seal check: an operation, the lengths of two runs
+// of bytes and a number, each in three bytes with the highest first,
+// then the bytes.
+void Ask(ref Vector<byte> data, int operation, in Vector<byte> first, in Vector<byte> second, int number) {
+    data.Add((byte)operation);
+    foreach (value in [first.Count, second.Count, number]) {
+        data.Add((byte)((value >> 16) & 255));
+        data.Add((byte)((value >> 8) & 255));
+        data.Add((byte)(value & 255));
+    }
+    PutAll(ref data, in first);
+    PutAll(ref data, in second);
+}
+
+// Compare the kernel's hashing with another implementation, over random
+// messages.
+public void Seals() {
+    let exe = CoreKernel("sealcheck", in Vector<Change>());
+    let digest = Digest();
+    let nothing = Vector<byte>();
+    let mut data = Vector<byte>();
+    let mut expected = Vector<byte>();
+    // Every padding case around one and two blocks, then a long message.
+    let mut sizes = Vector<int>();
+    let mut size = 0;
+    while (size < 130) { sizes.Add(size); size += 1; }
+    sizes.Add(4096);
+    sizes.Add(65537);
+    foreach (length in sizes) {
+        let message = RandomBytes(length);
+        Ask(ref data, 1, in message, in nothing, 0);
+        PutAll(ref expected, in digest.Hash(in message));
+    }
+    let keyed = [0, 1, 1, 1, 63, 7, 64, 64, 65, 13, 200, 61, 5000, 129];
+    let mut i = 0;
+    while (i < keyed.Count) {
+        let key = RandomBytes(keyed[i] % 65);
+        let message = RandomBytes(keyed[i].Copy());
+        Ask(ref data, 2, in key, in message, keyed[i + 1].Copy());
+        PutAll(ref expected, in digest.Keyed(in key, in message));
+        i += 2;
+    }
+    let derived = [4, 1, 5, 2, 17, 3, 63, 100, 64, 1000, 9, 600000];
+    i = 0;
+    while (i < derived.Count) {
+        let code = RandomBytes(derived[i].Copy());
+        let salt = RandomBytes(16);
+        Ask(ref data, 3, in code, in salt, derived[i + 1].Copy());
+        PutAll(ref expected, in digest.Derived(in code, in salt, derived[i + 1].Copy()));
+        i += 2;
+    }
+    let result = Ran(exe, in data, 20);
+    Expect(result.Status == 0 && result.Errors.Count == 0,
+        $"exit status {result.Status}; errors {QuotedAll(in result.Errors)}");
+    let count = expected.Count / 32;
+    i = 0;
+    while (i < count) {
+        if (result.Output.Count < 32 * (i + 1) || !BytesAt(in result.Output, 32 * i, in Cut(in expected, 32 * i, 32 * i + 32))) {
+            fail Failure($"result {i} of {count} differs: {Quoted(in result.Output, 32 * i, 32 * i + 32)} != {Quoted(in expected, 32 * i, 32 * i + 32)}");
+        }
+        i += 1;
+    }
+    Expect(result.Output.Count == expected.Count, $"{result.Output.Count / 32} results for {count} requests");
+    // The seal uses a secret of this run. Equal input gives an equal seal
+    // only within one run, and the kernel itself rejects a changed byte.
+    data = Vector<byte>();
+    Ask(ref data, 4, in Bytes("approval"), in nothing, 0);
+    Ask(ref data, 4, in Bytes("approval"), in nothing, 0);
+    let one = Ran(exe, in data, 20);
+    let two = Ran(exe, in data, 20);
+    foreach (run in [one.Output.Clone(), two.Output.Clone()]) {
+        Expect(run.Count == 64 && BytesAt(in run, 32, in Cut(in run, 0, 32)), $"two seals of one run: {QuotedAll(in run)}");
+    }
+    Expect(one.Status == 0 && two.Status == 0, $"exit status {one.Status} and {two.Status} from the seals");
+    Expect(!SameBytes(in one.Output, in two.Output), "two runs gave the same seal");
+}
+
+// One entry of a partition table.
+class Partition : Clone {
+    public Vector<byte> Kind;
+    public Vector<byte> Unique;
+    public long First;
+    public long Last;
+    public string Name;
+    public Partition(Vector<byte> kind, Vector<byte> unique, long first, long last, string name) {
+        Kind = kind; Unique = unique; First = first; Last = last; Name = name;
+    }
+}
+
+// Identifiers as a table stores them. The first is the type of a
+// firmware system partition, c12a7328-f81f-11d2-ba4b-00a0c93ec93b, the
+// second the type of a SlurbOS volume, e8135226-2403-42cd-89a3-445d5b058270.
+Vector<byte> BootKind() => [(byte)0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
+Vector<byte> VolumeKind() => [(byte)0x26, 0x52, 0x13, 0xe8, 0x03, 0x24, 0xcd, 0x42, 0x89, 0xa3, 0x44, 0x5d, 0x5b, 0x05, 0x82, 0x70];
+
+// A random identifier of version 4, as a table stores it.
+Vector<byte> Unique() {
+    let mut id = RandomBytes(16);
+    id.Set(7, (byte)(((int)id[7].Copy() & 15) | 64));
+    id.Set(8, (byte)(((int)id[8].Copy() & 63) | 128));
+    return id;
+}
+
+long Sectors() => 303104;
+
+// The start of a disk of that many sectors: the protective first sector,
+// the header of the table and its 128 entries.
+Vector<byte> Front(in Vector<Partition> partitions) {
+    let mut entries = Vector<byte>();
+    foreach (partition in partitions) {
+        PutAll(ref entries, in partition.Kind);
+        PutAll(ref entries, in partition.Unique);
+        PutInteger(ref entries, partition.First, 8);
+        PutInteger(ref entries, partition.Last, 8);
+        PutInteger(ref entries, 0, 8);
+        // The name in 36 units of UTF-16.
+        let name = Bytes(partition.Name.Copy());
+        foreach (b in name) { entries.Add(b); entries.Add((byte)0); }
+        PutZeros(ref entries, 72 - 2 * name.Count);
+    }
+    let unused = 128 * 128 - entries.Count;
+    PutZeros(ref entries, unused);
+    let mut front = Vector<byte>();
+    PutZeros(ref front, 446);
+    PutAll(ref front, in [(byte)0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff]);
+    PutInteger(ref front, 1, 4);
+    PutInteger(ref front, Sectors() - 1, 4);
+    PutZeros(ref front, 510 - 462);
+    front.Add((byte)0x55);
+    front.Add((byte)0xaa);
+    let mut header = Bytes("EFI PART");
+    PutInteger(ref header, 0x10000, 4);
+    PutInteger(ref header, 92, 4);
+    PutInteger(ref header, 0, 4);
+    PutInteger(ref header, 0, 4);
+    PutInteger(ref header, 1, 8);
+    PutInteger(ref header, Sectors() - 1, 8);
+    PutInteger(ref header, 34, 8);
+    PutInteger(ref header, Sectors() - 34, 8);
+    PutAll(ref header, in Unique());
+    PutInteger(ref header, 2, 8);
+    PutInteger(ref header, 128, 4);
+    PutInteger(ref header, 128, 4);
+    PutInteger(ref header, Crc32(in entries), 4);
+    let sum = Crc32(in header);
+    Overwrite(ref header, 16, sum, 4);
+    PutAll(ref front, in header);
+    PutZeros(ref front, 512 - 92);
+    PutAll(ref front, in entries);
+    return front;
+}
+
+// Make the checksums of a table right again after an edit.
+void Reseal(ref Vector<byte> data) {
+    let entries = Crc32Part(0, in data, 1024, data.Count);
+    Overwrite(ref data, 512 + 88, entries, 4);
+    Overwrite(ref data, 512 + 16, 0, 4);
+    let header = Crc32Part(0, in data, 512, 512 + 92);
+    Overwrite(ref data, 512 + 16, header, 4);
+}
+
+// Two partitions in the order of a table, the second also as a third
+// when asked.
+Vector<Partition> Listed(in Partition first, in Partition second, bool twice) {
+    let mut list = Vector<Partition>();
+    list.Add(first.Clone());
+    list.Add(second.Clone());
+    if (twice) { list.Add(second.Clone()); }
+    return list;
+}
+
+Vector<Partition> Alone(in Partition only) {
+    let mut list = Vector<Partition>();
+    list.Add(only.Clone());
+    return list;
+}
+
+// The partitions of a good disk and the tables made from them.
+class Cases {
+    Partition system;
+    Partition volume;
+    public Cases() {
+        // The boot partition has the identifier of handoff.asm.
+        let mut boot = Vector<byte>();
+        let mut i = 1;
+        while (i < 17) { boot.Add((byte)i); i += 1; }
+        system = Partition(BootKind(), boot, 2048, 34815, "boot");
+        volume = Partition(VolumeKind(), Unique(), 36864, 301055, "volume");
+    }
+    public Partition System() => system.Clone();
+    public Partition Volume() => volume.Clone();
+    public Vector<byte> Good() {
+        let first = system.Clone();
+        let second = volume.Clone();
+        return Front(in Listed(in first, in second, false));
+    }
+    // The good table with bytes replaced, and its checksums right again
+    // or left as they were.
+    public Vector<byte> Edit(int offset, in Vector<byte> value, bool sealed) {
+        let mut table = Good();
+        let mut i = 0;
+        while (i < value.Count) { table.Set(offset + i, value[i].Copy()); i += 1; }
+        if (sealed) { Reseal(ref table); }
+        return table;
+    }
+    public Vector<byte> Number(int offset, long value) {
+        let mut bytes = Vector<byte>();
+        PutInteger(ref bytes, value, 8);
+        return Edit(offset, in bytes, true);
+    }
+}
+
+// Add a case: the result, the kind of media, for a volume found its first
+// sector and its length, then the table.
+void Case(ref Vector<byte> data, int result, int media, in Vector<byte> table) {
+    PutInteger(ref data, result, 4);
+    PutInteger(ref data, media, 4);
+    PutInteger(ref data, result == 1 ? 36864 : 0, 4);
+    PutInteger(ref data, result == 1 ? 264192 : 0, 4);
+    PutAll(ref data, in table);
+}
+
+// The image builder's table, then changes the loader must refuse.
+public Vector<byte> PartitionCases() {
+    let found = 1;
+    let none = 0;
+    let unusable = 2;
+    let cases = Cases();
+    let mut all = Vector<byte>();
+    let good = cases.Good();
+    let other = Partition(BootKind(), Unique(), 2048, 34815, "other");
+    Case(ref all, found, 0, in good);
+    Case(ref all, found, 1, in good);
+    Case(ref all, found, 1, in Front(in Listed(in cases.Volume(), in cases.System(), false)));
+    Case(ref all, unusable, 1, in Front(in Listed(in other, in cases.Volume(), false)));
+    Case(ref all, found, 0, in Front(in Listed(in other, in cases.Volume(), false)));
+    Case(ref all, none, 1, in Front(in Alone(in cases.System())));
+    Case(ref all, unusable, 0, in Front(in Listed(in cases.System(), in cases.Volume(), true)));
+    let mut blank = Vector<byte>();
+    PutZeros(ref blank, good.Count);
+    Case(ref all, none, 0, in blank);
+    Case(ref all, none, 0, in cases.Edit(510, in [(byte)0], true));
+    Case(ref all, none, 0, in cases.Edit(450, in [(byte)7], true));
+    Case(ref all, none, 0, in cases.Edit(512, in Bytes("X"), true));
+    Case(ref all, none, 0, in cases.Edit(512 + 24, in [(byte)2], true));
+    Case(ref all, none, 0, in cases.Edit(512 + 72, in [(byte)3], true));
+    Case(ref all, none, 0, in cases.Edit(512 + 80, in [(byte)0x7f], true));
+    Case(ref all, none, 0, in cases.Edit(512 + 84, in [(byte)0, 1], true));
+    Case(ref all, none, 0, in cases.Edit(512 + 56, in [(byte)0xaa], false));
+    Case(ref all, none, 0, in cases.Edit(1024 + 60 * 128, in [(byte)1], false));
+    // First sector in the table, last before first, beyond the
+    // usable range, beyond 8 GiB and with a high address word.
+    Case(ref all, unusable, 0, in cases.Number(1024 + 160, 33));
+    Case(ref all, unusable, 0, in cases.Number(1024 + 168, 36863));
+    Case(ref all, unusable, 0, in cases.Number(1024 + 168, Sectors()));
+    Case(ref all, unusable, 0, in cases.Number(1024 + 168, 16777216));
+    Case(ref all, unusable, 0, in cases.Edit(1024 + 164, in [(byte)1], true));
+    let mut big = cases.Number(1024 + 168, 16777216);
+    Overwrite(ref big, 512 + 48, 1073741824, 8);
+    Reseal(ref big);
+    Case(ref all, unusable, 0, in big);
+    return all;
+}
+
+// Run the loader's firmware calls against a fake service table.
+public void Firmware() {
+    WriteFile(Combine(Output(), "partitions.bin"), in PartitionCases());
+    let exe = Combine(Output(), $"handoff{Exe()}");
+    Link(exe, in [Combine(Output(), $"platform{ObjectSuffix()}"),
+        Assembled(Under("kernel/tests/handoff.asm"), "handoff", HostName(), in Vector<string>())], HostName(), true);
+    TalkTo(exe, "", "", 0, 5);
+}

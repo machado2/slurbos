@@ -1,0 +1,57 @@
+module Debugger;
+import Host.Windows;
+import Host.Stop;
+import Host.Under;
+import Host.Output;
+import Host.Combine;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.Run;
+import Host.DriverProgram;
+import Host.Tool;
+import Host.SetVariable;
+import Host.CopyFile;
+import Host.ReadFile;
+import Host.WriteText;
+import Host.Lines;
+import Host.Join;
+import Checks.Must;
+import Checks.Failed;
+
+void Check(string folder) {
+    let source = Combine(folder, "recursive.slurb");
+    CopyFile(Under("compiler/tests/debugger/recursive.slurb"), source);
+    Tool(in [DriverProgram(), "build", "--debug", source], folder);
+    SetVariable("DEBUGINFOD_URLS", "");
+    SetVariable("LC_ALL", "C");
+    let file = Combine(folder, "trace");
+    let status = Run(in ["gdb", "-q", "-nx", "-nh", "-batch", "-iex", "set auto-load off",
+        "-ex", "break recursive.slurb:5", "-ex", "run", "-ex", "bt", "-ex", "continue", "build/slurb/recursive"],
+        folder, "", file, file, 30000);
+    let mut trace = "";
+    let mut frames = Vector<string>();
+    foreach (line in Lines(in ReadFile(file))) {
+        let clean = Join(in line.Split($"{folder}/"), "");
+        trace = $"{trace}{clean}\n";
+        if (clean.StartsWith("#")) { frames.Add(clean); }
+    }
+    WriteText(Combine(Output(), "gdb.txt"), trace);
+    Must(status == 0 && frames.Count == 7 && frames[6].Contains("_start") &&
+        trace.Contains("\n10\n") && trace.Contains("exited normally"), trace);
+    let mut i = 0;
+    foreach (number in [5, 7, 7, 7, 7, 12]) {
+        Must(frames[i].Contains(i == 5 ? "Trace.Main" : "Trace.Sum") && frames[i].Contains($"recursive.slurb:{number}"), frames[i].Copy());
+        i += 1;
+    }
+    Print("GDB resolved five recursive frames, the caller and the process entry.\n");
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Windows()) { Print("The live unwind test requires Linux and GDB.\n"); return 1; }
+    let folder = Scratch("debugger-");
+    let done = try Check(folder);
+    RemoveTree(folder);
+    done catch (e) => { return Failed("debugger", e); };
+    return 0;
+}

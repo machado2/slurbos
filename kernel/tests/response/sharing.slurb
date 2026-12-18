@@ -1,0 +1,134 @@
+module Response;
+import Host.Json;
+import Host.Samples;
+import Host.Combine;
+import Host.Under;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Text;
+import Host.JObject;
+import Host.JList;
+import Host.JInt;
+import Host.JText;
+import Host.Encode;
+import Host.HostName;
+import Host.Output;
+import Host.ObjectSuffix;
+import Host.Exe;
+import Host.HashFile;
+import Host.Conversation;
+import Host.Converse;
+import Host.Micros;
+import Host.Append;
+import Host.PutAll;
+import Build.HostedOrder;
+import Build.Module;
+import Build.Link;
+
+Vector<string> Steps() => ["image", "installed", "scanned", "loaded", "changed", "verified", "recovered", "full", "released", "empty"];
+
+long Sectors(in Json rows, string step) => N(rows.Get(step), "sectors");
+
+void Validate(in Json rows, int enabled) {
+    Require(rows.Size() == 10 && N(rows.Get("image"), "enabled") == (long)enabled && (enabled == 0 || enabled == 1), "incomplete sharing run");
+    let before = Sectors(in rows, "installed");
+    let after = Sectors(in rows, "scanned");
+    Require(before > 0 && before % 2 == 0 && after == (enabled == 1 ? before / 2 : before) &&
+        Sectors(in rows, "loaded") == after && Sectors(in rows, "changed") > after, "inconsistent sharing");
+    foreach (field in ["reads", "writes", "flushes"]) {
+        let mut last: long = 0;
+        foreach (step in Steps()) {
+            let row = rows.Get(step.Copy());
+            Require(N(in row, "elapsed_us") >= 0, "negative duration");
+            if (step == "image") { continue; }
+            let value = N(in row, field.Copy());
+            Require(value >= last, $"inconsistent {field}");
+            last = value;
+        }
+    }
+    Require(Sectors(in rows, "verified") == after && Sectors(in rows, "recovered") == after &&
+        Sectors(in rows, "full") == N(rows.Get("image"), "capacity") && Sectors(in rows, "released") == after &&
+        Sectors(in rows, "empty") == 0, "unreclaimed or missing sectors");
+}
+
+void SharingSummary(in Json runs) {
+    Require(runs.Size() > 0, "no sharing runs");
+    foreach (run in runs.Items) { Validate(in run, run.Get("image").Get("enabled").Int()); }
+    foreach (mode in [0, 1]) {
+        foreach (step in Steps()) {
+            if (step == "image") { continue; }
+            let mut times = Samples();
+            let mut sectors: long = 0;
+            foreach (run in runs.Items) {
+                if (run.Get("image").Get("enabled").Int() == mode) {
+                    times.Add(N(run.Get(step.Copy()), "elapsed_us"));
+                    sectors = Sectors(in run, step.Copy());
+                }
+            }
+            if (times.Count() > 0) {
+                Print($"sharing={mode} {step} {sectors} sectors, {times.Count()} runs, median {times.Median()} us [{times.Rank(1)},{times.Rank(100)}]\n");
+            }
+        }
+    }
+}
+
+Json BlockRun(string exe, int mode) {
+    let mut process = Converse(in [exe], "", false);
+    let mut began = Micros();
+    let limit = began + 240000000;
+    process.SendText($"{mode}");
+    process.CloseInput();
+    let mut rows = JObject();
+    let steps = Steps();
+    let mut line = Vector<byte>();
+    while (!process.Ended) {
+        Require(Micros() < limit, "sharing probe timed out");
+        foreach (b in process.Receive(200)) {
+            if (b != 10) { line.Add(b); continue; }
+            let now = Micros();
+            let output = Text(in line).Trim();
+            let step = output.Before(" ");
+            Require(rows.Size() < steps.Count && step == steps[rows.Size()], $"unexpected sharing step {output}");
+            let mut row = Record(output);
+            row.Set("elapsed_us", JInt(now - began));
+            rows.Set(step, row);
+            Print($"{mode} {output}\n");
+            began = now;
+            line = Vector<byte>();
+        }
+    }
+    Require(process.Wait(1000) == 0 && line.Count == 0, "sharing probe failed");
+    Validate(in rows, mode);
+    return rows;
+}
+
+void Sharing(in Vector<string> args) {
+    if (args.Count > 2 && args[1] == "--read") {
+        let mut i = 2;
+        while (i < args.Count) {
+            let data = Load(args[i].Copy());
+            Print($"{data.Member("host")} {data.Member("sha256")}\n");
+            SharingSummary(data.Get("runs"));
+            i += 1;
+        }
+        return;
+    }
+    let buildOnly = args.Count == 2 && args[1] == "--build-only";
+    let order = args.Count == 1 || buildOnly ? "01" : args[1].Copy();
+    Require(args.Count <= 2 && order != "", "expected a sharing order");
+    foreach (b in order.Utf8Bytes()) { Require(b == 48 || b == 49, "use 0 for independent or 1 for shared blocks"); }
+    let exe = Combine(Output(), $"sharing{Exe()}");
+    let code = Module(Under("kernel/tests/response/blocks.slurb"), "sharing", HostName());
+    let mut objects = Vector<string>();
+    foreach (name in HostedOrder()) { objects.Add(Combine(Output(), $"{name}{ObjectSuffix()}")); }
+    let at = objects.Count - 2;
+    objects.Set(at, code);
+    Link(exe, in objects, HostName(), true);
+    if (buildOnly) { return; }
+    let mut runs = JList();
+    foreach (b in order.Utf8Bytes()) { runs.Add(BlockRun(exe, (int)b - 48)); }
+    SharingSummary(in runs);
+    let mut report = JObject();
+    report.Set("host", JText(HostName())); report.Set("sha256", JText(HashFile(exe))); report.Set("runs", runs);
+    WriteFile(Combine(Output(), "sharing.json"), in Encode(in report));
+}

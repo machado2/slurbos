@@ -1,0 +1,159 @@
+// The hosted checks as a program: one check by name, the names of the
+// quick checks, or the whole sequence over the objects of the system.
+//
+//     hosted NAME             one check
+//     hosted --list           the names of the checks, one a line
+//     hosted --all OBJECT...  every check, with the objects of the hosted
+//                             system in the order of its link
+//     hosted --links OBJECT...  only the checks that need those objects
+module Hosted;
+import Check.Reason;
+import Host.SetVariable;
+import Host.Complain;
+import Screens.GraphicsSessions;
+import Screens.WindowService;
+import Screens.SplitWorkspace;
+import Screens.DesktopSession;
+import Screens.Drawing;
+import Sessions.SystemSessions;
+import Sessions.ApplicationSessions;
+import Sessions.OfflineApplications;
+import Tools.InteractiveSlurb;
+import Tools.NativeTools;
+import Kernels.Startup;
+import Kernels.DamagedVolume;
+import Kernels.SavedAccounts;
+import Kernels.Seals;
+import Kernels.Firmware;
+import Probe.Links;
+import Terminal.Terminal;
+import Terminal.ConsoleRole;
+import Frames.Verify;
+import Display.WindowTest;
+import Host.DriverProgram;
+import Host.Tool;
+import Host.Root;
+import Host.Under;
+
+// The checks of the quick tier, each independent of the others.
+Vector<string> Quick() => ["graphics_sessions", "system_sessions", "application_sessions", "offline_applications",
+    "window_service", "split_workspace", "desktop_session", "drawing", "interactive_slurb", "native_tools",
+    "terminal", "firmware", "seals", "saved_accounts", "startup", "damaged_volume"];
+
+// Run a check by its name. False for a name that is not a check.
+bool Named(string name) {
+    if (name == "graphics_sessions") { GraphicsSessions(); }
+    else if (name == "system_sessions") { SystemSessions(); }
+    else if (name == "application_sessions") { ApplicationSessions(); }
+    else if (name == "offline_applications") { OfflineApplications(); }
+    else if (name == "window_service") { WindowService(); }
+    else if (name == "split_workspace") { SplitWorkspace(); }
+    else if (name == "desktop_session") { DesktopSession(); }
+    else if (name == "drawing") { Drawing(); }
+    else if (name == "interactive_slurb") { InteractiveSlurb(); }
+    else if (name == "native_tools") { NativeTools(); }
+    else if (name == "terminal") { Terminal(); }
+    else if (name == "firmware") { Firmware(); }
+    else if (name == "seals") { Seals(); }
+    else if (name == "saved_accounts") { SavedAccounts(); }
+    else if (name == "startup") { Startup(); }
+    else if (name == "damaged_volume") { DamagedVolume(); }
+    else { return false; }
+    return true;
+}
+
+// Every check in the order of the full tier.
+void All(in Vector<string> objects) {
+    GraphicsSessions();
+    SystemSessions();
+    ApplicationSessions();
+    OfflineApplications();
+    Verify(in objects, "", false);
+    WindowService();
+    SplitWorkspace();
+    DesktopSession();
+    Drawing();
+    InteractiveSlurb();
+    NativeTools();
+    Links(in objects);
+    Terminal();
+    Tool(in [DriverProgram(), "run", Under("kernel/tests/response"), "--test"], Root());
+    WindowTest();
+    Terminal();
+    Print("Passed compiler, static link, shell, device, interactive terminal and screen checks.\n");
+}
+
+// The arguments after the first.
+Vector<string> Rest(in Vector<string> args) {
+    let mut rest = Vector<string>();
+    let mut i = 1;
+    while (i < args.Count) { rest.Add(args[i].Copy()); i += 1; }
+    return rest;
+}
+
+int Usage() {
+    Complain("usage: hosted NAME | --list | --all OBJECT... | --links OBJECT... | frames [--input FILE] [--all-frames]\n");
+    return 2;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 0) { return Usage(); }
+    let first = args[0].Copy();
+    if (first == "--list") {
+        if (args.Count != 1) { return Usage(); }
+        foreach (name in Quick()) { Print($"{name}\n"); }
+        return 0;
+    }
+    // The window test restores normal screen output in its own process.
+    SetVariable("SLURB_SCREEN", "none");
+    if (first == "window" && args.Count == 1) {
+        let result = try WindowTest();
+        result catch (e) => { Complain($"window: {Reason(e)}\n"); return 1; };
+        return 0;
+    }
+    if (first == "endurance") {
+        let result = try Endurance(in args);
+        result catch (e) => { Complain($"endurance: {Reason(e)}\n"); return 1; };
+        return 0;
+    }
+    if (first == "frames") {
+        let mut every = false;
+        let mut path = "";
+        let mut i = 1;
+        while (i < args.Count) {
+            if (args[i] == "--all-frames") { every = true; }
+            else if (args[i] == "--input" && i + 1 < args.Count) { i += 1; path = args[i].Copy(); }
+            else { return Usage(); }
+            i += 1;
+        }
+        let result = try Verify(in Vector<string>(), path, every);
+        result catch (e) => { Complain($"frames: {Reason(e)}\n"); return 1; };
+        return 0;
+    }
+    // The session of the terminal check in its own console.
+    if (first == "--console") {
+        if (args.Count != 3) { return Usage(); }
+        return ConsoleRole(args[1].Copy(), args[2].Copy());
+    }
+    let whole = first == "--all" || first == "--links";
+    if (whole ? args.Count < 2 : args.Count != 1) { return Usage(); }
+    let mut known = true;
+    let ran = try {
+        if (first == "--all") { All(in Rest(in args)); }
+        else if (first == "--links") { Links(in Rest(in args)); }
+        else { known = Named(first); }
+    };
+    let status = match ran {
+        Ok(_) => 0,
+        Err(e) => {
+            Complain($"{whole ? "hosted" : first}: {Reason(e)}\n");
+            1
+        },
+    };
+    if (!known) {
+        Complain($"hosted: no check is named {first}\n");
+        return 2;
+    }
+    return status;
+}

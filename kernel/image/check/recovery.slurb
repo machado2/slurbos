@@ -1,0 +1,33 @@
+module ImageCheck;
+import Host.Under;
+import Host.Output;
+import Host.Combine;
+import Host.MakeFolders;
+import Host.WriteFile;
+import Host.Stop;
+import Fixture.BootVolume;
+import Fixture.SlotNamed;
+import Fixture.Refit;
+import Fixture.CopyKits;
+import Fixture.KernelIn;
+import Guest.Ports;
+import Guest.Application;
+import Iso.BuildIso;
+
+// Use a private copy of the boot archive. Only the Coffee slot changes.
+void RecoveryImage() {
+    let mut volume = BootVolume();
+    if (!SlotNamed(in volume, 33, "coffee")) { fail Stop("unexpected Coffee slot"); }
+    let work = Combine(Output(), "test-stalled");
+    let dest = Under("build/recovery");
+    MakeFolders(work);
+    MakeFolders(dest);
+    let mut files = Ports(work, false);
+    files.Add(Under("kernel/tests/stalled.slurb"));
+    let client = Application(work, in files, "Stalled.Main", true);
+    Refit(ref volume, 33, in client, 16, 24576);
+    WriteFile(Combine(dest, "programs.pak"), in volume);
+    CopyKits(dest);
+    _ = KernelIn(dest);
+    Print($"{BuildIso(dest)}\n");
+}

@@ -6,12 +6,13 @@ The seed checks a source file and writes machine instructions, relocations, unwi
 
 ## Build and test
 
-Run from the repository root on x86-64. Install NASM, GNU binutils for the host target and Python 3.8 or newer. Linux uses `ld`. Windows needs a PE-capable `ld`, `dlltool` and `as` on PATH to build import libraries for Kernel32 and Shell32. Python runs the tools and tests. Neither executable needs Python at runtime.
+Run from the repository root on x86-64. Install NASM and GNU binutils for the host target. Linux uses `ld`. Windows needs a PE-capable `ld`, `dlltool` and `as` on PATH to build import libraries for Kernel32 and Shell32. The native Slurb driver runs the tools and tests.
 
 ### Linux
 
 ```sh
-python3 compiler/bootstrap/build.py --test
+sh bootstrap.sh
+build/linux/slurb test compiler/bootstrap/tests
 out=compiler/bootstrap/build/linux
 "$out/slurb" check compiler/bootstrap/examples/choose.slurb
 "$out/slurb" emit compiler/bootstrap/examples/choose.slurb "$out/choose.o"
@@ -24,7 +25,8 @@ test "$status" -eq 37
 ### Windows
 
 ```powershell
-python compiler/bootstrap/build.py --test
+.\bootstrap.cmd
+.\build\windows\slurb.exe test compiler/bootstrap/tests
 $out = "compiler/bootstrap/build/windows"
 & "$out/slurb.exe" check compiler/bootstrap/examples/choose.slurb
 & "$out/slurb.exe" emit compiler/bootstrap/examples/choose.slurb "$out/choose.obj"
@@ -79,7 +81,7 @@ Each object contains `.text` and a read-only `.slmeta` record with the schema-1 
 - [Lexer](src/lexer.inc) validates the entire input, including comments. [Parser](src/parser.inc) resolves block scopes and checks types and return paths.
 - [Instruction emitter](src/native.inc) patches forward branches and the shared epilogue. [Object writer](src/object.inc) fills the target headers, relocations and metadata.
 - [Linux](src/linux.inc) and [Windows](src/windows.inc) adapters own process arguments, file operations, diagnostics and exit.
-- The [conformance suite](tests/conformance.py) uses the shipped CLI. It checks invalid input, boundary sizes, preservation of an existing object, deterministic output in both formats, metadata, unwind relocations and linked host execution. It exercises branch selection, lexical shadowing, comparisons, precedence, overflow positions and frame sizes. Run it on both hosts to execute both native ABIs.
+- The [conformance suite](tests/conformance.slurb) uses the shipped CLI. It checks invalid input, boundary sizes, preservation of an existing object, deterministic output in both formats, metadata, unwind relocations and linked host execution. It exercises branch selection, lexical shadowing, comparisons, precedence, overflow positions and frame sizes. Run it on both hosts to execute both native ABIs.
 
 ### Cross-host verification
 

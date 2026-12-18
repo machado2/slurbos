@@ -64,7 +64,7 @@ int Conflict(string path) {
     return 0;
 }
 
-// The Python parent waits for both copies to finish opening the same
+// The test runner waits for both copies to finish opening the same
 // revision before releasing the two editors together.
 extern "native" int getchar();
 bool ContinueTest() {

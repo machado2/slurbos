@@ -11,7 +11,7 @@ import User.Sleep;
 // y, blue alternates in 32-pixel squares, and a white frame four pixels
 // wide marks the edges. A second, smaller presentation then replaces a
 // 200 by 100 box in the middle with gold and grey 10-pixel squares.
-// kernel/tests/screen.py computes the same picture.
+// kernel/tests/models/screen.slurb computes the same picture.
 int Pixel(int at, int r, int g, int b) {
     Poke(at, b);
     Poke(at + 1, g);

@@ -43,7 +43,7 @@ Draw, press Ctrl+S, enlarge the interface with Ctrl+Shift+I and close with Ctrl+
 | `passwd` or `passwd NAME` | Change your own code, or any code as operator. Both ask for the current code of the signed-in user. |
 | `rmuser NAME` | As operator, remove an account with its approvals and private application data. Its documents stay under `/Users/NAME`. |
 
-On a host without a guest display, use `install reader`, `write page hello`, `allow read reader page` and `launch read reader page` from the development console. The [hosted checks](../kernel/tests/hosted.py) include `python build.py --check application_sessions` on a built host. The [VMware check](../kernel/tests/boot.py) uses `python kernel/tests/boot.py vmware --permissions`.
+On a host without a guest display, use `install reader`, `write page hello`, `allow read reader page` and `launch read reader page` from the development console. The [hosted checks](../kernel/tests/hosted) include `slurb run . --check application_sessions` on a built host. The [VMware check](../kernel/tests/boot) uses `slurb run kernel/tests/boot vmware --permissions`.
 
 ### Saved accounts and approvals
 

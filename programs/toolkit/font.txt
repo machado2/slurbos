@@ -3,7 +3,7 @@
 ; thirteen rows, for cell rows 2 to 14; rows 0, 1 and 15 stay blank. A
 ; # is ink. Capitals and digits fill rows 0 to 10 here, lower case rises
 ; from row 3, and descenders use rows 11 and 12. Column 7 stays blank so
-; that neighbouring glyphs keep apart. build.py turns this file into the
+; that neighbouring glyphs keep apart. build.slurb turns this file into the
 ; string the toolkit reads, and the tests read it to model the screen.
 = 32 space
 .......

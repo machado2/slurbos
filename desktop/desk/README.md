@@ -155,7 +155,7 @@ The [editor](commands.slurb) uses editable clusters and retains up to 32 undo en
 | --- | --- |
 | [![Terminal editing gui with Text still open](../examples/modal-0-guest-edited.png)](../examples/modal-0-guest-edited.png) | [![Text reports that the file changed elsewhere](../examples/modal-0-conflict.png)](../examples/modal-0-conflict.png) |
 
-The [comparison test](../../kernel/tests/modal.py) starts each editor with `red red`. It inserts `let `, finds `red`, changes the first word to `blue`, repeats the change, undoes it and saves. Both files must contain `let blue red`. Text has the earlier version open during the Terminal edit. It offers Save as and the test reads the separate copy after reboot.
+The [comparison test](../../kernel/tests/boot/ui/modal.slurb) starts each editor with `red red`. It inserts `let `, finds `red`, changes the first word to `blue`, repeats the change, undoes it and saves. Both files must contain `let blue red`. Text has the earlier version open during the Terminal edit. It offers Save as and the test reads the separate copy after reboot.
 
 ## Recover unsaved text
 
@@ -181,7 +181,7 @@ After about three seconds without a reply, press Enter again to read the warning
 
 [![Tasks warning in a separate test image with an unresponsive Coffee substitute](../examples/tasks-warning.png)](../examples/tasks-warning.png)
 
-The [recovery test](../../kernel/tests/recovery.py) replaces Coffee in a separate VM fixture with a program that deliberately ignores Close. The regular image contains the real Coffee app.
+The [recovery test](../../kernel/tests/boot/ui/recovery.slurb) replaces Coffee in a separate VM fixture with a program that deliberately ignores Close. The regular image contains the real Coffee app.
 
 ## How the pieces fit
 

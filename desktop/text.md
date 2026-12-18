@@ -4,11 +4,11 @@
 
 ![Slurb Sans with Portuguese names, diacritics, numbers and symbols at four sizes](examples/slurb-sans.png)
 
-Run the following from the repository root. Use `python3` on Linux and omit the executable suffix there.
+Run the following from the repository root. On Linux omit the executable suffix there.
 
 ```shell
-python compiler/driver.py test desktop/graphics --target typography
-python compiler/driver.py build desktop/graphics --target specimen
+slurb test desktop/graphics --target typography
+slurb build desktop/graphics --target specimen
 desktop/graphics/build/slurb/specimen.exe
 ```
 
@@ -37,7 +37,7 @@ An application decides when to connect to a display. Off-screen panels and the f
 
 After painting, `Gui.InputCaret(panel)` returns the insertion bar in physical client pixels. A read-only field, a hidden panel or a caret scrolled out of the multiline view gives an empty rectangle. [TextEdit.DrawWithCaret](graphics/edit.slurb) and [DrawLines](gui/memo.slurb) report the same coordinates they use to paint. The ordinary form and Draw pass the result to `desktop.PositionInput(peer, rect)`. A custom editor can supply its own rectangle. A false result leaves placement with the host. SlurbOS uses its own keyboard and has no external candidate service.
 
-Run `python desktop/tests.py input` on Windows or `python3 desktop/tests.py input` under X11. Both tests use hidden application windows. Linux uses a [child-only Compose file](apps/tests/compose.txt) for one character, several characters, an overflow retry and an interrupted sequence. Windows tests UTF-16 decoding, direct messages, preview and cancellation, multi-unit input and reclamation. The controls test checks the insertion pixels at 100%, 125% and 200%. On the development machine an isolated Windows context accepted and returned the candidate rectangle. Ubuntu exercised the XIM style checks, nested spot argument and host placement fallback. A live third-party candidate window remains unverified on both hosts.
+Run `slurb run desktop/tests input` on Windows or `slurb run desktop/tests input` under X11. Both tests use hidden application windows. Linux uses a [child-only Compose file](apps/tests/compose.txt) for one character, several characters, an overflow retry and an interrupted sequence. Windows tests UTF-16 decoding, direct messages, preview and cancellation, multi-unit input and reclamation. The controls test checks the insertion pixels at 100%, 125% and 200%. On the development machine an isolated Windows context accepted and returned the candidate rectangle. Ubuntu exercised the XIM style checks, nested spot argument and host placement fallback. A live third-party candidate window remains unverified on both hosts.
 
 ## Interface size
 
@@ -69,4 +69,4 @@ The [catalog](keyboard/catalog.slurb) has 30 starter maps covering printable pos
 
 Slurb supplies the [key mapping](keyboard/map.slurb) and every [letter shape](graphics/alphabets.slurb). Reference diagrams for physical key placement include [ABNT2](https://learn.microsoft.com/en-us/globalization/keyboards/kbdbr_2), [US International](https://www.kbdlayout.info/KBDUSX/) and [Portugal](https://www.kbdlayout.info/KBDPO/).
 
-Run `python compiler/driver.py test desktop/keyboard` to check the maps, dead keys, searchable list and narrow layouts. `python desktop/tests.py keyboard` compares the rendered Brazilian preview with the guest. For the two-boot test use `python kernel/tests/boot.py vmware --desktop --disk`. The test creates its own blank virtual disk under `build/`.
+Run `slurb test desktop/keyboard` to check the maps, dead keys, searchable list and narrow layouts. `slurb run desktop/tests keyboard` compares the rendered Brazilian preview with the guest. For the two-boot test use `slurb run kernel/tests/boot vmware --desktop --disk`. The test creates its own blank virtual disk under `build/`.

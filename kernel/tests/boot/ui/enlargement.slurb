@@ -1,0 +1,138 @@
+module Rig;
+
+bool EnlargementEnlarged(in Vector<int> picture) =>
+    At(in picture, 74, 70) == 0x8766c;
+bool EnlargementHalf(in Vector<int> picture) =>
+    (At(in picture, 512, 360) == 0xb4c6d5 && At(in picture, 42, 103) == 0xd2edea);
+bool EnlargementBare(in Vector<int> picture) =>
+    (At(in picture, 462, 298) == 0x2f4f6f && At(in picture, 12, 726) == 0xd6a65);
+
+void EnlargementSession(ref Guest g) {
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    {
+        let mut shot = g.Look("boot");
+        while (!(At(in shot.Pixels, 311, 204) == 0x8766c)) { g.Again(ref shot); }
+    }
+    g.Tap("s");
+    {
+        let mut shot = g.Look("settings");
+        while (!(At(in shot.Pixels, 84, 84) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Tap("d");
+    g.Press(2);
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("larger");
+        while (!(At(in shot.Pixels, 85, 124) == 0x3060a0 && At(in shot.Pixels, 12, 726) == 0xd6a65)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(EnlargementBare(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(70, 734);
+    {
+        let mut shot = g.Look("menu");
+        while (!(EnlargementEnlarged(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(240, 142);
+    {
+        let mut shot = g.Look("draw");
+        while (!(At(in shot.Pixels, 16, 44) == 0x3060a0 && At(in shot.Pixels, 38, 192) == 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("apps");
+        while (!(EnlargementEnlarged(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(290, 312);
+    {
+        let mut shot = g.Look("beside");
+        while (!(At(in shot.Pixels, 82, 300) == 0xd6efeb)) { g.Again(ref shot); }
+    }
+    g.Click(252, 199);
+    let mut shot9 = g.Look("pair");
+    while (!((EnlargementHalf(in shot9.Pixels) && Colours(in ModelArea(in shot9.Pixels), 342, 96) > 3))) { g.Again(ref shot9); }
+    let pair = shot9.Pixels.Clone();
+    let prior = PageArea(in pair);
+    g.Click(452, 119);
+    {
+        let mut shot = g.Look("brush");
+        while (!(At(in shot.Pixels, 301, 318) == 0x3671d9)) { g.Again(ref shot); }
+    }
+    g.Click(114, 401);
+    {
+        let mut shot = g.Look("coral");
+        while (!(At(in shot.Pixels, 398, 122) == 0xdd4c51)) { g.Again(ref shot); }
+    }
+    g.Click(254, 330);
+    let mut shot12 = g.Look("stroke");
+    while (!(At(in shot12.Pixels, 254, 330) == 0xdd4c51)) { g.Again(ref shot12); }
+    let painted = shot12.Pixels.Clone();
+    Expect(ModelArea(in painted) == ModelArea(in pair), "Enlargement model(painted) == model(pair)");
+    let ink = StrokeArea(in painted);
+    Expect(ink > 0, "Enlargement ink > 0");
+    let mut menu_before = MenuCrop(in painted);
+    g.Click(296, 657);
+    let mut shot13 = g.Look("zoom");
+    while (!(MenuCrop(in shot13.Pixels) != menu_before)) { g.Again(ref shot13); }
+    let choices = shot13.Pixels.Clone();
+    g.Press(14);
+    {
+        let mut shot = g.Look("zoom-match");
+        while (!(MenuCrop(in shot.Pixels) != MenuCrop(in choices))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    let mut shot15 = g.Look("matched");
+    while (!((StrokeArea(in shot15.Pixels) == (4 * ink) && MenuCrop(in shot15.Pixels) == menu_before))) { g.Again(ref shot15); }
+    let matched = shot15.Pixels.Clone();
+    Expect(ModelArea(in matched) == ModelArea(in pair), "Enlargement model(matched) == model(pair)");
+    g.Tap("0");
+    let mut shot16 = g.Look("actual");
+    while (!((StrokeArea(in shot16.Pixels) == ink && PageArea(in shot16.Pixels) == PageArea(in painted)))) { g.Again(ref shot16); }
+    let restored = shot16.Pixels.Clone();
+    Expect(ModelArea(in restored) == ModelArea(in pair), "Enlargement model(restored) == model(pair)");
+    g.Click(77, 657);
+    {
+        let mut shot = g.Look("layers");
+        while (!(At(in shot.Pixels, 26, 215) == 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Click(267, 137);
+    {
+        let mut shot = g.Look("added");
+        while (!(Occurs(in shot.Pixels, 0x1a2736, 20, 80, 318, 380))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("canvas");
+        while (!(EnlargementHalf(in shot.Pixels) && PageArea(in shot.Pixels) == PageArea(in painted))) { g.Again(ref shot); }
+    }
+    g.Ctrl("z");
+    g.Ctrl("z");
+    {
+        let mut shot = g.Look("undo");
+        while (!(PageArea(in shot.Pixels) == prior)) { g.Again(ref shot); }
+    }
+    g.Ctrl("k");
+    g.Press(6);
+    {
+        let mut shot = g.Look("rotated");
+        while (!(EnlargementHalf(in shot.Pixels) && ModelArea(in shot.Pixels) != ModelArea(in pair) && Colours(in ModelArea(in shot.Pixels), 342, 96) > 3)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("single");
+        while (!(At(in shot.Pixels, 16, 44) == 0x3060a0 && At(in shot.Pixels, 38, 192) == 0xd2edea)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("finished");
+        while (!(EnlargementBare(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(pages == g.Command("pages"), "pages");
+    g.Halt();
+}

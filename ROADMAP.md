@@ -44,7 +44,7 @@ Define the SlurbOS executable format, process entry and system call interface. S
 
 **Acceptance.** Boot from a system volume, sign in as two different users, verify private files stay private, restart a failed shell and shut down cleanly. Reboot and verify that the files and settings survive.
 
-**In the test image.** [Saved accounts](desktop/permissions.md#saved-accounts-and-approvals) cover the two-user sign-in and the reboot. The [system disk check](kernel/tests/startup_session.py) starts without the ISO. It signs in two users, keeps their files private, crashes and restarts the shell, reboots, repairs a damaged directory and turns the machine off. Configurable service startup is part of U04. Installing from inside SlurbOS belongs to the [distribution](#distribution-release-criteria).
+**In the test image.** [Saved accounts](desktop/permissions.md#saved-accounts-and-approvals) cover the two-user sign-in and the reboot. The [system disk check](kernel/tests/boot/startup.slurb) starts without the ISO. It signs in two users, keeps their files private, crashes and restarts the shell, reboots, repairs a damaged directory and turns the machine off. Configurable service startup is part of U04. Installing from inside SlurbOS belongs to the [distribution](#distribution-release-criteria).
 
 ### U02 · Shell and base utilities
 
@@ -68,7 +68,7 @@ Document the command syntax and exit codes for each utility. Include built-in he
 
 Build a keyboard-driven editor in Slurb that works on the text console before the graphical desktop exists. Start with full-screen redraw, cursor movement, scrolling, UTF-8 text, line endings and safe file replacement. Add Normal, Insert, Visual and command-line modes, motions and counts, delete, change, yank, paste, undo, redo, search, substitution, multiple buffers, split views and Slurb syntax highlighting.
 
-**In the guest.** Try [edit and view](desktop/desk/README.md#edit-in-the-console-or-terminal) at the console and in Terminal. [The disk test](kernel/tests/modal.py) compares both results after reboot and exercises an external change while Text is open.
+**In the guest.** Try [edit and view](desktop/desk/README.md#edit-in-the-console-or-terminal) at the console and in Terminal. [The disk test](kernel/tests/boot/ui/modal.slurb) compares both results after reboot and exercises an external change while Text is open.
 
 **Acceptance.** Open a source file, enter Insert mode with `i`, edit a line, press Escape, search with `/`, repeat a change, undo it and save with `:wq`. Reopen the file after reboot. Exercise `:q!`, a read-only file, a full disk and recovery of unsaved changes after a crash. Repeat the same editing script in the graphical terminal once D04 is available.
 

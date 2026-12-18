@@ -1,0 +1,241 @@
+// Check both sides of every binary32 and binary64 power-of-two transition.
+module Rounding;
+import Host.Stop;
+import Host.Compiler;
+import Host.Bytes;
+import Host.Text;
+import Host.Join;
+import Host.Sha256;
+import Host.Outcome;
+import Checks.Must;
+import Checks.Translated;
+import Checks.Immediates;
+import Checks.Failed;
+
+// A whole number of any size: limbs of nine decimal digits, the least
+// significant first.
+class Whole {
+    public Vector<long> Limbs;
+    public Whole(long value) {
+        Limbs = Vector<long>();
+        let mut rest = value;
+        while (rest > 0) { Limbs.Add(rest % 1000000000); rest = rest / 1000000000; }
+    }
+    // Multiply by a number from one up to 2^30.
+    public mut void Times(long small) {
+        let mut carry: long = 0;
+        let mut i = 0;
+        while (i < Limbs.Count) {
+            let value = Limbs[i].Copy() * small + carry;
+            Limbs.Set(i, value % 1000000000);
+            carry = value / 1000000000;
+            i += 1;
+        }
+        while (carry > 0) { Limbs.Add(carry % 1000000000); carry = carry / 1000000000; }
+    }
+    // Multiply by a power of two or of five.
+    public mut void Raise(int base, int exponent) {
+        let step = base == 2 ? 30 : 12;
+        let mut chunk: long = 1;
+        let mut i = 0;
+        while (i < step) { chunk = chunk * (long)base; i += 1; }
+        let mut left = exponent;
+        while (left >= step) { Times(chunk); left -= step; }
+        while (left > 0) { Times((long)base); left -= 1; }
+    }
+    // The decimal digits as character codes.
+    public Vector<byte> Digits() {
+        let mut digits = Vector<byte>();
+        let mut i = Limbs.Count - 1;
+        while (i >= 0) {
+            let mut place: long = 100000000;
+            let limb = Limbs[i].Copy();
+            while (place > 0) {
+                if (digits.Count > 0 || limb >= place || place == 1) { digits.Add((byte)(48 + limb / place % 10)); }
+                place = place / 10;
+            }
+            i -= 1;
+        }
+        return digits;
+    }
+}
+
+// The layout of a binary format.
+class Format {
+    public string Kind;
+    public string Register;
+    public int Fraction;
+    public int Exponent;
+    public Format(string kind, string register, int fraction, int exponent) {
+        Kind = kind; Register = register; Fraction = fraction; Exponent = exponent;
+    }
+    public int Width() => 1 + Fraction + Exponent;
+}
+
+// Decimal digits with the power of ten of the first one.
+class Figures {
+    public Vector<byte> Digits;
+    public int Adjusted;
+    public Figures(Vector<byte> digits, int adjusted) { Digits = digits; Adjusted = adjusted; }
+}
+
+// The exact midpoint between the positive value with the given bits and
+// the next one. Every such midpoint has fewer than 800 decimal digits.
+Figures Middle(in Format format, long left) {
+    let one: long = 1;
+    let field = (int)(left >> format.Fraction);
+    let fraction = left & ((one << format.Fraction) - 1);
+    let bias = (1 << (format.Exponent - 1)) - 1;
+    // The value is the mantissa times two to the exponent, and the next
+    // value is the mantissa and one at the same exponent.
+    let mantissa = field == 0 ? fraction : fraction | (one << format.Fraction);
+    let exponent = (field == 0 ? 1 : field) - bias - format.Fraction;
+    let mut whole = Whole(2 * mantissa + 1);
+    let power = exponent - 1;
+    if (power >= 0) {
+        whole.Raise(2, power);
+        let digits = whole.Digits();
+        let count = digits.Count;
+        return Figures(digits, count - 1);
+    }
+    whole.Raise(5, 0 - power);
+    let digits = whole.Digits();
+    let count = digits.Count;
+    return Figures(digits, count - 1 + power);
+}
+
+// The midpoint moved by so many units in its 901st significant digit, as
+// a literal with all its digits. Correct rounding must account for the
+// tail even after the first 800 digits agree.
+string Beside(in Figures middle, int offset, bool negative) {
+    Must(middle.Digits.Count < 901, "a midpoint has more digits than the step leaves room for");
+    let mut digits = middle.Digits.Clone();
+    while (digits.Count < 901) { digits.Add((byte)48); }
+    let mut adjusted = middle.Adjusted;
+    let mut i = 900;
+    if (offset > 0) {
+        while (i >= 0 && digits[i] == 57) { digits.Set(i, (byte)48); i -= 1; }
+        Must(i >= 0, "a midpoint of nines only");
+        digits.Set(i, (byte)(digits[i].Copy() + 1));
+    }
+    if (offset < 0) {
+        while (i >= 0 && digits[i] == 48) { digits.Set(i, (byte)57); i -= 1; }
+        Must(i >= 0, "a midpoint of zero");
+        digits.Set(i, (byte)(digits[i].Copy() - 1));
+        if (digits[0] == 48) {
+            _ = digits.RemoveAt(0);
+            adjusted -= 1;
+        }
+    }
+    let mut out = Vector<byte>();
+    if (negative) { out.Add((byte)45); }
+    out.Add(digits[0].Copy());
+    out.Add((byte)46);
+    i = 1;
+    while (i < digits.Count) { out.Add(digits[i].Copy()); i += 1; }
+    return $"{Text(in out)}e{adjusted < 0 ? "-" : "+"}{adjusted < 0 ? 0 - adjusted : adjusted}";
+}
+
+// The bits as hexadecimal digits of the full width.
+string Hex(long bits, int width) {
+    let mut out = Vector<byte>();
+    let mut shift = width - 4;
+    while (shift >= 0) {
+        let nibble = (bits >> shift) & 15;
+        out.Add((byte)(nibble < 10 ? 48 + nibble : 87 + nibble));
+        shift -= 4;
+    }
+    return Text(in out);
+}
+
+// The bytes that hexadecimal digits spell.
+Vector<byte> Unhex(string text) {
+    let mut out = Vector<byte>();
+    let mut high = -1;
+    foreach (b in text.Utf8Bytes()) {
+        let value = b < 97 ? (int)b - 48 : (int)b - 87;
+        if (high < 0) { high = value; } else { out.Add((byte)(high * 16 + value)); high = -1; }
+    }
+    return out;
+}
+
+// Literals waiting for the compiler, with the bits each one must have.
+class Batch {
+    public Vector<string> Numbers;
+    public Vector<string> Expected;
+    // How many values came before this batch.
+    public int First;
+    public Batch() { Numbers = Vector<string>(); Expected = Vector<string>(); First = 0; }
+}
+
+// Compile the waiting literals as one module and compare the immediates.
+void Flush(in Format format, ref Batch batch, ref Sha256 digest) {
+    if (batch.Numbers.Count == 0) { return; }
+    let mut lines = ["module Boundaries;\n"];
+    let mut i = 0;
+    while (i < batch.Numbers.Count) {
+        lines.Add($"{format.Kind} F{i}() => {batch.Numbers[i]};\n");
+        i += 1;
+    }
+    let run = Translated(Compiler(), in Bytes(Join(in lines, "")), 60);
+    Must(run.Status == 0, $"{format.Kind} values from {batch.First}: status {run.Status}\n{run.Complained()}");
+    let bits = Immediates(in run.Output, format.Register);
+    Must(bits.Count == batch.Numbers.Count, $"{format.Kind} values from {batch.First}: {bits.Count} immediates");
+    i = 0;
+    while (i < bits.Count) {
+        if (bits[i] != batch.Expected[i]) {
+            fail Stop($"{format.Kind} {batch.Numbers[i]}: expected {batch.Expected[i]}, got {bits[i]}");
+        }
+        digest.Add(in Unhex(bits[i].Copy()));
+        i += 1;
+    }
+    batch.First += batch.Numbers.Count;
+    batch.Numbers = Vector<string>();
+    batch.Expected = Vector<string>();
+}
+
+// The values on either side of each midpoint have known bit patterns.
+void Boundaries(in Format format) {
+    let one: long = 1;
+    let sign = one << (format.Width() - 1);
+    // Zero and each subnormal leading bit, then all normal exponents.
+    let mut transitions = Vector<long>();
+    let mut bit = 0;
+    while (bit < format.Fraction) { transitions.Add(one << bit); bit += 1; }
+    let mut field: long = 1;
+    while (field < (one << format.Exponent) - 1) { transitions.Add(field << format.Fraction); field += 1; }
+    let mut batch = Batch();
+    let mut digest = Sha256();
+    let mut index = 0;
+    while (index < transitions.Count) {
+        // Probe both adjacent spacings, including the point where they differ.
+        foreach (back in [1, 0]) {
+            let left = transitions[index].Copy() - (long)back;
+            let odd = (int)(left & 1);
+            let middle = Middle(in format, left);
+            foreach (offset in [-1, 0, 1]) {
+                let up = offset > 0 || (offset == 0 && odd == 1);
+                let negative = (index + odd + offset + 2) % 2 == 1;
+                let expected = (up ? left + 1 : left) | (negative ? sign : 0);
+                batch.Numbers.Add(Beside(in middle, offset, negative));
+                batch.Expected.Add(Hex(expected, format.Width()));
+                if (batch.Numbers.Count == 32) { Flush(in format, ref batch, ref digest); }
+            }
+        }
+        index += 1;
+    }
+    Flush(in format, ref batch, ref digest);
+    Print($"{batch.First} {format.Kind} values passed, SHA-256 {digest.Hex()}\n");
+}
+
+int Check() {
+    Boundaries(in Format("float", "eax", 23, 8));
+    Boundaries(in Format("double", "rax", 52, 11));
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let done = try Check();
+    return done catch (e) => Failed("rounding", e);
+}

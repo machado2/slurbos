@@ -1,0 +1,32 @@
+module Speech;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.TextOf;
+
+// Ignore bytes outside a record. A fresh separator cancels any
+// incomplete record, even when it was split over multiple reads.
+public class Decoder {
+    Vector<byte> line;
+    bool active;
+    public Decoder() { line = Vector<byte>(); active = false; }
+    public mut Vector<string> Feed(in Vector<byte> data) {
+        let mut phrases = Vector<string>();
+        foreach (b in data) {
+            if (b == 30) { line = Vector<byte>(); active = true; }
+            else if (active && b == 10) {
+                active = false;
+                let record = line.Clone();
+                if (!BytesAt(in record, 0, in Bytes("SLR1"))) { continue; }
+                let decoded = try TextOf(in record, 4, record.Count);
+                let text = decoded catch (e) => "\t";
+                let mut clean = true;
+                foreach (c in text.Scalars()) {
+                    if ((int)c < 32 || ((int)c >= 127 && (int)c <= 159)) { clean = false; }
+                }
+                if (clean) { phrases.Add(text); }
+            } else if (active && line.Count < 224) { line.Add(b); }
+            else { active = false; }
+        }
+        return phrases;
+    }
+}

@@ -1,0 +1,130 @@
+module Response;
+import Host.Json;
+import Host.Stop;
+import Host.Under;
+import Host.Root;
+import Host.Output;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.MakeFolders;
+import Host.HashFile;
+import Host.Combine;
+import Host.Posix;
+import Host.Below;
+import Host.Leaf;
+import Host.Bytes;
+import Host.Text;
+import Host.Adler32;
+import Host.Encode;
+import Host.JObject;
+import Host.JInt;
+import Host.JText;
+import Host.JList;
+import Host.Join;
+import Build.Efi;
+import Build.PlatformSources;
+import Build.Link;
+import Guest.AssembleGuest;
+import Guest.FlatImage;
+import Iso.BuildIso;
+import Fixture.ModuleIn;
+import Fixture.AssembledIn;
+import Fixture.KernelUnits;
+import Fixture.CopyKits;
+import Fixture.BootVolume;
+import Fixture.Refit;
+import Fixture.SlotNamed;
+import Fixture.SlotSize;
+import Fixture.UserImage;
+import Rig.Unix;
+
+string Once(string source, string part, string replacement) {
+    Require(source.Contains(part) && !source.After(part).Contains(part), $"expected one test insertion point at {part}");
+    return $"{source.Before(part)}{replacement}{source.After(part)}";
+}
+
+// Edit private copies only. Ordinary kernels never contain timing hooks.
+string Instrument(string folder, string name) {
+    let mut source = Text(in Unix(in ReadFile(Under($"kernel/core/{name}.slurb"))));
+    if (name == "processes") {
+        source = Once(source, "import Platform.Input;", "import Response.Input;\nimport Response.Visible;");
+        source = Once(source, "import Queues.TakeReady;", "import Response.Select;\nimport TrialOrder.Slice;");
+        source = Once(source, "import Storage.Scrub;", "import TrialOrder.CheckFiles;");
+        source = Once(source, "{ Scrub(); }", "{ CheckFiles(); }");
+        source = Once(source, "Enter(chosen, 2);", "Enter(chosen, Slice());");
+        source = Once(source, "let chosen = TakeReady(0);", "let chosen = Select(0);");
+        source = Once(source, "let other = TakeReady(cpu);", "let other = Select(cpu);");
+        source = Once(source, "    ScreenShow(x, y, w, h);", "    if (ScreenShow(x, y, w, h) == 0) { Visible(p, buffer, stride, x, y, w, h); }");
+        source = Once(source, "=> RunWithin(job, background, 0, 0);", "=> RunWithin(job, background, 4500, 0);");
+    } else if (name == "pager") {
+        source = Once(source, "module Pager;", "module Pager;\nimport Response.Flags;");
+        source = Once(source, "let n = id <= 256 ? Pack(page, id) : 0;", "let n = id <= 256 && (Flags() & 128) == 0 ? Pack(page, id) : 0;");
+        source = Once(source, "int Balance(int p) {", "int Balance(int p) {\n    if ((Flags() & 1024) != 0 && Pressure() == 1 && SwapLimit() == 0) { return 0; }");
+    } else {
+        Require(name == "kernel", name);
+        source = Once(source, "module Kernel;", "module Kernel;\nimport Response.Measure;");
+        source = Once(source, "int KernelMain() {", "int KernelMain() {\n    if (Boot() != 0) { return 1; }\n    return Measure();\n}\nint RegularBoot() {");
+    }
+    let path = Combine(folder, $"{name}.slurb");
+    WriteText(path, source);
+    return ModuleIn(folder, path, name);
+}
+
+string Source(string file) => Under($"kernel/tests/response/{file}");
+
+void Package(string folder) {
+    let mut package = BootVolume();
+    _ = ModuleIn(folder, Source("workload.slurb"), "workload");
+    let workload = UserImage(folder, "workload", "sl_Workload.Main");
+    let heap = Combine(folder, "heap");
+    MakeFolders(heap);
+    let probe = FlatImage(heap, in [
+        AssembleGuest(Source("heap.asm"), Combine(heap, "probe.o"), in Vector<string>()),
+        AssembleGuest(Under("desktop/guest/entry.asm"), Combine(heap, "entry.o"), in Vector<string>()),
+        AssembleGuest(Under("compiler/runtime/linux.asm"), Combine(heap, "runtime.o"), in ["-DENTRY=reuse_probe"])]);
+    foreach (i in [33, 35]) {
+        let size = SlotSize(in package, i);
+        Require(SlotNamed(in package, i, i == 33 ? "coffee" : "snapshot") && size > 65568 && size <= 4194304, "unexpected client directory");
+    }
+    Refit(ref package, 33, in workload, 8, 320);
+    Refit(ref package, 35, in probe, 8, 4096);
+    WriteFile(Combine(folder, "programs.pak"), in package);
+    CopyKits(folder);
+}
+
+void BuildTrial() {
+    let folder = Under("build/response");
+    MakeFolders(folder);
+    let timing = ModuleIn(folder, Source("timing.slurb"), "timing");
+    let policy = ModuleIn(folder, Source("policy.slurb"), "policy");
+    let storage = ModuleIn(folder, Under("kernel/core/storage.slurb"), "storage");
+    let processes = Instrument(folder, "processes");
+    let kernel = Instrument(folder, "kernel");
+    Package(folder);
+    let adapter = AssembledIn(folder, Combine(PlatformSources(), "x86_64/entry.asm"), "platform", in Vector<string>());
+    let pager = Instrument(folder, "pager");
+    let mut objects = [adapter];
+    foreach (path in KernelUnits()) {
+        let name = Leaf(path.Copy());
+        objects.Add(name == "processes.obj" ? processes : name == "storage.obj" ? storage : name == "pager.obj" ? pager : path.Copy());
+    }
+    objects.Add(timing); objects.Add(policy); objects.Add(kernel);
+    Link(Combine(folder, "BOOTX64.EFI"), in objects, "uefi", true);
+    let image = BuildIso(folder);
+    objects.Add(image);
+    objects.Add(Combine(folder, "programs.pak"));
+    objects.Add(Combine(Efi(), "programs.pak"));
+    foreach (file in ["heap.asm", "workload.slurb", "timing.slurb", "policy.slurb", "fixture.slurb"]) { objects.Add(Source(file.Copy())); }
+    let mut hashes = JObject();
+    foreach (path in objects) { hashes.Set(Posix(Below(path.Copy(), Root())), JText(HashFile(path.Copy()))); }
+    WriteFile(Combine(folder, "image.json"), in Encode(in hashes));
+    let assembly = ReadFile(Combine(Output(), "stage3.asm"));
+    let sum = Adler32(in assembly);
+    let mut signature = JList();
+    signature.Add(JInt((long)assembly.Count));
+    signature.Add(JInt(sum & 65535));
+    signature.Add(JInt(sum >> 16));
+    WriteFile(Combine(folder, "compiler.json"), in Encode(in signature));
+    Print($"{image} {HashFile(image)}\n");
+}

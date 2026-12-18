@@ -1,0 +1,404 @@
+// Link a synchronous Slurb desktop application for the SLX process loader.
+//
+// Both hosts use ELF objects as link inputs. Only the linked text and the
+// initial bytes of writable state enter the SLX file. A PE or ELF container
+// is an intermediate used by the host binutils, never a guest dependency.
+module Guest;
+import Host.Stop;
+import Host.Under;
+import Host.Windows;
+import Host.Tool;
+import Host.Contracts;
+import Host.Provided;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Resuffixed;
+import Host.MakeFolders;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Append;
+import Host.TextOf;
+import Host.Picked;
+import Host.Head;
+import Host.Tail;
+import Host.Length;
+import Host.Names;
+import Host.Table;
+import Host.Sort;
+import Host.Join;
+import Host.PutAll;
+import Host.FindBytes;
+import Host.Sha256;
+import Host.Session;
+import Host.CacheRead;
+import Host.CacheWrite;
+import Host.Json;
+import Host.Manifest;
+import Host.Target;
+import Host.Targets;
+import Host.Source;
+import Host.Provider;
+import Host.Plan;
+import Host.ModuleUnits;
+import Host.Records;
+import Host.TranslateAll;
+import Host.Ordered;
+import Host.Uses;
+import Host.StartupText;
+import Build.SeedSources;
+import Build.PlatformSources;
+import Build.Command;
+
+
+// Assemble one module's checked output for the guest, or take the object
+// from the cache. The key covers the assembler with its includes, the
+// profile, the source's name and bytes and the options.
+string GuestObject(ref Session session, string cache, string source, string object, in Vector<string> options) {
+    let mut key = Sha256();
+    key.Add(in session.Assembler(Parent(object)));
+    key.AddText(Abi());
+    key.Put((byte)0);
+    key.AddText(Leaf(source));
+    foreach (option in options) { key.Put((byte)0); key.AddText(option.Copy()); }
+    key.Put((byte)0);
+    key.Add(in ReadFile(source));
+    let folder = Combine(cache, "objects");
+    MakeFolders(folder);
+    let entry = Combine(folder, key.Hex());
+    let data = CacheRead(entry);
+    if (data.Count == 0) {
+        _ = AssembleGuest(source, object, in options);
+        CacheWrite(entry, in ReadFile(object));
+    } else {
+        WriteFile(object, in data);
+    }
+    return object;
+}
+
+// The sources of a desktop library: its package's target of the same name.
+public Vector<string> Library(string name) {
+    let folder = Combine(Desktop(), name);
+    let targets = Targets(folder, name, false, in Manifest(folder));
+    if (targets.Count != 1) { fail Stop($"{folder}: expected one target {name}"); }
+    return targets[0].Sources.Clone();
+}
+
+bool WordByte(int c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+
+// The letters, digits and underscores a text starts with.
+string WordAt(string text) {
+    let data = Bytes(text);
+    let mut end = 0;
+    while (end < data.Count && WordByte((int)data[end].Copy())) { end += 1; }
+    return TextOf(in data, 0, end);
+}
+
+// The word a text starts with when the mark follows it, or nothing.
+string WordBefore(string text, string mark) {
+    let word = WordAt(text);
+    return word != "" && Tail(text, Length(word)).StartsWith(mark) ? word : "";
+}
+
+// What the compiler's output for one module says about linking it.
+class Facts {
+    public string Home;
+    // The modules it imports from and the system calls it makes.
+    public Names Needs;
+    public Names Calls;
+    public Vector<string> Inits;
+    // The entries it selects, each with its result type and arguments.
+    public Vector<string> Handlers;
+    public Names Open;
+    // Whether it defines the handler of unhandled errors.
+    public bool Custom;
+    public Facts() {
+        Home = ""; Needs = Names(); Calls = Names(); Inits = Vector<string>(); Handlers = Vector<string>();
+        Open = Names(); Custom = false;
+    }
+}
+
+Facts Scan(in Vector<byte> output) {
+    let mut facts = Facts();
+    foreach (line in Picked(in output, in ["sl_header ", "sl_import ", "; init ", "; handler ", "; public ",
+        "sl_unhandled "])) {
+        if (line.StartsWith("sl_header ")) {
+            if (facts.Home == "") { facts.Home = WordAt(Tail(line.Copy(), 10)); }
+        } else if (line.StartsWith("sl_import ")) {
+            let rest = Tail(line.Copy(), 10);
+            let home = WordBefore(rest, ".");
+            if (home != "") { facts.Needs.Add(home); }
+            if (rest.StartsWith("User.")) {
+                let call = WordBefore(Tail(rest, 5), ",");
+                if (call != "") { facts.Calls.Add(call); }
+            }
+        } else if (line.StartsWith("; init ")) {
+            let home = WordAt(Tail(line.Copy(), 7));
+            if (home != "") { facts.Inits.Add(home); }
+        } else if (line.StartsWith("; handler ")) {
+            if (Length(line.Copy()) > 10) { facts.Handlers.Add(Tail(line.Copy(), 10)); }
+        } else if (line.StartsWith("; public ")) {
+            let name = Head(Head(Tail(line.Copy(), 9), 32), 9);
+            if (name != "") { facts.Open.Add(name); }
+        } else {
+            facts.Custom = true;
+        }
+    }
+    if (facts.Home == "") { fail Stop("the compiler named no module"); }
+    return facts;
+}
+
+// The modules of one link in the order compiled, what each imports from,
+// and those with initializers.
+class Order {
+    public Names Modules;
+    public Vector<Names> Needs;
+    public Names Inits;
+    public Order() { Modules = Names(); Needs = Vector<Names>(); Inits = Names(); }
+    public mut void Add(in Facts facts) {
+        let mut needs = Names();
+        needs.AddAll(in facts.Needs.Items);
+        if (Modules.Add(facts.Home.Copy())) {
+            Needs.Add(needs);
+        } else {
+            let mut at = 0;
+            while (Modules.Items[at] != facts.Home) { at += 1; }
+            Needs.Set(at, needs);
+        }
+        Inits.AddAll(in facts.Inits);
+    }
+}
+
+// The startup assembly that initializes each module after the modules it
+// imports. Custom says that a module defines the handler of unhandled
+// errors.
+Vector<byte> StartupOf(in Order order, bool custom) {
+    let sequence = Ordered(in order.Inits, in order.Modules, in order.Needs);
+    return StartupText(in sequence, in Vector<Provider>(), in Uses(), custom);
+}
+
+// The stubs of the system calls a link uses, and their contracts as the
+// library records the link check reads.
+public class CallStubs {
+    public string Object;
+    public string Adapter;
+    public Vector<string> Records;
+    public CallStubs(string object, string adapter, Vector<string> records) { Object = object; Adapter = adapter; Records = records; }
+    public Provided Api() => Provided(Adapter, Records.Clone());
+}
+
+// The user calls the kernel adapter declares, each with its stack16 types:
+// every db "User.Name,digits",0 in its text.
+Table Signatures(in Vector<byte> text) {
+    let mut found = Table();
+    let mark = Bytes("db \"User.");
+    let mut at = FindBytes(in text, in mark, 0);
+    while (at >= 0) {
+        let first = at + mark.Count;
+        let mut comma = first;
+        while (comma < text.Count && WordByte((int)text[comma].Copy())) { comma += 1; }
+        let mut end = comma + 1;
+        while (end < text.Count && text[end] >= 48 && text[end] <= 57) { end += 1; }
+        if (comma > first && comma < text.Count && text[comma] == 44 && end > comma + 1 && end + 2 < text.Count &&
+            text[end] == 34 && text[end + 1] == 44 && text[end + 2] == 48) {
+            found.Set(TextOf(in text, first, comma), TextOf(in text, comma + 1, end));
+            at = FindBytes(in text, in mark, end + 3);
+        } else {
+            at = FindBytes(in text, in mark, at + 1);
+        }
+    }
+    return found;
+}
+
+// Assemble the stubs of the named user calls, or of every call when all is
+// set, with a checked reference entry for each. Read the ABI of the very
+// same stubs the on-guest linker uses.
+public CallStubs SystemCalls(string work, in Vector<string> used, bool all) {
+    let adapter = Combine(Combine(PlatformSources(), "x86_64"), "user.asm");
+    let signatures = Signatures(in ReadFile(adapter));
+    let mut wanted = Names();
+    if (all) { wanted.AddAll(in signatures.Keys); } else { wanted.AddAll(in used); }
+    let mut lines = Command(in ["%include \"profile.inc\"", "%define CALLS_ONLY"]);
+    let mut wrappers = Vector<string>();
+    let mut records = Vector<string>();
+    records.Add($"SLM1 {Abi()}-x64 stack16 i32 b32 str64 sync User");
+    foreach (name in wanted.Sorted()) {
+        if (!signatures.Has(name.Copy())) { fail Stop($"unknown SlurbOS call User.{name}"); }
+        let signature = signatures.Or(name.Copy(), "");
+        lines.Add($"%define USE_{name}");
+        lines.Add($"global sl_User.{name}");
+        // Ordinary imports use checked reference calls. The kernel stubs
+        // read a private 16-byte slot per value and return int in eax.
+        wrappers.Add($"sl_reference_enter User.{name}");
+        let mut count = 0;
+        foreach (b in signature.Utf8Bytes()) {
+            if (b == 48) { continue; }
+            if (b != 49 && b != 51) { fail Stop($"User.{name}: unsupported stack16 types {signature}"); }
+            wrappers.Add($"mov rax,[rbx+{count * 8}]");
+            wrappers.Add(b == 49 ? "mov eax,[rax]" : "mov rax,[rax]");
+            wrappers.Add("push rax");
+            wrappers.Add("push rax");
+            count += 1;
+        }
+        wrappers.Add($"call sl_User.{name}");
+        wrappers.Add($"add rsp,{16 * count}");
+        wrappers.Add("sl_reference_leave 4");
+        records.Add($"+User.{name} {signature}");
+        records.Add($"+User.{name}/effect 0");
+    }
+    lines.Add("%include \"x86_64/user.asm\"");
+    foreach (line in wrappers) { lines.Add(line.Copy()); }
+    let source = Combine(work, "calls.asm");
+    WriteFile(source, in Bytes($"{Join(in lines, "\n")}\n"));
+    return CallStubs(AssembleGuest(source, Combine(work, "calls.o"), in Vector<string>()), adapter, records);
+}
+
+// Link guest objects and extract their initialized bytes for the SLX
+// loader: the text, then the data.
+
+// Compile and link one flat guest application from its sources and the
+// graphics and gui libraries. The entry is Module.Main; a display
+// application carries the desktop entry mark. The work folder receives a
+// folder named after the entry's module and shares its cache folder with
+// the other applications built there.
+public Vector<byte> Application(string work, in Vector<string> app, string entry, bool display) {
+    let cache = Combine(work, "cache");
+    let folder = Combine(work, Head(entry, (int)'.'));
+    MakeFolders(folder);
+    let mut files = Library("graphics");
+    foreach (file in Library("gui")) { files.Add(file.Copy()); }
+    foreach (file in app) { files.Add(file.Copy()); }
+    let sources = ModuleUnits(in files, folder);
+    let mut plan = Records(in sources, in Vector<Provider>(), folder);
+    let outputs = TranslateAll(in sources, ref plan, cache, folder);
+    let mut session = Session();
+    let mut order = Order();
+    let mut calls = Names();
+    let mut objects = Vector<string>();
+    let mut entries = Vector<string>();
+    let mut custom = false;
+    foreach (output in outputs) {
+        let facts = Scan(in output);
+        order.Add(in facts);
+        calls.AddAll(in facts.Calls.Items);
+        foreach (line in facts.Handlers) { entries.Add(line.Copy()); }
+        if (facts.Custom) { custom = true; }
+        let source = Combine(folder, $"{facts.Home}.asm");
+        WriteFile(source, in output);
+        objects.Add(GuestObject(ref session, cache, source, Resuffixed(source, ".o"), in ["-DAPPLICATION"]));
+    }
+    if (entries.Count != 1 || (entries[0] != $"{entry} 1" && entries[0] != $"{entry} 1 args")) {
+        fail Stop($"expected a single int entry {entry}, got [{Join(in entries, ", ")}]");
+    }
+    let mut options = Vector<string>();
+    options.Add($"-DENTRY=sl_{entry}");
+    if (entries[0].EndsWith(" args")) { options.Add("-DMAIN_ARGS"); }
+    let runtime = AssembleGuest(Under("compiler/runtime/linux.asm"), Combine(folder, "runtime.o"), in options);
+    let stubs = SystemCalls(folder, in calls.Items, false);
+    let mut checked = objects.Clone();
+    checked.Add(runtime);
+    Contracts(in checked, Abi(), in [stubs.Api()]);
+    let startup = Combine(folder, "startup.asm");
+    WriteFile(startup, in StartupOf(in order, custom));
+    let mut flags = Vector<string>();
+    if (display) { flags.Add("-DDESKTOP_ENTRY"); }
+    objects.Add(runtime);
+    objects.Add(stubs.Object);
+    objects.Add(AssembleGuest(startup, Combine(folder, "startup.o"), in Vector<string>()));
+    objects.Add(AssembleGuest(Combine(GuestSources(), "entry.asm"), Combine(folder, "entry.o"), in flags));
+    let image = FlatImage(folder, in objects);
+    // A display application starts with a short jump over SLUI, version 1
+    // and a zero flags byte.
+    if (display && !(image.Count >= 8 && image[0] == 235 && image[1] == 6 && image[2] == 83 && image[3] == 76 &&
+        image[4] == 85 && image[5] == 73 && image[6] == 1 && image[7] == 0)) {
+        fail Stop("missing SlurbOS desktop entry");
+    }
+    if (image.Count <= 65536 || image.Count > 4194272) {
+        fail Stop("desktop application must fit the large SLX image area");
+    }
+    return image;
+}
+
+// The sources that adapt the desktop libraries to the guest: the toolkit's
+// state and window protocol as module Port, written into the work folder,
+// the keyboard adapter (the raw one for the keyboard application) and the
+// guest's services.
+public Vector<string> Ports(string work, bool keyboard) {
+    MakeFolders(work);
+    let desktop = Desktop();
+    let guest = GuestSources();
+    let mut files = Vector<string>();
+    files.Add(Combine(Combine(desktop, "native"), "host.slurb"));
+    files.Add(Combine(guest, "port.slurb"));
+    foreach (name in ["state", "window"]) {
+        let part = Combine(work, $"{name}.slurb");
+        let mut text = Bytes("module Port;\n");
+        PutAll(ref text, in ReadFile(Under($"programs/toolkit/{name}.slurb")));
+        WriteFile(part, in text);
+        files.Add(part);
+    }
+    files.Add(Combine(guest, keyboard ? "keys-raw.slurb" : "keys.slurb"));
+    foreach (name in ["keyboard/catalog.slurb", "keyboard/map.slurb", "desk/index.slurb", "desk/reader.slurb"]) {
+        files.Add(Under($"desktop/{name}"));
+    }
+    files.Add(Combine(guest, "access.slurb"));
+    return files;
+}
+
+// The files of a folder below the root named by their stems.
+void AddSources(ref Vector<string> files, string folder, in Vector<string> stems) {
+    foreach (stem in stems) { files.Add(Under($"{folder}/{stem}.slurb")); }
+}
+
+public Vector<byte> Studio(string work) {
+    let mut files = Ports(work, false);
+    AddSources(ref files, "desktop/apps", in ["state", "picture", "book", "files", "actions", "tools", "dock", "symbols",
+        "art", "appearance", "client", "prompt", "session"]);
+    files.Add(Under("desktop/shared/brush.slurb"));
+    files.Add(Under("desktop/desk/text.slurb"));
+    AddSources(ref files, "desktop/guest", in ["selection", "commit", "storage", "mail", "writer", "preview", "studio"]);
+    return Application(work, in files, "Studio.Main", true);
+}
+
+public Vector<byte> Desk(string work) {
+    let mut files = Ports(work, false);
+    AddSources(ref files, "desktop/desk", in ["text", "page", "editor", "restore", "directory", "browser", "terminal",
+        "buffer", "commands", "ex", "workspace", "screen", "profile", "settings"]);
+    AddSources(ref files, "desktop/guest", in ["commit", "drafts", "configure", "modal", "terminal", "desk"]);
+    return Application(work, in files, "Desk.Main", false);
+}
+
+// Flat application images by name, in order.
+public class Applications {
+    public Vector<string> Labels;
+    public Vector<Vector<byte>> Images;
+    public Applications() { Labels = Vector<string>(); Images = Vector<Vector<byte>>(); }
+    public mut void Add(string name, Vector<byte> image) { Labels.Add(name); Images.Add(image); }
+}
+
+// The applications the guest runs from its boot volume, built in the work
+// folder: studio, coffee, viewer, snapshot, keyboard and desk.
+public Applications GuestApps(string work) {
+    let adapters = Ports(work, false);
+    let mut apps = Applications();
+    apps.Add("studio", Studio(work));
+    let mut coffee = adapters.Clone();
+    AddSources(ref coffee, "desktop", in ["apps/forms", "application/view", "application/application", "apps/coffee",
+        "guest/coffee"]);
+    apps.Add("coffee", Application(work, in coffee, "RunForms.Main", true));
+    let mut viewer = Library("scene");
+    foreach (file in adapters) { viewer.Add(file.Copy()); }
+    AddSources(ref viewer, "desktop", in ["viewer/box", "viewer/view", "viewer/controls", "viewer/interactive",
+        "guest/preview", "guest/viewer"]);
+    apps.Add("viewer", Application(work, in viewer, "Viewer.Main", true));
+    // Deliberately link no display adapter or window protocol.
+    let mut snapshot = Vector<string>();
+    AddSources(ref snapshot, "desktop", in ["examples/greeting", "guest/commit", "guest/snapshot"]);
+    apps.Add("snapshot", Application(work, in snapshot, "Greeting.Main", false));
+    let mut keyboard = Ports(work, true);
+    AddSources(ref keyboard, "desktop", in ["keyboard/diagram", "keyboard/chooser", "guest/keyboard"]);
+    apps.Add("keyboard", Application(work, in keyboard, "Keyboard.Main", false));
+    apps.Add("desk", Desk(work));
+    return apps;
+}

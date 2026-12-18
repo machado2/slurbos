@@ -1,0 +1,114 @@
+// The machines: VMware Workstation with every session, and VirtualBox
+// with the transcript sessions.
+module Boot;
+import Rig.Failure;
+import Host.ReadFile;
+import Host.HashOf;
+import Rig.Machine;
+import Rig.Plan;
+import Rig.Do;
+import Rig.Binary;
+import Rig.Prepare;
+import Rig.PowerOn;
+import Rig.PowerOff;
+import Rig.GraphicalSession;
+import Rig.SpeechConfig;
+import Host.Replace;
+import Host.Part;
+import Host.RandomBytes;
+import Host.HexOf;
+
+// How often a session starts its machine.
+int Boots(in Plan plan) {
+    if (plan.Extra == "startup") { return 4; }
+    if (plan.Extra == "accounts") { return 3; }
+    return (plan.Disk && !plan.Interrupt) || plan.Paging ? 2 : 1;
+}
+
+// One boot of the session a plan names.
+void Session(in Machine vm, in Plan plan, int boot) {
+    let extra = plan.Extra.Copy();
+    if (plan.Paging) {
+        if (boot == 0) { PagingSession(in vm); } else { InvalidSwapSession(in vm); }
+    }
+    else if (plan.Interrupt) { InterruptSession(in vm, plan.Smp); }
+    else if (extra == "lifecycle") { LifecycleSession(in vm, boot == 1, plan.DiskMib); }
+    else if (extra == "startup") { StartupSession(in vm, boot); }
+    else if (extra == "accounts") { AccountsSession(in vm, boot); }
+    else if (Among(in Graphical(), extra)) { GraphicalSession(in vm, in plan, boot); }
+    else if (plan.Disk) { DiskSession(in vm, in plan, boot == 1); }
+    else { Exercise(in vm, "VMware", extra); }
+}
+
+// What a session checks or changes while its machine is off.
+void Between(in Machine vm, in Plan plan, int boot) {
+    if (plan.Extra == "picker" && plan.Disk && boot == 0) { VerifyPickerDisk(in vm, plan.DiskMib); }
+    if (plan.Extra == "startup") { StartupBetween(in vm, boot); }
+    if (plan.Extra == "lifecycle") { VerifyLifecycleDisk(in vm, boot == 1, plan.DiskMib); }
+    if (plan.Extra == "accounts") { AccountsBetween(in vm, boot); }
+}
+
+bool OwnDisk(string extra) => extra == "desktop" || extra == "modal" || extra == "preferences" || extra == "picker" ||
+    extra == "lifecycle" || extra == "accounts" || extra == "startup";
+
+void Vmware(string folder, ref Plan plan) {
+    if (plan.Extra == "speech") { plan.Additions = SpeechConfig(folder); }
+    let vm = Prepare(folder, in plan);
+    let boots = Boots(in plan);
+    let mut before = "";
+    let mut boot = 0;
+    while (boot < boots) {
+        if (plan.Paging && boot > 0) {
+            CheckSwapDisk(in vm);
+            before = DamagedSwap(in vm);
+        }
+        PowerOn(in vm);
+        let ran = try Session(in vm, in plan, boot);
+        // A startup session ends with the guest's own poweroff.
+        if (plan.Extra != "startup" || vm.Running()) { PowerOff(in vm); }
+        ran.OrPropagate();
+        Between(in vm, in plan, boot);
+        if (plan.Disk || plan.Paging) { Replace(vm.SerialLog(), vm.Place($"COM1-{boot}.log")); }
+        boot += 1;
+    }
+    if (plan.Paging) {
+        if (HashOf(in ReadFile(vm.Place("paging-flat.vmdk"))) != before) {
+            fail Failure("AssertionError", "modified a disk with an invalid swap extent");
+        }
+        Print($"VMware paging and invalid extent checks passed in {folder}\n");
+    }
+    if (plan.Disk && !plan.Interrupt && !OwnDisk(plan.Extra.Copy())) {
+        Print($"VMware disk, reboot, timer, page and isolation probes passed in {folder}\n");
+    }
+}
+
+void VirtualBox(string folder, string extra, bool interpreter) {
+    let manager = Binary("VBoxManage", "Oracle/VirtualBox");
+    let name = $"SlurbOS-{Part(HexOf(in RandomBytes(5)), 0, 10)}";
+    let vm = Machine(false, folder, manager, "", "", name);
+    Do(in [manager.Copy(), "createvm", "--name", name, "--ostype", "Other_64", "--basefolder", folder, "--register"]);
+    let ran = try VirtualBoxSession(in vm, extra, interpreter);
+    Do(in [manager.Copy(), "unregistervm", name]);
+    ran.OrPropagate();
+}
+
+void VirtualBoxSession(in Machine vm, string extra, bool interpreter) {
+    let manager = vm.Runner.Copy();
+    let name = vm.Name.Copy();
+    let mut modify = [manager.Copy(), "modifyvm", name, "--cpus", "1", "--memory", "256", "--vram", "16",
+        "--firmware", "efi64", "--graphicscontroller", "vmsvga", "--nic1", "none",
+        "--boot1", "dvd", "--boot2", "none", "--boot3", "none", "--boot4", "none",
+        "--keyboard", "ps2", "--uart1", "0x3F8", "4", "--uartmode1", "file", vm.SerialLog()];
+    if (interpreter) {
+        modify.Add("--vm-execution-engine");
+        modify.Add("interpreter");
+    }
+    Do(in modify);
+    Do(in [manager.Copy(), "storagectl", name, "--name", "IDE", "--add", "ide"]);
+    Do(in [manager.Copy(), "storageattach", name, "--storagectl", "IDE", "--type", "dvddrive",
+        "--port", "0", "--device", "0", "--medium", vm.Place(IsoName())]);
+    Do(in [manager.Copy(), "startvm", name, "--type", "headless"]);
+    let ran = try Exercise(in vm, "VirtualBox", extra);
+    Do(in [manager.Copy(), "controlvm", name, "poweroff"]);
+    ran.OrPropagate();
+}

@@ -1,0 +1,192 @@
+// Links of the system's objects with a part replaced: what the linker
+// must refuse, the calling convention, the device models and the
+// kernel's own test modules.
+module Probe;
+import Check.Failure;
+import Check.Reason;
+import Check.Expect;
+import Check.Raw;
+import Check.Cat;
+import Check.Banner;
+import Check.Greeting;
+import Check.Swapped;
+import Check.Occurrences;
+import Check.EndsWith;
+import Check.Holds;
+import Check.QuotedAll;
+import Check.Compare;
+import Check.Ran;
+import Check.Session;
+import Check.TalkTo;
+import Kernels.Firmware;
+import Build.Module;
+import Build.Assembled;
+import Build.Link;
+import Build.PlatformSources;
+import Host.Stop;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.Compiler;
+import Host.Combine;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Bytes;
+import Host.Contracts;
+import Host.Provided;
+import Host.Outcome;
+import Host.BytesAt;
+
+string Fixture(string name) => Under($"kernel/tests/hosted/fixtures/{name}");
+
+// The object of a source written for this check.
+string Compiled(in Vector<byte> source, string name) {
+    let path = Combine(Output(), $"{name}.slurb");
+    WriteFile(path, in source);
+    return Module(path, name, HostName());
+}
+
+// The object of a test module of kernel/tests.
+string Tested(string name) => Module(Under($"kernel/tests/{name}.slurb"), name, HostName());
+
+// The contracts of these objects must not fit, for a reason.
+void Reject(in Vector<string> parts, string message, string target) {
+    let tried = try Contracts(in parts, target, in Vector<Provided>());
+    let reason = match tried {
+        Ok(_) => "",
+        Err(e) => Reason(e),
+    };
+    Expect(reason != "", $"expected link failure: {message}");
+    Expect(reason.Contains(message), $"expected link failure: {message}, got: {reason}");
+}
+
+// Three lists as one.
+Vector<string> Parts(in Vector<string> first, in Vector<string> middle, in Vector<string> last) {
+    let mut all = first.Clone();
+    foreach (part in middle) { all.Add(part.Copy()); }
+    foreach (part in last) { all.Add(part.Copy()); }
+    return all;
+}
+
+// The system with a test module of kernel/tests as its kernel, which
+// reads nothing and prints what is expected.
+void Whole(string exe, in Vector<string> head, in Vector<string> core, string hello, string name, string expected,
+    int seconds) {
+    Link(exe, in Parts(in head, in core, in [Tested(name), hello]), HostName(), true);
+    TalkTo(exe, "", expected, 0, seconds);
+}
+
+// The objects are those of the hosted system in the order of its link:
+// the platform, the console, the core, the kernel's shell and the
+// greeting.
+public void Links(in Vector<string> objects) {
+    Expect(objects.Count >= 4, "expected the objects of the hosted system in the order of its link");
+    let adapter = objects[0].Copy();
+    let console = objects[1].Copy();
+    let shell = objects[objects.Count - 2].Copy();
+    let hello = objects[objects.Count - 1].Copy();
+    let mut core = Vector<string>();
+    let mut i = 2;
+    while (i < objects.Count - 2) { core.Add(objects[i].Copy()); i += 1; }
+    let none = Vector<string>();
+    let nothing = Vector<byte>();
+    let host = HostName();
+    let exe = Combine(Output(), $"probe{Exe()}");
+
+    Reject(in Parts(in [adapter, console], in core, in [shell]), "Hello.Main", host);
+    Reject(in [adapter], "incompatible Slurb ABI", "uefi");
+    Firmware();
+    let caller = Assembled(Under("compiler/tests/frame.asm"), "frame", host, in none);
+    let recursive = Compiled(in ReadFile(Fixture("recursive.slurb")), "recursive");
+    Link(exe, in [adapter, caller, recursive], host, true);
+    TalkTo(exe, "", "", 0, 5);
+    let mismatched = Compiled(in ReadFile(Fixture("mismatched.slurb")), "probe");
+    Reject(in Parts(in [adapter, console], in core, in [shell, mismatched]), "Hello.Main", host);
+    let replacement = Compiled(in ReadFile(Fixture("replacement.slurb")), "probe");
+    Link(exe, in Parts(in [adapter, console], in core, in [shell, replacement]), host, true);
+    _ = Session(exe, in ReadFile(Under("kernel/tests/shell.in")),
+        in Swapped(in ReadFile(Under("kernel/tests/shell.out")), in Raw(Greeting()), in Raw("Second build!\n")), 0,
+        in nothing, 5);
+
+    let mut code = Compiled(in ReadFile(Fixture("calls.slurb")), "probe");
+    Link(exe, in [adapter, console, code, hello], host, true);
+    TalkTo(exe, "", $"{Greeting()}{Greeting()}", 0, 5);
+
+    Whole(exe, in [adapter, console], in core, hello, "services", "4321", 120);
+    Whole(exe, in [adapter, console], in core, hello, "permissions", "", 30);
+    Whole(exe, in [adapter, console], in core, hello, "terminal", "", 90);
+    Whole(exe, in [adapter, console], in core, hello, "receipts", "", 30);
+
+    Whole(exe, in [adapter, console], in core, hello, "interrupts", "", 120);
+    // The guest's decoder takes its scan codes from the test instead.
+    let mut decoder = ReadFile(Combine(Combine(PlatformSources(), "x86_64"), "devices.slurb"));
+    foreach (name in ["Scan", "Poll", "Glyph"]) {
+        decoder = Swapped(in decoder, in Bytes($"import Platform.{name};"), in Bytes($"import Kernel.{name};"));
+    }
+    let decoding = Compiled(in decoder, "keydecoder");
+    let keys = Tested("keys");
+    Link(exe, in [adapter, console, decoding, keys], host, true);
+    TalkTo(exe, "", "", 0, 5);
+
+    let source = ReadFile(Under("kernel/core/kernel.slurb"));
+    // Press Ctrl+C at one scheduling step of the second prompt, named by the
+    // first two input bytes. At any step it costs that line at most: the
+    // shell returns with its earlier variables, history and pages.
+    let mut broken = Swapped(in source, in Bytes("import Breaks.Restart;\n"),
+        in Bytes("import Breaks.Restart;\nimport Platform.Interrupt;\nimport Platform.Read;\nimport Storage.Set32;\n"));
+    broken = Swapped(in broken, in Bytes("    Print(\"SlurbOS kernel\\n\");\n"),
+        in Bytes("    let high = Read();\n    Set32(35644, high * 64 + Read());\n    Print(\"SlurbOS kernel\\n\");\n"));
+    broken = Swapped(in broken, in Bytes("    Restart();\n"),
+        in Bytes("    Restart();\n    Set32(35640, Get32(35640) + 1);\n    Interrupt(Get32(35640) == 2 ? Get32(35644) : 0);\n"));
+    code = Compiled(in broken, "probe");
+    Link(exe, in Parts(in [adapter, console], in core, in [code, hello]), host, true);
+    let kept = Raw("> n\n4\n> pages\n65520 pages free\n> halt\nhalted\n");
+    let saved = Raw("> n\n5\n> pages\n65520 pages free\n> halt\nhalted\n");
+    let mut seen = 0;
+    let mut completed = false;
+    let mut step = 1;
+    while (step < 400 && !completed) {
+        let mut input = Vector<byte>();
+        input.Add((byte)(step / 64));
+        input.Add((byte)(step % 64));
+        foreach (b in Raw("let mut n = 4\nn = n + 1\nn\npages\nhalt\n")) { input.Add(b); }
+        let result = Ran(exe, in input, 10);
+        Expect(result.Status == 0 && result.Errors.Count == 0,
+            $"step {step}: exit status {result.Status}; errors {QuotedAll(in result.Errors)}");
+        if (!Holds(in result.Output, "^C\n")) {
+            Compare(in result.Output, in Raw(Cat(in [Banner(), "let mut n = 4\n> n = n + 1\n",
+                "> n\n5\n> pages\n65520 pages free\n> halt\nhalted\n"])));
+            completed = true;
+        } else {
+            seen += 1;
+            // The assignment either never happened or was already saved.
+            Expect(Occurrences(in result.Output, in Raw("^C\n")) == 1 &&
+                (EndsWith(in result.Output, in kept) || EndsWith(in result.Output, in saved)),
+                $"step {step}: {QuotedAll(in result.Output)}");
+        }
+        step += step < 40 ? 1 : 9;
+    }
+    Expect(completed, "the interrupted prompt never completed");
+    Expect(seen > 30, $"only {seen} steps of the prompt were interrupted");
+
+    code = Compiled(in Swapped(in source, in Bytes("Info(0) != 1"), in Bytes("Info(0) != 2")), "probe");
+    Link(exe, in Parts(in [adapter, console], in core, in [code, hello]), host, true);
+    TalkTo(exe, "", "fatal: boot record\n", 1, 5);
+
+    let arithmetic = ReadFile(Fixture("arithmetic.slurb"));
+    foreach (expression in ["2147483647 + 1", "-2147483648 / -1", "7 / 0"]) {
+        code = Compiled(in Swapped(in arithmetic, in Bytes("@EXPRESSION@"), in Bytes(expression.Copy())), "probe");
+        Link(exe, in [adapter, code], host, true);
+        _ = Session(exe, in nothing, in nothing, 1, in Raw("fatal: arithmetic or bounds\n"), 5);
+    }
+
+    let refused = ReadFile(Fixture("refused.slurb"));
+    foreach (body in ["return Foo(1);", "return Foo(false, 0);", "return true;", "break;",
+        "if (true) { return 1; }", "return 2147483648;", "return Missing();",
+        "Print(1); return 0;", "let x = 0; x = 1; return x;"]) {
+        let result = Ran(Compiler(), in Swapped(in refused, in Bytes("@BODY@"), in Bytes(body.Copy())), 5);
+        Expect(result.Status == 1 && BytesAt(in result.Errors, 0, in Raw("2:")),
+            $"{body}: exit status {result.Status}; errors {QuotedAll(in result.Errors)}");
+    }
+}

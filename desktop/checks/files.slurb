@@ -1,0 +1,713 @@
+// Independent checks of Slurb's chunk writer, document reader and PNG
+// export: a second reader of the file formats, documents built byte by
+// byte, and the conversions of a built storage probe.
+module Checks;
+import Host.Bytes;
+import Host.Text;
+import Host.TextOf;
+import Host.Append;
+import Host.Join;
+import Host.Combine;
+import Host.Leaf;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Run;
+import Host.Expired;
+import Host.Cut;
+import Host.BytesAt;
+import Host.PutAll;
+import Host.PutZeros;
+import Host.UnsignedBig;
+import Host.PutBig;
+import Host.Crc32;
+import Host.ZlibDecompress;
+import Host.PackError;
+import Host.HostError;
+
+// An expectation that did not hold, with what was seen.
+public class Failed {
+    public string Message;
+    public Failed(string message) { Message = message; }
+}
+
+public void Expect(bool held, string message) {
+    if (!held) { fail Failed(message); }
+}
+
+// Why a check stopped, for the line a suite prints before it fails.
+public string Reason(AnyError error) {
+    return match error.As<Failed>() {
+        Some(failed) => failed.Message,
+        None => match error.As<PackError>() {
+            Some(pack) => pack.Message,
+            None => match error.As<HostError>() {
+                Some(HostError.Launch(program)) => $"cannot run {program}",
+                Some(HostError.File(path)) => $"cannot use {path}",
+                Some(HostError.Text) => "text that is not UTF-8",
+                Some(HostError.Path) => "invalid path",
+                Some(HostError.Memory) => "bytes outside a file or out of memory",
+                None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+            },
+        },
+    };
+}
+
+// Run a program on this program's own streams. A limit in seconds stops
+// it. The result is its exit status.
+public int Status(in Vector<string> command, string folder, int seconds) {
+    let status = Run(in command, folder, "", "", "", seconds * 1000);
+    Expect(status != Expired(), $"{Join(in command, " ")} took longer than {seconds} s");
+    return status;
+}
+
+// The same for a program that must succeed.
+public void Passes(in Vector<string> command, string folder, int seconds) {
+    let status = Status(in command, folder, seconds);
+    Expect(status == 0, $"{Join(in command, " ")} exited with {status}");
+}
+
+public Vector<byte> DrawingMark() => [(byte)83, 76, 68, 82, 13, 10, 26, 10];
+public Vector<byte> PngMark() => [(byte)137, 80, 78, 71, 13, 10, 26, 10];
+
+// The pixels every host renders, as SHA-256 of a binary PPM with its
+// header, also where the picture is kept as a PNG.
+public Vector<string> Renders() => ["Cove", "Draw", "Contrast", "SaveAs", "Enlarged", "Menu", "Layers", "Harbor", "Texture"];
+
+public string Render(string name) {
+    if (name == "Cove") { return "75b28f787449d059a4ac10ad5c866001721a16746d2aee86eed13d22c9ebdb57"; }
+    if (name == "Draw") { return "927534d3df64efb9dd323b0ae59ace2d4c796ad786985e25a1ebde41e30867af"; }
+    if (name == "Contrast") { return "db2b607ebd52f1334d402ef30ea31df823bbe4999e5dfe31a3d04b0a38f1a242"; }
+    if (name == "SaveAs") { return "d421ba6b9f04beff62347c1def5bf3a0722614c56823570e7946e0a322925ccf"; }
+    if (name == "Enlarged") { return "b777d98c2a7457d772789d3675232d10ad332261a9ac226ceb32d45b2db8453a"; }
+    if (name == "Menu") { return "002c0c16741c55b85052792649743f4ff70324fc2aecb4f3b842fb7c12ec89fc"; }
+    if (name == "Layers") { return "8188564ab1165b64c1a777df74e881bd8901d07fb7ca4c321033270893de6c0e"; }
+    if (name == "Harbor") { return "ac4913d958cc99fd7feb50f2331ab654d04fcad2d0703d58c88596d4d93b8ee0"; }
+    if (name == "Texture") { return "154d1c4e1ee669d367cf75eaa6084297e9b4c47f09a7abff2a163dc927f43c94"; }
+    fail Failed($"no reference pixels named {name}");
+}
+
+// A chunk as both formats hold it: the length of the data, four bytes of
+// tag, the data and the CRC-32 of tag and data.
+public Vector<byte> Chunk(string tag, in Vector<byte> data) {
+    let mut checked = Bytes(tag);
+    Expect(checked.Count == 4, $"a chunk tag is four bytes: {tag}");
+    PutAll(ref checked, in data);
+    let mut chunk = Vector<byte>();
+    chunk.Reserve(data.Count + 12);
+    PutBig(ref chunk, (long)data.Count, 4);
+    PutAll(ref chunk, in checked);
+    PutBig(ref chunk, Crc32(in checked), 4);
+    return chunk;
+}
+
+public Vector<byte> Empty() => Vector<byte>();
+
+// One chunk of a file.
+public class Record : Clone {
+    public string Tag;
+    public Vector<byte> Data;
+    public Record(string tag, Vector<byte> data) { Tag = tag; Data = data; }
+    public bool Same(in Record other) => Tag == other.Tag && Data == other.Data;
+}
+
+public bool SameRecords(in Vector<Record> a, in Vector<Record> b) {
+    if (a.Count != b.Count) { return false; }
+    let mut i = 0;
+    while (i < a.Count) {
+        if (!a[i].Same(in b[i])) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The chunks of bytes that start with a signature. Each must be whole
+// and carry the checksum of its tag and data.
+public Vector<Record> RecordsOf(in Vector<byte> stream, in Vector<byte> signature, string path) {
+    Expect(BytesAt(in stream, 0, in signature), $"{path}: wrong signature");
+    let mut records = Vector<Record>();
+    let mut i = signature.Count;
+    while (i < stream.Count) {
+        Expect(stream.Count - i >= 12, $"{path}: a chunk cut short at {i}");
+        let size = UnsignedBig(in stream, i, 4);
+        Expect(size <= (long)(stream.Count - i - 12), $"{path}: a chunk cut short at {i}");
+        let end = i + 8 + (int)size;
+        let tag = TextOf(in stream, i + 4, i + 8);
+        let check = Crc32(in Cut(in stream, i + 4, end));
+        Expect(UnsignedBig(in stream, end, 4) == check, $"{path}: wrong checksum of {tag} at {i}");
+        records.Add(Record(tag, Cut(in stream, i + 8, end)));
+        i = end + 4;
+    }
+    return records;
+}
+
+public Vector<Record> Records(string path, in Vector<byte> signature) => RecordsOf(in ReadFile(path), in signature, path);
+
+// Pixels with their size: three or four bytes each, rows from the top.
+public class Picture {
+    public int Width;
+    public int Height;
+    public Vector<byte> Pixels;
+    public Picture(int width, int height, Vector<byte> pixels) { Width = width; Height = height; Pixels = pixels; }
+    public bool Same(in Picture other) => Width == other.Width && Height == other.Height && Pixels == other.Pixels;
+    public bool Is(int width, int height, in Vector<byte> pixels) => Width == width && Height == height && Pixels == pixels;
+}
+
+// A drawing of one layer: its pixels and the annotations after them.
+public class Drawing {
+    public Picture Page;
+    public Vector<Record> Notes;
+    public Drawing(Picture page, Vector<Record> notes) { Page = page; Notes = notes; }
+}
+
+public Drawing ReadDrawing(string path) {
+    let records = Records(path, in DrawingMark());
+    let last = records.Count - 1;
+    Expect(records.Count >= 3 && records[0].Tag == "HEAD" && records[1].Tag == "LAYR" &&
+           records[last].Tag == "DONE" && records[last].Data.Count == 0, $"{path}: expected HEAD, LAYR and DONE");
+    let head = records[0].Data.Clone();
+    Expect(head.Count == 16, $"{path}: a header of {head.Count} bytes");
+    let version = UnsignedBig(in head, 0, 4);
+    let w = UnsignedBig(in head, 4, 4);
+    let h = UnsignedBig(in head, 8, 4);
+    let flags = UnsignedBig(in head, 12, 4);
+    Expect(version == 1 && flags == 0 && w * h > 0 && w * h <= 4194304, $"{path}: version {version}, flags {flags}, {w} x {h}");
+    let layer = records[1].Data.Clone();
+    Expect(layer.Count >= 8, $"{path}: a layer of {layer.Count} bytes");
+    let key = UnsignedBig(in layer, 0, 4);
+    let encoding = UnsignedBig(in layer, 4, 4);
+    Expect(key == 1 && (encoding == 1 || encoding == 2), $"{path}: layer {key} with encoding {encoding}");
+    let mut pixels = Cut(in layer, 8, layer.Count);
+    if (encoding == 2) {
+        Expect(pixels.Count % 4 == 0, $"{path}: runs of {pixels.Count} bytes");
+        let mut raw = Vector<byte>();
+        raw.Reserve((int)(w * h * 3));
+        let mut i = 0;
+        while (i < pixels.Count) {
+            let run = (long)pixels[i].Copy();
+            // A run stays inside its row.
+            Expect(run >= 1 && run <= w - (long)(raw.Count / 3) % w, $"{path}: a run of {run} at {i}");
+            let mut n = 0;
+            while (n < run) {
+                raw.Add(pixels[i + 1].Copy()); raw.Add(pixels[i + 2].Copy()); raw.Add(pixels[i + 3].Copy());
+                n += 1;
+            }
+            i += 4;
+        }
+        pixels = raw;
+    }
+    Expect((long)pixels.Count == w * h * 3, $"{path}: {pixels.Count} bytes of pixels for {w} x {h}");
+    let mut notes = Vector<Record>();
+    let mut n = 2;
+    while (n < last) { notes.Add(records[n].Clone()); n += 1; }
+    return Drawing(Picture((int)w, (int)h, pixels), notes);
+}
+
+// The pixels of a PNG as this project writes them: 8 bits, colour with or
+// without alpha, one data chunk, no row filters. Without alpha kept, every
+// pixel must be opaque and the result has three bytes each.
+public Picture ReadPng(string path, bool keepAlpha) {
+    let records = Records(path, in PngMark());
+    Expect(records.Count == 3 && records[0].Tag == "IHDR" && records[1].Tag == "IDAT" && records[2].Tag == "IEND" &&
+           records[2].Data.Count == 0, $"{path}: expected IHDR, IDAT and IEND");
+    let head = records[0].Data.Clone();
+    Expect(head.Count == 13, $"{path}: a header of {head.Count} bytes");
+    let w = (int)UnsignedBig(in head, 0, 4);
+    let h = (int)UnsignedBig(in head, 4, 4);
+    let kind = (int)head[9].Copy();
+    Expect(head[8] == 8 && head[10] == 0 && head[11] == 0 && head[12] == 0 && (kind == 2 || kind == 6),
+           $"{path}: depth {head[8]}, colour type {kind}");
+    let raw = ZlibDecompress(in records[1].Data);
+    let unit = kind == 6 ? 4 : 3;
+    let pitch = w * unit + 1;
+    Expect((long)raw.Count == (long)pitch * (long)h, $"{path}: {raw.Count} bytes of rows for {w} x {h}");
+    let mut pixels = Vector<byte>();
+    pixels.Reserve(w * h * (keepAlpha ? 4 : 3));
+    let mut at = 0;
+    while (at < raw.Count) {
+        Expect(raw[at] == 0, $"{path}: a filtered row at {at}");
+        let end = at + pitch;
+        at += 1;
+        if (kind == 6 && !keepAlpha) {
+            while (at < end) {
+                Expect(raw[at + 3] == 255, $"{path}: a pixel that is not opaque");
+                pixels.Add(raw[at].Copy()); pixels.Add(raw[at + 1].Copy()); pixels.Add(raw[at + 2].Copy());
+                at += 4;
+            }
+        } else {
+            while (at < end) { pixels.Add(raw[at].Copy()); at += 1; }
+        }
+    }
+    if (keepAlpha) { Expect(kind == 6, $"{path}: no alpha"); }
+    return Picture(w, h, pixels);
+}
+
+// The number in ASCII digits, or -1.
+int Count(in Vector<byte> digits) {
+    if (digits.Count == 0 || digits.Count > 9) { return -1; }
+    let mut value = 0;
+    foreach (b in digits) {
+        if (b < 48 || b > 57) { return -1; }
+        value = value * 10 + ((int)b - 48);
+    }
+    return value;
+}
+
+// A binary PPM of 8-bit samples with one space between its sizes.
+public Picture PpmOf(in Vector<byte> data, string path) {
+    let mut ends = Vector<int>();
+    let mut i = 0;
+    while (i < data.Count && ends.Count < 3) {
+        if (data[i] == 10) { ends.Add(i); }
+        i += 1;
+    }
+    Expect(ends.Count == 3, $"{path}: no PPM header");
+    let sizes = Cut(in data, ends[0].Copy() + 1, ends[1].Copy());
+    let mut space = 0;
+    while (space < sizes.Count && sizes[space] != 32) { space += 1; }
+    Expect(space < sizes.Count, $"{path}: no PPM sizes");
+    let w = Count(in Cut(in sizes, 0, space));
+    let h = Count(in Cut(in sizes, space + 1, sizes.Count));
+    let pixels = Cut(in data, ends[2].Copy() + 1, data.Count);
+    Expect(TextOf(in data, 0, ends[0].Copy()) == "P6" && TextOf(in data, ends[1].Copy() + 1, ends[2].Copy()) == "255" &&
+           w >= 0 && h >= 0 && (long)pixels.Count == 3 * (long)w * (long)h, $"{path}: not a PPM of {w} x {h}");
+    return Picture(w, h, pixels);
+}
+
+public Picture ReadPpm(string path) => PpmOf(in ReadFile(path), path);
+
+// The header of a binary PPM.
+public Vector<byte> PpmHead(int w, int h) => Bytes($"P6\n{w} {h}\n255\n");
+
+// A drawing and the PNG saved beside it hold the same pixels.
+public void VerifyPair(string page) {
+    let expected = ReadDrawing(page);
+    Expect(expected.Page.Same(in ReadPng($"{page}.png", false)), $"{page}: the PNG differs from the drawing");
+    Expect(expected.Notes.Count == 0, $"{page}: unexpected annotations");
+}
+
+// A drawing of one layer, with every field as given.
+public Vector<byte> FixtureWith(long w, long h, in Vector<byte> payload, long version, long flags, long encoding, long key,
+    in Vector<byte> extra) {
+    let mut head = Vector<byte>();
+    PutBig(ref head, version, 4); PutBig(ref head, w, 4); PutBig(ref head, h, 4); PutBig(ref head, flags, 4);
+    let mut layer = Vector<byte>();
+    PutBig(ref layer, key, 4); PutBig(ref layer, encoding, 4);
+    PutAll(ref layer, in payload);
+    let mut file = DrawingMark();
+    PutAll(ref file, in Chunk("HEAD", in head));
+    PutAll(ref file, in Chunk("LAYR", in layer));
+    PutAll(ref file, in extra);
+    PutAll(ref file, in Chunk("DONE", in Empty()));
+    return file;
+}
+
+// A well-formed drawing of raw pixels.
+public Vector<byte> Fixture(long w, long h, in Vector<byte> payload) => FixtureWith(w, h, in payload, 1, 0, 1, 1, in Empty());
+
+public Vector<byte> FixtureExtra(long w, long h, in Vector<byte> payload, in Vector<byte> extra) =>
+    FixtureWith(w, h, in payload, 1, 0, 1, 1, in extra);
+
+// A text as scalars of four bytes, the high byte first.
+public Vector<byte> Wide(string text) {
+    let mut out = Vector<byte>();
+    foreach (c in text.Scalars()) { PutBig(ref out, (long)(int)c, 4); }
+    return out;
+}
+
+// One layer of a layered drawing. The title is already four bytes a scalar.
+public Vector<byte> LayerWith(long key, in Vector<byte> title, in Vector<byte> pixels, long encoding, long visible, long opacity) {
+    let mut data = Vector<byte>();
+    PutBig(ref data, key, 4); PutBig(ref data, encoding, 4); PutBig(ref data, visible, 4); PutBig(ref data, opacity, 4);
+    PutBig(ref data, (long)(title.Count / 4), 4);
+    PutAll(ref data, in title);
+    PutAll(ref data, in pixels);
+    return Chunk("LAYR", in data);
+}
+
+// A visible, opaque layer of raw pixels.
+public Vector<byte> LayerRecord(long key, in Vector<byte> title, in Vector<byte> pixels) => LayerWith(key, in title, in pixels, 3, 1, 100);
+
+// A layered drawing. A count below zero states the number of records.
+public Vector<byte> Layered(long w, long h, in Vector<Vector<byte>> records, long count, in Vector<byte> extra) {
+    let mut head = Vector<byte>();
+    PutBig(ref head, 2, 4); PutBig(ref head, w, 4); PutBig(ref head, h, 4);
+    PutBig(ref head, count < 0 ? (long)records.Count : count, 4);
+    let mut file = DrawingMark();
+    PutAll(ref file, in Chunk("HEAD", in head));
+    foreach (record in records) { PutAll(ref file, in record); }
+    PutAll(ref file, in extra);
+    PutAll(ref file, in Chunk("DONE", in Empty()));
+    return file;
+}
+
+// One layer as a reader sees it: premultiplied alpha, red, green and blue.
+public class Layer : Clone {
+    public long Key;
+    public string Title;
+    public long Visible;
+    public long Opacity;
+    public Vector<byte> Pixels;
+    public Layer(long key, string title, long visible, long opacity, Vector<byte> pixels) {
+        Key = key; Title = title; Visible = visible; Opacity = opacity; Pixels = pixels;
+    }
+    public bool Same(in Layer other) => Key == other.Key && Title == other.Title && Visible == other.Visible &&
+        Opacity == other.Opacity && Pixels == other.Pixels;
+}
+
+public class Layers {
+    public int Width;
+    public int Height;
+    public Vector<Layer> Items;
+    public Vector<Record> Notes;
+    public Layers(int width, int height, Vector<Layer> items, Vector<Record> notes) {
+        Width = width; Height = height; Items = items; Notes = notes;
+    }
+}
+
+public bool SameLayers(in Layers a, in Layers b) {
+    if (a.Width != b.Width || a.Height != b.Height || a.Items.Count != b.Items.Count) { return false; }
+    let mut i = 0;
+    while (i < a.Items.Count) {
+        if (!a.Items[i].Same(in b.Items[i])) { return false; }
+        i += 1;
+    }
+    return SameRecords(in a.Notes, in b.Notes);
+}
+
+// The text of scalars of four bytes each.
+string Narrow(in Vector<byte> wide, string path) {
+    let mut text = "";
+    let mut i = 0;
+    while (i < wide.Count) {
+        let scalar = UnsignedBig(in wide, i, 4);
+        Expect(scalar <= 1114111 && (scalar < 55296 || scalar > 57343), $"{path}: a title that is not text");
+        text = $"{text}{(char)(int)scalar}";
+        i += 4;
+    }
+    return text;
+}
+
+public Layers ReadLayers(string path) {
+    let records = Records(path, in DrawingMark());
+    let last = records.Count - 1;
+    Expect(records.Count >= 2 && records[0].Tag == "HEAD" && records[last].Tag == "DONE" && records[last].Data.Count == 0,
+           $"{path}: expected HEAD and DONE");
+    let head = records[0].Data.Clone();
+    Expect(head.Count == 16, $"{path}: a header of {head.Count} bytes");
+    let version = UnsignedBig(in head, 0, 4);
+    let w = UnsignedBig(in head, 4, 4);
+    let h = UnsignedBig(in head, 8, 4);
+    let count = UnsignedBig(in head, 12, 4);
+    Expect(version == 2 && count > 0 && count <= 32 && w * h * count > 0 && w * h * count <= 8388608,
+           $"{path}: version {version}, {count} layers of {w} x {h}");
+    let mut layers = Vector<Layer>();
+    let mut n = 1;
+    while (n < 1 + (int)count && n < last) {
+        Expect(records[n].Tag == "LAYR", $"{path}: {records[n].Tag} among the layers");
+        let data = records[n].Data.Clone();
+        Expect(data.Count >= 20, $"{path}: a layer of {data.Count} bytes");
+        let key = UnsignedBig(in data, 0, 4);
+        let encoding = UnsignedBig(in data, 4, 4);
+        let visible = UnsignedBig(in data, 8, 4);
+        let opacity = UnsignedBig(in data, 12, 4);
+        let length = UnsignedBig(in data, 16, 4);
+        Expect(key > 0 && (encoding == 3 || encoding == 4) && visible <= 1 && opacity <= 100,
+               $"{path}: layer {key}, encoding {encoding}, visible {visible}, opacity {opacity}");
+        Expect(length > 0 && length <= 64 && (long)data.Count >= 20 + length * 4, $"{path}: a title of {length} scalars");
+        let mut k = 0;
+        while (k < layers.Count) {
+            Expect(layers[k].Key != key, $"{path}: two layers with key {key}");
+            k += 1;
+        }
+        let named = 20 + (int)length * 4;
+        let title = Narrow(in Cut(in data, 20, named), path);
+        let mut pixels = Cut(in data, named, data.Count);
+        if (encoding == 4) {
+            Expect(pixels.Count % 5 == 0, $"{path}: runs of {pixels.Count} bytes");
+            let mut words = Vector<byte>();
+            words.Reserve((int)(w * h * 4));
+            let mut i = 0;
+            while (i < pixels.Count) {
+                let run = (long)pixels[i].Copy();
+                Expect(run > 0 && run <= w - (long)(words.Count / 4) % w, $"{path}: a run of {run} at {i}");
+                let mut r = 0;
+                while (r < run) {
+                    words.Add(pixels[i + 1].Copy()); words.Add(pixels[i + 2].Copy());
+                    words.Add(pixels[i + 3].Copy()); words.Add(pixels[i + 4].Copy());
+                    r += 1;
+                }
+                i += 5;
+            }
+            pixels = words;
+        }
+        Expect((long)pixels.Count == w * h * 4, $"{path}: {pixels.Count} bytes of pixels for {w} x {h}");
+        let mut i = 0;
+        while (i < pixels.Count) {
+            // No colour exceeds its own alpha.
+            Expect(pixels[i + 1] <= pixels[i] && pixels[i + 2] <= pixels[i] && pixels[i + 3] <= pixels[i],
+                   $"{path}: a colour above its alpha at {i}");
+            i += 4;
+        }
+        layers.Add(Layer(key, title, visible, opacity, pixels));
+        n += 1;
+    }
+    Expect((long)layers.Count == count, $"{path}: {layers.Count} of {count} layers");
+    let mut notes = Vector<Record>();
+    while (n < last) {
+        let first = (int)Bytes(records[n].Tag.Copy())[0].Copy();
+        Expect(first >= 97 && first <= 122, $"{path}: {records[n].Tag} after the layers");
+        notes.Add(records[n].Clone());
+        n += 1;
+    }
+    return Layers((int)w, (int)h, layers, notes);
+}
+
+// The same bytes so many times over.
+public Vector<byte> Repeated(in Vector<byte> part, int times) {
+    let mut out = Vector<byte>();
+    out.Reserve(part.Count * times);
+    let mut i = 0;
+    while (i < times) {
+        foreach (b in part) { out.Add(b); }
+        i += 1;
+    }
+    return out;
+}
+
+public Vector<byte> Joined(in Vector<byte> a, in Vector<byte> b) {
+    let mut out = a.Clone();
+    PutAll(ref out, in b);
+    return out;
+}
+
+// Lists of one, two and three records.
+public Vector<Vector<byte>> One(in Vector<byte> a) {
+    let mut list = Vector<Vector<byte>>();
+    list.Add(a.Clone());
+    return list;
+}
+
+public Vector<Vector<byte>> Two(in Vector<byte> a, in Vector<byte> b) {
+    let mut list = One(in a);
+    list.Add(b.Clone());
+    return list;
+}
+
+public Vector<Vector<byte>> Three(in Vector<byte> a, in Vector<byte> b, in Vector<byte> c) {
+    let mut list = Two(in a, in b);
+    list.Add(c.Clone());
+    return list;
+}
+
+// The size of a file in bytes.
+public int Size(string path) => ReadFile(path).Count;
+
+void Convert(string exe, string source, string saved, string export, int seconds) {
+    Passes(in [exe, "--convert", source, saved, export], "", seconds);
+}
+
+// Every document must be refused: the probe then exits with status 0.
+void Refused(string exe, string path, in Vector<Vector<byte>> documents, int seconds) {
+    let mut i = 0;
+    while (i < documents.Count) {
+        WriteFile(path, in documents[i]);
+        let status = Status(in [exe, "--invalid", path], "", seconds);
+        Expect(status == 0, $"malformed document {i} of {Leaf(path)}: status {status}");
+        i += 1;
+    }
+}
+
+public void LayerChecks(string exe, string root) {
+    let name = Wide("Açúcar");
+    let blue: Vector<byte> = [(byte)255, 0, 0, 255];
+    let red: Vector<byte> = [(byte)255, 255, 0, 0];
+    let empty: Vector<byte> = [(byte)0, 0, 0, 0];
+    let three: Vector<byte> = [(byte)3];
+    let page = LayerRecord(9, in name, in Joined(in red, in Repeated(in empty, 2)));
+    let ink = LayerWith(3, in name, in Joined(in three, in blue), 4, 1, 50);
+    let hidden = LayerWith(20, in name, in Joined(in three, in red), 4, 0, 100);
+    let source = Combine(root, "layers.sdraw");
+    let target = Combine(root, "layers-saved.sdraw");
+    let export = Combine(root, "layers.png");
+    WriteFile(source, in Layered(3, 1, in Three(in page, in ink, in hidden), -1, in Chunk("meta", in Bytes("test"))));
+    Convert(exe, source, target, export, 12);
+    Expect(SameLayers(in ReadLayers(source), in ReadLayers(target)), "a converted layered drawing differs from its source");
+    let mut blend: Vector<byte> = [(byte)127, 0, 128, 255];
+    PutAll(ref blend, in Repeated(in [(byte)0, 0, 255, 128], 2));
+    Expect(ReadPng(export, true).Is(3, 1, in blend), "the layers were not blended as expected");
+    // Each malformed record has its own freshly calculated CRC.
+    let none = Empty();
+    let mut bad = Vector<Vector<byte>>();
+    bad.Add(Layered(3, 1, in Two(in page, in page), -1, in none));
+    bad.Add(Layered(3, 1, in One(in ink), 2, in none));
+    bad.Add(Layered(3, 1, in Two(in page, in ink), 1, in none));
+    bad.Add(Layered(3, 1, in One(in page), 0, in none));
+    bad.Add(Layered(3, 1, in One(in page), 33, in none));
+    bad.Add(Layered(3, 1, in One(in page), -1, in Chunk("DATA", in none)));
+    bad.Add(Layered(2048, 2048, in One(in ink), 3, in none));
+    bad.Add(Layered(3, 1, in One(in ink), -1, in Chunk("LAYR", in Bytes("x"))));
+    let reds = Repeated(in red, 3);
+    let mut wrong = Vector<Vector<byte>>();
+    wrong.Add(LayerRecord(0, in name, in reds));
+    wrong.Add(LayerWith(1, in name, in reds, 7, 1, 100));
+    wrong.Add(LayerWith(1, in name, in reds, 3, 1, 101));
+    wrong.Add(LayerWith(1, in name, in reds, 3, 2, 100));
+    wrong.Add(LayerRecord(1, in name, in Repeated(in red, 2)));
+    wrong.Add(LayerRecord(1, in name, in Repeated(in red, 4)));
+    wrong.Add(LayerRecord(1, in name, in Repeated(in [(byte)0, 255, 0, 0], 3)));
+    wrong.Add(LayerWith(1, in name, in Joined(in [(byte)4], in blue), 4, 1, 100));
+    let mut split: Vector<byte> = [(byte)0];
+    PutAll(ref split, in red); PutAll(ref split, in three); PutAll(ref split, in blue);
+    wrong.Add(LayerWith(1, in name, in split, 4, 1, 100));
+    wrong.Add(LayerWith(1, in name, in Joined(in [(byte)2], in red), 4, 1, 100));
+    wrong.Add(LayerRecord(1, in [(byte)0, 0, 216, 0], in reds));
+    wrong.Add(LayerRecord(1, in [(byte)0, 17, 0, 0], in reds));
+    wrong.Add(LayerRecord(1, in [(byte)0, 0, 0, 10], in reds));
+    wrong.Add(LayerRecord(1, in none, in reds));
+    wrong.Add(LayerRecord(1, in Repeated(in name, 11), in reds));
+    foreach (record in wrong) { bad.Add(Layered(3, 1, in One(in record), -1, in none)); }
+    Refused(exe, Combine(root, "invalid-layer.sdraw"), in bad, 6);
+    Print($"Editable layers, transparency, hidden pixels and {bad.Count} malformed layer documents passed.\n");
+}
+
+// The second byte of the pixel data's first block states its kind.
+int FirstBlock(string png) {
+    let records = Records(png, in PngMark());
+    return (int)records[1].Data[2].Copy() & 7;
+}
+
+public void PngRunChecks(string exe, string root) {
+    // Exercise fixed-code length boundaries, the 258-byte maximum match,
+    // rows that end exactly at a run, and straight-alpha reconstruction.
+    foreach (unit in [3, 4]) {
+        let alpha = unit == 4;
+        let mut samples = Vector<byte>();
+        let mut expected = Vector<byte>();
+        let mut run = 1;
+        while (run <= 130) {
+            let value = [run, 255 - run, run ^ 123];
+            let a = (run * 7) % 255;
+            let mut n = 0;
+            while (n < run) {
+                if (alpha) {
+                    samples.Add((byte)a);
+                    foreach (c in value) { samples.Add((byte)((c * a + 127) / 255)); }
+                    foreach (c in value) { expected.Add((byte)(((c * a + 127) / 255 * 255 + a / 2) / a)); }
+                    expected.Add((byte)a);
+                } else {
+                    foreach (c in value) { samples.Add((byte)c); expected.Add((byte)c); }
+                }
+                n += 1;
+            }
+            run += 1;
+        }
+        let w = samples.Count / unit;
+        let h = 3;
+        let payload = Repeated(in samples, h);
+        let mut page = Fixture((long)w, (long)h, in payload);
+        if (alpha) { page = Layered((long)w, (long)h, in One(in LayerRecord(7, in Wide("A"), in payload)), -1, in Empty()); }
+        let source = Combine(root, $"runs-{unit}.sdraw");
+        WriteFile(source, in page);
+        let png = Combine(root, $"runs-{unit}.png");
+        Convert(exe, source, Combine(root, $"copy-{unit}.sdraw"), png, 15);
+        Expect(ReadPng(png, alpha).Is(w, h, in Repeated(in expected, h)), $"{png}: unexpected pixels");
+        Expect(FirstBlock(png) == 3, $"{png}: the pixel data does not start with a final block of fixed codes");
+        Expect(Size(png) < expected.Count, $"{png}: {Size(png)} bytes for rows of {expected.Count}");
+    }
+
+    // A raw 640 x 432 RGBA export overflows a 1 MiB guest grant.
+    // Transparent runs should leave ample room for sparse art.
+    let w = 640;
+    let h = 432;
+    let mut row = Vector<byte>();
+    foreach (count in [255, 255, 130]) {
+        row.Add((byte)count);
+        PutZeros(ref row, 4);
+    }
+    let source = Combine(root, "transparent.sdraw");
+    WriteFile(source, in Layered((long)w, (long)h, in One(in LayerWith(1, in Wide("Vazio"), in Repeated(in row, h), 4, 1, 100)), -1, in Empty()));
+    let png = Combine(root, "transparent.png");
+    Convert(exe, source, Combine(root, "copy-empty.sdraw"), png, 20);
+    let mut clear = Vector<byte>();
+    PutZeros(ref clear, w * h * 4);
+    Expect(ReadPng(png, true).Is(w, h, in clear), $"{png}: unexpected pixels");
+    let size = Size(png);
+    Expect(size < 1048576, $"{png}: {size} bytes");
+    Print($"RGB and RGBA fixed Huffman runs passed. The empty 640 x 432 RGBA image took {size} bytes.\n");
+}
+
+public void Conversions(string exe, string root) {
+    LayerChecks(exe, root);
+    PngRunChecks(exe, root);
+    // At 28 x 771 a complete RGB stream occupies exactly 65535 bytes,
+    // including the filter bytes. Other cases split triples across blocks.
+    let none = Empty();
+    let mut info = Vector<Record>();
+    info.Add(Record("meta", Bytes("Título = São Luís")));
+    info.Add(Record("fUTR", [(byte)255, 0, 156]));
+    let mut extra = Vector<byte>();
+    foreach (item in info) { PutAll(ref extra, in Chunk(item.Tag.Copy(), in item.Data)); }
+    let sizes = [1, 1, 28, 771, 28, 772, 320, 200];
+    let mut s = 0;
+    while (s < sizes.Count) {
+        let w = sizes[s].Copy();
+        let h = sizes[s + 1].Copy();
+        s += 2;
+        let mut pixels = Vector<byte>();
+        pixels.Reserve(w * h * 3);
+        let mut i = 0;
+        while (i < w * h * 3) {
+            pixels.Add((byte)((i * 131 + i / w) % 256));
+            i += 1;
+        }
+        let document = FixtureExtra((long)w, (long)h, in pixels, in extra);
+        let ppm = Joined(in PpmHead(w, h), in pixels);
+        foreach (kind in ["ppm", "sdraw"]) {
+            let incoming = Combine(root, "unlabelled");
+            if (kind == "ppm") { WriteFile(incoming, in ppm); } else { WriteFile(incoming, in document); }
+            let saved = Combine(root, $"{kind}-{w}-{h}.sdraw");
+            let png = Combine(root, $"{kind}-{w}-{h}{(h == 771 ? ".PnG" : ".png")}");
+            Convert(exe, incoming, saved, png, 12);
+            let actual = ReadDrawing(saved);
+            Expect(actual.Page.Is(w, h, in pixels), $"{saved}: unexpected pixels");
+            Expect(ReadPng(png, false).Is(w, h, in pixels), $"{png}: unexpected pixels");
+            if (kind == "sdraw") { Expect(SameRecords(in actual.Notes, in info), $"{saved}: the annotations changed"); }
+            else { Expect(actual.Notes.Count == 0, $"{saved}: unexpected annotations"); }
+        }
+    }
+    // Intact checksums isolate structural validation from integrity checks.
+    let pixel = Bytes("abc");
+    let base = Fixture(1, 1, in pixel);
+    let mut second = Vector<byte>();
+    PutBig(ref second, 2, 4); PutBig(ref second, 1, 4);
+    PutAll(ref second, in pixel);
+    let mut bad = Vector<Vector<byte>>();
+    bad.Add(Cut(in base, 0, base.Count - 1));
+    bad.Add(Joined(in base, in Bytes("x")));
+    let mut long_ = Cut(in base, 0, 8);
+    PutAll(ref long_, in [(byte)255, 255, 255, 255]);
+    PutAll(ref long_, in Cut(in base, 12, base.Count));
+    bad.Add(long_);
+    bad.Add(FixtureWith(1, 1, in pixel, 2, 0, 1, 1, in none));
+    bad.Add(FixtureWith(1, 1, in pixel, 1, 1, 1, 1, in none));
+    bad.Add(FixtureWith(1, 1, in pixel, 1, 0, 3, 1, in none));
+    bad.Add(FixtureWith(1, 1, in pixel, 1, 0, 1, 0, in none));
+    bad.Add(FixtureExtra(1, 1, in pixel, in Chunk("LAYR", in second)));
+    bad.Add(FixtureExtra(1, 1, in pixel, in Chunk("FUTR", in none)));
+    let mut large = Vector<byte>();
+    PutZeros(ref large, 65525);
+    bad.Add(FixtureExtra(1, 1, in pixel, in Chunk("mETA", in large)));
+    bad.Add(FixtureExtra(1, 1, in pixel, in Repeated(in Chunk("meta", in none), 257)));
+    bad.Add(Fixture(16384, 16384, in pixel));
+    bad.Add(Fixture(0, 1, in pixel));
+    bad.Add(Fixture(2, 1, in pixel));
+    bad.Add(FixtureWith(2, 1, in Joined(in [(byte)0], in pixel), 1, 0, 2, 1, in none));
+    bad.Add(FixtureWith(2, 1, in Joined(in [(byte)1], in pixel), 1, 0, 2, 1, in none));
+    let mut runs: Vector<byte> = [(byte)3];
+    PutAll(ref runs, in pixel);
+    runs.Add((byte)1);
+    PutAll(ref runs, in Bytes("def"));
+    bad.Add(FixtureWith(2, 2, in runs, 1, 0, 2, 1, in none));
+    Refused(exe, Combine(root, "bad.sdraw"), in bad, 6);
+    Print("Slurb drawings, PPM imports, opaque annotations, malformed chunks and PNG scanlines passed.\n");
+}

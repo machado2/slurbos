@@ -1,0 +1,639 @@
+// The sessions on a new disposable disk: files, programs and processes
+// over two boots, a disk that holds only swap, and Ctrl+C during every
+// kind of work.
+module Boot;
+import Rig.Failure;
+import Rig.Machine;
+import Rig.Plan;
+import Rig.Mark;
+import Rig.Size;
+import Rig.Await;
+import Rig.ShellBytes;
+import Host.Under;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Lines;
+import Host.Bytes;
+import Host.Append;
+import Host.PutAll;
+import Host.Part;
+import Rig.Shown;
+import Rig.Quoted;
+import Rig.Seconds;
+import Rig.After;
+import Rig.Log;
+import Rig.Unix;
+import Rig.Bare;
+import Rig.EndsWith;
+import Rig.Holds;
+import Rig.Times;
+import Rig.MarkText;
+import Rig.WaitFor;
+import Rig.SaidUnix;
+import Rig.PagingSlots;
+import Host.Pattern;
+import Host.Found;
+import Host.Micros;
+import Host.Start;
+import Host.Child;
+import Host.TextOf;
+import Host.Number;
+import Host.Length;
+import Host.Tail;
+import Host.FindBytes;
+import Host.Cut;
+import Host.WriteAt;
+import Host.HashOf;
+
+// A command and its reply: the exact text, or a pattern for all of it.
+class Step {
+    public string Command;
+    public string Reply;
+    public bool Matched;
+    public Step(string command, string reply, bool matched) { Command = command; Reply = reply; Matched = matched; }
+}
+
+void Say(ref Vector<Step> steps, string command, string reply) { steps.Add(Step(command, reply, false)); }
+
+void Like(ref Vector<Step> steps, string command, string pattern) { steps.Add(Step(command, pattern, true)); }
+
+string FreePages() => "(\\d+) pages free\n";
+
+// Wait for the next prompt and match the reply against a pattern.
+Found Settle(string log, in Vector<byte> expected, string pattern, int seconds) {
+    let compiled = Pattern(pattern, "");
+    let mark = Mark();
+    let prompt = Bytes("\n> ");
+    let deadline = After(seconds);
+    while (Micros() < deadline) {
+        let data = Unix(in Log(log));
+        let at = FindBytes(in data, in mark, 0);
+        if (at >= 0 && EndsWith(in data, in prompt) && data.Count > at + expected.Count) {
+            let reply = TextOf(in data, at + expected.Count, data.Count - 2);
+            let found = compiled.FullMatch(reply);
+            if (!found.Matched) { fail Failure("AssertionError", $"Unexpected reply {Quoted(reply)}"); }
+            return found;
+        }
+        Timer.Sleep(100);
+    }
+    fail Failure("TimeoutError", $"No reply matching {Quoted(pattern)} in {log}");
+}
+
+// Cores, the disk, the volume, the ledger and installed programs.
+void SystemSteps(ref Vector<Step> steps, bool second, int smp, int mib) {
+    Say(ref steps, "cores", $"{smp == 0 ? 1 : smp} online");
+    Say(ref steps, "disk", "ide");
+    Like(ref steps, "pages", FreePages());
+    Say(ref steps, "isolate", "isolation ok");
+    Say(ref steps, "waits", "no stalled requests");
+    Say(ref steps, "service", "service recovered");
+    let headers = mib * 16 < 4096 ? mib * 16 : 4096;
+    Say(ref steps, "volume", $"v{mib == 16 ? 3 : 4} entries {headers / 2} data sectors {mib * 2048 - headers - 1}");
+    // The interrupted digest request is explained across the shell, the
+    // channel and the digest process. Accounting covers the processes run.
+    Like(ref steps, "waits", "shell waited on request (\\d+) for \\d+ ticks\nrequest \\1 waited on the digest process, generation \\d+\nthe digest was terminated before replying\n");
+    Like(ref steps, "account", "program 0 runs 1 ticks \\d+ pages 5 status -2\n(program [123] runs 1 ticks \\d+ pages 5 status -[12]\n){3}program 4 runs 9 ticks \\d+ pages 5 status \\d+\ndisk reads \\d+ writes \\d+ flushes \\d+\nscrub checked \\d+ damaged 0\n");
+    Like(ref steps, "ipcbench", "31 calls each, median TSC direct [1-9]\\d* process [1-9]\\d* trace [1-9]\\d* probe [1-9]\\d*\n");
+    Say(ref steps, "ledger", $"ledger recovered at 4 commit steps, balance {second ? 1167 : 565}");
+    Say(ref steps, "deposit 37 1 1", "committed balance 602");
+    Say(ref steps, "deposit 37 1 1", "committed balance 602");
+    Say(ref steps, "deposit 38 1 1", "request amount conflict");
+    Say(ref steps, "balance", $"balance {second ? 1167 : 602}");
+    Say(ref steps, "run bank", "exit -2");
+    Say(ref steps, "run shell", "exit -2");
+    Say(ref steps, "install shell", "");
+    Say(ref steps, "which shell", "disk");
+    Say(ref steps, "run shell", "exit -2");
+    Say(ref steps, "rm shell", "");
+}
+
+// Processes: a client and a service over channels and two preempted
+// floating-point workers, handle and right checks with a stalled client
+// explained, and two spinners sharing the processor by timer.
+void ProcessSteps(ref Vector<Step> steps) {
+    Say(ref steps, "tasks", "ping 1 sum 6\nping 2 sum 12\nping 3 sum 18\ntasks ok");
+    Say(ref steps, "timers", "timers ok");
+    Say(ref steps, "handles", "sealed\nhandles ok");
+    Like(ref steps, "waits", "1 stalled, first process \\d program 5 receiving on channel 1\nwait \\d+ job \\d+ process \\d+ program 5 receive 1 queued 0 age \\d+ ticks, CPU \\d+ pages \\d+ dispatches \\d+\nmatching endpoint held outside the process table\nshell waited on request [^\n]+\n[^\n]+\n[^\n]+\n");
+    Say(ref steps, "waitchain", "wait cycle resolved, all three processes reclaimed");
+    Like(ref steps, "waits", "1 stalled, first process 0 program 6 receiving on channel 0\n(?:wait \\d+ job \\d+ process \\d+ program 6 receive \\d+ queued 0 age \\d+ ticks, CPU \\d+ pages [1-9]\\d* dispatches [1-9]\\d*\n){3}cycle to process 0\nshell waited on request [^\n]+\n[^\n]+\n[^\n]+\n");
+    Like(ref steps, "fair", "fair after (\\d+) preemptions\n");
+    Like(ref steps, "ram", "ram (\\d+) MiB free in (\\d+) map entries, largest (\\d+) MiB\n");
+    Like(ref steps, "pages", FreePages());
+}
+
+// The loader refuses malformed executables. A heap grows to its limit,
+// four heaps hold more pages together than the arena has, and a stack
+// grows by faults until it meets its limit. A resident service answers
+// the callers of two jobs through handles they pass it. Two processes
+// that never call the kernel take half the time on two processors.
+void MemorySteps(ref Vector<Step> steps, int smp) {
+    Say(ref steps, "programs", "hello crash malformed guard digest ping adder spin wave reader keep grow deep counter caller transfer memcheck waitcheck bank shell upper iocheck picture paint ticker form compositor formwindow tally layers wincheck sketch studio coffee viewer snapshot keyboard desk slc");
+    Say(ref steps, "loader", "loader ok");
+    Say(ref steps, "memcheck", "memory ok");
+    Say(ref steps, "pagecheck", "paging ok");
+    Like(ref steps, "vmstat", "4 KiB frames: resident 0 pending 0 shared pool 0 reclaimable 0\navailable \\d+ system reserve 64 pressure normal\ndemand fills \\d+ decommitted 3 evicted 2 refused \\d+\ncompressed 0 saved bytes 0 swap 0/(?:256 writes 4 restored 3|0 writes 0 restored 1) stall ticks \\d+\n");
+    Say(ref steps, "heap", "heap ok");
+    Like(ref steps, "fill", "fill 1812 pages resident of (\\d+)\n");
+    Like(ref steps, "deep", "deep ok, stack (\\d+) pages\n");
+    Say(ref steps, "serve", "serving");
+    Say(ref steps, "call 5", "total 5");
+    Say(ref steps, "hello", "Hello, world!");
+    Say(ref steps, "call 7", "total 12");
+    Say(ref steps, "stop", "service ended 0");
+    Say(ref steps, "call 1", "no service");
+    Say(ref steps, "affinity", "16 threads, 256 resumes, identity and accounting ok");
+    let cores = smp == 0 ? 1 : smp;
+    let mut queues = "job \\d+\n";
+    let mut cpu = 0;
+    while (cpu < cores) {
+        queues = $"{queues}cpu {cpu} dispatches [1-9]\\d* migrations \\d+ peak [1-9]\\d* ticks \\d+\n";
+        cpu += 1;
+    }
+    Like(ref steps, "queues", queues);
+    Like(ref steps, "swarm", $"(\\d+) processes on {cores} online\n");
+    Like(ref steps, "pair", "pair (\\d+) ticks on (1 cpu|2 cpus|4 cpus|8 cpus), (\\d+) given away\n");
+    Like(ref steps, "pages", FreePages());
+    if (smp != 0) {
+        let local = 4000 / smp;
+        Like(ref steps, "bench", $"one cpu (\\d+) ticks, {smp} cpus (\\d+) ticks, remote {4000 - local} local {local}\n");
+    } else {
+        Like(ref steps, "bench", "one cpu \\d+ ticks\n");
+    }
+}
+
+// What the second boot finds of the first and removes.
+void FoundSteps(ref Vector<Step> steps) {
+    Say(ref steps, "cat io", "OK");
+    Say(ref steps, "cat io2", "OK");
+    Say(ref steps, "cmp io io2", "equal");
+    Say(ref steps, "rm io", "");
+    Say(ref steps, "rm io2", "");
+    Say(ref steps, "cmp assembly output", "equal");
+    Say(ref steps, "rm assembly", "");
+    Say(ref steps, "rm output", "");
+    Say(ref steps, "cat copied", "ONETWO");
+    Say(ref steps, "rm copied", "");
+    Say(ref steps, "run demo", "okexit 42");
+    Say(ref steps, "rm demo", "");
+    Say(ref steps, "rm src", "");
+    Like(ref steps, "pages", FreePages());
+    Say(ref steps, "ls docs", "msg");
+    Say(ref steps, "cat docs/msg", "onetwo");
+    Say(ref steps, "rm docs/msg", "");
+    Say(ref steps, "rm docs", "");
+    Say(ref steps, "cat note", "after");
+    Say(ref steps, "rm note", "");
+    Say(ref steps, "cat note", "not found");
+    Say(ref steps, "which hello", "disk");
+    Say(ref steps, "run hello", "Hello, world!");
+    Say(ref steps, "rm hello", "");
+    Say(ref steps, "which ping", "disk");
+    Say(ref steps, "rm ping", "");
+    Say(ref steps, "which ping", "boot");
+    Say(ref steps, "which hello", "boot");
+    Say(ref steps, "run hello", "Hello, world!");
+}
+
+// Files, installed programs and file requests on the first boot.
+void FileSteps(ref Vector<Step> steps) {
+    Say(ref steps, "write note before", "");
+    Say(ref steps, "cat note", "before");
+    Say(ref steps, "write note after", "");
+    Say(ref steps, "which hello", "boot");
+    Say(ref steps, "install hello", "");
+    Say(ref steps, "which hello", "disk");
+    Say(ref steps, "cat hello", "executable");
+    Say(ref steps, "run hello", "Hello, world!");
+    Say(ref steps, "ls", "ledger\nnote\nhello");
+    Say(ref steps, "install ping", "");
+    Say(ref steps, "which ping", "disk");
+    Say(ref steps, "mkdir docs", "");
+    Say(ref steps, "write docs/msg one", "");
+    Say(ref steps, "append docs/msg two", "");
+    Say(ref steps, "write io test", "");
+    Say(ref steps, "run iocheck io", "exit -2");
+    Say(ref steps, "runrw iocheck io", "");
+    Say(ref steps, "cat io", "OK");
+    Like(ref steps, "iostat", "file requests (\\d+) retired \\1 pending 0 peak [4-9]\\d* concurrent dispatches [1-9]\\d*\nactive waits 0 timers \\d+ sleeps \\d+ timeouts \\d+\nlast wait process \\d+ state \\d+ ticks \\d+\nIDE interrupts [1-9]\\d* fallback samples \\d+ sleeps \\d+ timeouts 0\n");
+    Say(ref steps, "write copied obsolete", "");
+    Say(ref steps, "run memcheck docs/msg", "private mapping ok");
+    Say(ref steps, "run transfer docs/msg copied", "");
+    Say(ref steps, "run transfer docs/msg", "exit -2");
+    Say(ref steps, "cat copied", "onetwo");
+    Say(ref steps, "run upper copied", "exit 4");
+    Say(ref steps, "cat copied", "onetwo");
+    Say(ref steps, "runrw upper copied", "");
+    Say(ref steps, "cat copied", "ONETWO");
+    Like(ref steps, "pages", FreePages());
+}
+
+// A source file typed line by line into a file of the guest.
+void Typed(ref Vector<Step> steps, string source, string name) {
+    let mut first = true;
+    foreach (line in Lines(in ReadFile(Under(source)))) {
+        Say(ref steps, first ? $"write {name} {line}" : $"append {name} {line}", "");
+        first = false;
+    }
+}
+
+// The compiler in the guest: builds, diagnostics, tests and itself.
+void CompilerSteps(ref Vector<Step> steps) {
+    Say(ref steps, "write src module App; int Twice(int x) => 2 * x; int Main() { Print(\"ok\"); return Twice(21); }", "");
+    Say(ref steps, "compile src assembly", "compiled");
+    Say(ref steps, "write output empty", "");
+    Say(ref steps, "affinity assembly", "64 file requests retired, 16 threads, 256 resumes, identity and accounting ok");
+    Say(ref steps, "run transfer assembly output", "");
+    Say(ref steps, "cmp assembly output", "equal");
+    Say(ref steps, "build src demo", "built");
+    Say(ref steps, "run demo", "okexit 42");
+    Say(ref steps, "write bad module Issue; int Main() { let n = 1; let n = 2; return n; }", "");
+    Say(ref steps, "build bad demo", "1:43: duplicate local\n1:32: note: previous declaration");
+    Say(ref steps, "write bad module Bad; int Missing(", "");
+    Say(ref steps, "build bad demo", "1:25: expected type");
+    Say(ref steps, "run demo", "okexit 42");
+    Say(ref steps, "rm bad", "");
+    Say(ref steps, "write check module Check; import User.Yield; import User.Reserve; import User.Commit;", "");
+    Say(ref steps, "append check import User.Poke; import User.Peek; int Main() { Yield(); let a = Reserve(1);", "");
+    Say(ref steps, "append check if (Commit(a, 1) != 0) { return 1; } Poke(a, 42); return Peek(a) - 42; }", "");
+    Say(ref steps, "test check", "test passed");
+    Say(ref steps, "rm check", "");
+    Typed(ref steps, "kernel/tests/wide.slurb", "wide");
+    Say(ref steps, "test wide", "test passed");
+    Say(ref steps, "rm wide", "");
+    Typed(ref steps, "kernel/tests/tickets.slurb", "src2");
+    Say(ref steps, "build src2 requests", "built");
+    Say(ref steps, "write io2 old", "");
+    Say(ref steps, "run requests io io2", "");
+    Say(ref steps, "cat io2", "OK");
+    Say(ref steps, "cmp io io2", "equal");
+    Like(ref steps, "ioaccount", "(?:program \\d+ requests \\d+ read \\d+ written \\d+ cancelled \\d+ errors \\d+ max ticks \\d+\n)*external requests 6 (?:read 6 written 7 cancelled 1|read 7 written 7 cancelled 0) errors 0 max ticks \\d+\n");
+    Say(ref steps, "rm requests", "");
+    Say(ref steps, "rm src2", "");
+    Say(ref steps, "selfhost", "self-host verified");
+    Like(ref steps, "pages", FreePages());
+}
+
+// A long name, redirection, pipes and a saved session, and the halt.
+void ShellSteps(ref Vector<Step> steps, bool second, int mib) {
+    if (mib > 16) {
+        let path = "persistent-name-longer-than-thirty-one";
+        if (second) {
+            Say(ref steps, $"cat {path}", "saved");
+            Say(ref steps, $"rm {path}", "");
+        } else {
+            Say(ref steps, $"write {path} saved", "");
+        }
+    }
+    if (second) {
+        Say(ref steps, "read \"saved tasks\"", "TODO a\nTODO z");
+        Say(ref steps, "remove \"saved tasks\"", "");
+        Say(ref steps, "echo TODO b >> notes", "");
+        Say(ref steps, "source sort.slurb", "");
+        Say(ref steps, "read \"saved tasks\"", "TODO a\nTODO b\nTODO z");
+        Say(ref steps, "remove \"saved tasks\"", "");
+        Say(ref steps, "remove notes", "");
+        Say(ref steps, "remove sort.slurb", "");
+        Say(ref steps, "read old-name", "not found");
+        Say(ref steps, "read \"new name\"", "renamed");
+        Say(ref steps, "remove \"new name\"", "");
+    } else {
+        Say(ref steps, "echo TODO z > notes", "");
+        Say(ref steps, "echo other >> notes", "");
+        Say(ref steps, "echo TODO a >> notes", "");
+        Say(ref steps, "cat notes | grep TODO | sort > \"saved tasks\"", "");
+        Say(ref steps, "save sort.slurb 1", "saved");
+        Say(ref steps, "echo renamed > old-name", "");
+        Say(ref steps, "move old-name \"new name\"", "");
+    }
+    Say(ref steps, "hello", "Hello, world!");
+    Say(ref steps, "halt", "halted");
+}
+
+Vector<Step> DiskSteps(bool second, int smp, int mib) {
+    let mut steps = Vector<Step>();
+    SystemSteps(ref steps, second, smp, mib);
+    ProcessSteps(ref steps);
+    MemorySteps(ref steps, smp);
+    // An executable installed in a file on the first boot is found on the
+    // disk and loaded from it on the second.
+    if (second) {
+        FoundSteps(ref steps);
+    } else {
+        FileSteps(ref steps);
+        CompilerSteps(ref steps);
+    }
+    ShellSteps(ref steps, second, mib);
+    return steps;
+}
+
+// What the numbers of a matched reply must be. The count of free pages
+// is kept from the first reply that has one.
+long Checked(string command, in Found found, in Vector<byte> text, in Plan plan, long known) {
+    let smp = plan.Smp;
+    let memory: long = (long)plan.Memory;
+    let mut free = known;
+    if (command == "bench" && smp != 0 && !(Number(found.Text(2)) < Number(found.Text(1)))) {
+        fail Failure("AssertionError", $"{smp} CPUs were not faster: {Shown(in text)}");
+    }
+    if (command == "ram") {
+        let largest = Number(found.Text(3));
+        let all = Number(found.Text(1));
+        if (!(16 <= largest && largest <= all && all <= memory)) {
+            fail Failure("AssertionError", $"implausible physical memory: {Shown(in text)}");
+        }
+    }
+    if (command == "pages") {
+        // Every count of free pages is the same, and the pool reaches
+        // beyond the arena's 1,008 pages.
+        let count = Number(found.Text(1));
+        if (free == 0) { free = count; }
+        let least: long = (memory - 256) * 256 > 1008 ? (memory - 256) * 256 : 1008;
+        if (!(least < free && free == count && count <= memory * 256)) {
+            fail Failure("AssertionError", $"unexpected page pool: {Shown(in text)}");
+        }
+    }
+    if (command == "swarm") {
+        let mut slots = (free + 16) / 512;
+        if (slots < 32) { slots = 32; }
+        if (slots > 1024) { slots = 1024; }
+        if (Number(found.Text(1)) != slots) { fail Failure("AssertionError", $"unexpected slot count: {Shown(in text)}"); }
+    }
+    if (command == "fill" && Number(found.Text(1)) != free) {
+        fail Failure("AssertionError", $"unexpected page pool: {Shown(in text)}");
+    }
+    if (command == "deep" && !(2 <= Number(found.Text(1)) && Number(found.Text(1)) <= 16)) {
+        fail Failure("AssertionError", $"the stack did not grow: {Shown(in text)}");
+    }
+    if (command == "pair") {
+        let ticks = Number(found.Text(1));
+        let given = Number(found.Text(3));
+        let shared = found.Text(2) == $"{smp} cpus" && ticks <= 30 && given > 0;
+        let alone = found.Text(2) == "1 cpu" && 38 <= ticks && ticks <= 50 && given == 0;
+        if (!(smp != 0 ? shared : alone)) {
+            fail Failure("AssertionError", $"unexpected processor use: {Shown(in text)}");
+        }
+    }
+    return free;
+}
+
+void DiskSession(in Machine vm, in Plan plan, bool second) {
+    let log = vm.SerialLog();
+    Await(log, $"{MarkText()}> ", 120, 0);
+    let steps = DiskSteps(second, plan.Smp, plan.DiskMib);
+    let mut expected = Mark();
+    Append(ref expected, "> ");
+    let mut free: long = 0;
+    foreach (step in steps) {
+        let command = step.Command.Copy();
+        vm.Send(command);
+        Append(ref expected, $"{command}\n");
+        if (step.Matched) {
+            let found = Settle(log, in expected, step.Reply.Copy(), 30);
+            let text = Bytes($"{found.Text(0)}> ");
+            PutAll(ref expected, in text);
+            free = Checked(command, in found, in text, in plan, free);
+            continue;
+        }
+        if (step.Reply != "") { Append(ref expected, $"{step.Reply}\n"); }
+        if (command != "halt") { Append(ref expected, "> "); }
+        let slow = command.StartsWith("save ") || command.StartsWith("source ");
+        WaitFor(log, in expected, command == "selfhost" ? 90 : (slow ? 30 : 10), 0);
+    }
+    let number = second ? 1 : 0;
+    vm.Screenshot(vm.Place($"screen-{number}.png"));
+    WriteFile(vm.Place($"boot-{number}.log"), in ShellBytes(log, in expected));
+}
+
+// What both swap sessions print, or a failure with the whole log.
+Vector<byte> SwapLog(in Machine vm, in Vector<string> commands) {
+    let log = vm.SerialLog();
+    Await(log, $"{MarkText()}> ", 120, 0);
+    foreach (command in commands) { vm.Send(command.Copy()); }
+    Await(log, "halted\n", 30, 0);
+    let out = Bare(in ReadFile(log));
+    let pages = Pattern("(\\d+) pages free\n", "");
+    let counts = pages.FindAllBytes(in out);
+    let same = counts.Count == 2 && counts[0] == counts[1];
+    if (!same || !Holds(in out, "> disk\nram\n") || !Holds(in out, "> memcheck\nmemory ok\n> pagecheck\npaging ok\n")) {
+        fail Failure("AssertionError", Shown(in out));
+    }
+    return out;
+}
+
+void PagingSession(in Machine vm) {
+    let out = SwapLog(in vm, in ["disk", "pages", "swap", "swap 256", "memcheck", "pagecheck", "vmstat",
+        "swap 0", "pagecheck", "swap 4097", "swap 4096", "pagecheck", "pages", "halt"]);
+    if (!Holds(in out, "resident 0 pending 0 shared pool 0 reclaimable 0") ||
+            !Holds(in out, "swap 4096/4096 pages enabled") || !Holds(in out, "swap 256/4096 pages enabled") ||
+            !Holds(in out, "swap 0/4096 pages enabled") || !Holds(in out, "invalid swap size") ||
+            Times(in out, "paging ok") != 3 ||
+            !Holds(in out, "compressed 0 saved bytes 0 swap 0/256 writes 4 restored 3 ")) {
+        fail Failure("AssertionError", Shown(in out));
+    }
+    WriteFile(vm.Place("paging.log"), in out);
+}
+
+void InvalidSwapSession(in Machine vm) {
+    let out = SwapLog(in vm, in ["disk", "pages", "vmstat", "memcheck", "pagecheck", "vmstat", "pages", "halt"]);
+    if (Times(in out, "swap 0/0 writes 0 ") != 2 || !Holds(in out, "swap 0/0 writes 0 restored 1 ")) {
+        fail Failure("AssertionError", Shown(in out));
+    }
+    WriteFile(vm.Place("invalid-marker.log"), in out);
+}
+
+bool AnySet(in Vector<byte> data, int first, int end) {
+    let mut i = first;
+    while (i < end) {
+        if (data[i] != 0) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+void CheckSwapDisk(in Machine vm) {
+    let medium = ReadFile(vm.Place("paging-flat.vmdk"));
+    // Swap slots 1 and 2 receive identical data on the first pass.
+    // Identical pages must have distinct ciphertext.
+    let left = Cut(in medium, 4608, 8704);
+    let right = Cut(in medium, 8704, 12800);
+    let mut plain = Vector<byte>();
+    let mut i = 0;
+    while (i < 251) { plain.Add((byte)i); i += 1; }
+    if (!AnySet(in left, 0, left.Count) || !AnySet(in right, 0, right.Count) || left == right ||
+            FindBytes(in medium, in plain, 0) >= 0 || AnySet(in medium, 512 + PagingSlots() * 4096, medium.Count)) {
+        fail Failure("AssertionError", "unexpected swap extent contents");
+    }
+}
+
+// Damage only the start-sector complement on the session's own new
+// medium. A rejected extent must not receive a single write. The result
+// is the medium's SHA-256 after the damage.
+string DamagedSwap(in Machine vm) {
+    let medium = vm.Place("paging-flat.vmdk");
+    WriteAt(medium, 64 + 16 + 8, in [(byte)0, (byte)0, (byte)0, (byte)0]);
+    return HashOf(in ReadFile(medium));
+}
+
+// Ctrl+C during every kind of work, on one or several processors.
+class Interrupts {
+    Machine vm;
+    string log;
+    // The count of free pages that every later count must equal.
+    string free;
+    public long Slowest;
+    public Interrupts(Machine machine) { log = machine.SerialLog(); vm = machine; free = ""; Slowest = 0; }
+    string Reply(int before) => SaidUnix(log, before);
+    // A command and all it prints before the next prompt.
+    public string Ask(string command, int seconds) {
+        let before = Size(log);
+        vm.Send(command);
+        Await(log, "\n> ", seconds, before + Length(command));
+        let reply = Reply(before);
+        let mut body = reply.StartsWith($"{command}\n") ? Tail(reply, Length(command) + 1) : reply;
+        if (body.EndsWith("> ")) { body = Part(body, 0, Length(body) - 2); }
+        return body;
+    }
+    public void AskFor(string command, string expected, int seconds) {
+        let body = Ask(command, seconds);
+        if (body != (expected == "" ? "" : $"{expected}\n")) {
+            fail Failure("AssertionError", $"{command}: {Quoted(body)}");
+        }
+    }
+    public void Tell(string command, string expected) { AskFor(command, expected, 30); }
+    public mut void Remember() { free = Ask("pages", 30); }
+    public void SamePages() { Tell("pages", free.EndsWith("\n") ? Part(free, 0, Length(free) - 1) : free.Copy()); }
+    void Ended(ref Child child) {
+        let status = child.Wait(45000);
+        if (status != 0) { fail Failure("CalledProcessError", $"a key command returned non-zero exit status {status}."); }
+    }
+    // Stop a command that lasts a fraction of a second. Each key takes
+    // about as long to arrive, so press both almost at once. Wait longer
+    // after a key that came before Enter, less after one that came too
+    // late, and count only those that hit the command while it ran.
+    public int Race(string command) {
+        let wanted = 3;
+        let mut hits = 0;
+        let mut lead = 100;
+        let mut attempt = 0;
+        while (attempt < 40) {
+            let before = Size(log);
+            vm.Type(command);
+            if (lead >= 0) {
+                let mut enter = Start(in vm.EnterCommand(), "", "", "", "");
+                Timer.Sleep(lead);
+                vm.Break();
+                Ended(ref enter);
+            } else {
+                // A negative lead holds back Enter instead.
+                let mut key = Start(in vm.BreakCommand(), "", "", "", "");
+                Timer.Sleep(-lead);
+                vm.Enter();
+                Ended(ref key);
+            }
+            Timer.Sleep(300);
+            Await(log, "\n> ", 10, before);
+            let reply = Reply(before);
+            if (Times(in Bytes(reply), "^C\n") != 1) { fail Failure("AssertionError", $"{command}: {Quoted(reply)}"); }
+            if (reply == $"{command}\n^C\n> ") { hits += 1; }
+            else if (reply.StartsWith($"{command}^C")) { lead += 20; }
+            else { lead -= 20; }
+            SamePages();
+            if (hits == wanted) { return attempt + 1; }
+            attempt += 1;
+        }
+        fail Failure("AssertionError", $"{command} was interrupted only {hits} times");
+    }
+    // Stop a command after a delay. Nothing but the echo of the key may
+    // follow an exact one. The result is how long the prompt took.
+    public long Stop(string command, int delay, string typed, bool exact) {
+        let before = Size(log);
+        vm.Send(command);
+        if (typed != "") { vm.Send(typed); }
+        Timer.Sleep(delay);
+        vm.Break();
+        let pressed = Micros();
+        Await(log, "^C\n> ", 10, before);
+        let taken = Micros() - pressed;
+        let reply = Reply(before);
+        if (exact && reply != $"{command}\n^C\n> ") { fail Failure("AssertionError", $"{command}: {Quoted(reply)}"); }
+        if (!exact && !(reply.StartsWith($"{command}\n") && Times(in Bytes(reply), "^C\n> ") == 1)) {
+            fail Failure("AssertionError", $"{command}: {Quoted(reply)}");
+        }
+        return taken;
+    }
+    public mut void Halt(string command) {
+        let taken = Stop(command, 0, "", true);
+        if (taken > Slowest) { Slowest = taken; }
+    }
+    // Typeahead that is kept when no key stops the command before it.
+    public void Kept() {
+        let before = Size(log);
+        vm.Send("fair");
+        vm.Send("echo kept");
+        Await(log, "> echo kept\nkept\n> ", 10, before);
+    }
+}
+
+void InterruptSession(in Machine vm, int smp) {
+    let log = vm.SerialLog();
+    Await(log, $"{MarkText()}> ", 120, 0);
+    let mut keys = Interrupts(vm.Clone());
+    keys.Tell("cores", $"{smp == 0 ? 1 : smp} online");
+    keys.Remember();
+    keys.Tell("write src module Nap; import User.Sleep; int Main() { while (true) { Sleep(1000); } return 0; }", "");
+    keys.Tell("build src nap", "built");
+    keys.Tell("write src module Hush; import User.Channel; import User.ReceiveFor;", "");
+    keys.Tell("append src int Main() { let c = Channel(); while (true) { ReceiveFor(c, 1000); } return 0; }", "");
+    keys.Tell("build src hush", "built");
+    keys.Tell("write src module Churn; import User.CopyFile; int Main() { while (true) { CopyFile(2, 3); } return 0; }", "");
+    keys.Tell("build src churn", "built");
+    keys.Tell("write one first", "");
+    keys.Tell("write two second", "");
+    keys.Tell("install slc", "");
+    let mut round = 0;
+    while (round < 3) {
+        // A loop that never calls the kernel, a sleeper, a receiver and a
+        // program with a file request almost always in flight.
+        foreach (command in ["run spin", "run nap", "run hush", "run churn one two"]) { keys.Halt(command.Copy()); }
+        keys.Tell("cat two", "first");
+        keys.Tell("hello", "Hello, world!");
+        keys.SamePages();
+        round += 1;
+    }
+    // The compiler, both compilers and the linker, and a copy in the kernel.
+    foreach (delay in [0, 1000, 2500, 4000]) { _ = keys.Stop("selfhost", delay, "", false); }
+    _ = keys.Stop("copy slc twin", 0, "", false);
+    keys.SamePages();
+    // Typeahead before the key is lost. Without the key it is kept.
+    _ = keys.Stop("run nap", 0, "echo lost", true);
+    keys.Kept();
+    // A resident service outlives the commands stopped around it.
+    keys.Tell("serve", "serving");
+    keys.Tell("call 5", "total 5");
+    _ = keys.Stop("run spin", 0, "", true);
+    _ = keys.Stop("run nap", 0, "", true);
+    keys.Tell("call 7", "total 12");
+    keys.Tell("stop", "service ended 0");
+    // Many processes on every processor, stopped while the workers run them.
+    let mut tries = "";
+    foreach (command in ["pair", "fair", "swarm", "affinity src", "bench"]) {
+        let count = keys.Race(command.Copy());
+        tries = tries == "" ? $"'{command}': {count}" : $"{tries}, '{command}': {count}";
+    }
+    // A cell being evaluated costs only itself.
+    _ = keys.Ask("let n = 4", 30);
+    let cell = keys.Race("while (true) { }");
+    tries = $"{tries}, 'cell': {cell}";
+    keys.Tell("n", "4");
+    vm.Screenshot(vm.Place("screen.png"));
+    _ = keys.Ask("swarm", 60);
+    keys.AskFor("selfhost", "self-host verified", 90);
+    keys.SamePages();
+    vm.Send("halt");
+    Await(log, "halted\n", 10, 0);
+    WriteFile(vm.Place("interrupt.log"), in Unix(in ReadFile(log)));
+    let open = "{";
+    let close = "}";
+    Print($"VMware Ctrl+C checks passed on {smp == 0 ? 1 : smp} CPU, slowest prompt {Seconds(keys.Slowest, 1)} s, attempts {open}{tries}{close}. Evidence in {vm.Folder}\n");
+}

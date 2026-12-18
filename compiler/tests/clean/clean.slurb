@@ -1,0 +1,139 @@
+// Repeat a source-only Linux build twice with different absolute paths.
+// Each build starts from the assembly seed in a fresh copy of the
+// sources and runs every check. The artifacts of both must be the same
+// bytes. The logs, timings and hashes go to build/verification.
+module Clean;
+import Host.Stop;
+import Host.Root;
+import Host.Under;
+import Host.Windows;
+import Host.Combine;
+import Host.Exists;
+import Host.MakeFolders;
+import Host.RemoveTree;
+import Host.TempFolder;
+import Host.TempRoot;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.CopyFile;
+import Host.Run;
+import Host.Join;
+import Host.Table;
+import Host.HashFile;
+import Host.Micros;
+import Host.SetVariable;
+import Host.Complain;
+import Checks.Must;
+import Checks.Failed;
+import CleanTree.CopySources;
+import CleanTree.Seconds;
+import CleanTree.Watch;
+import CleanTree.Watching;
+import CleanTree.Follow;
+
+string Report() => Under("build/verification");
+
+// A path below a folder, from its parts with forward slashes.
+string Inside(string folder, string relative) {
+    let mut path = folder;
+    foreach (part in relative.Split("/")) { path = Combine(path, part); }
+    return path;
+}
+
+// Run a tool in a folder and add what it writes to an evidence file.
+// The file has it before a failure of the tool ends the check.
+void Record(ref Vector<byte> evidence, string file, in Vector<string> command, string folder) {
+    let said = $"{file}.part";
+    let status = Run(in command, folder, "", said, said, 0);
+    foreach (b in ReadFile(said)) { evidence.Add(b); }
+    RemoveTree(said);
+    WriteFile(file, in evidence);
+    Must(status == 0, $"{Join(in command, " ")}: status {status}");
+}
+
+// The commands a person types in a fresh checkout: from the seed to the
+// driver, then the build with every check.
+int Built(string tree, ref Watch watch) {
+    let first = Follow(ref watch, in ["sh", "bootstrap.sh"], tree, 0);
+    if (first != 0) { return first; }
+    return Follow(ref watch, in [Inside(tree, "build/linux/slurb"), "run", ".", "--full-test"], tree, 0);
+}
+
+// Stream milestones from a long offline build and keep partial results.
+void Check(string tree, int attempt) {
+    let before = Micros();
+    let mut watch = Watching(Combine(Report(), $"run-{attempt}.log"),
+        in ["Built ", "Checked ", "Slurb stages", "Passed ", "0 of "], $"Build {attempt}: ");
+    let built = try Built(tree, ref watch);
+    let elapsed = Micros() - before;
+    WriteText(Combine(Report(), $"time-{attempt}.txt"),
+        $"sh bootstrap.sh; build/linux/slurb run . --full-test  {Seconds(elapsed, 3)} s\n");
+    foreach (report in ["bootstrap", "incremental", "conformance", "conformance-debug"]) {
+        let path = Inside(tree, $"build/linux/{report}.txt");
+        if (Exists(path)) { CopyFile(path, Combine(Report(), $"{report}-{attempt}.txt")); }
+    }
+    let status = built.OrPropagate();
+    Must(status == 0, $"build {attempt}: status {status}, see {watch.Log}");
+    Print($"Clean build and tests {attempt} passed in {Seconds(elapsed, 2)}s\n");
+}
+
+// One build in a fresh copy of the sources. The hashes of its artifacts
+// must be those of the build before it.
+void Attempt(string tree, int attempt, ref Table hashes) {
+    CopySources(tree);
+    Check(tree, attempt);
+    let host = Inside(tree, "build/linux");
+    let seed = Inside(tree, "compiler/bootstrap/build/linux/program.o");
+    let elf = Combine(Report(), $"elf-{attempt}.txt");
+    let mut evidence = Vector<byte>();
+    Record(ref evidence, elf, in ["readelf", "-hSWrs", seed], tree);
+    Record(ref evidence, elf, in ["readelf", "--debug-dump=frames", seed], tree);
+    Record(ref evidence, elf, in ["readelf", "-lW", Inside(tree, "compiler/bootstrap/build/linux/program")], tree);
+    Record(ref evidence, elf, in ["readelf", "-SW", Combine(host, "compiler3.o")], tree);
+    foreach (name in ["compiler/bootstrap/build/linux/program.o", "build/linux/compiler2.o", "build/linux/compiler3.o",
+        "build/linux/stage2", "build/linux/stage3", "build/linux/slurb-0.1-linux-x86_64.tar.gz", "build/linux/slurbos",
+        "build/linux/programs.pak", "build/uefi/BOOTX64.EFI", "build/uefi/SlurbOS.iso"]) {
+        let digest = HashFile(Inside(tree, name.Copy()));
+        if (!hashes.Has(name.Copy())) { hashes.Set(name.Copy(), digest); }
+        // conformance: clean
+        else if (hashes.Or(name.Copy(), "") != digest) { fail Stop($"non-reproducible artifact {name}"); }
+    }
+}
+
+int Work() {
+    MakeFolders(Report());
+    let versions = Combine(Report(), "versions.txt");
+    let mut evidence = Vector<byte>();
+    Record(ref evidence, versions, in ["uname", "-a"], Root());
+    Record(ref evidence, versions, in ["nasm", "-v"], Root());
+    Record(ref evidence, versions, in ["ld", "-v"], Root());
+    Record(ref evidence, versions, in ["objcopy", "--version"], Root());
+    // Each build uses only what it makes itself: neither the compiler nor
+    // the driver of this tree.
+    SetVariable("SLURB_COMPILER", "");
+    SetVariable("SLURB", "");
+    let mut hashes = Table();
+    foreach (attempt in [1, 2]) {
+        let tree = TempFolder(TempRoot(), $"slurb-{attempt}-");
+        let done = try Attempt(tree, attempt, ref hashes);
+        RemoveTree(tree);
+        done.OrPropagate();
+    }
+    let mut lines = Vector<string>();
+    let names = hashes.Keys.Clone();
+    foreach (name in names) { lines.Add($"{hashes.Or(name.Copy(), "")}  {name}\n"); }
+    WriteText(Combine(Report(), "sha256.txt"), Join(in lines, ""));
+    Print($"Seed, compiler, hosted kernel and ISO match. Evidence in {Report()}\n");
+    return 0;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    if (Windows()) {
+        Complain("This check requires Linux x86-64.\n");
+        return 1;
+    }
+    let done = try Work();
+    return done catch (e) => Failed("clean", e);
+}

@@ -1,0 +1,186 @@
+module Rig;
+
+bool DesktopMenu(in Vector<int> picture) =>
+    (At(in picture, 311, 204) == 0x8766c && At(in picture, 725, 224) == 0xf5f8fb);
+bool DesktopEmpty(in Vector<int> picture) =>
+    (At(in picture, 12, 748) == 0xd6a65 && At(in picture, 865, 752) == 0x33455a && At(in picture, 512, 400) == 0x2f4f6f);
+bool DesktopFloating(in Vector<int> picture) =>
+    (At(in picture, 984, 17) == 0x3060a0 && At(in picture, 12, 748) == 0xd6a65);
+bool DesktopPair(in Vector<int> picture, int divider, bool first) =>
+    (At(in picture, divider, 360) == 0xb4c6d5 && At(in picture, 12, 0) == (first ? 0x28b9a4 : 0x647a8f) && At(in picture, 902, 0) == (first ? 0x647a8f : 0x28b9a4));
+bool DesktopKeymap(in Vector<int> picture, int index) =>
+    (At(in picture, 105, (((105 + 146) + (41 * index)) + 6)) == 0xd2edea && At(in picture, 790, 665) == 0xc6660 && At(in picture, 88, 110) == 0xf7f8fa);
+
+void DesktopSession(ref Guest g, bool second, bool systemDisk) {
+    let pages = systemDisk && !second ? "" : g.Command("pages");
+    if (systemDisk && !second) { g.Connect(); }
+    let opened = (systemDisk && !(second));
+    if (!(opened)) {
+        Expect(g.Command("cat keyboard.cfg") == $"cat keyboard.cfg\n{(second ? "SLK1-02" : "not found")}\n> ", "keyboard preference");
+    }
+    if ((second && systemDisk)) {
+        Expect(g.Command("startup") == "startup\nstarts in the shell\n> ", "startup preference");
+    }
+    let began = g.Mark();
+    if (!(opened)) {
+        g.Desktop();
+    }
+    g.Move(511, 383, 0); Timer.Sleep(180);
+    g.Move(512, 384, 0); Timer.Sleep(180);
+    g.Move(3, 3, 0); Timer.Sleep(180);
+    if (second) {
+        {
+            let mut shot = g.Look("return");
+            while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(107);
+        {
+            let mut shot = g.Look("remembered");
+            while (!(DesktopKeymap(in shot.Pixels, 2))) { g.Again(ref shot); }
+        }
+        g.Press(16);
+        {
+            let mut shot = g.Look("temporary");
+            while (!(DesktopKeymap(in shot.Pixels, 1))) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        {
+            let mut shot = g.Look("cancelled");
+            while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        {
+            let mut shot = g.Look("finished");
+            while (!(DesktopEmpty(in shot.Pixels))) { g.Again(ref shot); }
+        }
+        g.Press(27);
+        g.Leave();
+        Expect(g.Command("cat keyboard.cfg") == "cat keyboard.cfg\nSLK1-02\n> ", "keyboard preference");
+        Expect(g.Command("pages") == pages, "Desktop / pages");
+        g.Halt();
+        return;
+    }
+    {
+        let mut shot = g.Look("setup");
+        while (!(DesktopKeymap(in shot.Pixels, 0))) { g.Again(ref shot); }
+    }
+    g.Press(14);
+    g.Press(14);
+    {
+        let mut shot = g.Look("abnt2");
+        while (!(DesktopKeymap(in shot.Pixels, 2))) { g.Again(ref shot); }
+    }
+    g.Press(9);
+    g.Write("P'ao de a;[ucar");
+    let mut shot8 = g.Look("keyboard");
+    while (!(At(in shot8.Pixels, (81 + 476), (105 + 272)) == 0xc6660)) { g.Again(ref shot8); }
+    let typed = shot8.Pixels.Clone();
+    CheckClient(in typed, "keyboard");
+    g.Press(13);
+    {
+        let mut shot = g.Look("launcher");
+        while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(360, 524);
+    {
+        let mut shot = g.Look("keyboard-menu");
+        while (!(DesktopKeymap(in shot.Pixels, 2))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("launcher-again");
+        while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(49);
+    Await(g.Log, "studio ready\n", 40, began);
+    {
+        let mut shot = g.Look("drawing");
+        while (!(DesktopFloating(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("g");
+    {
+        let mut shot = g.Look("second");
+        while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(376, 479);
+    {
+        let mut shot = g.Look("beside");
+        while (!(DesktopMenu(in shot.Pixels) && At(in shot.Pixels, 315, 476) == 0xb756d)) { g.Again(ref shot); }
+    }
+    g.Click(519, 344);
+    let mut shot15 = g.Look("pair");
+    while (!((DesktopPair(in shot15.Pixels, 512, false) && Colours(in CubeArea(in shot15.Pixels), 300, 125) > 3))) { g.Again(ref shot15); }
+    let image = shot15.Pixels.Clone();
+    let home = CubeArea(in image);
+    g.Move(740, 355, 0); Timer.Sleep(180);
+    g.Move(740, 355, 1); Timer.Sleep(180);
+    g.Move(825, 420, 1); Timer.Sleep(180);
+    g.Move(825, 420, 0); Timer.Sleep(180);
+    g.Move(3, 3, 0); Timer.Sleep(180);
+    {
+        let mut shot = g.Look("turned");
+        while (!(DesktopPair(in shot.Pixels, 512, false) && RowsChanged(in CubeArea(in shot.Pixels), in home, 300) > 90)) { g.Again(ref shot); }
+    }
+    g.Ctrl("t");
+    {
+        let mut shot = g.Look("floating");
+        while (!(At(in shot.Pixels, 984, 17) == 0x6a7686 && At(in shot.Pixels, 166, 106) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Move(320, 116, 0); Timer.Sleep(180);
+    g.Move(320, 116, 1); Timer.Sleep(180);
+    g.Move(800, 140, 1); Timer.Sleep(180);
+    g.Move(1023, 170, 1); Timer.Sleep(180);
+    g.Move(1023, 170, 0); Timer.Sleep(180);
+    g.Move(3, 3, 0); Timer.Sleep(180);
+    {
+        let mut shot = g.Look("snapped");
+        while (!(DesktopPair(in shot.Pixels, 512, false))) { g.Again(ref shot); }
+    }
+    g.Ctrl("k");
+    {
+        let mut shot = g.Look("switch");
+        while (!(DesktopPair(in shot.Pixels, 512, true))) { g.Again(ref shot); }
+    }
+    g.Ctrl("k");
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("survivor");
+        while (!(DesktopFloating(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("empty");
+        while (!(DesktopEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Click(44, 751);
+    {
+        let mut shot = g.Look("reopen");
+        while (!(DesktopMenu(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(51);
+    {
+        let mut shot = g.Look("coffee");
+        while (!(At(in shot.Pixels, 85, 83) == 0x6a7686 && At(in shot.Pixels, 426, 323) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("one");
+        while (!(At(in shot.Pixels, 85, 83) == 0x3060a0)) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("ready");
+        while (!(DesktopEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("cat keyboard.cfg") == "cat keyboard.cfg\nSLK1-02\n> ", "keyboard preference");
+    if (opened) {
+        Expect(!Said(g.Log, 0).After(MarkText()).Before("desktop 0\n").Contains("> "), "prompt before desktop");
+        Expect(g.Command("startup") == "startup\nstarts in the desktop\n> ", "startup preference");
+        Expect(g.Command("startup shell") == "startup shell\nstarts in the shell\n> ", "startup preference");
+    } else {
+        Expect(g.Command("pages") == pages, "Desktop / pages");
+    }
+    g.Halt();
+}

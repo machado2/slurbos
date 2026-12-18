@@ -1,0 +1,103 @@
+module Host;
+extern "native" long CreateDesktopW(long name, long device, long settings, int flags, int access, long security);
+extern "native" int CloseDesktop(long desktop);
+extern "native" int EnumDesktopWindows(long desktop, long callback, long state);
+extern "native" long GetDlgItem(long owner, int id);
+extern "native" long SendMessageTimeoutW(long window, int message, long w, long l, int flags, int limit, long result);
+
+extern "native" int InspectDialog(long window, long state) {
+    unsafe {
+        let owner = (int*)state;
+        let id = (int*)(state + 4);
+        GetWindowThreadProcessId(window, state + 4);
+        if (*owner == *id && IsWindowVisible(window) != 0) {
+            let buffer = state + 16;
+            if (GetClassNameW(window, buffer, 48) == 6 && *((int*)buffer) == 0x00330023 &&
+                *((int*)(buffer + 4)) == 0x00370032 && *((int*)(buffer + 8)) == 0x00300037) {
+                *((long*)(state + 8)) = window;
+                return 0;
+            }
+        }
+        return 1;
+    }
+}
+
+long Editor(long parent, int depth) {
+    let mut child = NextWindow(parent, 0);
+    while (child != 0) {
+        if (WindowVisible(child)) {
+            if (WindowClass(child) == "Edit" && WindowClass(parent) == "ComboBox") { return child; }
+            if (depth > 0) {
+                let found = Editor(child, depth - 1);
+                if (found != 0) { return found; }
+            }
+        }
+        child = NextWindow(parent, child);
+    }
+    return 0;
+}
+
+void Dialog(string program, long desktop, string name, string mode, string path) {
+    let caption = mode == "save" ? "Save drawing" : mode == "export" ? "Export PNG" : "Open drawing";
+    let mut how = Launching(Parent(path));
+    how.Desktop = name; how.Silent = true;
+    let initial = mode == "open" ? Combine(Parent(path), "unselected.png") : path;
+    let mut child = Launch(in [program, "--chooser", mode, initial, path], ref how);
+    let until = Micros() + 18000000;
+    let state = Block(128);
+    let mut submitted = false;
+    while (!child.Poll()) {
+        if (Micros() > until) { fail Stop($"dialog timed out: {mode}"); }
+        Timer.Sleep(50);
+        if (submitted) { continue; }
+        let mut dialog: long = 0;
+        unsafe {
+            *((int*)state.Data) = how.Id;
+            *((long*)(state.Data + 8)) = 0;
+            let visit: native fn(long, long) -> int = InspectDialog;
+            EnumDesktopWindows(desktop, (long)visit, state.Data);
+            dialog = *((long*)(state.Data + 8));
+        }
+        if (dialog == 0 || WindowTitle(dialog) != caption) { continue; }
+        let id = mode == "cancel" ? 2 : 1;
+        let mut button: long = 0;
+        unsafe { button = GetDlgItem(dialog, id); }
+        if (button == 0) { continue; }
+        if (mode == "open") {
+            let edit = Editor(dialog, 8);
+            if (edit == 0) { continue; }
+            let value = Wide(path);
+            let result = Block(8);
+            unsafe {
+                if (SendMessageTimeoutW(edit, 12, 0, value.Data, 2, 2000, result.Data) == 0 ||
+                    *((long*)result.Data) == 0) { fail Stop("dialog filename"); }
+            }
+        }
+        submitted = PostTo(dialog, 273, (long)id, button);
+    }
+    if (!submitted || child.Wait(1000) != 0) { fail Stop($"dialog failed: {mode}"); }
+}
+
+void CheckDialogs(string program, long desktop, string name, string root) {
+    let path = Combine(root, "Ação 1.png");
+    WriteText(path, "unchanged");
+    Dialog(program, desktop, name, "open", path);
+    Dialog(program, desktop, name, "save", Combine(root, "São Paulo.sdraw"));
+    Dialog(program, desktop, name, "export", Combine(root, "Maré.png"));
+    Dialog(program, desktop, name, "cancel", path);
+    if (List(root).Count != 1 || Text(in ReadFile(path)) != "unchanged") { fail Stop("chooser changed files"); }
+}
+
+public void LaunchProbe(string program, in Vector<string> args) {
+    let root = Scratch("Slurb picker ");
+    let name = $"SlurbChooser_{ProcessId()}_{Micros()}";
+    let wide = Wide(name);
+    let mut desktop: long = 0;
+    unsafe { desktop = CreateDesktopW(wide.Data, 0, 0, 0, 195, 0); }
+    if (desktop == 0) { fail Stop("could not create private desktop"); }
+    let ran = try CheckDialogs(program, desktop, name, root);
+    unsafe { CloseDesktop(desktop); }
+    RemoveTree(root);
+    ran.OrPropagate();
+    Print("Passed Open, Save, Export and Cancel on a private desktop.\n");
+}

@@ -1,0 +1,78 @@
+// Shared checks for client surfaces rendered by Windows, Linux and SlurbOS.
+module Frames;
+import Host.Bytes;
+import Host.BytesAt;
+import Host.ReadFile;
+import Host.Cut;
+import Host.Sha256;
+import Host.Stop;
+
+void Expect(bool ok, string message) { if (!ok) { fail Stop(message); } }
+
+// A client frame: its size and the SHA-256 of its rows of red, green and
+// blue, omitting only the 12 x 12 resize grip owned by the compositor.
+class Frame {
+    public int Width;
+    public int Height;
+    public string Digest;
+    public Frame(int width, int height, string digest) { Width = width; Height = height; Digest = digest; }
+}
+
+// Every frame, in the order they are checked.
+public Vector<string> FrameNames() =>
+    ["order200", "tally200", "export200", "keyboard", "model", "initial", "tally", "order", "blank", "export"];
+
+Frame Known(string name) {
+    if (name == "order200") { return Frame(400, 360, "c6e8a0cdbfe976535e3286a167a19dbdd1c1c85208383eaf213369dcdfb8d383"); }
+    if (name == "tally200") { return Frame(300, 200, "4f1f292cef1b88e48f2c3554188bf6bdfbcd3467f6c1c769b3901513f2e84055"); }
+    if (name == "export200") { return Frame(1000, 680, "04b8176e60804f69cc3859dcf98465f28d62d79b8b7a7aa5fb6722593fc1fcd9"); }
+    if (name == "keyboard") { return Frame(864, 600, "e153a0ddd02a8cfd23b705e289d47c3ca1c68c2202d276855aeb133c1c5280b5"); }
+    if (name == "model") { return Frame(708, 504, "88fe6d87d861f6441fe6fcc2a5a250a6d8b326fb6abd1131480c2dc104fd2d51"); }
+    if (name == "initial") { return Frame(300, 200, "ed6497fe7c4d0b47fc4c3bfef62629a3b70e37450d528ad32a57c6a9c5d47656"); }
+    if (name == "tally") { return Frame(300, 200, "829621419b05537062d40c78170ab05f6deede96843acc10fd8e1b4dff20f16d"); }
+    if (name == "order") { return Frame(400, 360, "620af2970c49a31ece9588f10f34be6a459d058507f37c3747b7e3bf8bcaf354"); }
+    if (name == "blank") { return Frame(1000, 680, "2fa253a5ed0616add20f05c2885c429c4e4ba342fc4983ae5d6f0381924166f2"); }
+    if (name == "export") { return Frame(1000, 680, "0c0e672a5dec73ec8dccf0d4fcc68aa9ec7ba5ec90afa435966db0f2f35d5db3"); }
+    fail Stop($"no client frame named {name}");
+}
+
+public void GuestFrame(in Vector<int> pixels, string name, int x, int y) {
+    let frame = Known(name);
+    let mut rgb = Vector<byte>();
+    let mut j = 0;
+    while (j < frame.Height) {
+        let mut i = 0;
+        while (i < frame.Width) {
+            let colour = pixels[(y + j) * 1024 + x + i].Copy();
+            rgb.Add((byte)(colour >> 16)); rgb.Add((byte)(colour >> 8)); rgb.Add((byte)colour);
+            i += 1;
+        }
+        j += 1;
+    }
+    let found = Digest(in rgb, 0, frame.Width, frame.Height);
+    Expect(found == frame.Digest, $"{name}: expected {frame.Digest}, got {found}");
+}
+
+string Digest(in Vector<byte> rgb, int first, int width, int height) {
+    Expect(rgb.Count - first == width * height * 3, "unexpected frame size");
+    let mut result = Sha256();
+    let mut y = 0;
+    while (y < height) {
+        let count = y >= height - 12 ? width - 12 : width;
+        let row = first + y * width * 3;
+        result.Add(in Cut(in rgb, row, row + count * 3));
+        y += 1;
+    }
+    return result.Hex();
+}
+
+// A frame that a native client wrote as a binary PPM.
+public void NativeFrame(string name, string path) {
+    let frame = Known(name);
+    let data = ReadFile(path);
+    let head = Bytes($"P6\n{frame.Width} {frame.Height}\n255\n");
+    Expect(BytesAt(in data, 0, in head),
+           $"{path}: not a PPM of {frame.Width} x {frame.Height}");
+    let found = Digest(in data, head.Count, frame.Width, frame.Height);
+    Expect(found == frame.Digest, $"{path}: expected {frame.Digest}, got {found}");
+}

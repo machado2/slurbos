@@ -1,0 +1,85 @@
+module Display;
+import Host.Block;
+import Host.Conversation;
+import Host.Launching;
+import Host.Launch;
+import Host.AwareOfDpi;
+import Host.WindowOf;
+import Host.WindowOwner;
+import Host.ClientWidth;
+import Host.PostTo;
+import Host.Micros;
+import Check.Expect;
+
+extern "native" long GetDC(long window);
+extern "native" int ReleaseDC(long window, long dc);
+extern "native" int PrintWindow(long window, long dc, int flags);
+extern "native" long CreateCompatibleDC(long dc);
+extern "native" long CreateDIBSection(long dc, long info, int use, long pixels, long section, int offset);
+extern "native" long SelectObject(long dc, long object);
+extern "native" int DeleteObject(long object);
+extern "native" int DeleteDC(long dc);
+
+class View {
+    public Conversation Process;
+    long handle;
+    int id;
+    int buttons;
+    public View(string exe, string command) {
+        AwareOfDpi();
+        let mut how = Launching("");
+        how.Input = true; how.Output = true;
+        Process = Launch(in [exe], ref how);
+        id = how.Id; handle = 0; buttons = 0;
+        Process.SendText($"{command}\n");
+        let until = Micros() + 8000000;
+        while (handle == 0 || ClientWidth(handle) != 1024) {
+            Expect(Micros() < until && !Process.Poll(), $"no screen window for {id}");
+            Timer.Sleep(50);
+            handle = WindowOf(id, "SlurbOSScreen", "SlurbOS screen");
+        }
+    }
+    void Post(int message, long key, long data) {
+        Expect(WindowOwner(handle) == id && PostTo(handle, message, key, data), "screen input failed");
+    }
+    public mut void Pointer(int x, int y, int next) {
+        let changed = buttons ^ next;
+        let down = (changed & 1) != 0 ? 513 : (changed & 2) != 0 ? 516 : 519;
+        let message = changed == 0 ? 512 : (changed & next) != 0 ? down : down + 1;
+        buttons = next;
+        Post(message, (long)((next & 3) | ((next & 4) << 2)), (long)((y << 16) | x));
+    }
+    public mut void Key(int code) {
+        let keys = [2, 16, 6, 14, 127];
+        let mut i = 0;
+        while (i < keys.Count) {
+            if (code == keys[i]) { Post(256, (long)(i == 4 ? 46 : 37 + i), 1); return; }
+            i += 1;
+        }
+        if (code == 137) { Post(256, 16, 1); Post(258, 9, 1); Post(257, 16, 0xc0000001); }
+        else { Post(258, (long)code, 1); }
+    }
+    public Vector<int> Capture() {
+        Expect(WindowOwner(handle) == id, "window closed");
+        let mut pixels = Vector<int>();
+        pixels.Reserve(1024 * 768);
+        let info = Block(40);
+        let slot = Block(8);
+        unsafe {
+            let p = (int*)info.Data;
+            *p = 40; *(p + 1) = 1024; *(p + 2) = -768; *(p + 3) = 2097153;
+            let desktop = GetDC(0);
+            let memory = CreateCompatibleDC(desktop);
+            let bitmap = CreateDIBSection(desktop, info.Data, 0, slot.Data, 0, 0);
+            let previous = SelectObject(memory, bitmap);
+            let data = *((long*)slot.Data);
+            if (data != 0 && PrintWindow(handle, memory, 3) != 0) {
+                let mut i = 0;
+                while (i < 1024 * 768) { pixels.Add(*((int*)(data + 4 * i)) & 0xffffff); i += 1; }
+            }
+            SelectObject(memory, previous); DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(0, desktop);
+        }
+        Expect(pixels.Count == 1024 * 768, "cannot capture test window");
+        return pixels;
+    }
+}

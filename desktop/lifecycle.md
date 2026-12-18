@@ -70,8 +70,8 @@ The [exporter](../kernel/core/portable.slurb) copies the executable and recogniz
 The [kernel checks](../kernel/tests/permissions.slurb) exercise interruption at four publication boundaries, stale versions, private sections and sanitized export. The hosted tests check the command transcripts using immutable program twins. Only the guest runs new executable code from disk.
 
 ```sh
-python build.py --check offline_applications
-python kernel/tests/boot.py vmware --lifecycle --disk
+slurb run . --check offline_applications
+slurb run kernel/tests/boot vmware --lifecycle --disk
 ```
 
-The [two-boot test](../kernel/tests/lifecycle.py) creates a fresh scratch disk. It checks failed, interrupted and successful imports, rollback and a later edit, the loss of the development console's grants across a reboot, portable files, separate accounts, removal and explicit import after uninstall.
+The [two-boot test](../kernel/tests/boot/lifecycle.slurb) creates a fresh scratch disk. It checks failed, interrupted and successful imports, rollback and a later edit, the loss of the development console's grants across a reboot, portable files, separate accounts, removal and explicit import after uninstall.

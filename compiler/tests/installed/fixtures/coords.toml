@@ -1,0 +1,7 @@
+[package]
+name="coords"
+version="1"
+[[target]]
+name="coords"
+kind="dll"
+sources=["pair.slurb"]

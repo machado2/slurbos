@@ -1,0 +1,94 @@
+module Rig;
+import Speech.Decoder;
+import Speech.Channel;
+import Host.Windows;
+import Host.Leaf;
+import Host.Combine;
+import Host.Wire;
+import Host.Micros;
+
+string ReaderName(string folder) => Windows() ? $"slurb-reader-{Leaf(folder)}" : Combine(folder, "reader.sock");
+
+public string SpeechConfig(string folder) {
+    let name = ReaderName(folder);
+    let pipe = Windows() ? $"\\\\.\\pipe\\{name}" : name;
+    let first = "serial1.present = \"TRUE\"\nserial1.fileType = \"pipe\"\nserial1.pipe.endPoint = \"server\"\n";
+    let next = "serial1.pipe.clientApp = \"TRUE\"\nserial1.startConnected = \"TRUE\"\nserial1.yieldOnMsrRead = \"TRUE\"\n";
+    return $"{first}{next}serial1.fileName = \"{pipe}\"\n";
+}
+
+// COM2 may deliver several phrases in one read or split a frame over
+// several reads. Retain unread phrases, including the empty stop record.
+class SpeechLog {
+    Channel pipe;
+    Decoder decoder;
+    Vector<string> pending;
+    public SpeechLog(string folder) {
+        pipe = Channel(ReaderName(folder)); decoder = Decoder(); pending = Vector<string>();
+    }
+    mut void Receive(int limit) {
+        let data = pipe.Timed(limit);
+        foreach (phrase in decoder.Feed(in data)) { pending.Add(phrase.Copy()); }
+    }
+    public mut void Quiet() {
+        let until = After(1);
+        while (Micros() < until) {
+            Receive(100);
+            Expect(pending.Count == 0, "unexpected speech outside the opted-in period");
+        }
+    }
+    public mut void WaitForPhrase(string expected) {
+        let until = After(expected == "" ? 3 : 7);
+        while (Micros() < until) {
+            if (pending.Count == 0) { Receive(150); continue; }
+            let phrase = pending.RemoveAt(0);
+            if (expected == "") { Expect(phrase == "", "expected stop frame"); return; }
+            if (phrase.Contains(expected)) { return; }
+        }
+        fail Failure("AssertionError", $"missing COM2 speech for {expected}");
+    }
+    public mut void Spoken(ref Guest g, string label, string text) {
+        _ = Hear(ref g, label, text);
+        WaitForPhrase(text);
+    }
+}
+
+void SpeechSession(ref Guest g) {
+    let mut speech = SpeechLog(g.Vm.Folder.Copy());
+    g.Account();
+    _ = g.Command("write doc hello"); _ = g.Command("write keyboard.cfg SLK1-00");
+    g.ControlPause = 300; g.TypePause = 130;
+    g.Desktop(); AppMenu(ref g, "speech");
+    g.CtrlShift("r"); _ = Hear(ref g, "captions", "Apps.");
+    g.CtrlShift("d"); _ = Hear(ref g, "allow", "to allow");
+    g.Press(27); _ = Hear(ref g, "cancel", "cancelled"); speech.Quiet();
+    g.CtrlShift("d"); _ = Hear(ref g, "offer", "to allow");
+    g.Tap("y"); speech.Spoken(ref g, "on", "Speech enabled");
+    g.Tap("f"); speech.Spoken(ref g, "files", "doc");
+    g.Press(13); speech.Spoken(ref g, "text", "Document, editor");
+    g.CtrlShift("j"); speech.Spoken(ref g, "line", "hello");
+    g.CtrlShift("b"); speech.Spoken(ref g, "repeat", "hello");
+    g.CtrlShift("d"); _ = Hear(ref g, "off", "disconnected");
+    speech.WaitForPhrase("");
+    g.CtrlShift("j"); _ = Hear(ref g, "silent", "hello"); speech.Quiet();
+    g.CtrlShift("d"); _ = Hear(ref g, "again", "to allow");
+    g.Tap("y"); speech.Spoken(ref g, "reconnected", "Speech enabled");
+    g.Ctrl("g"); speech.Spoken(ref g, "apps", "F Files");
+    g.Tap("l");
+    let mut shot = g.Look("locked");
+    while (At(in shot.Pixels, 318, 220) != 0x09675f || CaptionArea(in shot.Pixels) != "") { g.Again(ref shot); }
+    speech.WaitForPhrase("");
+    g.CtrlShift("r"); _ = Hear(ref g, "protected", "Protected field");
+    g.CtrlShift("d"); g.Write("6102"); g.CtrlShift("b");
+    _ = Hear(ref g, "masked", "Protected field"); speech.Quiet();
+    g.Press(13);
+    shot = g.Look("unlocked");
+    while (At(in shot.Pixels, 318, 220) == 0x09675f || CaptionArea(in shot.Pixels) != "") { g.Again(ref shot); }
+    g.CtrlShift("r"); _ = Hear(ref g, "focus", "Document, editor");
+    g.CtrlShift("j"); _ = Hear(ref g, "still-silent", "hello"); speech.Quiet();
+    g.Ctrl("w"); _ = Hear(ref g, "back", "Files.");
+    g.Ctrl("w"); _ = Hear(ref g, "empty", "Control G");
+    g.Press(27); g.Leave(); g.Halt();
+    let log = Said(g.Log, 0);
+    foreach (word in ["6102", "5930", "Document, editor", "SLR1"]) { Expect(!log.Contains(word.Copy()), "private speech in COM1"); }
+}

@@ -1,0 +1,257 @@
+module Rig;
+import Models.Font;
+import Models.Canvas;
+
+bool PageTitle(in Vector<int> pixels, string name, bool dirty, string suffix) {
+    let mut expected = Canvas(324, 16, 0x3060a0);
+    expected.Write(in Font(), 0, 0, $"{dirty ? "* " : ""}Slurb Draw - {name}{suffix}", 0xffffff);
+    return expected.Pixels == Area(in pixels, 19, 343, 20, 36, 1);
+}
+
+bool PickEmpty(in Vector<int> p) => At(in p, 865, 752) == 0x33455a && At(in p, 512, 400) == 0x2f4f6f;
+bool PickerVisible(in Vector<int> p) =>
+    (At(in p, 154, 94) == 0x3060a0 && At(in p, 152, 130) == 0xf7f8fa) ||
+    (At(in p, 224, 147) == 0x3060a0 && At(in p, 222, 183) == 0xf7f8fa);
+
+Vector<int> Marks(in Vector<int> p, int y) => [At(in p, 363, y), At(in p, 480, y), At(in p, 582, y)];
+
+void PickConfirm(ref Guest g, string name, string output) {
+    g.Ctrl("a"); g.Write(name);
+    let mut shot = g.Look(output);
+    while (!PickerVisible(in shot.Pixels)) { g.Again(ref shot); }
+    g.Press(13);
+}
+
+void AppMenu(ref Guest g, string label) {
+    let mut shot = g.Look($"{label}-menu");
+    while (At(in shot.Pixels, 311, 204) != 0x08766c) { g.Again(ref shot); }
+}
+
+void PickStart(ref Guest g, string key) {
+    AppMenu(ref g, key);
+    g.Tap("1");
+    let mut shot = g.Look($"{key}-page");
+    while (!PageTitle(in shot.Pixels, "Untitled", false, "") || Marks(in shot.Pixels, 401) != [0xffffff, 0xffffff, 0xffffff]) {
+        g.Again(ref shot);
+    }
+}
+
+void ReopenDrawings(ref Guest g) {
+    Expect(g.Command("whoami").Contains("development console"), "unexpected user");
+    Expect(g.Command("ls Users/ana/Drawings").Contains("lake.sdraw"), "missing drawing");
+    _ = g.Command("cd Users/ana/Drawings");
+    let pages = g.Command("pages");
+    g.Connect();
+    foreach (name in ["lake.sdraw", "bank.sdraw", "coast.png", "coast.sdraw"]) {
+        let before = g.Mark();
+        g.Send($"studio {name}");
+        Await(g.Log, "studio opened drawing\nstudio ready\n", 60, before);
+        let mut shot = g.Look($"after-boot-{name}");
+        let expected = [0x183242, name == "lake.sdraw" ? 0xffffff : 0x183242,
+            name == "lake.sdraw" || name == "coast.sdraw" ? 0x183242 : 0xffffff];
+        while (Marks(in shot.Pixels, 417) != expected) { g.Again(ref shot); }
+        g.Ctrl("w");
+        Await(g.Log, "windows 0, studio 0\n> ", 30, before);
+        Expect(g.Command("pages") == pages, name.Copy());
+    }
+    g.Close();
+    g.Halt();
+}
+
+
+void PickerSession(ref Guest g) {
+    g.Limit = 50;
+    g.Account();
+    _ = g.Command("write keyboard.cfg SLK1-00");
+    let pages = g.Command("pages");
+    g.Desktop();
+    PickStart(ref g, "cancel");
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("initial");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("cancelled");
+        while (!(PageTitle(in shot.Pixels, "Untitled", false, ""))) { g.Again(ref shot); }
+    }
+    g.Ctrl("o");
+    {
+        let mut shot = g.Look("cancel-open");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Ctrl("k");
+    {
+        let mut shot = g.Look("cancel-focused");
+        while (!(PageTitle(in shot.Pixels, "Untitled", false, ""))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("cancel-end");
+        while (!(PickEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(!g.Command("ls").Contains("Drawings"), "ls");
+    Expect(pages == g.Command("pages"), "pages");
+    g.Desktop();
+    PickStart(ref g, "save");
+    g.Click(363, 401);
+    {
+        let mut shot = g.Look("stroke");
+        while (!(PageTitle(in shot.Pixels, "Untitled", true, "") && Marks(in shot.Pixels, 401) == [0x183242, 0xffffff, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("ask");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Write("lake");
+    g.Ctrl("k");
+    {
+        let mut shot = g.Look("back");
+        while (!(PageTitle(in shot.Pixels, "Untitled", true, ""))) { g.Again(ref shot); }
+    }
+    g.Click(480, 401);
+    {
+        let mut shot = g.Look("newer");
+        while (!(Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("k");
+    {
+        let mut shot = g.Look("return");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("saved-older");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("o");
+    {
+        let mut shot = g.Look("open");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("snapshot");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0xffffff, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Click(582, 401);
+    {
+        let mut shot = g.Look("other");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, "") && Marks(in shot.Pixels, 401) == [0x183242, 0xffffff, 0x183242])) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("published");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0xffffff, 0x183242])) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("first");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("conflict");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, " [File changed]"))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    {
+        let mut shot = g.Look("keep");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, ""))) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("again");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", true, " [File changed]"))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("copy");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    PickConfirm(ref g, "lake", "collision");
+    {
+        let mut shot = g.Look("refused");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    PickConfirm(ref g, "bank", "fresh");
+    {
+        let mut shot = g.Look("saved-copy");
+        while (!(PageTitle(in shot.Pixels, "bank.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("e");
+    {
+        let mut shot = g.Look("export");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    let prior = g.Mark();
+    PickConfirm(ref g, "coast", "output");
+    Await(g.Log, "studio exported png\n", 50, prior);
+    {
+        let mut shot = g.Look("png");
+        while (!(PageTitle(in shot.Pixels, "bank.sdraw", false, ""))) { g.Again(ref shot); }
+    }
+    g.Ctrl("o");
+    {
+        let mut shot = g.Look("reopen");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("original");
+        while (!(PageTitle(in shot.Pixels, "lake.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0xffffff, 0x183242])) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("preserved");
+        while (!(PageTitle(in shot.Pixels, "bank.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("o");
+    {
+        let mut shot = g.Look("import-picker");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(14);
+    g.Press(14);
+    g.Press(13);
+    {
+        let mut shot = g.Look("imported");
+        while (!(PageTitle(in shot.Pixels, "coast.png", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Click(582, 401);
+    {
+        let mut shot = g.Look("import-edit");
+        while (!(PageTitle(in shot.Pixels, "coast.png", true, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0x183242])) { g.Again(ref shot); }
+    }
+    g.Ctrl("s");
+    {
+        let mut shot = g.Look("import-destination");
+        while (!(PickerVisible(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(13);
+    {
+        let mut shot = g.Look("import-saved");
+        while (!(PageTitle(in shot.Pixels, "coast.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0x183242])) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("returned");
+        while (!(PageTitle(in shot.Pixels, "bank.sdraw", false, "") && Marks(in shot.Pixels, 401) == [0x183242, 0x183242, 0xffffff])) { g.Again(ref shot); }
+    }
+    g.Ctrl("w");
+    {
+        let mut shot = g.Look("quit");
+        while (!(PickEmpty(in shot.Pixels))) { g.Again(ref shot); }
+    }
+    g.Press(27);
+    g.Leave();
+    Expect(g.Command("ls Drawings").Contains("\nlake.sdraw\nbank.sdraw\ncoast.png\ncoast.sdraw\n"), "ls Drawings");
+    Expect(g.Command("permissions").Contains("no grants"), "permissions");
+    Expect(g.Command("pages") == pages, "pages");
+    g.Halt();
+}

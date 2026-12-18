@@ -1,0 +1,66 @@
+// Exercise the compiled desktop apps against local, disposable documents:
+//
+//     slurb run desktop/tests SUITE
+//
+// A suite builds what it needs with the driver, so the compiler must be
+// built first. The exit status is 1 when an expectation fails.
+module DesktopTests;
+import Host.Complain;
+import Host.Join;
+import Checks.Reason;
+import StorageSuite.Storage;
+import PreviewSuite.Preview;
+import PreviewSuite.Keyboard;
+import PreviewSuite.Lifetime;
+import PreviewSuite.PanelChecks;
+import PreviewSuite.Presentation;
+import PreviewSuite.Measure;
+import NativeSuite.TextInput;
+import NativeSuite.Accessibility;
+import NativeSuite.Chooser;
+import NativeSuite.Native;
+
+Vector<string> Suites() => ["chooser", "storage", "preview", "lifetime", "native", "input", "access", "measure",
+    "keyboard", "panels", "presentation", "guides"];
+
+string Usage() => $"usage: tests [-h] {{{Join(in Suites(), ",")}}}\n";
+
+void Suite(string name) {
+    if (name == "chooser") { Chooser(); }
+    else if (name == "storage") { Storage(); }
+    else if (name == "preview") { Preview(); }
+    else if (name == "lifetime") { Lifetime(); }
+    else if (name == "native") { Native(); }
+    else if (name == "input") { TextInput(); }
+    else if (name == "access") { Accessibility(); }
+    else if (name == "measure") { Measure(); }
+    else if (name == "keyboard") { Keyboard(); }
+    else if (name == "panels") { PanelChecks(); }
+    else if (name == "guides") { Guides(); }
+    else { Presentation(); }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count == 1 && (args[0] == "-h" || args[0] == "--help")) {
+        Print($"{Usage()}\nExercise the compiled desktop apps against local, disposable documents.\n");
+        return 0;
+    }
+    if (args.Count != 1) {
+        Complain($"{Usage()}tests: error: expected one suite\n");
+        return 2;
+    }
+    let mut known = false;
+    foreach (name in Suites()) { if (name == args[0]) { known = true; } }
+    if (!known) {
+        Complain($"{Usage()}tests: error: argument suite: invalid choice: '{args[0]}' (choose from {Join(in Suites(), ", ")})\n");
+        return 2;
+    }
+    let done = try Suite(args[0].Copy());
+    let mut status = 0;
+    done catch (e) => {
+        Complain($"{args[0]}: {Reason(e)}\n");
+        status = 1;
+    };
+    return status;
+}

@@ -1,1 +1,1 @@
-@python "%~dp0slurb.py" %*
+@"%~dp0..\..\build\windows\slurb.exe" %*

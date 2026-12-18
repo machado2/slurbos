@@ -1,0 +1,204 @@
+// Drive two packaged Slurb Draw processes with the same disposable document.
+module Editors;
+import Host.Bytes;
+import Host.Join;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Stem;
+import Host.Sorted;
+import Host.Sort;
+import Host.Exists;
+import Host.CreateFolder;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.Micros;
+import Host.Conversation;
+import Checks.Failed;
+import Checks.Expect;
+import Checks.Record;
+import Checks.Picture;
+import Checks.Drawing;
+import Checks.ReadDrawing;
+import Checks.Fixture;
+import Checks.Repeated;
+import Checks.Size;
+import Windowed.App;
+import Windowed.Opened;
+
+// The files of a folder with their sizes, for a failure message.
+string Files(string folder) {
+    let mut entries = Vector<string>();
+    foreach (name in Sorted(folder)) { entries.Add($"('{name}', {Size(Combine(folder, name.Copy()))})"); }
+    return Join(in ["[", Join(in entries, ", "), "]"], "");
+}
+
+string State(ref App a, ref App b, string folder) =>
+    $"first='{a.Title()}' width={a.WidthText()}, second='{b.Title()}' width={b.WidthText()}, files={Files(folder)}";
+
+// Wait until both windows have the titles asked for. An empty title
+// asks nothing of its window.
+void Until(ref App a, ref App b, in Vector<string> titles, string description, string folder) {
+    let end = Micros() + 15000000;
+    while (Micros() < end) {
+        if ((titles[0] == "" || a.Title() == titles[0]) && (titles[1] == "" || b.Title() == titles[1])) { return; }
+        Timer.Sleep(50);
+    }
+    fail Failed($"Timed out waiting for {description} ({State(ref a, ref b, folder)})");
+}
+
+// Where a 300 x 250 drawing is not white: one byte for each pixel.
+Vector<byte> Dots(string path) {
+    let drawing = ReadDrawing(path);
+    Expect(drawing.Page.Width == 300 && drawing.Page.Height == 250, $"{path}: not 300 x 250");
+    let mut marked = Vector<byte>();
+    marked.Reserve(75000);
+    let mut i = 0;
+    while (i < 75000) {
+        let white = drawing.Page.Pixels[3 * i] == 255 && drawing.Page.Pixels[3 * i + 1] == 255 && drawing.Page.Pixels[3 * i + 2] == 255;
+        marked.Add((byte)(white ? 0 : 1));
+        i += 1;
+    }
+    return marked;
+}
+
+int Marked(in Vector<byte> dots) {
+    let mut count = 0;
+    foreach (dot in dots) { count += (int)dot; }
+    return count;
+}
+
+// Whether every dot of the first that the second lacks is left of the
+// middle (side -1), right of it (side 1) or absent (side 0).
+bool Extra(in Vector<byte> first, in Vector<byte> second, int side) {
+    let mut i = 0;
+    while (i < first.Count) {
+        if (first[i] == 1 && second[i] == 0) {
+            let x = i % 300;
+            if (side == 0 || (side < 0 && x >= 150) || (side > 0 && x <= 150)) { return false; }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+bool Apart(in Vector<byte> first, in Vector<byte> second) {
+    let mut i = 0;
+    while (i < first.Count) {
+        if (first[i] == 1 && second[i] == 1) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The paths of one run.
+class Places {
+    public string Folder;
+    public string Page;
+    public string Suggested;
+    public string Duplicate;
+    public Places(string folder, bool occupied) {
+        Folder = folder;
+        Page = Combine(folder, $"Duas versões {Leaf(Parent(folder))}.sdraw");
+        Suggested = Combine(folder, $"{Stem(Page)} copy.sdraw");
+        Duplicate = occupied ? Combine(folder, "mine.sdraw") : Suggested;
+    }
+}
+
+// The edits of both windows. The result is the dots of the copy as it
+// was first saved.
+Vector<byte> Edits(ref App a, ref App b, in Places at, bool occupied, in Vector<byte> original) {
+    let folder = at.Folder.Copy();
+    let base = $"Slurb Draw - {Leaf(at.Page)}";
+    let other = $"Slurb Draw - {Leaf(at.Duplicate)}";
+    let unsaved = $"* {base}";
+    Expect(a.Title() == base && b.Title() == base, $"unexpected titles ({State(ref a, ref b, folder)})");
+    a.Click(555, 360);
+    b.Click(640, 320);
+    // Wait for the editor's clean state after publication. A mounted
+    // filesystem may briefly hide the name during a replacement.
+    Until(ref a, ref b, in [unsaved.Copy(), unsaved.Copy()], "both dirty indicators", folder);
+    a.ClickFromRight(56, 30);  // Save
+    Until(ref a, ref b, in [base.Copy(), ""], "the first save", folder);
+    let first = ReadFile(at.Page);
+    Expect(first != original, "the first save changed nothing");
+    let changed = $"* {base} [File changed]";
+    b.ClickFromRight(56, 30);
+    Until(ref a, ref b, in ["", changed.Copy()], "the conflict prompt", folder);
+    b.Key(27);
+    Until(ref a, ref b, in ["", unsaved.Copy()], "dismissing the conflict", folder);
+    Expect(!Exists(at.Duplicate) && b.Title() == unsaved && a.Title() == base, $"Escape did not keep both windows ({State(ref a, ref b, folder)})");
+    // The next mark proves that Escape really returned to the canvas.
+    // If the dialog still owned focus this click would do nothing.
+    b.Click(615, 395);
+    b.ClickFromRight(56, 30);
+    Until(ref a, ref b, in ["", changed.Copy()], "the second conflict", folder);
+    b.Key(13);
+    if (occupied) {
+        // Reject the existing name, keep the suggested stem selected
+        // and accept replacement text in the same dialog.
+        Until(ref a, ref b, in ["", $"* {base} [Save As]"], "the occupied name", folder);
+        b.Type("mine");
+        b.Key(13);
+    }
+    Until(ref a, ref b, in ["", other.Copy()], "a completed Save As with the new title", folder);
+    Expect(a.Title() == base, $"the first window changed its title ({State(ref a, ref b, folder)})");
+    let second = ReadFile(at.Duplicate);
+    Expect(second != first && second != original, "the copy does not hold the second edit");
+    let before = Dots(at.Duplicate);
+    b.Click(575, 375);
+    Until(ref a, ref b, in ["", $"* {other}"], "the unsaved edit in the copy", folder);
+    b.ClickFromRight(56, 30);
+    Until(ref a, ref b, in ["", other.Copy()], "saving an edit in the copy", folder);
+    Expect(ReadFile(at.Duplicate) != second, "the edit of the copy was not saved");
+    a.Close();
+    b.Close();
+    Expect(ReadFile(at.Page) == first, "the original changed after its save");
+    return before;
+}
+
+void ConflictingSave(string exe, string folder, bool occupied) {
+    Expect(CreateFolder(folder), $"{folder}: cannot create the folder");
+    let at = Places(folder, occupied);
+    let previous = Fixture(2, 1, in Repeated(in [(byte)33, 131, 190], 2));
+    if (occupied) { WriteFile(at.Suggested, in previous); }
+    let original = Fixture(300, 250, in Repeated(in [(byte)255], 300 * 250 * 3));
+    WriteFile(at.Page, in original);
+    let mut none = Vector<long>();
+    let mut a = Opened(exe, at.Page, "", in none);
+    none.Add(a.Handle);
+    let mut b = Opened(exe, at.Page, "", in none);
+    let before = Edits(ref a, ref b, in at, occupied, in original);
+    let left = Dots(at.Page);
+    let right = Dots(at.Duplicate);
+    let count = Marked(in left);
+    // The copy holds the second window's marks and nothing of the first's.
+    Expect(count > 0 && Marked(in before) == 2 * count && Extra(in before, in right, 0) && Marked(in right) > Marked(in before),
+           $"unexpected marks: {count}, {Marked(in before)}, {Marked(in right)}");
+    Expect(Marked(in right) == 3 * count && Apart(in left, in right), "the copy shares marks with the original");
+    let blank = Repeated(in [(byte)0], 75000);
+    Expect(Extra(in left, in blank, -1) && Extra(in before, in blank, 1) && Extra(in right, in before, -1),
+           "the marks are not where they were made");
+    let mut expected = [Leaf(at.Page), Leaf(at.Duplicate), Leaf(at.Suggested)];
+    if (!occupied) { expected = [Leaf(at.Page), Leaf(at.Duplicate)]; }
+    Expect(Join(in Sorted(folder), "\n") == Join(in Ordered(in expected), "\n"), $"unexpected files: {Files(folder)}");
+    if (occupied) {
+        Expect(ReadFile(at.Suggested) == previous, "the existing copy changed");
+        Print("Packaged Draw kept the existing copy and accepted a typed alternative.\n");
+    } else {
+        Print("Packaged Draw preserved both edits, updated its title and saved to the copy.\n");
+    }
+}
+
+Vector<string> Ordered(in Vector<string> names) {
+    let mut sorted = names.Clone();
+    Sort(ref sorted);
+    return sorted;
+}
+
+// A save over a document that the other window changed, with the name
+// of the suggested copy free and then taken.
+public void TwoEditors(string exe, string folder) {
+    ConflictingSave(exe, folder, false);
+    ConflictingSave(exe, $"{folder} occupied", true);
+}

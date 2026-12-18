@@ -1,0 +1,68 @@
+// Programs started by the desktop checks: variables of the environment
+// set for them alone, and what they print.
+module Checks;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Outcome;
+import Host.Capture;
+import Host.Scratch;
+import Host.RemoveTree;
+import Host.TempFolder;
+import Host.Join;
+import Host.Combine;
+import Host.Run;
+import Host.Expired;
+import Host.ReadFile;
+
+// Variables changed for the programs started next. Restore puts every
+// one back as it was.
+public class Setting {
+    Vector<string> names;
+    Vector<string> before;
+    public Setting() { names = Vector<string>(); before = Vector<string>(); }
+    // An empty value removes the variable.
+    public mut void Set(string name, string value) {
+        names.Add(name);
+        before.Add(Variable(name));
+        SetVariable(name, value);
+    }
+    public mut void Restore() {
+        let mut i = names.Count - 1;
+        while (i >= 0) {
+            SetVariable(names[i].Copy(), before[i].Copy());
+            i -= 1;
+        }
+        names = Vector<string>();
+        before = Vector<string>();
+    }
+}
+
+// Run a program that must succeed within its seconds and keep what it
+// writes to both streams.
+public Outcome Captured(in Vector<string> command, string folder, int seconds) {
+    let ran = Capture(in command, folder, in Empty(), seconds * 1000);
+    Expect(!ran.Expired(), $"{Join(in command, " ")} took longer than {seconds} s");
+    Expect(ran.Status == 0, $"{Join(in command, " ")} exited with {ran.Status}: {ran.Complained()}");
+    return ran;
+}
+
+// The same with its errors left on this program's error stream. The
+// result is what it printed.
+public Vector<byte> Printed(in Vector<string> command, string folder, int seconds) {
+    let work = Scratch("printed-");
+    let said = Combine(work, "out");
+    let ran = try Run(in command, folder, "", said, "", seconds * 1000);
+    let status = ran catch (e) => {
+        RemoveTree(work);
+        fail e;
+    };
+    let output = ReadFile(said);
+    RemoveTree(work);
+    Expect(status != Expired(), $"{Join(in command, " ")} took longer than {seconds} s");
+    Expect(status == 0, $"{Join(in command, " ")} exited with {status}");
+    return output;
+}
+
+// A new folder of this program's own under a parent, for the length of
+// one check.
+public string Workplace(string parent) => TempFolder(parent, "tmp");

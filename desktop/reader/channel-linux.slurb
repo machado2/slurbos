@@ -1,0 +1,35 @@
+module Speech;
+import Host.Wire;
+import Host.ConnectLocal;
+import Host.Stop;
+import Host.Micros;
+
+void ConnectReader(string path, ref Vector<Wire> sockets) { sockets.Add(ConnectLocal(path)); }
+
+Wire OpenChannel(string path) {
+    let until = Micros() + 10000000;
+    while (Micros() < until) {
+        let mut sockets = Vector<Wire>();
+        let attempt = try ConnectReader(path, ref sockets);
+        attempt catch (e) => { Timer.Sleep(200); };
+        if (sockets.Count > 0) { return sockets.RemoveAt(0); }
+    }
+    fail Stop("cannot connect to local reader socket");
+}
+
+public class Channel {
+    Wire socket;
+    public Channel(string path) { socket = OpenChannel(path); }
+    public mut Vector<byte> Timed(int milliseconds) {
+        let data = socket.Receive(4096, milliseconds);
+        if (socket.Ended) { fail Stop("reader socket closed"); }
+        return data;
+    }
+    public mut Vector<byte> Next() {
+        while (!socket.Ended) {
+            let data = socket.Receive(4096, 1000);
+            if (data.Count > 0) { return data; }
+        }
+        return Vector<byte>();
+    }
+}

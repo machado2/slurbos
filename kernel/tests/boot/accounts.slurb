@@ -1,0 +1,161 @@
+// Accounts and approvals on a disposable disk across three VMware boots.
+module Boot;
+import Rig.Failure;
+import Rig.Machine;
+import Rig.Quoted;
+import Rig.MarkText;
+import Rig.Size;
+import Rig.Await;
+import Rig.SaidUnix;
+import Host.Bytes;
+import Host.List;
+import Host.Exists;
+import Host.RemoveFile;
+import Host.FindBytes;
+import Host.ReadAt;
+import Host.PutAll;
+
+// Which of the wanted byte strings a file holds. The file is read in
+// pieces that overlap by more than the longest of them.
+Vector<bool> HeldIn(string path, in Vector<string> wanted) {
+    let mut held = Vector<bool>();
+    let mut keys = Vector<Vector<byte>>();
+    foreach (text in wanted) {
+        held.Add(false);
+        keys.Add(Bytes(text.Copy()));
+    }
+    let piece = 4194304;
+    let overlap = 64;
+    let mut offset: long = 0;
+    let mut tail = Vector<byte>();
+    while (true) {
+        let read = ReadAt(path, offset, piece);
+        if (read.Count == 0) { break; }
+        let mut data = tail.Clone();
+        PutAll(ref data, in read);
+        let mut i = 0;
+        while (i < keys.Count) {
+            if (!held[i].Copy() && FindBytes(in data, in keys[i], 0) >= 0) { held.Set(i, true); }
+            i += 1;
+        }
+        tail = Vector<byte>();
+        let first = data.Count > overlap ? data.Count - overlap : 0;
+        let mut k = first;
+        while (k < data.Count) { tail.Add(data[k].Copy()); k += 1; }
+        offset += (long)read.Count;
+        if (read.Count < piece) { break; }
+    }
+    return held;
+}
+
+// The shell of the accounts session: a line, the codes it asks for and
+// the end of its reply.
+class Accounts {
+    Machine vm;
+    string log;
+    public Accounts(Machine machine) { log = machine.SerialLog(); vm = machine; }
+    // Send a line and answer each prompt with its code. The codes come
+    // as prompt and code, in turn.
+    public string Run(string line, in Vector<string> codes) {
+        let offset = Size(log);
+        vm.Send(line);
+        let mut i = 0;
+        while (i + 1 < codes.Count) {
+            Await(log, codes[i].Copy(), 20, offset);
+            vm.Send(codes[i + 1].Copy());
+            i += 2;
+        }
+        Await(log, line == "halt" ? "halted\n" : "\n> ", 60, offset);
+        let reply = SaidUnix(log, offset);
+        i = 1;
+        while (i < codes.Count) {
+            if (reply.Contains(codes[i])) { fail Failure("AssertionError", Quoted(reply)); }
+            i += 2;
+        }
+        return reply;
+    }
+    public void Coded(string line, in Vector<string> codes, string expected) {
+        let reply = Run(line, in codes);
+        let ending = expected == "" ? "\n> " : $"\n{expected}\n> ";
+        if (!reply.EndsWith(ending)) {
+            fail Failure("AssertionError", $"({Quoted(line)}, {Quoted(reply)}, {Quoted(expected)})");
+        }
+    }
+    public void Command(string line, string expected) { Coded(line, in Vector<string>(), expected); }
+    public void Add(string line, string code, string expected) {
+        Coded(line, in ["Code: ", code, "Repeat code: ", code], expected);
+    }
+    public void Login(string name, string code, bool works) {
+        Coded($"login {name}", in ["Code: ", code], works ? $"signed in as {name}" : "sign-in failed");
+    }
+    public void Password(string line, string current, string next) {
+        Coded(line, in ["Your current code: ", current, "New code: ", next, "Repeat code: ", next], "code changed");
+    }
+}
+
+void AccountsSession(in Machine vm, int boot) {
+    let ready = boot == 0 ? "> " : (boot == 1 ? "locked, use users or login NAME\n> " :
+        "accounts from another machine, the operator must sign in\n> ");
+    Await(vm.SerialLog(), $"{MarkText()}{ready}", 150, 0);
+    let shell = Accounts(vm.Clone());
+    let none = Vector<string>();
+    if (boot == 0) {
+        _ = shell.Run("mkdir Apps", in none);
+        _ = shell.Run("install reader Apps/reader", in none);
+        shell.Add("setowner op", "operator-one", "operator account saved");
+        shell.Add("adduser ana", "first-ana", "account saved");
+        shell.Command("lock", "locked");
+        shell.Login("ana", "first-ana", true);
+        shell.Command("write page salad", "");
+        shell.Command("write other plain", "");
+        shell.Command("allow read /Apps/reader page", "read access saved");
+        shell.Command("allow edit /Apps/reader other", "edit access saved");
+        shell.Command("revoke /Apps/reader other", "access revoked");
+        shell.Password("passwd", "first-ana", "second-ana");
+    } else if (boot == 1) {
+        shell.Command("whoami", "locked");
+        shell.Command("cat Users/ana/page", "locked, use users or login NAME");
+        shell.Command("users", "op (operator)\nana");
+        shell.Login("ana", "first-ana", false);
+        shell.Login("ana", "second-ana", true);
+        shell.Command("permissions", "Apps/reader read Users/ana/page [saved]");
+        shell.Command("launch read /Apps/reader page", "salad");
+        shell.Command("launch read /Apps/reader other", "access denied");
+        // A rename is saved by the time the next prompt appears.
+        shell.Command("mv page renamed", "");
+        shell.Command("logout", "signed out");
+        shell.Login("ana", "second-ana", true);
+        shell.Command("launch read /Apps/reader renamed", "salad");
+    } else {
+        shell.Login("ana", "second-ana", false);
+        shell.Coded("login op", in ["Code: ", "operator-one"], "signed in as op\nother accounts need a new code, use passwd NAME");
+        shell.Command("users", "op (operator)\nana (needs a new code)");
+        shell.Password("passwd ana", "operator-one", "third-ana");
+        shell.Command("lock", "locked");
+        shell.Login("ana", "third-ana", true);
+        shell.Command("permissions", "no grants");
+        shell.Command("launch read /Apps/reader renamed", "access denied");
+        shell.Command("cat renamed", "salad");
+    }
+    _ = shell.Run("halt", in none);
+    Print($"Saved account checks passed on boot {boot + 1} in {vm.Folder}\n");
+}
+
+// No code reaches the disk. The last boot gets firmware without the
+// secret, as if the disk had moved to another machine.
+void AccountsBetween(in Machine vm, int boot) {
+    let mut media = Vector<string>();
+    foreach (name in List(vm.Folder.Copy())) {
+        if (name.EndsWith("-flat.vmdk")) { media.Add(name.Copy()); }
+    }
+    if (media.Count != 1) { fail Failure("ValueError", $"{media.Count} disks in {vm.Folder}"); }
+    let wanted = ["operator-one", "first-ana", "second-ana", "third-ana", "SLA1", "SLG1"];
+    let held = HeldIn(vm.Place(media[0].Copy()), in wanted);
+    let mut i = 0;
+    while (i < 4) {
+        if (held[i].Copy()) { fail Failure("AssertionError", Quoted(wanted[i].Copy())); }
+        i += 1;
+    }
+    if (!held[4].Copy() || !held[5].Copy()) { fail Failure("AssertionError", ""); }
+    if (boot == 1) { RemoveFile(vm.Place("nvram")); }
+}

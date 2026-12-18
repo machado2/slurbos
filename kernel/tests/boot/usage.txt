@@ -1,0 +1,11 @@
+usage: boot [-h] [--iso ISO] [--extra] [--lifecycle] [--accounts]
+            [--startup] [--system] [--offline] [--repl] [--screen]
+            [--paint] [--form] [--preferences] [--modal] [--terminal]
+            [--recovery] [--speech] [--picker] [--enlargement]
+            [--notifications] [--reader] [--installed] [--desk] [--signin]
+            [--desktop] [--workspace] [--preview] [--clients]
+            [--permissions] [--studio] [--draw] [--windows] [--interpreter]
+            [--swap-only] [--disk] [--interrupt] [--smp [{2,4,8}]]
+            [--memory {256,1024,3072,5120}] [--disk-mib {16,64,128,256}]
+            {vmware,virtualbox}
+       boot --self-test

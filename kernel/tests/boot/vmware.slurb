@@ -1,0 +1,171 @@
+// A VMware machine for one session: its folder, its configuration and
+// the new disks that belong to it.
+module Rig;
+import Media.SwapMarker;
+import Media.Descriptor;
+import Media.VolumeStartSector;
+import Media.VolumeLength;
+import Media.Create;
+import Host.Under;
+import Host.HostError;
+import Host.Combine;
+import Host.Exists;
+import Host.ReadFile;
+import Host.Bytes;
+import Host.Text;
+import Host.Append;
+import Host.PutAll;
+import Host.BytesAt;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.CopyFile;
+import Host.CreateSized;
+import Host.WriteAt;
+import Host.PutZeros;
+import Host.Pattern;
+import Host.Found;
+import Host.Number;
+
+// VMware's VNC server listens here, on this machine only.
+public int VncPort() => 5973;
+
+public int PagingSlots() => 4096;
+
+string ReferenceMachine() => Under("kernel/image/SlurbOS.vmx");
+
+// The memory of the reference machine in MiB.
+public int ReferenceMemory() {
+    let pattern = Pattern("memsize = \"(\\d+)\"", "");
+    let text = Text(in ReadFile(ReferenceMachine()));
+    let found = pattern.Search(text, 0);
+    if (!found.Matched) { fail Failure("AssertionError", "the reference machine has no memory size"); }
+    return (int)Number(found.Text(1));
+}
+
+// What a VMware session needs of its machine.
+public class Plan {
+    // The name of the session, or nothing for the reference one.
+    public string Extra;
+    // Whether a disk is attached, and its size in MiB.
+    public bool Disk;
+    public int DiskMib;
+    // The number of processors, or 0 for the one of the reference machine.
+    public int Smp;
+    // A disk that holds only swap.
+    public bool Paging;
+    public bool Interrupt;
+    // A system disk with this kernel takes the place of the ISO.
+    public bool System;
+    public Vector<byte> Kernel;
+    public int Memory;
+    // More lines for the machine file.
+    public string Additions;
+    public Plan() {
+        Extra = ""; Disk = false; DiskMib = 128; Smp = 0; Paging = false; Interrupt = false;
+        System = false; Kernel = Vector<byte>(); Memory = ReferenceMemory(); Additions = "";
+    }
+}
+
+// Sessions whose pointer input arrives through the built-in VNC server.
+bool UsesVnc(string extra) {
+    foreach (name in ["paint", "form", "windows", "draw", "studio", "permissions", "clients", "workspace", "preview",
+        "desktop", "signin", "desk", "installed", "reader", "speech", "notifications", "picker", "enlargement",
+        "terminal", "modal", "recovery", "preferences"]) {
+        if (name == extra) { return true; }
+    }
+    return false;
+}
+
+void AppendText(string path, string more) {
+    let mut data = ReadFile(path);
+    Append(ref data, more);
+    WriteFile(path, in data);
+}
+
+// A new swap-only primary master. An existing disk is never opened.
+void PagingDisk(string folder) {
+    let sectors: long = (long)(PagingSlots() * 8 + 2048);
+    let flat = Combine(folder, "paging-flat.vmdk");
+    let mut head = Bytes("SlurbOS paging disk v1");
+    let pad = 64 - head.Count;
+    PutZeros(ref head, pad);
+    PutAll(ref head, in SwapMarker(1, PagingSlots()));
+    CreateSized(flat, sectors * 512);
+    WriteAt(flat, 0, in head);
+    let descriptor = Combine(folder, "paging.vmdk");
+    if (Exists(descriptor)) { fail HostError.File(descriptor); }
+    WriteText(descriptor, Descriptor("paging-flat.vmdk", sectors));
+}
+
+// Private test media only. An existing disk path is never accepted or reused.
+void ScratchDisk(string folder, string vmx, int mib) {
+    let mut sectors: long = (long)mib * 2048;
+    let mut first = Bytes("SlurbOS scratch disk v3");
+    first.Add((byte)0);
+    if (mib != 16) {
+        // Extra sectors are explicitly assigned to encrypted paging.
+        first = VolumeStartSector(mib, false);
+        sectors = VolumeLength(mib);
+    }
+    let flat = Combine(folder, "scratch-flat.vmdk");
+    CreateSized(flat, sectors * 512);
+    WriteAt(flat, 0, in first);
+    let descriptor = Combine(folder, "scratch.vmdk");
+    if (Exists(descriptor)) { fail HostError.File(descriptor); }
+    WriteText(descriptor, Descriptor("scratch-flat.vmdk", sectors));
+    AppendText(vmx, "\nide0:0.present = \"TRUE\"\nide0:0.fileName = \"scratch.vmdk\"\n");
+}
+
+string Swapped(string text, string from, string to) {
+    let data = Bytes(text);
+    let wanted = Bytes(from);
+    let mut out = Vector<byte>();
+    let mut at = 0;
+    while (at < data.Count) {
+        if (BytesAt(in data, at, in wanted)) {
+            Append(ref out, to);
+            at += wanted.Count;
+        } else {
+            out.Add(data[at].Copy());
+            at += 1;
+        }
+    }
+    return Text(in out);
+}
+
+// Write the machine file and the disks of a session into its folder.
+public Machine Prepare(string folder, in Plan plan) {
+    let runner = Binary("vmrun", "VMware/VMware Workstation");
+    let cli = Binary("vmcli", "VMware/VMware Workstation");
+    if (runner == "") { fail Failure("FileNotFoundError", "vmrun"); }
+    if (cli == "") { fail Failure("FileNotFoundError", "vmcli"); }
+    let vmx = Combine(folder, "SlurbOS.vmx");
+    if (plan.System) {
+        // The kernel and the volume share one disk. No optical drive.
+        // The desktop session's disk is installed to open the desktop.
+        Create(folder, in plan.Kernel, plan.DiskMib, plan.Extra == "desktop");
+    } else {
+        CopyFile(ReferenceMachine(), vmx);
+    }
+    let memory = Pattern("memsize = \"[0-9]+\"", "");
+    let mut config = memory.Replace(Text(in ReadFile(vmx)), $"memsize = \"{plan.Memory}\"");
+    if (UsesVnc(plan.Extra.Copy())) {
+        config = $"{config}RemoteDisplay.vnc.enabled = \"TRUE\"\nRemoteDisplay.vnc.port = \"{VncPort()}\"\nRemoteDisplay.vnc.ip = \"127.0.0.1\"\n";
+    }
+    config = $"{config}{plan.Additions}";
+    WriteText(vmx, config);
+    if (plan.Smp != 0) {
+        config = Swapped(config, "numvcpus = \"1\"", $"numvcpus = \"{plan.Smp}\"");
+        WriteText(vmx, $"{config}\ncpuid.coresPerSocket = \"{plan.Smp}\"\n");
+    }
+    if (plan.Paging) {
+        PagingDisk(folder);
+        AppendText(vmx, "\nide0:0.present = \"TRUE\"\nide0:0.fileName = \"paging.vmdk\"\n");
+    }
+    if (plan.Disk && !plan.System) { ScratchDisk(folder, vmx, plan.DiskMib); }
+    return Machine(true, folder, runner, cli, vmx, "");
+}
+
+public void PowerOn(in Machine vm) { Do(in [vm.Runner.Copy(), "-T", "ws", "start", vm.Vmx.Copy(), "nogui"]); }
+
+public void PowerOff(in Machine vm) { Do(in [vm.Runner.Copy(), "-T", "ws", "stop", vm.Vmx.Copy(), "hard"]); }
