@@ -1,0 +1,18 @@
+# The program that builds and checks this tree. Start it with the driver:
+#
+#     build/<host>/slurb run . [--test]
+[package]
+name = "slurbos"
+version = "0.1.0"
+
+[[target]]
+name = "build"
+kind = "exe"
+entry = "Build.Main"
+sources = ["compiler/host/text.slurb", "compiler/host/paths.slurb", "compiler/host/sha256.slurb", "compiler/driver/toolchain.slurb", "build.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["compiler/host/windows/host.slurb"]
+native = ["kernel32"]
+[target.platform.linux]
+sources = ["compiler/host/linux/host.slurb"]

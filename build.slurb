@@ -1,0 +1,408 @@
+// Bootstrap the Slurb compiler and build SlurbOS for the local host and
+// x64 UEFI. Start it through the driver, from any folder of the tree:
+//
+//     build/<host>/slurb run . [--test | --full-test] [--host-only] [--compiler-only]
+module Build;
+import Host.Stop;
+import Host.Root;
+import Host.Under;
+import Host.Output;
+import Host.HostName;
+import Host.Exe;
+import Host.ObjectSuffix;
+import Host.Tool;
+import Host.Listing;
+import Host.Contracts;
+import Host.Provided;
+import Host.Windows;
+import Host.Run;
+import Host.Expired;
+import Host.Combine;
+import Host.Parent;
+import Host.Leaf;
+import Host.Resuffixed;
+import Host.Exists;
+import Host.IsFolder;
+import Host.Sorted;
+import Host.MakeFolders;
+import Host.RemoveFile;
+import Host.Replace;
+import Host.CopyFile;
+import Host.MarkExecutable;
+import Host.ReadFile;
+import Host.WriteFile;
+import Host.WriteText;
+import Host.Text;
+import Host.Bytes;
+import Host.Lines;
+import Host.Join;
+import Host.Sha256;
+import Host.HashOf;
+import Host.HashFile;
+import Host.Micros;
+import Host.Processors;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Complain;
+import Host.HostError;
+
+string SeedSources() => Under("compiler/bootstrap/src");
+string SeedOutput() => Combine(Under("compiler/bootstrap/build"), HostName());
+string Efi() => Under("build/uefi");
+string PlatformSources() => Under("kernel/platform");
+string CompilerSource() => Under("compiler/mvp/compiler.slurb");
+// The self-hosted compiler: a module on standard input, assembly out.
+string Slurb() => Combine(Output(), $"stage3{Exe()}");
+// The driver that builds packages with it.
+string Driver() => Combine(Output(), $"slurb{Exe()}");
+
+Vector<string> Command(in Vector<string> words) {
+    let mut command = Vector<string>();
+    foreach (word in words) { command.Add(word.Copy()); }
+    return command;
+}
+
+// Seconds with three decimals.
+string Seconds(long micros) {
+    let whole = micros / 1000000;
+    let part = micros / 1000 % 1000;
+    return $"{whole}.{part < 100 ? "0" : ""}{part < 10 ? "0" : ""}{part}";
+}
+
+bool SameFile(string a, string b) {
+    let first = ReadFile(a);
+    let second = ReadFile(b);
+    if (first.Count != second.Count) { return false; }
+    let mut i = 0;
+    while (i < first.Count) {
+        if (first[i] != second[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The seed's own link: its objects and the import libraries it names.
+void SeedLink(string output, in Vector<string> objects, bool shell) {
+    let mut command = Command(in ["ld", "-e", "_start", "-o", output]);
+    foreach (object in objects) { command.Add(object.Copy()); }
+    if (Windows()) {
+        command.Add("--subsystem");
+        command.Add("console");
+        command.Add(Combine(SeedOutput(), "kernel32.a"));
+        if (shell) { command.Add(Combine(SeedOutput(), "shell32.a")); }
+    }
+    Tool(in command, SeedOutput());
+}
+
+string SeedObject(string name) {
+    let output = Combine(SeedOutput(), $"{name}{ObjectSuffix()}");
+    Tool(in ["nasm", "-Werror", "-f", Windows() ? "win64" : "elf64", "-I", $"{SeedSources()}/", "-o", output,
+        Combine(SeedSources(), $"{name}.asm")], SeedOutput());
+    return output;
+}
+
+// Assemble and link the seed for this host, and build its sample with it.
+void Seed() {
+    let out = SeedOutput();
+    MakeFolders(out);
+    if (Windows()) {
+        // The system functions the seed, the stages and the kernel's
+        // screen window import.
+        foreach (name in ["kernel32", "shell32", "user32", "gdi32"]) {
+            Tool(in ["dlltool", "-m", "i386:x86-64", "-d", Combine(SeedSources(), $"{name}.def"), "-l", $"{name}.a"], out);
+        }
+    }
+    let seed = Combine(out, $"slurb{Exe()}");
+    SeedLink(seed, in [SeedObject("seed")], true);
+    let runtime = SeedObject("runtime");
+    let object = Combine(out, $"program{ObjectSuffix()}");
+    let program = Combine(out, $"program{Exe()}");
+    Tool(in [seed, "emit", Under("compiler/bootstrap/examples/choose.slurb"), object], out);
+    SeedLink(program, in [runtime, object], false);
+    Print($"Built {seed} and {program}\n");
+}
+
+// Assemble a source of the tree for a target. The object lands in the
+// output folder of that target under the given name.
+string Assembled(string source, string name, string target, in Vector<string> defines) {
+    let folder = target == "uefi" ? Efi() : Output();
+    let output = Combine(folder, $"{name}{target == "linux" ? ".o" : ".obj"}");
+    let mut command = Command(in ["nasm", "-Werror", "--reproducible", "-f", target == "linux" ? "elf64" : "win64"]);
+    foreach (include in [SeedSources(), Under("compiler/mvp"), PlatformSources(), Parent(source), folder]) {
+        command.Add($"-I{include}/");
+    }
+    command.Add($"-DTARGET='{target}-x64'");
+    foreach (define in defines) { command.Add(define.Copy()); }
+    command.Add("-o");
+    command.Add(output);
+    command.Add(Leaf(source));
+    Tool(in command, Parent(source));
+    return output;
+}
+
+// Link freestanding objects into the kernel, a compiler stage or the UEFI
+// image, after checking every import against its one provider.
+void Link(string output, in Vector<string> objects, string target, bool validate) {
+    if (validate) { Contracts(in objects, target, in Vector<Provided>()); }
+    let mut command = Command(in ["ld", "-o", output, "-Map", Resuffixed(output, ".map")]);
+    if (target == "uefi") {
+        foreach (word in ["-mi386pep", "-e", "efi_main", "--subsystem", "10", "--image-base", "0x400000",
+            "--enable-reloc-section", "--disable-auto-import", "--no-insert-timestamp", "--dynamicbase",
+            "--high-entropy-va", "--nxcompat", "-s"]) { command.Add(word.Copy()); }
+    } else {
+        command.Add("-e");
+        command.Add("_start");
+        if (target == "windows") {
+            foreach (word in ["--subsystem", "console", "--no-insert-timestamp"]) { command.Add(word.Copy()); }
+        }
+    }
+    foreach (object in objects) { command.Add(object.Copy()); }
+    if (target == "windows") {
+        foreach (name in ["kernel32", "user32", "gdi32"]) { command.Add(Combine(SeedOutput(), $"{name}.a")); }
+    }
+    Tool(in command, "");
+}
+
+// Give a compiler one source and keep the assembly it writes.
+string Translated(string compiler, string source, string assembly) {
+    let errors = $"{assembly}.err";
+    let status = Run(in [compiler], "", source, assembly, errors, 30000);
+    if (status != 0) {
+        let said = try Text(in ReadFile(errors));
+        let message = said catch (e) => "unreadable compiler message";
+        RemoveFile(errors);
+        if (status == Expired()) { fail Stop($"{source}: the compiler took longer than 30 s"); }
+        fail Stop($"{source}:{message} (exit {status})");
+    }
+    RemoveFile(errors);
+    return assembly;
+}
+
+void HashNamed(ref Sha256 key, string path) {
+    key.AddText(Leaf(path));
+    key.Put((byte)0);
+    key.Add(in ReadFile(path));
+}
+
+string StampOf(string path) {
+    if (!Exists(path)) { return ""; }
+    let said = try Text(in ReadFile(path));
+    return said catch (e) => "";
+}
+
+// Put a program in place of one that may be running. Windows refuses to
+// replace the file of a running program but lets it take another name.
+void InstallProgram(string built, string target) {
+    let staged = $"{target}.new";
+    CopyFile(built, staged);
+    MarkExecutable(staged);
+    let direct = try Replace(staged, target);
+    direct catch (e) => {
+        let old = $"{target}.old";
+        let cleared = try RemoveFile(old);
+        cleared catch (e2) => { };
+        Replace(target, old);
+        Replace(staged, target);
+    };
+}
+
+// The files a folder holds directly, with their paths.
+Vector<string> FilesOf(string folder) {
+    let mut files = Vector<string>();
+    foreach (name in Sorted(folder)) {
+        let path = Combine(folder, name.Copy());
+        if (!IsFolder(path)) { files.Add(path); }
+    }
+    return files;
+}
+
+// The driver is a Slurb package. Build it with the compiler just made and
+// install it beside that compiler, unless nothing it is made of changed.
+void RefreshDriver() {
+    let mut key = Sha256();
+    key.Add(in ReadFile(Slurb()));
+    foreach (folder in ["compiler/driver", "compiler/host", $"compiler/host/{HostName()}", "compiler/runtime",
+        "compiler/mvp", "compiler/bootstrap/src"]) {
+        foreach (path in FilesOf(Under(folder.Copy()))) {
+            key.AddText($"{folder}/");
+            HashNamed(ref key, path.Copy());
+        }
+    }
+    let wanted = key.Hex();
+    let stamp = Combine(Output(), "driver.sha256");
+    if (Exists(Driver()) && StampOf(stamp) == wanted) { return; }
+    RemoveFile(stamp);
+    // The driver that started this program builds its successor.
+    let running = Variable("SLURB");
+    let builder = running != "" ? running : Driver();
+    Tool(in [builder, "build", Under("compiler/driver")], "");
+    InstallProgram(Combine(Under("compiler/driver/build/slurb"), $"slurb{Exe()}"), Driver());
+    WriteText(stamp, wanted);
+}
+
+class Timing {
+    public string Name;
+    public string Image;
+    public string Object;
+    public long Micros;
+    public Timing(string name, string image, string object, long micros) {
+        Name = name; Image = image; Object = object; Micros = micros;
+    }
+}
+
+string FirstLine(in Vector<byte> data) {
+    let lines = Lines(in data);
+    return lines.Count > 0 ? lines[0].Trim() : "";
+}
+
+// What ran the bootstrap: the system, the processor and the tools.
+Vector<string> Machine(string work) {
+    let mut report = Vector<string>();
+    let mut system = Windows() ? "Windows" : "Linux";
+    let mut processor = Variable("PROCESSOR_IDENTIFIER");
+    if (Windows()) {
+        let version = try Listing(in ["cmd", "/c", "ver"], work);
+        let said = version catch (e) => Vector<byte>();
+        foreach (line in Lines(in said)) {
+            if (line.Trim() != "") { system = line.Trim(); }
+        }
+    } else {
+        system = FirstLine(in Listing(in ["uname", "-sr"], work));
+        if (Exists("/proc/cpuinfo")) {
+            foreach (line in Lines(in ReadFile("/proc/cpuinfo"))) {
+                if (line.StartsWith("model name")) {
+                    processor = line.After(":").Trim();
+                    break;
+                }
+            }
+        }
+    }
+    report.Add($"Slurb 0.1 {HostName()}-x64, {system}");
+    report.Add($"{processor}, {Processors()} logical processors");
+    report.Add(FirstLine(in Listing(in ["nasm", "-v"], work)));
+    report.Add(FirstLine(in Listing(in ["ld", "-v"], work)));
+    return report;
+}
+
+// From the seed to stage 3. Stages 2 and 3 must be the same compiler.
+// With reuse, stages built from the same inputs are kept.
+void Bootstrap(bool test, bool reuse) {
+    let began = Micros();
+    Seed();
+    let out = Output();
+    MakeFolders(out);
+    let bridge = Assembled(Combine(SeedSources(), "seed.asm"), "bridge", HostName(), in ["-DBRIDGE"]);
+    let stage0 = Combine(out, $"stage0{Exe()}");
+    SeedLink(stage0, in [bridge], true);
+    let adapter = Assembled(Combine(Combine(PlatformSources(), HostName()), "entry.asm"), "adapter", HostName(),
+        in ["-DCOMPILER"]);
+    // The stages depend only on the bridge, the adapter and the compiler
+    // source. A quick build keeps the last stages while those are the same.
+    let mut key = Sha256();
+    HashNamed(ref key, bridge);
+    HashNamed(ref key, adapter);
+    foreach (path in FilesOf(Under("compiler/mvp"))) { HashNamed(ref key, path.Copy()); }
+    let wanted = key.Hex();
+    let stamp = Combine(out, "stages.sha256");
+    SetVariable("SLURB_COMPILER", Slurb());
+    if (reuse && Exists(Slurb()) && StampOf(stamp) == wanted) {
+        RefreshDriver();
+        Print($"Slurb stages unchanged ({HostName()}).\n");
+        return;
+    }
+    RemoveFile(stamp);
+    let mut timings = Vector<Timing>();
+    timings.Add(Timing("seed", stage0, bridge, Micros() - began));
+    let mut previous = "";
+    let mut i = 1;
+    while (i <= 3) {
+        let started = Micros();
+        let assembly = Combine(out, $"stage{i}.asm");
+        if (i == 1) {
+            Tool(in [stage0, "emit", CompilerSource(), assembly], out);
+        } else {
+            _ = Translated(previous, CompilerSource(), assembly);
+        }
+        // Every stage is assembled under one name, so equal assembly
+        // gives equal objects.
+        let canonical = Combine(out, "compiler.asm");
+        CopyFile(assembly, canonical);
+        let object = Assembled(canonical, $"compiler{i}", HostName(), in Vector<string>());
+        previous = Combine(out, $"stage{i}{Exe()}");
+        Link(previous, in [adapter, object], HostName(), i > 1);
+        timings.Add(Timing($"stage{i}", previous, object, Micros() - started));
+        i += 1;
+    }
+    if (!SameFile(Combine(out, "stage2.asm"), Combine(out, "stage3.asm"))) { fail Stop("compiler bootstrap did not converge"); }
+    if (!SameFile(Combine(out, $"compiler2{ObjectSuffix()}"), Combine(out, $"compiler3{ObjectSuffix()}"))) {
+        fail Stop("compiler objects did not converge");
+    }
+    RefreshDriver();
+    if (test) {
+        let mut report = Machine(out);
+        report.Add($"compiler source {HashFile(CompilerSource())}");
+        report.Add("# stage wall-seconds executable-sha256 object-sha256");
+        foreach (timing in timings) {
+            report.Add($"{timing.Name} {Seconds(timing.Micros)} {HashFile(timing.Image.Copy())} {HashFile(timing.Object.Copy())}");
+        }
+        WriteText(Combine(out, "bootstrap.txt"), $"{Join(in report, "\n")}\n");
+    }
+    WriteText(stamp, wanted);
+    Print($"Slurb stages 2 and 3 agree ({HostName()}).\n");
+}
+
+class Options {
+    public bool Test;
+    public bool Full;
+    public bool HostOnly;
+    public bool CompilerOnly;
+    public Options() { Test = false; Full = false; HostOnly = false; CompilerOnly = false; }
+}
+
+string Usage() => "usage: slurb run . [--test | --full-test] [--host-only] [--compiler-only]\n";
+
+int Work(in Options options) {
+    MakeFolders(Output());
+    if (options.Test && !options.Full) {
+        Bootstrap(true, true);
+        return 0;
+    }
+    Bootstrap(options.Full, false);
+    return 0;
+}
+
+string Reason(AnyError error) {
+    return match error.As<Stop>() {
+        Some(stop) => stop.Message,
+        None => match error.As<HostError>() {
+            Some(HostError.Launch(program)) => $"cannot run {program}",
+            Some(HostError.File(path)) => $"cannot use {path}",
+            Some(HostError.Text) => "a tool printed text that is not UTF-8",
+            Some(HostError.Path) => "invalid path",
+            Some(HostError.Memory) => "out of memory",
+            None => error.Is<IoError>() ? "cannot read or write a file" : "internal failure",
+        },
+    };
+}
+
+int Failed(AnyError error) {
+    Complain($"build: {Reason(error)}\n");
+    return 1;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    let mut options = Options();
+    foreach (word in args) {
+        if (word == "--test") { options.Test = true; }
+        else if (word == "--full-test") { options.Test = true; options.Full = true; }
+        else if (word == "--host-only") { options.HostOnly = true; }
+        else if (word == "--compiler-only") { options.CompilerOnly = true; }
+        else {
+            Complain($"{Usage()}build: error: unrecognized argument {word}\n");
+            return 2;
+        }
+    }
+    let done = try Work(in options);
+    return done catch (e) => Failed(e);
+}

@@ -1,0 +1,68 @@
+// The first Slurb program after the compiler. The driver that builds every
+// other program is itself a Slurb program, so its first copy is linked by
+// hand: bootstrap.sh and bootstrap.cmd compile the driver's files as one
+// module and pass the assembly through this filter, which appends what the
+// driver would add to a program of its own: the entry of the image and the
+// call that initializes the module. The assembler picks the host's part.
+//
+// It runs on the compiler's adapter, which enters Compiler.Main and offers
+// only a byte to read and a byte to write.
+module Compiler;
+import Platform.Read;
+import Platform.Write;
+import Platform.Length;
+import Platform.Byte;
+
+int Line(string text) {
+    let mut i = 0;
+    while (i < Length(text)) {
+        Write(Byte(text, i));
+        i = i + 1;
+    }
+    Write(10);
+    return 0;
+}
+
+int Main() {
+    let mut c = Read();
+    while (c >= 0) {
+        Write(c);
+        c = Read();
+    }
+    Line("default rel");
+    Line("%ifidn __?OUTPUT_FORMAT?__,win64");
+    Line("section .rdata$sltrace1 rdata align=8");
+    Line("sltrace_start:");
+    Line("section .rdata$sltrace3 rdata align=8");
+    Line("sltrace_stop:");
+    Line("section .text");
+    Line("global _start");
+    Line("extern sl_run");
+    Line("_start:");
+    Line("    sub rsp,56");
+    Line("    lea rcx,[rel sl_Host.Main]");
+    Line("    lea rdx,[rel first_startup]");
+    Line("    xor r8d,r8d");
+    // Bit 1: Main takes the arguments.
+    Line("    mov r9d,2");
+    Line("    lea rax,[rel sltrace_start]");
+    Line("    mov [rsp+32],rax");
+    Line("    lea rax,[rel sltrace_stop]");
+    Line("    mov [rsp+40],rax");
+    Line("    call sl_run");
+    Line("%else");
+    // No function was chosen to report an unhandled error.
+    Line("global sl_unhandled_handler");
+    Line("section .data");
+    Line("sl_unhandled_handler: dq 0");
+    Line("section .text");
+    Line("global sl_startup");
+    Line("sl_startup:");
+    Line("%endif");
+    Line("first_startup:");
+    Line("    sub rsp,8");
+    Line("    call sl_Host.init");
+    Line("    add rsp,8");
+    Line("    ret");
+    return 0;
+}

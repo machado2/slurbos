@@ -349,6 +349,8 @@ int Started(in Request request) {
     let mut command = Vector<string>();
     command.Add(request.Program);
     foreach (word in request.Words) { command.Add(word.Copy()); }
+    // A program that builds packages itself finds this driver here.
+    SetVariable("SLURB", ProgramPath());
     let status = try Run(in command, "", "", "", "", 0);
     return status catch (e) => Failed(e);
 }

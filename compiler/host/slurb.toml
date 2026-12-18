@@ -9,10 +9,10 @@ entry = "HostTest.Main"
 sources = ["text.slurb", "paths.slurb", "sha256.slurb", "tests/run.slurb"]
 native = ["c"]
 [target.platform.windows]
-sources = ["windows.slurb"]
+sources = ["windows/host.slurb"]
 native = ["kernel32"]
 [target.platform.linux]
-sources = ["linux.slurb"]
+sources = ["linux/host.slurb"]
 
 [[target]]
 name = "json"
@@ -21,10 +21,10 @@ entry = "JsonTest.Main"
 sources = ["text.slurb", "paths.slurb", "sha256.slurb", "json.slurb", "tests/json.slurb"]
 native = ["c"]
 [target.platform.windows]
-sources = ["windows.slurb"]
+sources = ["windows/host.slurb"]
 native = ["kernel32"]
 [target.platform.linux]
-sources = ["linux.slurb"]
+sources = ["linux/host.slurb"]
 
 [[target]]
 name = "toml"
@@ -33,7 +33,7 @@ entry = "TomlTest.Main"
 sources = ["text.slurb", "paths.slurb", "sha256.slurb", "json.slurb", "toml.slurb", "tests/toml.slurb"]
 native = ["c"]
 [target.platform.windows]
-sources = ["windows.slurb"]
+sources = ["windows/host.slurb"]
 native = ["kernel32"]
 [target.platform.linux]
-sources = ["linux.slurb"]
+sources = ["linux/host.slurb"]

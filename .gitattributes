@@ -20,3 +20,7 @@ kernel/tests/evidence/native/*.log -text
 kernel/tests/evidence/native/qualified/*.log -text
 kernel/tests/evidence/native/qualified/*.sha256 text eol=lf
 kernel/tests/evidence/native/qualified/*.map text eol=lf
+*.toml text eol=lf
+*.def text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf
