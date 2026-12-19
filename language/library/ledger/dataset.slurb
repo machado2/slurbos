@@ -1,0 +1,20 @@
+module Dataset;
+
+// Version 1. Each group of 100 records visits 25 accounts twice in
+// each currency. All fractional values require exact accumulation.
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count != 1) { return 2; }
+    let rows = args[0].Copy().ParseInt();
+    if (rows < 1 || rows > 10000000) { return 2; }
+    let amounts = ["16.125", "3.245", "-15.115", "-2.235"];
+    let mut i = 0;
+    while (i < rows) {
+        let account = 100 + i % 25;
+        let code = i % 2 == 0 ? "BRL" : "USD";
+        let date = i % 2 == 0 ? "2024-02-29" : "2024-03-01";
+        Print($"{date}|Café {account}|{code}|{amounts[i % 4]}\n");
+        i += 1;
+    }
+    return 0;
+}

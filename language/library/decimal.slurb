@@ -1,0 +1,95 @@
+module Numerics;
+
+public enum Rounding { Exact, TowardZero, AwayFromZero, Floor, Ceiling, HalfEven, HalfAway }
+
+BigInt Rounded(in BigInt numerator, in BigInt denominator, Rounding mode) {
+    let mut r = Integer(0);
+    let q = numerator.DivRem(in denominator, ref r);
+    if (r.Sign() == 0) { return q; }
+    let direction = numerator.Sign() * denominator.Sign();
+    let magnitude = r.Abs();
+    let half = magnitude.Add(in magnitude).Compare(in denominator.Abs());
+    let increment = match mode {
+        Rounding.Exact => { fail NumericError.Inexact; },
+        Rounding.TowardZero => false,
+        Rounding.AwayFromZero => true,
+        Rounding.Floor => direction < 0,
+        Rounding.Ceiling => direction > 0,
+        Rounding.HalfEven => half > 0 || (half == 0 && q.Odd()),
+        Rounding.HalfAway => half >= 0,
+    };
+    if (!increment) { return q; }
+    return q.Add(in Integer(direction));
+}
+
+// Bound scales independently of the number of whole digits.
+void CheckScale(int places) {
+    if (places < 0 || places > 1000000) { fail NumericError.Scale; }
+}
+
+string FixedDigits(string digits, int point, int first, int end) {
+    if (end - first > 64) {
+        let mid = first + (end - first) / 2;
+        return $"{FixedDigits(digits, point, first, mid)}{FixedDigits(digits, point, mid, end)}";
+    }
+    let bytes = digits.Utf8Bytes();
+    let mut out = "";
+    let mut i = first;
+    while (i < end) {
+        if (i == point) { out = $"{out}."; }
+        let c = i < 0 ? '0' : (char)bytes[i];
+        out = $"{out}{c}";
+        i += 1;
+    }
+    return out;
+}
+
+public class Decimal : Clone {
+    BigInt units;
+    int scale;
+    public Decimal(BigInt coefficient, int places) {
+        CheckScale(places);
+        units = coefficient;
+        scale = places;
+    }
+    public int Scale() => scale;
+    public int Sign() => units.Sign();
+    public string Text() {
+        if (scale == 0) { return units.Text(); }
+        let digits = units.Abs().Text();
+        let first = digits.Count > scale ? 0 : digits.Count - scale - 1;
+        let body = FixedDigits(digits, digits.Count - scale, first, digits.Count);
+        return units.Sign() < 0 ? $"-{body}" : body;
+    }
+    BigInt AtScale(int places) => units.Shift10(places - scale);
+    public int Compare(in Decimal b) {
+        let places = scale > b.scale ? scale : b.scale;
+        return AtScale(places).Compare(in b.AtScale(places));
+    }
+    public Decimal Add(in Decimal b) {
+        if (scale == b.scale) { return Decimal(units.Add(b.units), scale); }
+        let places = scale > b.scale ? scale : b.scale;
+        return Decimal(AtScale(places).Add(in b.AtScale(places)), places);
+    }
+    public Decimal Subtract(in Decimal b) => Add(in Decimal(b.units.Negated(), b.scale));
+    public Decimal Multiply(in Decimal b) => Decimal(units.Multiply(b.units), scale + b.scale);
+    public Decimal Divide(in Decimal b, int places, Rounding mode) {
+        CheckScale(places);
+        let shift = places + b.scale - scale;
+        if (shift >= 0) {
+            return Decimal(Rounded(in units.Shift10(shift), b.units, mode), places);
+        }
+        return Decimal(Rounded(units, b.units.Shift10(-shift), mode), places);
+    }
+    public Decimal Round(int places, Rounding mode) {
+        CheckScale(places);
+        if (places >= scale) { return Decimal(AtScale(places), places); }
+        return Decimal(Rounded(units, in Integer(1).Shift10(scale - places), mode), places);
+    }
+}
+
+public Decimal ParseDecimal(string text) {
+    let mut scale = 0;
+    let n = Coefficient(text, true, ref scale);
+    return Decimal(n, scale);
+}

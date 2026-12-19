@@ -1,0 +1,175 @@
+module CheckTime;
+import Calendar.Date;
+import Calendar.ParseDate;
+import Calendar.LeapYear;
+import Calendar.MonthDays;
+import Calendar.FromDay;
+import Calendar.Duration;
+import Calendar.LocalTime;
+import Calendar.FromSeconds;
+import Calendar.TimeZone;
+import Calendar.AnnualRule;
+import Calendar.TimeError;
+import Calendar.ParseZone;
+import Calendar.LoadZone;
+import Locales.FormatDate;
+import Locales.FormatMoney;
+import Locales.FormatNumber;
+import Locales.Currency;
+import Locales.Locale;
+import Numerics.BigInt;
+import Numerics.Decimal;
+import Numerics.Rounding;
+import Numerics.ParseDecimal;
+
+void Dates() {
+    Assert(Date(1970, 1, 1).DayNumber() == 0 && FromDay(0).Weekday() == 4);
+    Assert(FromSeconds(-1) == LocalTime(Date(1969, 12, 31), 23, 59, 59));
+    Assert(!LeapYear(1900) && LeapYear(2000) && !LeapYear(2100));
+    Assert(Date(2000, 2, 28).PlusDays(2) == Date(2000, 3, 1));
+    let d = ParseDate("2024-02-29");
+    let t = LocalTime(d, 0, 0, 0);
+    let delta = Duration.Days(2).Minus(Duration(1));
+    Assert(t.Plus(delta) == LocalTime(Date(2024, 3, 1), 23, 59, 59));
+    Assert(t.Until(t.Plus(delta)) == delta);
+    let mut year = 1;
+    while (year <= 9999) {
+        let last = Date(year, 12, 31);
+        Assert(FromDay(last.DayNumber()) == last);
+        let feb = Date(year, 2, MonthDays(year, 2));
+        Assert(feb.PlusDays(1) == Date(year, 3, 1));
+        year += 1;
+    }
+    foreach (s in ["1900-02-29", "2023-02-29", "2000-02-30", "1990-04-31", "0000-01-01",
+                  "2024-00-31", "2024-2-01", "2024-01-00", "2024-1X-05", "2024-01-01-"]) {
+        let bad = try ParseDate(s.Copy());
+        Assert(match bad { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+    }
+    let invalid = try LocalTime(d, 24, 0, 0);
+    Assert(match invalid { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+    Assert(FormatDate(d, Locale.PtBR) == "29/02/2024" && FormatDate(d, Locale.EnUS) == "02/29/2024");
+    let value = ParseDecimal("-1234567.875");
+    Assert(FormatNumber(in value, Locale.PtBR) == "-1.234.567,875");
+    Assert(FormatNumber(in value, Locale.EnUS) == "-1,234,567.875");
+    Assert(FormatMoney(in value, Currency.BRL, Locale.PtBR, Rounding.HalfEven) == "-R$ 1.234.567,88");
+    Assert(FormatMoney(in value, Currency.USD, Locale.EnUS, Rounding.HalfEven) == "-$1,234,567.88");
+}
+
+void RoundTrip(in TimeZone zone, long instant) {
+    let wall = zone.Local(instant);
+    let options = zone.Resolve(wall);
+    let mut found = false;
+    foreach (option in options) {
+        if (option == instant) { found = true; }
+        Assert(zone.Local(option) == wall);
+    }
+    Assert(found);
+}
+
+void Transitions() {
+    // Invent a thirty-minute change on leap day and a return in July.
+    let spring = LocalTime(Date(2024, 2, 29), 2, 0, 0);
+    let autumn = LocalTime(Date(2024, 7, 6), 3, 0, 0);
+    let on = spring.Seconds() + 10800;
+    let off = autumn.Seconds() + 9000;
+    let mut zone = TimeZone(-10800);
+    zone.Change(on, -9000);
+    zone.Change(off, -10800);
+    let bad = try zone.Change(off, 1200);
+    Assert(match bad { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+    Assert(zone.Resolve(spring).Count == 0);
+    Assert(zone.Resolve(spring.Plus(Duration(1799))).Count == 0);
+    Assert(zone.Resolve(spring.Plus(Duration(1800))).Count == 1);
+    let fold = zone.Resolve(autumn.Plus(Duration(-600)));
+    Assert(fold.Count == 2 && fold[0] == off - 600 && fold[1] == off + 1200);
+    Assert(zone.Resolve(autumn).Count == 1);
+    let mut i = -3601;
+    while (i <= 3601) {
+        RoundTrip(in zone, on + i);
+        RoundTrip(in zone, off + i);
+        i += 1;
+    }
+    let mut south = TimeZone(0);
+    south.Repeat(AnnualRule(10, 5, 0, 7200, 3600), AnnualRule(3, 2, 0, 7200, 0));
+    Assert(south.OffsetAt(LocalTime(Date(2042, 1, 1), 0, 0, 0).Seconds()) == 3600);
+    Assert(south.OffsetAt(LocalTime(Date(2042, 4, 1), 0, 0, 0).Seconds()) == 0);
+    let first = LocalTime(Date(1, 1, 1), 0, 0, 0);
+    Assert(south.Resolve(first).Count == 1 && south.Local(first.Seconds() - 3600) == first);
+    let mut west = TimeZone(-3600);
+    west.Repeat(AnnualRule(4, 1, 1, 0, 0), AnnualRule(8, 1, 1, 0, -3600));
+    let last = LocalTime(Date(9999, 12, 31), 23, 59, 59);
+    Assert(west.Resolve(last).Count == 1 && west.Local(last.Seconds() + 3600) == last);
+}
+
+// Build every byte here, including a pre-epoch time and a time beyond
+// 32 bits. These rules describe no real place.
+void Word(ref Vector<byte> out, long value, int width) {
+    let mut shift = (width - 1) * 8;
+    while (shift >= 0) { out.Add((byte)((value >> shift) & 255)); shift -= 8; }
+}
+
+void Block(ref Vector<byte> out, int version, int width) {
+    foreach (b in "TZif".Utf8Bytes()) { out.Add(b); }
+    out.Add((byte)version);
+    let mut i = 0;
+    while (i < 27) { out.Add(0); i += 1; }
+    Word(ref out, width == 4 ? 1 : 2, 4);
+    Word(ref out, 2, 4);
+    Word(ref out, 4, 4);
+    Word(ref out, -86400, width);
+    if (width == 8) { Word(ref out, 4294967297, 8); }
+    out.Add(1);
+    if (width == 8) { out.Add(0); }
+    Word(ref out, -3600, 4); out.Add(0); out.Add(0);
+    Word(ref out, 1800, 4); out.Add(1); out.Add(2);
+    out.Add(65); out.Add(0); out.Add(66); out.Add(0);
+}
+
+void Files() {
+    let mut simple = Vector<byte>();
+    Block(ref simple, 0, 4);
+    Assert(ParseZone(in simple).OffsetAt(-86401) == -3600);
+    Assert(ParseZone(in simple).OffsetAt(-86400) == 1800);
+    let mut partial = simple.Clone();
+    partial.Set(61, 45); partial.Set(62, 48); partial.Set(63, 48);
+    let limited = ParseZone(in partial);
+    Assert(!limited.KnownAt(-86401) && limited.OffsetAt(-86400) == 1800);
+    let unknown = try limited.OffsetAt(-86401);
+    Assert(match unknown { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+    RoundTrip(in limited, 0);
+    let mut history = TimeZone(1800);
+    history.MarkUnknown(0);
+    history.Change(86400, 3600);
+    Assert(history.KnownAt(-1) && !history.KnownAt(0) && history.KnownAt(86400));
+    Assert(history.Resolve(FromSeconds(43200)).Count == 0);
+    simple.Set(48, 2);
+    let badType = try ParseZone(in simple);
+    Assert(match badType { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+    foreach (v in [50, 51, 52]) {
+        let mut bytes = Vector<byte>();
+        Block(ref bytes, v.Copy(), 4); Block(ref bytes, v.Copy(), 8);
+        foreach (b in "\nAAA1BBB-0:30,M4.1.0,M9.5.6/1:10\n".Utf8Bytes()) { bytes.Add(b); }
+        let zone = ParseZone(in bytes);
+        Assert(zone.OffsetAt(4294967296) == 1800 && zone.OffsetAt(4294967297) == -3600);
+        Assert(zone.OffsetAt(LocalTime(Date(2140, 1, 1), 0, 0, 0).Seconds()) == -3600);
+        Assert(zone.OffsetAt(LocalTime(Date(2140, 7, 1), 0, 0, 0).Seconds()) == 1800);
+        while (bytes.Count > 0) {
+            let last = bytes.Count - 1;
+            _ = bytes.RemoveAt(last);
+            let truncated = try ParseZone(in bytes);
+            Assert(match truncated { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+        }
+    }
+    let badName = try LoadZone("../UTC");
+    Assert(match badName { Err(e) => e.Is<TimeError>(), Ok(_) => false });
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Dates();
+    Transitions();
+    Files();
+    Installed();
+    Print("calendar, zones and locales passed\n");
+    return 0;
+}

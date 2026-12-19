@@ -1,0 +1,94 @@
+module Text;
+
+public enum TextError { InvalidScalar, InvalidUtf8, Truncated, Pattern, PatternLimit }
+
+public bool IsScalar(int value) {
+    return value >= 0 && value <= 1114111 && (value < 55296 || value > 57343);
+}
+
+public void EncodeScalar(ref Vector<byte> out, int value) {
+    if (!IsScalar(value)) { fail TextError.InvalidScalar; }
+    if (value < 128) { out.Add((byte)value); return; }
+    if (value < 2048) { out.Add((byte)(192 + value / 64)); }
+    else {
+        if (value < 65536) { out.Add((byte)(224 + value / 4096)); }
+        else {
+            out.Add((byte)(240 + value / 262144));
+            out.Add((byte)(128 + value / 4096 % 64));
+        }
+        out.Add((byte)(128 + value / 64 % 64));
+    }
+    out.Add((byte)(128 + value % 64));
+}
+
+// A failing byte resets the pending sequence. Call Finish at end of input,
+// never at a buffer boundary unless it also ends the stream.
+public class Utf8Decoder {
+    int value;
+    int remaining;
+    int low;
+    int high;
+    public Utf8Decoder() { value = 0; remaining = 0; low = 128; high = 191; }
+    public mut int? Push(byte b) {
+        let n = (int)b;
+        if (remaining == 0) {
+            if (n < 128) { return Some(n); }
+            if (n < 194 || n > 244) { fail TextError.InvalidUtf8; }
+            remaining = n < 224 ? 1 : (n < 240 ? 2 : 3);
+            value = n & (63 >> remaining);
+            // Exclude overlong encodings, surrogates and out-of-range
+            // four-byte values as soon as the second byte arrives.
+            low = n == 224 ? 160 : (n == 240 ? 144 : 128);
+            high = n == 237 ? 159 : (n == 244 ? 143 : 191);
+            return None;
+        }
+        if (n < low || n > high) { remaining = 0; fail TextError.InvalidUtf8; }
+        low = 128; high = 191;
+        value = value * 64 + n - 128;
+        remaining -= 1;
+        if (remaining == 0) { return Some(value); }
+        return None;
+    }
+    public mut void Finish() {
+        if (remaining != 0) { remaining = 0; fail TextError.Truncated; }
+    }
+}
+
+string Combined(in Vector<string> blocks, int first, int end) {
+    if (first == end) { return ""; }
+    if (first + 1 == end) { return blocks[first].Copy(); }
+    let mid = first + (end - first) / 2;
+    return $"{Combined(in blocks, first, mid)}{Combined(in blocks, mid, end)}";
+}
+
+// Concatenate small runs in a balanced tree, keeping copies per byte
+// logarithmic even when the caller supplies one scalar at a time.
+public class TextBuilder {
+    Vector<string> blocks;
+    string tail;
+    public TextBuilder() { blocks = Vector<string>(); tail = ""; }
+    public mut void Append(string part) {
+        if (part == "") { return; }
+        tail = $"{tail}{part}";
+        if (tail.Count >= 32) { blocks.Add(tail); tail = ""; }
+    }
+    public mut void Push(int scalar) {
+        if (!IsScalar(scalar)) { fail TextError.InvalidScalar; }
+        tail = $"{tail}{(char)scalar}";
+        if (tail.Count >= 32) { blocks.Add(tail); tail = ""; }
+    }
+    public string Text() {
+        if (blocks.Count == 0) { return tail; }
+        return $"{Combined(blocks, 0, blocks.Count)}{tail}";
+    }
+}
+
+public string DecodeUtf8(in Vector<byte> data) {
+    let mut out = TextBuilder();
+    let mut decoder = Utf8Decoder();
+    foreach (b in data) {
+        match decoder.Push(b) { Some(n) => { out.Push(n); }, None => {} }
+    }
+    decoder.Finish();
+    return out.Text();
+}

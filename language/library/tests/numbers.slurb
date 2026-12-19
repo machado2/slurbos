@@ -1,0 +1,139 @@
+module CheckNumbers;
+import Numerics.BigInt;
+import Numerics.Integer;
+import Numerics.ParseInteger;
+import Numerics.Decimal;
+import Numerics.ParseDecimal;
+import Numerics.Rounding;
+import Numerics.NumericError;
+import Numerics.Abs;
+import Numerics.Sqrt;
+import Numerics.Hypot;
+import Numerics.Log;
+import Numerics.Exp;
+import Numerics.Statistics;
+import Numerics.Random;
+import Numerics.MinStd;
+
+void Arithmetic() {
+    Assert(Integer(-9223372036854775808).Text() == "-9223372036854775808");
+    Assert(ParseInteger("-00000000000").Sign() == 0);
+    Assert(ParseInteger("+1000000000").Subtract(in Integer(1)).Text() == "999999999");
+    let power = Integer(1).Shift10(300);
+    let n = power.Subtract(in Integer(1));
+    let text = n.Text();
+    Assert(text.Count == 300 && ParseInteger(text).Compare(in n) == 0);
+    Assert(n.Multiply(in n).Divide(in n).Compare(in n) == 0);
+    let mut rng = Random(583);
+    let mut i = 0;
+    while (i < 400) {
+        let x = (long)(rng.Below(2000000000) - 1000000000);
+        let y = (long)(rng.Below(2000000000) - 1000000000);
+        let a = Integer(x);
+        let b = Integer(y);
+        Assert(a.Add(in b).Text() == $"{x + y}");
+        Assert(a.Subtract(in b).Text() == $"{x - y}");
+        Assert(a.Multiply(in b).Text() == $"{x * y}");
+        if (y != 0) {
+            Assert(a.Divide(in b).Text() == $"{x / y}");
+            Assert(a.Remainder(in b).Text() == $"{x % y}");
+        }
+        i += 1;
+    }
+    let bad = try n.Divide(in Integer(0));
+    Assert(match bad { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+}
+
+void Fractions() {
+    foreach (bad in ["", "+", "-", ".4", "5.", "2..5", " 5", "5,7", "3e7", "٠"]) {
+        let parsed = try ParseDecimal(bad.Copy());
+        Assert(match parsed { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+    }
+    foreach (n in ["0.00", "-0.0010", "1.00000000000000000000000000000000000000000000000000000000000000001",
+                  "123456789012345678901234567890123456789012345678901234567890123456.78"]) {
+        Assert(ParseDecimal(n.Copy()).Text() == n);
+    }
+    Assert(ParseDecimal("-0.0").Text() == "0.0");
+    let a = ParseDecimal("0.005");
+    Assert(a.Round(2, Rounding.HalfEven).Text() == "0.00");
+    Assert(a.Round(2, Rounding.HalfAway).Text() == "0.01");
+    Assert(a.Round(2, Rounding.Floor).Text() == "0.00");
+    Assert(a.Round(2, Rounding.Ceiling).Text() == "0.01");
+    let b = ParseDecimal("-9.995");
+    Assert(b.Round(2, Rounding.HalfEven).Text() == "-10.00");
+    Assert(b.Round(2, Rounding.TowardZero).Text() == "-9.99");
+    Assert(b.Round(2, Rounding.AwayFromZero).Text() == "-10.00");
+    Assert(b.Round(2, Rounding.Ceiling).Text() == "-9.99");
+    Assert(b.Round(2, Rounding.Floor).Text() == "-10.00");
+    Assert(b.Add(in a).Round(2, Rounding.Exact).Text() == "-9.99");
+    Assert(b.Multiply(in a).Text() == "-0.049975");
+    Assert(a.Subtract(in b).Text() == "10.000");
+    Assert(a.Compare(in ParseDecimal("0.0050")) == 0);
+    Assert(a.Divide(in ParseDecimal("-2"), 2, Rounding.Floor).Text() == "-0.01");
+    let one = ParseDecimal("1");
+    Assert(one.Divide(in ParseDecimal("6"), 10, Rounding.HalfEven).Text() == "0.1666666667");
+    let inexact = try one.Divide(in ParseDecimal("3"), 5, Rounding.Exact);
+    Assert(match inexact { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+    let negative = try one.Round(-1, Rounding.Exact);
+    Assert(match negative { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+}
+
+void Scientific() {
+    Assert(Sqrt(0.0) == 0.0 && Hypot(3.0, 4.0) == 5.0);
+    Assert(Hypot(3e200, 4e200) / 1e200 == 5.0);
+    Assert(Sqrt(5e-324) * Sqrt(5e-324) == 5e-324);
+    foreach (x in [1e-300, 0.75, 1.0, 2.0, 100.0, 1e300]) {
+        Assert(Abs(Exp(Log(x)) / x - 1.0) < 1e-13);
+        Assert(Abs(Sqrt(x) * Sqrt(x) / x - 1.0) < 5e-16);
+    }
+    Assert(Abs(Log(2.0) - 0.6931471805599453) < 1e-15);
+    Assert(Abs(Exp(1.0) - 2.718281828459045) < 1e-15);
+    let invalid = try Sqrt(-1.0);
+    Assert(match invalid { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+    let mut left = Statistics();
+    let mut right = Statistics();
+    let empty = try left.Mean();
+    Assert(match empty { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+    left.Add(1e12 - 2.0); left.Add(1e12 - 1.0);
+    right.Add(1e12); right.Add(1e12 + 1.0); right.Add(1e12 + 2.0);
+    left.Merge(in right);
+    Assert(left.Mean() == 1e12 && left.Count() == 5);
+    Assert(left.Min() == 1e12 - 2.0 && left.Max() == 1e12 + 2.0);
+    Assert(left.Variance(false) == 2.0 && left.Variance(true) == 2.5);
+    let mut first = Random(42);
+    Assert(first.Next() == 13679457532755275413);
+    let mut second = first.Clone();
+    let mut small = MinStd(7);
+    Assert(small.Next() == 337897);
+    let mut i = 0;
+    while (i < 1000) {
+        let value = first.Unit();
+        Assert(value == second.Unit() && value >= 0.0 && value < 1.0);
+        i += 1;
+    }
+    let zero = try first.Below(0);
+    Assert(match zero { Err(e) => e.Is<NumericError>(), Ok(_) => false });
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Arithmetic();
+    Fractions();
+    Scientific();
+    let a = ParseInteger("123456789012345678901234567890");
+    let b = ParseInteger("-99999999999999999999");
+    let c = a.Multiply(in b);
+    Assert(c.Text() == "-12345678901234567889999999999987654321098765432110");
+    Assert(a.Divide(in b).Text() == "-1234567890");
+    Assert(a.Remainder(in b).Text() == "12345678902469135780");
+    let mut remainder = Integer(42);
+    Assert(a.DivRem(in b, ref remainder).Text() == "-1234567890");
+    Assert(remainder.Text() == "12345678902469135780");
+    Assert(c.Divide(in a).Text() == b.Text());
+    Assert(c.Subtract(in Integer(17)).Remainder(in a).Text() == "-17");
+    let amount = ParseDecimal("-123.455");
+    Assert(amount.Round(2, Rounding.HalfEven).Text() == "-123.46");
+    Assert(amount.Divide(in ParseDecimal("-2.0"), 4, Rounding.Exact).Text() == "61.7275");
+    Print("numbers passed\n");
+    return 0;
+}

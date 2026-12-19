@@ -1,0 +1,98 @@
+module CheckText;
+import Text.Utf8Decoder;
+import Text.EncodeScalar;
+import Text.DecodeUtf8;
+import Text.IsScalar;
+import Text.TextError;
+import Text.Regex;
+import Text.Span;
+
+void Invalid(in Vector<byte> input) {
+    let rejected = try DecodeUtf8(in input);
+    Assert(match rejected { Err(e) => e.Is<TextError>(), Ok(_) => false });
+}
+
+void Generated() {
+    let mut value = 0;
+    let mut decoder = Utf8Decoder();
+    let mut count = 0;
+    while (value <= 1114111) {
+        if (value < 55296 || value > 57343) {
+            let mut data = Vector<byte>();
+            EncodeScalar(ref data, value);
+            let expected = $"{(char)value}".Utf8Bytes();
+            Assert(data.Count == expected.Count);
+            let mut i = 0;
+            while (i < data.Count) {
+                Assert(data[i] == expected[i]);
+                let got = decoder.Push(data[i].Copy()) ?? -1;
+                Assert(got == (i + 1 == data.Count ? value : -1));
+                i += 1;
+            }
+            count += 1;
+        }
+        value += 1;
+    }
+    Assert(count == 1112064);
+    decoder.Finish();
+    foreach (n in [-1, 55296, 57343, 1114112]) {
+        Assert(!IsScalar(n.Copy()));
+        let mut target = Vector<byte>();
+        let bad = try EncodeScalar(ref target, n.Copy());
+        Assert(match bad { Err(e) => e.Is<TextError>(), Ok(_) => false });
+        Assert(target.Count == 0);
+    }
+    let mut lead = 128;
+    while (lead < 256) {
+        Invalid(in [(byte)lead]);
+        if (lead >= 194 && lead <= 244) {
+            Invalid(in [(byte)lead, 65]);
+            Invalid(in [(byte)lead, 192]);
+        }
+        lead += 1;
+    }
+    Invalid(in [(byte)192, 128]);
+    Invalid(in [(byte)224, 159, 191]);
+    Invalid(in [(byte)237, 160, 128]);
+    Invalid(in [(byte)240, 143, 191, 191]);
+    Invalid(in [(byte)244, 144, 128, 128]);
+    let mut bytes = Vector<byte>();
+    let text = "1× café ☂ 🍌\n2× café ☂ 🍌\n3× café ☂ 🍌\n";
+    foreach (b in text.Utf8Bytes()) { bytes.Add(b); }
+    Assert(DecodeUtf8(in bytes) == text);
+}
+
+void Patterns() {
+    Assert(Regex("").Matches(""));
+    Assert(Regex("^(café|chá) [0-9]+$").Matches("chá 30"));
+    Assert(!Regex("café").Matches("café"));
+    Assert(!Regex("[0-9]").Matches("٥"));
+    Assert(Regex("[🍌-🍏]+").Matches("🍏🍌"));
+    Assert(Regex("[^a-z]+").Matches("🥝!Ψ"));
+    Assert(Regex("..").Matches("é"));
+    Assert(Regex("a\\+b\\?\\n").Matches("a+b?\n"));
+    Assert(Regex("a?|xy").Matches("xy"));
+    Assert(Regex("(ab|a)*b").Matches("aab"));
+    Assert(!Regex("^[a-z]+$").Matches("maçã"));
+    Assert(Regex("(^|a?)*$").Matches("aaaa"));
+    Assert(Regex("🍇|🍇+").Find("à🍇🍇ño") == Some(Span(1, 3)));
+    Assert(Regex("z$").Find("z🙂") == None);
+    Assert(Regex("$").Find("🍏") == Some(Span(1, 1)));
+    Assert(Regex("b|a.*z").Find("abczz") == Some(Span(0, 5)));
+    Assert(Regex("(bd|c.)x?").Find("abdcx") == Some(Span(1, 3)));
+    let mut input = "a";
+    while (input.Count < 8192) { input = $"{input}{input}"; }
+    Assert(Regex("(a|aa)*b").Find(input) == None);
+    foreach (bad in ["[", "[]", "[z-a]", "(", ")", "*", "a++", "\\", "\\d", "\\p{L}", "a{3}", "[\\w]"]) {
+        let rejected = try Regex(bad.Copy());
+        Assert(match rejected { Err(e) => e.Is<TextError>(), Ok(_) => false });
+    }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Patterns();
+    Generated();
+    Print("text passed (1112064 scalars)\n");
+    return 0;
+}

@@ -1,0 +1,28 @@
+module Ledger;
+
+string Run(string text) {
+    let mut book = Book();
+    foreach (b in text.Utf8Bytes()) { book.Push(b); }
+    book.Finish();
+    return book.Reports();
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    let input = "2024-03-01|Café|BRL|0.005\r\n2024-02-29|Café|BRL|0.005\n2024-02-29|Café|USD|-1234.565\n2024-02-29|A|BRL|100000000000000000000.01\n2024-02-29|A|BRL|-0.02";
+    let pt = "pt-BR 29/02/2024 - 01/03/2024 (5)\nA | BRL | R$ 99.999.999.999.999.999.999,99\nCafé | BRL | R$ 0,01\nCafé | USD | -US$ 1.234,56\n";
+    let en = "en-US 02/29/2024 - 03/01/2024 (5)\nA | BRL | R$99,999,999,999,999,999,999.99\nCafé | BRL | R$0.01\nCafé | USD | -$1,234.56\n";
+    Assert(Run(input) == $"{pt}{en}");
+    Assert(Run("") == "pt-BR (0)\nen-US (0)\n");
+    foreach (line in ["\n", "x|y", "2023-02-29|a|BRL|1", "2024-01-01||BRL|1", "2024-01-01|b|CAD|1",
+                      "2024-01-01|a|USD|1.0x", "2024-01-01|a|USD|0|", "2024-01-01|a\tb|USD|2"]) {
+        let bad = try Run(line.Copy());
+        Assert(match bad { Err(_) => true, Ok(_) => false });
+    }
+    let mut tooLong = "aaaa";
+    while (tooLong.Count <= 4096) { tooLong = $"{tooLong}{tooLong}"; }
+    let limit = try Run(tooLong);
+    Assert(match limit { Err(e) => e.Is<LedgerError>(), Ok(_) => false });
+    Print("ledger passed\n");
+    return 0;
+}

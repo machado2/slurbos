@@ -1,0 +1,68 @@
+module CheckTime;
+import Calendar.TimeZone;
+import Calendar.AnnualRule;
+import Calendar.LocalTime;
+import Calendar.Date;
+import Calendar.Duration;
+import Calendar.LoadZone;
+
+// Independent host comparison in this test process only. Linux x86-64
+// struct tm has its signed tm_gmtoff at byte 40.
+extern "native" void* calloc(ulong count, ulong size);
+extern "native" void free(void* p);
+extern "native" int setenv(long name, long value, int overwrite);
+extern "native" void tzset();
+extern "native" long localtime_r(long seconds, long result);
+extern "native" int access(long path, int mode);
+
+class Native : Drop {
+    public long Address;
+    public Native(string s) {
+        let bytes = s.Utf8Bytes();
+        unsafe {
+            Address = (long)calloc(1, (ulong)bytes.Count + 65);
+            Assert(Address != 0);
+            let mut i = 0;
+            while (i < bytes.Count) { *((byte*)Address + i) = bytes[i]; i += 1; }
+        }
+    }
+    mut void Drop() { unsafe { free((void*)Address); } }
+}
+
+void Installed() {
+    let key = Native("TZ");
+    let stamp = Native("");
+    let result = Native("");
+    let mut checked = 0;
+    foreach (name in ["UTC", "America/Sao_Paulo", "America/New_York", "Europe/Dublin",
+                     "Australia/Lord_Howe", "Pacific/Chatham", "Asia/Kathmandu", "Antarctica/Troll"]) {
+        // Minimal offline compiler images need no installed zone data.
+        let file = Native($"/usr/share/zoneinfo/{name}");
+        let mut present = false;
+        unsafe { present = access(file.Address, 0) == 0; }
+        if (!present) { Print($"no installed file for {name}\n"); continue; }
+        let path = Native(name.Copy());
+        let zone = LoadZone(name.Copy());
+        unsafe {
+            Assert(setenv(key.Address, path.Address, 1) == 0);
+            tzset();
+        }
+        let mut t: long = -2600000000;
+        while (t <= 5000000000) {
+            let mut offset = 0;
+            unsafe {
+                *((long*)stamp.Address) = t;
+                Assert(localtime_r(stamp.Address, result.Address) != 0);
+                offset = (int)*((long*)(result.Address + 40));
+            }
+            // A TZif -00 placeholder carries no offset to compare.
+            if (zone.KnownAt(t)) {
+                Assert(zone.OffsetAt(t) == offset);
+                RoundTrip(in zone, t);
+            }
+            t += 17777123;
+        }
+        checked += 1;
+    }
+    Print($"installed zones checked against localtime_r: {checked}\n");
+}

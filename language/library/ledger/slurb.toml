@@ -1,0 +1,29 @@
+[package]
+name = "ledger"
+version = "0.1.0"
+
+[dependencies]
+slurb-data = { path = "..", target = "data" }
+
+[[target]]
+name = "ledger"
+kind = "exe"
+entry = "Ledger.Main"
+sources = ["book.slurb", "main.slurb"]
+native = ["c"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+[target.platform.windows]
+sources = ["windows.slurb"]
+
+[[target]]
+name = "balances"
+kind = "test"
+entry = "Ledger.Main"
+sources = ["book.slurb", "tests.slurb"]
+
+[[target]]
+name = "dataset"
+kind = "exe"
+entry = "Dataset.Main"
+sources = ["dataset.slurb"]

@@ -1,0 +1,142 @@
+module CheckCollections;
+import Collections.StringSet;
+import Collections.OrderedMap;
+import Collections.OrderedSet;
+import Collections.Queue;
+import Collections.MinQueue;
+import Collections.Range;
+import Collections.Batches;
+import Collections.CollectionError;
+import Collections.CompareText;
+import Collections.Sorted;
+import Collections.StableOrder;
+import Collections.LowerBound;
+import Numerics.Random;
+
+int Compare(in int a, in int b) => a < b ? -1 : (a == b ? 0 : 1);
+
+void Maps() {
+    let mut ordered = OrderedSet<int>(Compare);
+    Assert(ordered.Add(9) && ordered.Add(4) && !ordered.Add(9));
+    Assert(ordered.Count() == 2 && ordered.At(1) == 9 && ordered.LowerBound(in 5) == 1);
+    Assert(ordered.Remove(in 4) && !ordered.Has(in 4));
+    let mut rng = Random(7961);
+    let mut map = OrderedMap<string, int>((in string a, in string b) => CompareText(in a, in b));
+    let mut set = StringSet();
+    let mut model = Vector<int>();
+    while (model.Count < 100) { model.Add(-1); }
+    let mut count = 0;
+    let mut i = 0;
+    while (i < 3000) {
+        let k = rng.Below(100);
+        let key = $"key{100 + k}";
+        let found = model[k] != -1;
+        Assert(map.Has(key) == found && set.Has(key) == found);
+        if (found) { Assert(map.Get(key) == model[k]); }
+        if (rng.Below(3) == 0) {
+            Assert(set.Remove(key) == found);
+            Assert(map.Remove(key) == found);
+            if (found) { count -= 1; }
+            model.Set(k, -1);
+        } else {
+            Assert(set.Add(key) == !found);
+            Assert(map.Put(key, i) == !found);
+            if (!found) { count += 1; }
+            model.Set(k, i);
+        }
+        Assert(map.Count() == count && set.Count() == count);
+        if (i % 31 == 0) {
+            let mut j = 0;
+            let mut pos = 0;
+            while (j < model.Count) {
+                Assert(map.LowerBound($"key{100 + j}") == pos);
+                if (model[j] >= 0) {
+                    Assert(map.KeyAt(pos) == $"key{100 + j}" && map.ValueAt(pos) == model[j]);
+                    pos += 1;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    let missing = try map.Get("");
+    Assert(match missing { Err(e) => e.Is<CollectionError>(), Ok(_) => false });
+    let mut a = StringSet();
+    let mut b = StringSet();
+    a.Add("ç"); a.Add("é"); b.Add("é"); b.Add("é");
+    Assert(a.Union(in b).Count() == 3);
+    Assert(a.Difference(in b).Has("ç") && a.Intersection(in b).Count() == 1);
+    Assert(CompareText("a", "aa") < 0 && CompareText("ç", "Ω") < 0);
+}
+
+void Queues() {
+    let mut rng = Random(13951);
+    let mut queue = Queue<int>();
+    let mut heap = MinQueue();
+    let mut fifo = Vector<int>();
+    let mut bag = Vector<int>();
+    let mut i = 0;
+    while (i < 4000 || fifo.Count > 0) {
+        if (i < 4000 && (fifo.Count == 0 || rng.Below(2) == 0)) {
+            let x = rng.Below(100) - 50;
+            queue.Push(x); heap.Push(x); fifo.Add(x); bag.Add(x);
+        } else {
+            let mut best = 0;
+            let mut j = 1;
+            while (j < bag.Count) {
+                if (bag[j] < bag[best]) { best = j; }
+                j += 1;
+            }
+            Assert(queue.Next() == Some(fifo.RemoveAt(0)));
+            Assert(heap.Next() == Some(bag.RemoveAt(best)));
+        }
+        Assert(queue.Count() == fifo.Count && heap.Count() == bag.Count);
+        i += 1;
+    }
+    Assert(queue.Next() == None && heap.Next() == None);
+    let mut lists = Queue<Vector<int>>();
+    lists.Push([11, 12]); lists.Push([21]);
+    let first = lists.Next() ?? Vector<int>();
+    Assert(first.Count == 2 && first[0] == 11);
+}
+
+void Streams() {
+    let mut batches = Batches<int>(Range(0, 2147483647, 2), 3);
+    let first = batches.Next() ?? Vector<int>();
+    Assert(first.Count == 3 && first[0] == 0 && first[2] == 4);
+    let mut total = 0;
+    foreach (batch in Batches<int>(Range(9, -1, -2), 2)) {
+        total += batch.Count;
+        if (total == 5) { Assert(batch.Count == 1 && batch[0] == 1); }
+    }
+    Assert(total == 5);
+    let bad = try Range(0, 3, 0);
+    Assert(match bad { Err(e) => e.Is<CollectionError>(), Ok(_) => false });
+    let mut last = Range(2147483646, 2147483647, 5);
+    Assert(last.Next() == Some(2147483646) && last.Next() == None);
+    let items = [4, 2, 2, 0, -4, 9, 3];
+    let order = StableOrder(in items, Compare);
+    Assert(order[2] == 1 && order[3] == 2);
+    let sorted = Sorted(in items, Compare);
+    Assert(sorted[0] == -4 && sorted[6] == 9);
+    Assert(LowerBound(in sorted, in 2, Compare) == 2 && LowerBound(in sorted, in 10, Compare) == 7);
+    let mut rng = Random(2124);
+    let mut seq = Vector<int>();
+    while (seq.Count < 100) {
+        let sortedSeq = Sorted(in seq, Compare);
+        let mut j = 1;
+        while (j < seq.Count) {
+            Assert(sortedSeq[j - 1] <= sortedSeq[j]); j += 1;
+        }
+        seq.Add(rng.Below(10));
+    }
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main() {
+    Maps();
+    Queues();
+    Streams();
+    Print("collections passed\n");
+    return 0;
+}

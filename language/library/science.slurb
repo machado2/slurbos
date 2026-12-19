@@ -1,0 +1,142 @@
+module Numerics;
+
+public double Abs(double x) => x < 0.0 ? -x : x;
+public bool Finite(double x) => x - x == 0.0;
+
+// Scale by exact powers of four before Newton iteration. This also
+// normalizes subnormals without inspecting the host's representation.
+public double Sqrt(double x) {
+    if (x < 0.0 || x != x) { fail NumericError.Domain; }
+    if (x == 0.0 || !Finite(x)) { return x; }
+    let mut n = x;
+    let mut scale = 1.0;
+    while (n >= 4.0) { n = n * 0.25; scale = scale * 2.0; }
+    while (n < 1.0) { n = n * 4.0; scale = scale * 0.5; }
+    let mut root = 1.5;
+    let mut i = 0;
+    while (i < 6) { root = (root + n / root) * 0.5; i += 1; }
+    return root * scale;
+}
+
+public double Hypot(double x, double y) {
+    let a = Abs(x);
+    let b = Abs(y);
+    let large = a > b ? a : b;
+    if (a != a || b != b) { fail NumericError.Domain; }
+    if (large == 0.0 || !Finite(large)) { return large; }
+    let ratio = (a > b ? b : a) / large;
+    return large * Sqrt(1.0 + ratio * ratio);
+}
+
+// Split ln(2) so that even the largest integer multiple in the reduction
+// is exact in its leading part.
+static let LnHigh: double = 0.6931471803691238;
+static let LnLow: double = 1.9082149292705877e-10;
+
+public double Exp(double x) {
+    if (x != x) { fail NumericError.Domain; }
+    if (x > 710.0) { return 1.0 / 0.0; }
+    if (x < -746.0) { return 0.0; }
+    let mut k = (int)(x / (LnHigh + LnLow) + (x < 0.0 ? -0.5 : 0.5));
+    let r = (x - (double)k * LnHigh) - (double)k * LnLow;
+    let mut value = 1.0;
+    let mut i = 15;
+    while (i > 0) { value = 1.0 + value * r / (double)i; i -= 1; }
+    while (k > 0) { value = value * 2.0; k -= 1; }
+    // One final rounding for subnormal results.
+    if (k < -1022) {
+        while (k < -1022) { value = value * 0.5; k += 1; }
+        return value * 2.2250738585072014e-308;
+    }
+    while (k < 0) { value = value * 0.5; k += 1; }
+    return value;
+}
+
+public double Log(double x) {
+    if (!(x > 0.0)) { fail NumericError.Domain; }
+    if (!Finite(x)) { return x; }
+    let mut n = x;
+    let mut k = 0;
+    while (n > 1.4142135623730951) { n = n * 0.5; k += 1; }
+    while (n < 0.7071067811865475) { n = n * 2.0; k -= 1; }
+    let z = (n - 1.0) / (n + 1.0);
+    let mut total = 0.0;
+    let mut i = 23;
+    while (i > 0) { total = 1.0 / (double)i + z * z * total; i -= 2; }
+    return (double)k * LnHigh + ((double)k * LnLow + 2.0 * z * total);
+}
+
+// Mergeable one-pass centered moments. Sample variance needs two points.
+public class Statistics {
+    long count;
+    double mean;
+    double m2;
+    double low;
+    double high;
+    public Statistics() { count = 0; mean = 0.0; m2 = 0.0; low = 0.0; high = 0.0; }
+    public long Count() => count;
+    public mut void Add(double value) {
+        if (!Finite(value)) { fail NumericError.Domain; }
+        if (count == 0 || value < low) { low = value; }
+        if (count == 0 || value > high) { high = value; }
+        count += 1;
+        let delta = value - mean;
+        mean = mean + delta / (double)count;
+        m2 = m2 + delta * (value - mean);
+    }
+    public mut void Merge(in Statistics b) {
+        if (b.count == 0) { return; }
+        if (count == 0 || b.low < low) { low = b.low; }
+        if (count == 0 || b.high > high) { high = b.high; }
+        let total = count + b.count;
+        let part = (double)b.count / (double)total;
+        let delta = b.mean - mean;
+        if (count == 0) { m2 = b.m2; }
+        else { m2 = m2 + b.m2 + delta * delta * ((double)count * part); }
+        mean = mean + delta * part;
+        count = total;
+    }
+    public double Mean() { if (count == 0) { fail NumericError.Empty; } return mean; }
+    public double Min() { if (count == 0) { fail NumericError.Empty; } return low; }
+    public double Max() { if (count == 0) { fail NumericError.Empty; } return high; }
+    public double Variance(bool sample) {
+        let divisor = sample ? count - 1 : count;
+        if (divisor < 1) { fail NumericError.Empty; }
+        return m2 / (double)divisor;
+    }
+    public double Deviation(bool sample) => Sqrt(Variance(sample));
+}
+
+// Repeatable simulation streams. Neither generator is for secrets.
+public class Random : Clone {
+    ulong state;
+    public Random(ulong seed) { state = seed; }
+    public mut ulong Next() {
+        state = WrappingAdd(state, 0x9e3779b97f4a7c15);
+        let a = WrappingMul(state ^ (state >> 30), 0xbf58476d1ce4e5b9);
+        let b = WrappingMul(a ^ (a >> 27), 0x94d049bb133111eb);
+        return b ^ (b >> 31);
+    }
+    public mut double Unit() => (double)(Next() >> 11) / 9007199254740992.0;
+    public mut int Below(int bound) {
+        if (bound < 1) { fail NumericError.Domain; }
+        // Only accept a whole number of equally-sized buckets.
+        let n = (ulong)bound;
+        let skip = WrappingSub((ulong)0, n) % n;
+        let mut word = Next();
+        while (word < skip) { word = Next(); }
+        return (int)(word % n);
+    }
+}
+
+public class MinStd : Clone {
+    long state;
+    public MinStd(int seed) {
+        if (seed <= 0 || seed == 2147483647) { fail NumericError.Domain; }
+        state = seed;
+    }
+    public mut int Next() {
+        state = state * 48271 % 2147483647;
+        return (int)state;
+    }
+}

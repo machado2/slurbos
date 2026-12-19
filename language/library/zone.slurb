@@ -1,0 +1,145 @@
+module Calendar;
+
+// Outside the range of valid UTC offsets, including historical ones.
+static let UnknownOffset: int = -2147483648;
+
+void CheckOffset(int offset) {
+    if (offset < -89999 || offset > 93599) { fail TimeError.Zone; }
+}
+
+// A recurring change at a wall-clock time measured from local midnight.
+// Months 1..12 use weekday 0 (Sunday) to 6, week 5 means last.
+// Month 0 uses a zero-based ordinal. Month -1 counts from 1, skipping Feb 29.
+public class AnnualRule : Copy {
+    int month;
+    int week;
+    int day;
+    int clock;
+    int after;
+    public AnnualRule(int m, int w, int d, int seconds, int newOffset) {
+        CheckOffset(newOffset);
+        if (seconds < -604799 || seconds > 604799) { fail TimeError.Zone; }
+        if (m == 0 || m == -1) {
+            if (w != 0 || d < -m || d > 365) { fail TimeError.Zone; }
+        } else if (m < 1 || m > 12 || w < 1 || w > 5 || d < 0 || d > 6) { fail TimeError.Zone; }
+        month = m; week = w; day = d; clock = seconds; after = newOffset;
+    }
+    public int Offset() => after;
+    public long Instant(int year, int before) {
+        let mut date = NewYear(year);
+        if (month == 0) { date += day; }
+        else if (month == -1) {
+            date += day - 1;
+            if (day >= 60 && LeapYear(year)) { date += 1; }
+        } else {
+            date = MonthStart(year, month);
+            let weekday = ((date + 4) % 7 + 7) % 7;
+            let mut index = (day - weekday + 7) % 7 + (week - 1) * 7;
+            if (index >= MonthDays(year, month)) { index -= 7; }
+            date += index;
+        }
+        return (long)date * 86400 + clock - before;
+    }
+}
+
+public class TimeZone {
+    int initial;
+    Vector<long> times;
+    Vector<int> offsets;
+    Vector<int> distinct;
+    Vector<AnnualRule> cycle;
+    public TimeZone(int secondsEast) {
+        CheckOffset(secondsEast);
+        initial = secondsEast;
+        times = Vector<long>(); offsets = Vector<int>();
+        distinct = [secondsEast]; cycle = Vector<AnnualRule>();
+    }
+    public static TimeZone Unspecified() {
+        let mut zone = TimeZone(0);
+        zone.initial = UnknownOffset;
+        zone.distinct = Vector<int>();
+        return zone;
+    }
+    // Descending offsets give ascending instants in Resolve.
+    mut void Remember(int offset) {
+        let mut i = 0;
+        while (i < distinct.Count && distinct[i] > offset) { i += 1; }
+        if (i < distinct.Count && distinct[i] == offset) { return; }
+        let mut last = distinct.Count;
+        distinct.Add(offset);
+        while (last > i) {
+            let previous = distinct[last - 1].Copy();
+            distinct.Set(last, previous);
+            last -= 1;
+        }
+        distinct.Set(i, offset);
+    }
+    mut void Append(long instant, int secondsEast) {
+        if (cycle.Count != 0 || (times.Count > 0 && instant <= times[times.Count - 1])) {
+            fail TimeError.Order;
+        }
+        times.Add(instant);
+        offsets.Add(secondsEast);
+    }
+    public mut void Change(long instant, int secondsEast) {
+        CheckOffset(secondsEast);
+        Append(instant, secondsEast);
+        Remember(secondsEast);
+    }
+    public mut void MarkUnknown(long instant) { Append(instant, UnknownOffset); }
+    public mut void Repeat(AnnualRule a, AnnualRule b) {
+        if (cycle.Count != 0) { fail TimeError.Order; }
+        Remember(a.Offset()); Remember(b.Offset());
+        cycle.Add(a); cycle.Add(b);
+    }
+    int Recurring(long instant) {
+        // A valid New Year reading can correspond to a UTC instant
+        // just beyond the calendar's public date interval.
+        let utc = UnixDay(instant);
+        let year = utc < NewYear(1) ? 1 : (utc >= NewYear(10000) ? 9999 : YearOf(utc));
+        let a = cycle[0].Copy();
+        let b = cycle[1].Copy();
+        let mut latest: long = -9223372036854775808;
+        let mut found = initial;
+        // Transition clocks can lie outside their civil day and the
+        // daylight interval can straddle New Year in either hemisphere.
+        let mut y = year - 2;
+        while (y <= year + 1) {
+            let on = a.Instant(y, b.Offset());
+            let off = b.Instant(y, a.Offset());
+            if (on <= instant && on >= latest) { latest = on; found = a.Offset(); }
+            if (off <= instant && off >= latest) { latest = off; found = b.Offset(); }
+            y += 1;
+        }
+        return found;
+    }
+    int Lookup(long instant) {
+        if (cycle.Count > 0 && (times.Count == 0 || instant > times[times.Count - 1])) {
+            return Recurring(instant);
+        }
+        let mut first = 0;
+        let mut end = times.Count;
+        while (first < end) {
+            let mid = first + (end - first) / 2;
+            if (times[mid] <= instant) { first = mid + 1; }
+            else { end = mid; }
+        }
+        return first == 0 ? initial : offsets[first - 1].Copy();
+    }
+    public bool KnownAt(long instant) => Lookup(instant) != UnknownOffset;
+    public int OffsetAt(long instant) {
+        let value = Lookup(instant);
+        if (value == UnknownOffset) { fail TimeError.Unspecified; }
+        return value;
+    }
+    public LocalTime Local(long instant) => FromSeconds(instant + OffsetAt(instant));
+    public Vector<long> Resolve(LocalTime local) {
+        let mut result = Vector<long>();
+        let wall = local.Seconds();
+        foreach (offset in distinct) {
+            let candidate = wall - offset.Copy();
+            if (Lookup(candidate) == offset) { result.Add(candidate); }
+        }
+        return result;
+    }
+}

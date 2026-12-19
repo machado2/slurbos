@@ -1,0 +1,13 @@
+module Ledger;
+extern "native" int _read(int fd, long data, int count);
+extern "native" int _write(int fd, long data, int count);
+extern "native" int _setmode(int fd, int mode);
+
+int Read(long data, int size) {
+    unsafe {
+        // Binary input leaves Ctrl+Z and CRLF for the parser.
+        if (_setmode(0, 32768) < 0) { fail LedgerError.Input; }
+        return _read(0, data, size);
+    }
+}
+void ErrorText(long data, int size) { unsafe { _ = _write(2, data, size); } }

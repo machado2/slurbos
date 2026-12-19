@@ -1,0 +1,35 @@
+[package]
+name = "data-checks"
+version = "0.1.0"
+
+[dependencies]
+slurb-data = { path = "..", target = "data" }
+
+[[target]]
+name = "numbers"
+kind = "test"
+entry = "CheckNumbers.Main"
+sources = ["numbers.slurb"]
+
+[[target]]
+name = "collections"
+kind = "test"
+entry = "CheckCollections.Main"
+sources = ["collections.slurb"]
+
+[[target]]
+name = "text"
+kind = "test"
+entry = "CheckText.Main"
+sources = ["text.slurb"]
+
+[[target]]
+name = "time"
+kind = "test"
+entry = "CheckTime.Main"
+sources = ["time.slurb"]
+[target.platform.linux]
+sources = ["linux.slurb"]
+native = ["c"]
+[target.platform.windows]
+sources = ["windows.slurb"]

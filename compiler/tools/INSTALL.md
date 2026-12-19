@@ -18,4 +18,14 @@ The last command prints the path to the executable. Run that file to try the exa
 
 For a package, pass the directory containing `slurb.toml`. Select a target with `--target NAME`. Each project keeps its binaries and local cache under `build/slurb`. Keep any generated shared libraries next to the executable. Use `slurb abi OLD NEW` to compare two shared-library releases.
 
+## Try the data library
+
+The [data library](../../language/library/README.md) includes its source, client tests and a streaming ledger. The tests generate their own input. On Linux the time tests also compare available system zone files with the host.
+
+```text
+slurb test language/library/tests
+slurb test language/library/ledger
+slurb build language/library/ledger --target ledger
+```
+
 The [language specification](../../language/docs/specification.md), [detailed rules](../../language/docs/language.md), [native contracts](../../language/docs/compiler.md) and [examples](../../compiler/examples) are included. The [MIT license](../../LICENSE) applies.

@@ -1,0 +1,92 @@
+module Collections;
+
+public class Range : Iterator<int> {
+    long current;
+    int end;
+    int step;
+    public Range(int first, int limit, int stride) {
+        if (stride == 0) { fail CollectionError.BadStep; }
+        current = first; end = limit; step = stride;
+    }
+    public mut int? Next() {
+        if (step > 0 ? current >= end : current <= end) { return None; }
+        let value = (int)current;
+        current += step;
+        return Some(value);
+    }
+}
+
+// Consume at most size items per request, including a final short batch.
+public class Batches<T> : Iterator<Vector<T>> {
+    Iterator<T> source;
+    int size;
+    public Batches(Iterator<T> items, int length) {
+        if (length <= 0) { fail CollectionError.BadSize; }
+        source = items; size = length;
+    }
+    public mut Vector<T>? Next() {
+        let mut batch = Vector<T>();
+        while (batch.Count < size) {
+            match source.Next() {
+                Some(item) => { batch.Add(item); },
+                None => { break; },
+            }
+        }
+        if (batch.Count == 0) { return None; }
+        return Some(batch);
+    }
+}
+
+public int LowerBound<T>(in Vector<T> sorted, in T key, fn(in T, in T) -> int order) {
+    let mut first = 0;
+    let mut end = sorted.Count;
+    while (first < end) {
+        let mid = first + (end - first) / 2;
+        if (order(sorted[mid], in key) < 0) { first = mid + 1; }
+        else { end = mid; }
+    }
+    return first;
+}
+
+// Sort indices first so no element needs to be cloned during the merge.
+// Original order breaks comparator ties.
+public Vector<int> StableOrder<T>(in Vector<T> items, fn(in T, in T) -> int order) {
+    let mut index = Vector<int>();
+    while (index.Count < items.Count) {
+        let next = index.Count;
+        index.Add(next);
+    }
+    let mut spare = index.Clone();
+    let mut width = 1;
+    while (width < items.Count) {
+        let mut first = 0;
+        while (first < items.Count) {
+            let mid = items.Count - first < width ? items.Count : first + width;
+            let end = items.Count - mid < width ? items.Count : mid + width;
+            let mut a = first;
+            let mut b = mid;
+            let mut pos = first;
+            while (pos < end) {
+                if (b == end || (a < mid && order(items[index[a].Copy()], items[index[b].Copy()]) <= 0)) {
+                    spare.Set(pos, index[a].Copy()); a += 1;
+                } else {
+                    spare.Set(pos, index[b].Copy()); b += 1;
+                }
+                pos += 1;
+            }
+            first = end;
+        }
+        let previous = index;
+        index = spare;
+        spare = previous;
+        if (width > items.Count / 2) { break; }
+        width = width * 2;
+    }
+    return index;
+}
+
+public Vector<T> Sorted<T>(in Vector<T> items, fn(in T, in T) -> int order) where T : Clone {
+    let mut result = Vector<T>();
+    foreach (i in StableOrder(in items, order)) { result.Add(items[i.Copy()].Clone()); }
+    return result;
+}

@@ -1,0 +1,119 @@
+module Calendar;
+
+public enum TimeError { Date, Clock, Zone, Order, FileFormat, Unsupported, ZoneName, Unspecified }
+
+public bool LeapYear(int year) => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+
+public int MonthDays(int year, int month) {
+    if (month < 1 || month > 12) { fail TimeError.Date; }
+    if (month == 2) { return LeapYear(year) ? 29 : 28; }
+    return month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
+}
+
+// Proleptic Gregorian, epoch 1970-01-01. Binary search on New Year's
+// Day avoids guessing a year from a mean year length near leap days.
+int NewYear(int year) {
+    let y = year - 1;
+    // Recurring rules can consult the years just before year 1.
+    if (y < 0) { return 365 * y + (y - 3) / 4 - (y - 99) / 100 + (y - 399) / 400 - 719162; }
+    return 365 * y + y / 4 - y / 100 + y / 400 - 719162;
+}
+
+int MonthStart(int year, int month) {
+    let mut day = NewYear(year);
+    let mut i = 1;
+    while (i < month) { day += MonthDays(year, i); i += 1; }
+    return day;
+}
+
+int YearOf(int day) {
+    if (day < NewYear(1) || day >= NewYear(10000)) { fail TimeError.Date; }
+    let mut a = 1;
+    let mut b = 10000;
+    while (b > a + 1) {
+        let mid = (a + b) / 2;
+        if (NewYear(mid) > day) { b = mid; } else { a = mid; }
+    }
+    return a;
+}
+
+public class Date : Copy, Equatable {
+    int year;
+    int month;
+    int day;
+    public Date(int y, int m, int d) {
+        if (y < 1 || y > 9999 || d < 1 || d > MonthDays(y, m)) { fail TimeError.Date; }
+        year = y; month = m; day = d;
+    }
+    public int Year() => year;
+    public int Month() => month;
+    public int Day() => day;
+    public int DayNumber() => MonthStart(year, month) + day - 1;
+    public int Weekday() => ((DayNumber() + 4) % 7 + 7) % 7;
+    public Date PlusDays(int days) => FromDay(DayNumber() + days);
+    public int DaysUntil(Date other) => other.DayNumber() - DayNumber();
+}
+
+public Date FromDay(int day) {
+    let year = YearOf(day);
+    let mut n = day - NewYear(year);
+    let mut month = 1;
+    while (n >= MonthDays(year, month)) { n -= MonthDays(year, month); month += 1; }
+    return Date(year, month, n + 1);
+}
+
+int Field(string s, int width) {
+    if (s.Count != width) { fail TimeError.Date; }
+    let mut n = 0;
+    foreach (b in s.Utf8Bytes()) {
+        if (b < 48 || b > 57) { fail TimeError.Date; }
+        n = n * 10 + ((int)b - 48);
+    }
+    return n;
+}
+
+public Date ParseDate(string iso) {
+    let parts = iso.Split("-");
+    if (iso.Count != 10 || parts.Count != 3) { fail TimeError.Date; }
+    return Date(Field(parts[0].Copy(), 4), Field(parts[1].Copy(), 2), Field(parts[2].Copy(), 2));
+}
+
+public class Duration : Copy, Equatable {
+    long seconds;
+    public Duration(long value) { seconds = value; }
+    public static Duration Days(int n) => Duration((long)n * 86400);
+    public long Seconds() => seconds;
+    public Duration Plus(Duration other) => Duration(seconds + other.seconds);
+    public Duration Minus(Duration other) => Duration(seconds - other.seconds);
+}
+
+int UnixDay(long seconds) {
+    let day = seconds / 86400;
+    return (int)(seconds % 86400 < 0 ? day - 1 : day);
+}
+
+// LocalTime is a wall-clock reading. Its scalar coordinate is a Unix
+// instant only for UTC. A zone may map a reading to zero or two instants.
+public class LocalTime : Copy, Equatable {
+    int day;
+    int clock;
+    public LocalTime(Date d, int hour, int minute, int second) {
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+            fail TimeError.Clock;
+        }
+        day = d.DayNumber(); clock = hour * 3600 + minute * 60 + second;
+    }
+    public Date Day() => FromDay(day);
+    public int Hour() => clock / 3600;
+    public int Minute() => clock / 60 % 60;
+    public int Second() => clock % 60;
+    public long Seconds() => (long)day * 86400 + clock;
+    public LocalTime Plus(Duration delta) => FromSeconds(Seconds() + delta.Seconds());
+    public Duration Until(LocalTime other) => Duration(other.Seconds() - Seconds());
+}
+
+public LocalTime FromSeconds(long seconds) {
+    let day = UnixDay(seconds);
+    let clock = (int)(seconds - (long)day * 86400);
+    return LocalTime(FromDay(day), clock / 3600, clock / 60 % 60, clock % 60);
+}

@@ -1,0 +1,247 @@
+module Numerics;
+
+public enum NumericError { Syntax, DivisionByZero, Inexact, Scale, Domain, Empty }
+
+// Least significant limb first. A limb product, the accumulated digit
+// and the incoming carry fit together in a signed long.
+static let Base: long = (long)1000000000;
+
+void Trim(ref Vector<int> v) {
+    while (v.Count > 0 && v[v.Count - 1] == 0) {
+        let last = v.Count - 1;
+        _ = v.RemoveAt(last);
+    }
+}
+
+int CompareSize(in Vector<int> a, in Vector<int> b) {
+    if (a.Count != b.Count) { return a.Count < b.Count ? -1 : 1; }
+    let mut i = a.Count;
+    while (i > 0) {
+        i -= 1;
+        if (a[i] != b[i]) { return a[i] < b[i] ? -1 : 1; }
+    }
+    return 0;
+}
+
+Vector<int> Sum(in Vector<int> a, in Vector<int> b) {
+    let mut out = Vector<int>();
+    let mut carry = 0;
+    let mut i = 0;
+    while (i < a.Count || i < b.Count) {
+        if (i < a.Count) { carry += a[i].Copy(); }
+        if (i < b.Count) { carry += b[i].Copy(); }
+        out.Add(carry % 1000000000);
+        carry = carry / 1000000000;
+        i += 1;
+    }
+    if (carry != 0) { out.Add(carry); }
+    return out;
+}
+
+// a >= b
+Vector<int> Difference(in Vector<int> a, in Vector<int> b) {
+    let mut out = Vector<int>();
+    let mut borrow = 0;
+    let mut i = 0;
+    while (i < a.Count) {
+        let mut n = a[i].Copy() - borrow;
+        if (i < b.Count) { n -= b[i].Copy(); }
+        borrow = n < 0 ? 1 : 0;
+        out.Add(n + borrow * 1000000000);
+        i += 1;
+    }
+    Trim(ref out);
+    return out;
+}
+
+Vector<int> TimesDigit(in Vector<int> a, int digit, int shift) {
+    let mut out = Vector<int>();
+    if (digit == 0 || a.Count == 0) { return out; }
+    while (out.Count < shift) { out.Add(0); }
+    let mut carry: long = 0;
+    foreach (v in a) {
+        carry += (long)v.Copy() * digit;
+        out.Add((int)(carry % Base));
+        carry = carry / Base;
+    }
+    if (carry != 0) { out.Add((int)carry); }
+    return out;
+}
+
+// Append quotient digits from most to least significant. The partial
+// remainder before bringing down each digit is smaller than the divisor.
+Vector<int> DivideSize(in Vector<int> a, in Vector<int> b, ref Vector<int> rest) {
+    if (b.Count == 0) { fail NumericError.DivisionByZero; }
+    let mut out = Vector<int>();
+    if (CompareSize(in a, in b) < 0) {
+        *rest = a.Clone();
+        return out;
+    }
+    while (out.Count < a.Count) { out.Add(0); }
+    let mut i = a.Count;
+    if (b.Count == 1) {
+        let mut carry: long = 0;
+        while (i > 0) {
+            i -= 1;
+            carry = carry * Base + a[i].Copy();
+            out.Set(i, (int)(carry / b[0].Copy()));
+            carry = carry % b[0].Copy();
+        }
+        if (carry != 0) { rest.Add((int)carry); }
+    } else {
+        while (i > 0) {
+            i -= 1;
+            let mut part = Vector<int>();
+            part.Add(a[i].Copy());
+            foreach (v in rest) { part.Add(v.Copy()); }
+            Trim(ref part);
+            let mut low = 0;
+            let mut high = 1000000000;
+            if (CompareSize(in part, in b) >= 0) {
+                while (high - low > 1) {
+                    let mid = (low + high) / 2;
+                    if (CompareSize(in part, in TimesDigit(in b, mid, 0)) < 0) { high = mid; }
+                    else { low = mid; }
+                }
+                part = Difference(in part, in TimesDigit(in b, low, 0));
+            }
+            out.Set(i, low);
+            *rest = part;
+        }
+    }
+    Trim(ref out);
+    return out;
+}
+
+string Digits(in Vector<int> limbs, int first, int end) {
+    if (end == first + 1) {
+        let mut word = $"{limbs[first]}";
+        if (end != limbs.Count) {
+            while (word.Count < 9) { word = $"0{word}"; }
+        }
+        return word;
+    }
+    let mid = first + (end - first) / 2;
+    return $"{Digits(limbs, mid, end)}{Digits(limbs, first, mid)}";
+}
+
+public class BigInt : Clone, Equatable {
+    bool negative;
+    Vector<int> limbs;
+    public BigInt(bool minus, Vector<int> magnitude) {
+        foreach (v in magnitude) {
+            if (v < 0 || v >= 1000000000) { fail NumericError.Domain; }
+        }
+        let mut normalized = magnitude;
+        Trim(ref normalized);
+        negative = minus && normalized.Count > 0;
+        limbs = normalized;
+    }
+    public int Sign() => negative ? -1 : (limbs.Count == 0 ? 0 : 1);
+    public bool Odd() => limbs.Count != 0 && limbs[0].Copy() % 2 != 0;
+    public string Text() {
+        if (limbs.Count == 0) { return "0"; }
+        let digits = Digits(limbs, 0, limbs.Count);
+        return negative ? $"-{digits}" : digits;
+    }
+    public BigInt Negated() => BigInt(!negative, limbs.Clone());
+    public BigInt Abs() => BigInt(false, limbs.Clone());
+    public int Compare(in BigInt b) {
+        if (negative != b.negative) { return negative ? -1 : 1; }
+        let order = CompareSize(limbs, b.limbs);
+        return negative ? -order : order;
+    }
+    public BigInt Add(in BigInt b) {
+        if (negative == b.negative) { return BigInt(negative, Sum(limbs, b.limbs)); }
+        if (CompareSize(limbs, b.limbs) >= 0) {
+            return BigInt(negative, Difference(limbs, b.limbs));
+        }
+        return BigInt(b.negative, Difference(b.limbs, limbs));
+    }
+    public BigInt Subtract(in BigInt b) => Add(in b.Negated());
+    public BigInt Multiply(in BigInt b) {
+        let mut product = Vector<int>();
+        while (product.Count < limbs.Count + b.limbs.Count) { product.Add(0); }
+        let mut i = 0;
+        while (i < limbs.Count) {
+            let mut carry: long = 0;
+            let mut j = 0;
+            while (j < b.limbs.Count) {
+                carry += (long)limbs[i].Copy() * b.limbs[j].Copy() + product[i + j].Copy();
+                product.Set(i + j, (int)(carry % Base));
+                carry = carry / Base;
+                j += 1;
+            }
+            product.Set(i + j, (int)carry);
+            i += 1;
+        }
+        return BigInt(negative != b.negative, product);
+    }
+    public BigInt Shift10(int places) {
+        if (places < 0) { fail NumericError.Scale; }
+        let mut digit = 1;
+        let mut i = places % 9;
+        while (i > 0) { digit = digit * 10; i -= 1; }
+        return BigInt(negative, TimesDigit(limbs, digit, places / 9));
+    }
+    public BigInt Divide(in BigInt b) {
+        let mut rest = Vector<int>();
+        return BigInt(negative != b.negative, DivideSize(limbs, b.limbs, ref rest));
+    }
+    public BigInt DivRem(in BigInt b, ref BigInt remainder) {
+        let mut rest = Vector<int>();
+        let whole = DivideSize(limbs, b.limbs, ref rest);
+        *remainder = BigInt(negative, rest);
+        return BigInt(negative != b.negative, whole);
+    }
+    public BigInt Remainder(in BigInt b) {
+        let mut rest = Vector<int>();
+        _ = DivideSize(limbs, b.limbs, ref rest);
+        return BigInt(negative, rest);
+    }
+}
+
+public BigInt Integer(long n) {
+    let mut out = Vector<int>();
+    let mut value = n;
+    while (value != 0) {
+        let digit = (int)(value % Base);
+        out.Add(digit < 0 ? -digit : digit);
+        value = value / Base;
+    }
+    return BigInt(n < 0, out);
+}
+
+// The decimal parser shares this scanner. Ignore the point only when
+// requested and count the fractional places, including trailing zeroes.
+BigInt Coefficient(string text, bool decimalPoint, ref int places) {
+    let bytes = text.Utf8Bytes();
+    let minus = bytes.Count > 0 && bytes[0] == 45;
+    let first = minus || (bytes.Count > 0 && bytes[0] == 43) ? 1 : 0;
+    let mut i = bytes.Count;
+    let mut out = Vector<int>();
+    let mut value = 0;
+    let mut factor = 1;
+    let mut point = false;
+    if (i == first) { fail NumericError.Syntax; }
+    while (i > first) {
+        i -= 1;
+        let code = (int)bytes[i];
+        if (code == 46 && decimalPoint && !point && i != first && i + 1 < bytes.Count) {
+            *places = bytes.Count - i - 1;
+            point = true;
+        } else {
+            if (code < 48 || code > 57) { fail NumericError.Syntax; }
+            value += factor * (code - 48);
+            factor = factor * 10;
+            if (factor == 1000000000) { out.Add(value); value = 0; factor = 1; }
+        }
+    }
+    if (value != 0) { out.Add(value); }
+    return BigInt(minus, out);
+}
+
+public BigInt ParseInteger(string text) {
+    let mut ignored = 0;
+    return Coefficient(text, false, ref ignored);
+}

@@ -1,0 +1,17 @@
+module Ledger;
+extern "native" long read(int fd, long data, ulong count);
+extern "native" long write(int fd, long data, ulong count);
+extern "native" int* __errno_location();
+
+int Read(long data, int size) {
+    unsafe {
+        let mut n = read(0, data, (ulong)size);
+        while (n < 0) {
+            let error = __errno_location();
+            if (*error != 4) { break; }
+            n = read(0, data, (ulong)size);
+        }
+        return (int)n;
+    }
+}
+void ErrorText(long data, int size) { unsafe { _ = write(2, data, (ulong)size); } }

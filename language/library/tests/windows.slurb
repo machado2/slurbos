@@ -1,0 +1,4 @@
+module CheckTime;
+
+// Linux owns the installed TZif tree. Windows runs the generated cases.
+void Installed() {}

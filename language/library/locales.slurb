@@ -1,0 +1,55 @@
+module Locales;
+import Numerics.BigInt;
+import Numerics.Decimal;
+import Numerics.Rounding;
+import Calendar.Date;
+import Text.TextBuilder;
+
+public enum Locale { PtBR, EnUS }
+public enum Currency { BRL, USD }
+
+string Padded(int n, int width) {
+    let mut result = $"{n}";
+    while (result.Count < width) { result = $"0{result}"; }
+    return result;
+}
+
+public string FormatDate(Date date, Locale locale) {
+    let year = Padded(date.Year(), 4);
+    let month = Padded(date.Month(), 2);
+    let day = Padded(date.Day(), 2);
+    return locale == Locale.PtBR ? $"{day}/{month}/{year}" : $"{month}/{day}/{year}";
+}
+
+string Magnitude(in Decimal value, Locale locale) {
+    let raw = value.Text().Utf8Bytes();
+    let first = value.Sign() < 0 ? 1 : 0;
+    let point = value.Scale() > 0 ? raw.Count - value.Scale() - 1 : raw.Count;
+    let mut result = TextBuilder();
+    let mut i = first;
+    while (i < raw.Count) {
+        if (i > first && i < point && (point - i) % 3 == 0) {
+            result.Append(locale == Locale.PtBR ? "." : ",");
+        }
+        if (i == point) { result.Append(locale == Locale.PtBR ? "," : "."); }
+        else { result.Push((int)raw[i]); }
+        i += 1;
+    }
+    return result.Text();
+}
+
+public string FormatNumber(in Decimal value, Locale locale) {
+    let digits = Magnitude(in value, locale);
+    return value.Sign() < 0 ? $"-{digits}" : digits;
+}
+
+// Formatting changes punctuation and symbols only. Never convert a
+// balance to a different currency or round an individual transaction.
+public string FormatMoney(in Decimal value, Currency currency, Locale locale, Rounding mode) {
+    let rounded = value.Round(2, mode);
+    let digits = Magnitude(in rounded, locale);
+    let sign = rounded.Sign() < 0 ? "-" : "";
+    let br = locale == Locale.PtBR;
+    let symbol = currency == Currency.BRL ? "R$" : (br ? "US$" : "$");
+    return br ? $"{sign}{symbol} {digits}" : $"{sign}{symbol}{digits}";
+}

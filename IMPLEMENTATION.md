@@ -68,6 +68,12 @@ A `dll` target builds `name.dll`. A program that uses libraries, and every libra
 
 The blocking FIFO read, open descriptor limit and isolated Linux build checks run only on Linux. Windows uses native PE executables and its own interactive console checks.
 
+### Hosted data library
+
+[Slurb data 0.1.0](language/library/README.md) builds as a checked library on Linux and Windows. Its five modules share the edition 0.1 runtime. The compiler archive includes the sources, manifests, ledger and client tests. The library has its own version and introduces no new syntax. The freestanding SlurbOS target has no installed time-zone database.
+
+Run `slurb test language/library/tests` and `slurb test language/library/ledger` from the checkout or installation. In the checkout, `slurb run compiler/tests/ledger` exercises the executable with redirected streams. Add `--bench` to measure both [pinned workloads](compiler/tests/ledger/README.md) on Linux. `SLURB_HEAP=profile` writes the cumulative Slurb allocation count to standard error at exit, including reuse of released blocks. `SLURB_HEAP=count` still poisons released storage and reports live blocks.
+
 ### Release checks
 
 The [compiler reports](compiler/tests/evidence/README.md) record the tested toolchains, timings, release files and checksums. The [boot reports](kernel/tests/evidence/native/qualified/README.md) identify the image used in each guest.

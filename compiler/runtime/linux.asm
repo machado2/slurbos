@@ -48,6 +48,7 @@ poison: resb 1
 counting: resb 1
 alignb 8
 live: resq 1                        ; blocks handed out and not released
+allocations: resq 1                 ; profile mode includes free-list hits
 digits: resb 32
 %ifdef WINDOWS
 main_trace: resq 2
@@ -68,7 +69,9 @@ entry_thread: dd 6
     db "thread"
 heap_mode: db "SLURB_HEAP=poison",0
 count_mode: db "SLURB_HEAP=count",0
+profile_mode: db "SLURB_HEAP=profile",0
 live_blocks: db "heap live ",0
+total_blocks: db "heap allocations ",0
 panicked: db "panic: ",0
 asserted: db "panic: assertion failed",10,0
 overflow: db "Overflow",0
@@ -385,13 +388,27 @@ _start:
 .counted:
     mov al,[rdi]
     cmp al,[rsi]
-    jne .variable
+    jne .profile
     inc rsi
     inc rdi
     test al,al
     jnz .counted
     mov byte [poison],1
     mov byte [counting],1
+    jmp .variable
+    ; Report cumulative allocations without poisoning freed storage.
+.profile:
+    mov rsi,rcx
+    lea rdi,[profile_mode]
+.profiled:
+    mov al,[rdi]
+    cmp al,[rsi]
+    jne .variable
+    inc rsi
+    inc rdi
+    test al,al
+    jnz .profiled
+    mov byte [counting],2
     jmp .variable
 .started:
     xor ebp,ebp
@@ -469,14 +486,23 @@ _start:
     pop rdi
 exit:
     call reap_threads
-    cmp byte [counting],0
+    mov al,[counting]
+    test al,al
     je .leave
     mov byte [counting],0
     push rdi
     push rdi
+    cmp al,2
+    je .total
     lea rsi,[live_blocks]
     call message
     mov rax,[live]
+    jmp .number
+.total:
+    lea rsi,[total_blocks]
+    call message
+    mov rax,[allocations]
+.number:
     call sl_long_text
     mov edx,[rax]
     lea rsi,[rax+4]
@@ -611,6 +637,11 @@ sl_allocate:
     pause
     jmp .spin
 .locked:
+    ; The allocator lock covers both paths, including reused blocks.
+    cmp byte [counting],2
+    jne .tracked
+    inc qword [allocations]
+.tracked:
     mov rax,[rdi]
     test rax,rax
     jz .fresh

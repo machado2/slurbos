@@ -1,0 +1,129 @@
+// End-to-end checks and a repeatable benchmark of the installed interface.
+// The measurement process never links the library it is checking.
+module LedgerCheck;
+import Host.Scratch;
+import Host.Combine;
+import Host.Stop;
+import Host.RemoveTree;
+import Host.Run;
+import Host.Tool;
+import Host.Under;
+import Host.Root;
+import Host.Windows;
+import Host.Exe;
+import Host.DriverProgram;
+import Host.HashFile;
+import Host.Bytes;
+import Host.CaptureWith;
+import Host.Outcome;
+import Host.Micros;
+import Host.Variable;
+import Host.SetVariable;
+import Host.Complain;
+import Host.Number;
+
+string Program(string name) => Under($"language/library/ledger/build/slurb/{name}{Exe()}");
+
+void Check(bool condition, string reason) {
+    if (!condition) { fail Stop(reason); }
+}
+
+void Reject(in Vector<byte> input, int line) {
+    let result = CaptureWith(in [Program("ledger")], Root(), in input, 10000, "SLURB_HEAP", "poison");
+    Check(result.Status == 1 && result.Output.Count == 0 && result.Complained().StartsWith($"ledger: line {line}:"),
+        $"expected rejection on line {line}, got {result.Status} {result.Said()}{result.Complained()}");
+}
+
+void Application() {
+    // Position the leading byte of a two-byte character at the last
+    // address of the first 16 KiB read. No newline on the final record.
+    let mut filler = "";
+    while (filler.Count < 997) { filler = $"{filler}x"; }
+    let row = $"2024-02-29|{filler}|USD|0.01\n";
+    let mut input = "";
+    let mut n = 0;
+    while (n < 16) { input = $"{input}{row}"; n += 1; }
+    let mut key = "A";
+    while (input.Count + 11 + key.Count < 16383) { key = $"{key}a"; }
+    Check(input.Count + 11 + key.Count == 16383, "split fixture has the wrong length");
+    let valid = $"{input}2024-03-01|{key}é|BRL|0.005";
+    let result = CaptureWith(in [Program("ledger")], Root(), in Bytes(valid), 10000, "SLURB_HEAP", "count");
+    Check(result.Status == 0 && result.Complained() == "heap live 0\n" &&
+        result.Said().Contains($"{key}é | BRL | R$ 0,00\n") &&
+        result.Said().Contains($"{filler} | USD | $0.16\n"), $"split record failed {result.Complained()}");
+    let mut invalid = Bytes($"{valid}\n2024-03-01|");
+    invalid.Add(255);
+    Reject(in invalid, 18);
+    Reject(in Bytes("2024-02-29|a|BRL|1\n2023-02-29|a|USD|1\n"), 2);
+    Reject(in Bytes("2024-02-29|a|BRL|1.2.3"), 1);
+    let profile = CaptureWith(in [Program("ledger")], Root(), in Bytes(valid), 10000, "SLURB_HEAP", "profile");
+    Check(profile.Status == 0 && profile.Said() == result.Said() &&
+        profile.Complained().StartsWith("heap allocations "), "heap profiling changed the ledger output");
+    Print("ledger CLI passed\n");
+}
+
+void Measure(string folder, int rows, string dataset, string report) {
+    let data = Combine(folder, "input");
+    let out = Combine(folder, "report");
+    let log = Combine(folder, "log");
+    let rss = Combine(folder, "rss");
+    Check(Run(in [Program("dataset"), $"{rows}"], folder, "", data, log, 0) == 0 &&
+        HashFile(data) == dataset, $"dataset mismatch for {rows} rows");
+    let mut run = 1;
+    while (run <= 3) {
+        let old = Variable("SLURB_HEAP");
+        SetVariable("SLURB_HEAP", "profile");
+        let before = Micros();
+        let status = Run(in ["/usr/bin/time", "-o", rss, "-f", "%M", Program("ledger")], folder, data, out, log, 0);
+        let elapsed = Micros() - before;
+        SetVariable("SLURB_HEAP", old);
+        let counters = File.ReadText(log).Trim();
+        Check(status == 0 && elapsed > 0 && HashFile(out) == report, $"ledger failed for {rows} rows, {counters}");
+        let peak = Number(File.ReadText(rss).Trim());
+        let digits = counters.After("heap allocations ");
+        let allocations = Number($"{digits}");
+        Check(peak > 0 && allocations > 0, $"missing peak or allocation count, {counters}");
+        let rate = (long)rows * 1000000 / elapsed;
+        Print($"{rows} {run} {elapsed} {rate} {peak} {allocations}\n");
+        run += 1;
+    }
+}
+
+void Bench(string folder) {
+    Print("rows run elapsed_us rows_per_s peak_rss_KiB allocations\n");
+    Measure(folder, 10000, "cefad16f3ae1db68e06d10ee7e4fb6c880fe4123fa078733452ddbbfaca04f19",
+        "adece15762cbd3b779372d7c6b898eeacf80e9411af66fc72a8a161b6c38d8ac");
+    Measure(folder, 100000, "3491177f8dbad9511f6ea1ee2a17d171d5f10b4a1ed516e73428e4f811c6da03",
+        "374957c2db34c7c89e7a2e1bdcc0393977a94a0f2bc1094e3369a3e52fe6c01d");
+}
+
+int Work(bool measure) {
+    Tool(in [DriverProgram(), "build", Under("language/library/ledger")], Root());
+    Application();
+    if (measure) {
+        if (Windows()) { fail Stop("benchmark requires Linux and GNU time"); }
+        let folder = Scratch("ledger-");
+        let ran = try Bench(folder);
+        RemoveTree(folder);
+        ran.OrPropagate();
+    }
+    return 0;
+}
+
+int Failed(AnyError e) {
+    match e.As<Stop>() {
+        Some(problem) => { Complain($"ledger check: {problem.Message}\n"); },
+        None => { Complain("ledger check: host error\n"); },
+    }
+    return 1;
+}
+
+[OnUnhandled(Std.ReportUnhandled)]
+int Main(Vector<string> args) {
+    if (args.Count > 1 || (args.Count == 1 && args[0] != "--bench")) {
+        Complain("usage: slurb run compiler/tests/ledger [--bench]\n");
+        return 2;
+    }
+    let result = try Work(args.Count == 1);
+    return result catch (e) => Failed(e);
+}

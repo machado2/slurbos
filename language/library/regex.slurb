@@ -1,0 +1,223 @@
+module Text;
+
+// Code is a sequence of (operation, argument) pairs. Jumps and splits
+// contain absolute offsets. A class argument points into the range pool.
+static let Accept: int = 0;
+static let Jump: int = 1;
+static let Split: int = 2;
+static let Begin: int = 3;
+static let End: int = 4;
+static let Any: int = 5;
+static let Literal: int = 6;
+static let Include: int = 7;
+static let Exclude: int = 8;
+
+class Pattern {
+    public Vector<int> Code;
+    public Vector<int> Ranges;
+    Vector<int> input;
+    int pos;
+    public Pattern(string text) {
+        Code = Vector<int>(); Ranges = Vector<int>();
+        input = Vector<int>(); pos = 0;
+        foreach (ch in text.Scalars()) {
+            if (input.Count == 16384) { fail TextError.PatternLimit; }
+            input.Add((int)ch);
+        }
+    }
+    int Peek() => pos < input.Count ? input[pos].Copy() : -1;
+    mut int Read() {
+        if (pos >= input.Count) { fail TextError.Pattern; }
+        pos += 1;
+        return input[pos - 1].Copy();
+    }
+    mut bool Take(int c) {
+        if (Peek() != c) { return false; }
+        pos += 1;
+        return true;
+    }
+    mut int Scalar() {
+        if (!Take(92)) { return Read(); }
+        let c = Read();
+        if (c == 110) { return 10; }
+        if (c == 114) { return 13; }
+        if (c == 116) { return 9; }
+        // Only punctuation may quote itself. In particular, never
+        // interpret property names or backreferences as literals.
+        if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+            fail TextError.Pattern;
+        }
+        return c;
+    }
+    mut int Emit(int op, int arg) {
+        let at = Code.Count;
+        Code.Add(op); Code.Add(arg);
+        return at;
+    }
+    mut void Bracket() {
+        let op = Take(94) ? Exclude : Include;
+        let base = Ranges.Count;
+        Ranges.Add(0);
+        while (!Take(93)) {
+            let lo = Scalar();
+            let mut hi = lo;
+            if (Peek() == 45 && pos + 1 < input.Count && input[pos + 1] != 93) {
+                pos += 1;
+                hi = Scalar();
+                if (hi < lo) { fail TextError.Pattern; }
+            }
+            Ranges.Add(lo); Ranges.Add(hi);
+        }
+        let end = Ranges.Count;
+        if (end == base + 1) { fail TextError.Pattern; }
+        Ranges.Set(base, end);
+        Emit(op, base);
+    }
+    mut void Atom(int depth) {
+        let at = Emit(Jump, 0);
+        let c = Peek();
+        if (Take(40)) {
+            Choice(depth + 1);
+            if (!Take(41)) { fail TextError.Pattern; }
+        } else if (Take(91)) { Bracket(); }
+        else if (Take(46)) { Emit(Any, 0); }
+        else if (Take(94)) { Emit(Begin, 0); }
+        else if (Take(36)) { Emit(End, 0); }
+        else {
+            if (c == 42 || c == 43 || c == 63 || c == 93 || c == 123 || c == 125) { fail TextError.Pattern; }
+            let scalar = Scalar();
+            Emit(Literal, scalar);
+        }
+        let q = Peek();
+        if (q == 42 || q == 43 || q == 63) {
+            if (c == 94 || c == 36) { fail TextError.Pattern; }
+            pos += 1;
+            if (q != 63) { Emit(Split, at + 2); }
+            if (q != 43) {
+                let after = Code.Count;
+                Code.Set(at, Split); Code.Set(at + 1, after);
+                return;
+            }
+        }
+        Code.Set(at + 1, at + 2);
+    }
+    mut void Choice(int depth) {
+        if (depth > 64) { fail TextError.PatternLimit; }
+        let mut exits = Vector<int>();
+        while (true) {
+            let branch = Emit(Jump, 0);
+            while (Peek() >= 0 && Peek() != 41 && Peek() != 124) { Atom(depth); }
+            if (!Take(124)) {
+                Code.Set(branch + 1, branch + 2);
+                break;
+            }
+            exits.Add(Emit(Jump, 0));
+            let alternative = Code.Count;
+            Code.Set(branch, Split); Code.Set(branch + 1, alternative);
+        }
+        let end = Code.Count;
+        foreach (at in exits) { Code.Set(at.Copy() + 1, end); }
+    }
+    public mut void Compile() {
+        Choice(0);
+        if (Peek() >= 0) { fail TextError.Pattern; }
+        Emit(Accept, 0);
+    }
+}
+
+bool Consumes(int op, int arg, int value, in Vector<int> ranges) {
+    if (op == Any) { return true; }
+    if (op == Literal) { return arg == value; }
+    let mut i = arg + 1;
+    while (i < ranges[arg]) {
+        if (value >= ranges[i] && value <= ranges[i + 1]) { return op == Include; }
+        i += 2;
+    }
+    return op == Exclude;
+}
+
+public class Span : Copy, Equatable {
+    public int First;
+    public int End;
+    public Span(int first, int end) { First = first; End = end; }
+}
+
+// Try earlier origins first. At a given input offset the earliest path
+// to a program counter subsumes every later one. The visited stamp also
+// terminates cycles through empty alternatives and optional groups.
+class Machine {
+    Vector<int> seen;
+    Vector<int> active;
+    Vector<int> pending;
+    Vector<int> stack;
+    int pos;
+    int first;
+    int end;
+    bool whole;
+    public Machine(int size, bool anchored) {
+        seen = Vector<int>(); active = Vector<int>(); stack = Vector<int>();
+        pending = Vector<int>();
+        while (seen.Count < size) { seen.Add(-1); }
+        pos = 0; first = -1; end = -1; whole = anchored;
+    }
+    mut void Advance(in Vector<int> code, in Vector<int> ranges, int value, int pc, int origin) {
+        stack.Add(pc);
+        while (stack.Count > 0) {
+            let top = stack.Count - 1;
+            let at = stack.RemoveAt(top);
+            if (seen[at] == pos) { continue; }
+            seen.Set(at, pos);
+            let op = code[at].Copy();
+            let arg = code[at + 1].Copy();
+            if (op == Accept) {
+                if ((!whole || value < 0) && (first < 0 || origin <= first)) { first = origin; end = pos; }
+            } else if (op == Jump) { stack.Add(arg); }
+            else if (op == Split) { stack.Add(arg); stack.Add(at + 2); }
+            else if (op == Begin) { if (pos == 0) { stack.Add(at + 2); } }
+            else if (op == End) { if (value < 0) { stack.Add(at + 2); } }
+            else if (value >= 0 && Consumes(op, arg, value, in ranges)) {
+                active.Add(at + 2); active.Add(origin);
+            }
+        }
+    }
+    public mut bool Step(in Vector<int> code, in Vector<int> ranges, int value) {
+        while (active.Count > 0) {
+            let last = active.Count - 1;
+            pending.Add(active.RemoveAt(last));
+        }
+        while (pending.Count > 0) {
+            let last = pending.Count - 1;
+            let pc = pending.RemoveAt(last);
+            let origin = pending.RemoveAt(last - 1);
+            if (first < 0 || origin <= first) { Advance(in code, in ranges, value, pc, origin); }
+        }
+        if (first < 0 && (!whole || pos == 0)) { Advance(in code, in ranges, value, 0, pos); }
+        pos += 1;
+        return active.Count > 0 || (first < 0 && !whole);
+    }
+    public Span? ResultSpan() {
+        if (first < 0) { return None; }
+        return Some(Span(first, end));
+    }
+}
+
+public class Regex {
+    Vector<int> code;
+    Vector<int> ranges;
+    public Regex(string pattern) {
+        let mut p = Pattern(pattern);
+        p.Compile();
+        code = p.Code.Clone();
+        ranges = p.Ranges.Clone();
+    }
+    Span? Run(string text, bool whole) {
+        let mut machine = Machine(code.Count, whole);
+        foreach (ch in text.Scalars()) {
+            if (!machine.Step(code, ranges, (int)ch)) { return machine.ResultSpan(); }
+        }
+        machine.Step(code, ranges, -1);
+        return machine.ResultSpan();
+    }
+    public Span? Find(string text) => Run(text, false);
+    public bool Matches(string text) => match Run(text, true) { Some(_) => true, None => false };
+}

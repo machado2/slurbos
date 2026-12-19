@@ -277,11 +277,11 @@ class Check {
 // to the full tier, which runs only on request.
 int QuickLimit() => 30;
 
-// The tests of the desktop libraries, each built in a folder of its own
+// The library tests, each built in a folder of its own
 // from one private build of the libraries.
-void DesktopChecks(string stage, ref Vector<Check> checks) {
-    let listed = Listing(in [DriverProgram(), "stage", Combine(stage, "desktop"), Under("desktop/graphics"),
-        Under("desktop/gui"), Under("desktop/apps")], stage);
+void LibraryChecks(string stage, ref Vector<Check> checks) {
+    let listed = Listing(in [DriverProgram(), "stage", Combine(stage, "libraries"), Under("desktop/graphics"),
+        Under("desktop/gui"), Under("desktop/apps"), Under("language/library/tests"), Under("language/library/ledger")], stage);
     foreach (line in Lines(in listed)) {
         let parts = Pieces(line.Trim(), 9);
         if (parts.Count != 4) { continue; }
@@ -417,7 +417,7 @@ void Listed(string stage, ref Vector<Check> checks) {
         let name = line.Trim();
         if (name != "") { checks.Add(Check($"hosted {name}", [program.Copy(), name])); }
     }
-    DesktopChecks(stage, ref checks);
+    LibraryChecks(stage, ref checks);
     RegressionChecks(stage, ref checks);
 }
 
@@ -443,9 +443,10 @@ class Options {
 string Usage() => "usage: slurb run . [--test | --full-test] [--host-only] [--compiler-only] | --check NAME\n";
 
 void CompilerChecks() {
-    foreach (package in ["compiler/bootstrap/tests", "compiler/first/tests"]) {
+    foreach (package in ["compiler/bootstrap/tests", "compiler/first/tests", "language/library/tests", "language/library/ledger"]) {
         Tool(in [Driver(), "test", Under(package.Copy())], Root());
     }
+    Tool(in [Driver(), "run", Under("compiler/tests/ledger")], Root());
     Tool(in [Driver(), "run", Under("compiler/tests/edition")], Root());
     Tool(in [Driver(), "run", Under("compiler/tools/package")], Root());
 }

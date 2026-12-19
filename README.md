@@ -97,6 +97,13 @@ programs/build/slurb/hello
 
 The [examples](compiler/examples) also cover file copying, concurrent reads, cancellation, integer loans and vector operations.
 
+Try the [data library](language/library/README.md) with a ledger that sums exact decimal amounts by account and currency. It prints the same balances in Brazilian Portuguese and English.
+
+```sh
+slurb build language/library/ledger --target ledger
+printf '%s\n' '2024-02-29|Café|BRL|23.335' '2024-03-01|Café|BRL|1.01' | language/library/ledger/build/slurb/ledger
+```
+
 On Windows the same driver builds PE executables and DLLs. Try `slurb build compiler/examples/inventory.slurb`. See [applications on Windows](IMPLEMENTATION.md#applications-on-windows-x86-64).
 
 ## Test the assembly seed separately
@@ -116,6 +123,7 @@ The [sample](compiler/bootstrap/examples/choose.slurb) exits silently with statu
 | --- | --- |
 | [Project roadmap](ROADMAP.md) | Current progress, next milestone, planned applications and release criteria |
 | [Language](language/docs/specification.md) | Edition 0.1, [detailed rules](language/docs/language.md), [examples](language/docs/examples.md) and [design rationale](language/docs/design-rationale.md) |
+| [Data library](language/library/README.md) | Collections, exact numerics, statistics, scalar text, calendars and locales, with [tests and ledger benchmarks](compiler/tests/ledger/README.md) |
 | [Compiler](compiler/mvp/compiler.slurb) | [Assembly seed](compiler/bootstrap/README.md), [native ABI and metadata](language/docs/compiler.md) and [language milestones](language/docs/roadmap.md) |
 | [Compiler checks](compiler/tests/evidence/README.md) | Build hashes, per-fixture timings, library replacements and a GDB backtrace |
 | [SlurbOS kernel plan](kernel/roadmap.md) | Shared Slurb core, hosted devices, Hello World and boot tests in both hypervisors |

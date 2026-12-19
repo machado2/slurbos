@@ -67,6 +67,16 @@ Table Members() {
     }
     files.Set(CompilerPlace(), Compiler());
     files.Set(DriverPlace(), DriverProgram());
+    // The independently versioned library and its clients build using
+    // only the installed toolchain. Never collect local build products.
+    foreach (folder in ["language/library", "language/library/tests", "language/library/ledger"]) {
+        foreach (leaf in Sorted(Under(folder.Copy()))) {
+            if (Suffix(leaf.Copy()) == ".slurb" || leaf == "slurb.toml" || leaf == "README.md") {
+                let path = $"{folder}/{leaf}";
+                files.Set(path, Under(path));
+            }
+        }
+    }
     files.Set("README.md", Under("compiler/tools/INSTALL.md"));
     return files;
 }

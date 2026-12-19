@@ -1,0 +1,174 @@
+module Collections;
+
+public enum CollectionError { BadStep, BadSize, MissingKey }
+
+// UTF-8 byte order agrees with scalar order for well-formed strings.
+public int CompareText(in string a, in string b) {
+    let left = a.Utf8Bytes();
+    let right = b.Utf8Bytes();
+    let mut i = 0;
+    while (i < left.Count && i < right.Count) {
+        if (left[i] != right[i]) { return (int)left[i] - (int)right[i]; }
+        i += 1;
+    }
+    return left.Count - right.Count;
+}
+
+// Sorted parallel vectors. The comparator defines key identity. No
+// sentinel or Clone requirement for insertion, replacement or removal.
+public class OrderedMap<K, V> {
+    Vector<K> keys;
+    Vector<V> values;
+    fn(in K, in K) -> int order;
+    public OrderedMap(fn(in K, in K) -> int compare) {
+        keys = Vector<K>(); values = Vector<V>(); order = compare;
+    }
+    public int Count() => keys.Count;
+    public int LowerBound(in K key) {
+        let cmp = order;
+        let mut left = 0;
+        let mut right = keys.Count;
+        while (left < right) {
+            let mid = left + (right - left) / 2;
+            if (cmp(keys[mid], in key) < 0) { left = mid + 1; }
+            else { right = mid; }
+        }
+        return left;
+    }
+    bool Found(int pos, in K key) {
+        let cmp = order;
+        return pos < keys.Count && cmp(keys[pos], in key) == 0;
+    }
+    public K KeyAt(int i) where K : Clone => keys[i].Clone();
+    public V ValueAt(int i) where V : Clone => values[i].Clone();
+    public bool Has(in K key) => Found(LowerBound(in key), in key);
+    public V Get(in K key) where V : Clone {
+        let pos = LowerBound(in key);
+        if (!Found(pos, in key)) { fail CollectionError.MissingKey; }
+        return values[pos].Clone();
+    }
+    public mut bool Put(K key, V value) {
+        let pos = LowerBound(in key);
+        if (Found(pos, in key)) { values.Set(pos, value); return false; }
+        let mut tailKeys = Vector<K>();
+        let mut tailValues = Vector<V>();
+        while (values.Count > pos) {
+            let last = values.Count - 1;
+            tailKeys.Add(keys.RemoveAt(last));
+            tailValues.Add(values.RemoveAt(last));
+        }
+        keys.Add(key); values.Add(value);
+        while (tailKeys.Count > 0) {
+            let last = tailKeys.Count - 1;
+            keys.Add(tailKeys.RemoveAt(last));
+            values.Add(tailValues.RemoveAt(last));
+        }
+        return true;
+    }
+    public mut bool Remove(in K key) {
+        let pos = LowerBound(in key);
+        if (!Found(pos, in key)) { return false; }
+        _ = keys.RemoveAt(pos);
+        _ = values.RemoveAt(pos);
+        return true;
+    }
+}
+
+public class OrderedSet<T> {
+    OrderedMap<T, bool> members;
+    public OrderedSet(fn(in T, in T) -> int order) { members = OrderedMap<T, bool>(order); }
+    public int Count() => members.Count();
+    public int LowerBound(in T key) => members.LowerBound(in key);
+    public T At(int i) where T : Clone => members.KeyAt(i);
+    public bool Has(in T key) => members.Has(in key);
+    public mut bool Add(T key) => members.Put(key, true);
+    public mut bool Remove(in T key) => members.Remove(in key);
+}
+
+public class StringSet {
+    Dictionary<string, bool> members;
+    public StringSet() { members = Dictionary<string, bool>(); }
+    public int Count() => members.Count;
+    public bool Has(string value) => members.ContainsKey(value);
+    public mut bool Add(string value) {
+        if (members.ContainsKey(value)) { return false; }
+        members.Insert(value, true);
+        return true;
+    }
+    public mut bool Remove(string value) => members.Remove(value) ?? false;
+    public Vector<string> Items() => members.Keys();
+    public StringSet Union(in StringSet b) {
+        let mut result = StringSet();
+        foreach (key in Items()) { result.Add(key); }
+        foreach (key in b.Items()) { result.Add(key); }
+        return result;
+    }
+    public StringSet Intersection(in StringSet b) {
+        let mut result = StringSet();
+        foreach (key in Items()) { if (b.Has(key)) { result.Add(key); } }
+        return result;
+    }
+    public StringSet Difference(in StringSet b) {
+        let mut result = StringSet();
+        foreach (key in Items()) { if (!b.Has(key)) { result.Add(key); } }
+        return result;
+    }
+}
+
+// Each element is moved between stacks at most once. Iteration drains
+// the queue and can be interleaved with further pushes.
+public class Queue<T> : Iterator<T> {
+    Vector<T> incoming;
+    Vector<T> outgoing;
+    public Queue() { incoming = Vector<T>(); outgoing = Vector<T>(); }
+    public int Count() => incoming.Count + outgoing.Count;
+    public mut void Push(T item) { incoming.Add(item); }
+    public mut T? Next() {
+        if (outgoing.Count == 0) {
+            while (incoming.Count > 0) {
+                let i = incoming.Count - 1;
+                outgoing.Add(incoming.RemoveAt(i));
+            }
+        }
+        if (outgoing.Count == 0) { return None; }
+        let last = outgoing.Count - 1;
+        return Some(outgoing.RemoveAt(last));
+    }
+}
+
+// Binary min-heap, including duplicate and negative priorities.
+public class MinQueue : Iterator<int> {
+    Vector<int> items;
+    public MinQueue() { items = Vector<int>(); }
+    public int Count() => items.Count;
+    public mut void Push(int n) {
+        let mut i = items.Count;
+        items.Add(n);
+        while (i > 0) {
+            let parent = (i - 1) / 2;
+            let before = items[parent].Copy();
+            if (before <= n) { break; }
+            items.Set(i, before);
+            i = parent;
+        }
+        items.Set(i, n);
+    }
+    public mut int? Next() {
+        if (items.Count == 0) { return None; }
+        let first = items[0].Copy();
+        let last = items.Count - 1;
+        let n = items.RemoveAt(last);
+        if (last == 0) { return Some(first); }
+        let mut i = 0;
+        while (i < last / 2) {
+            let mut child = i * 2 + 1;
+            if (child + 1 < last && items[child + 1] < items[child]) { child += 1; }
+            let value = items[child].Copy();
+            if (value >= n) { break; }
+            items.Set(i, value);
+            i = child;
+        }
+        items.Set(i, n);
+        return Some(first);
+    }
+}

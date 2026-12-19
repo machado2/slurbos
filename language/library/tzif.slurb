@@ -1,0 +1,208 @@
+module Calendar;
+
+// Linux TZif, RFC 9636. All byte extents are checked before consuming a
+// block. The high byte supplies the sign even for the smallest 64-bit time.
+long Signed(in Vector<byte> data, int at, int width) {
+    let mut n = (long)data[at].Copy();
+    if (n >= 128) { n -= 256; }
+    let mut i = 1;
+    while (i < width) {
+        n = n * 256 + data[at + i].Copy();
+        i += 1;
+    }
+    return n;
+}
+
+int Size(in Vector<byte> data, int at, int limit) {
+    let n = Signed(in data, at, 4);
+    if (n < 0 || n > limit) { fail TimeError.FileFormat; }
+    return (int)n;
+}
+
+class Block {
+    public int Version;
+    public int Width;
+    public int Times;
+    public int Changes;
+    public int Index;
+    public int Types;
+    public int Count;
+    public int Names;
+    public int Letters;
+    public int End;
+    public Block(in Vector<byte> data, int at, int width) {
+        if (data.Count - at < 44 || data[at] != 84 || data[at + 1] != 90 ||
+            data[at + 2] != 105 || data[at + 3] != 102) { fail TimeError.FileFormat; }
+        Version = (int)data[at + 4].Copy();
+        if (Version != 0 && Version != 50 && Version != 51 && Version != 52) { fail TimeError.Unsupported; }
+        let utc = Size(in data, at + 20, 256);
+        let standard = Size(in data, at + 24, 256);
+        let leaps = Size(in data, at + 28, 10000);
+        if (leaps != 0) { fail TimeError.Unsupported; }
+        Changes = Size(in data, at + 32, 1000000);
+        Count = Size(in data, at + 36, 256);
+        Letters = Size(in data, at + 40, 1048576);
+        if (Count < 1 || Letters < 1 || (utc != 0 && utc != Count) ||
+            (standard != 0 && standard != Count)) { fail TimeError.FileFormat; }
+        Width = width;
+        Times = at + 44;
+        Index = Times + Changes * width;
+        Types = Index + Changes;
+        Names = Types + 6 * Count;
+        let flags = Names + Letters;
+        End = flags + utc + standard;
+        if (End > data.Count || data[flags - 1] != 0) { fail TimeError.FileFormat; }
+        let mut i = 0;
+        while (i < standard + utc) {
+            if (data[flags + i] > 1) { fail TimeError.FileFormat; }
+            if (i >= standard && data[flags + i] == 1 && (standard == 0 || data[flags + i - standard] == 0)) {
+                fail TimeError.FileFormat;
+            }
+            i += 1;
+        }
+    }
+    public int Offset(in Vector<byte> data, int index) {
+        if (index >= Count) { fail TimeError.FileFormat; }
+        let at = Types + index * 6;
+        let name = (int)data[at + 5].Copy();
+        if (data[at + 4] > 1 || name >= Letters) { fail TimeError.FileFormat; }
+        let offset = (int)Signed(in data, at, 4);
+        CheckOffset(offset);
+        if (Letters - name >= 4 && data[Names + name] == 45 && data[Names + name + 1] == 48 &&
+            data[Names + name + 2] == 48 && data[Names + name + 3] == 0) { return UnknownOffset; }
+        return offset;
+    }
+}
+
+// POSIX TZ strings with explicit rules. No defaults from another file
+// or process-wide TZ setting enter the result.
+class Footer {
+    Vector<int> text;
+    int pos;
+    public Footer(in Vector<byte> data, int at) {
+        if (data.Count - at < 2 || data.Count - at > 4096 || data[at] != 10 ||
+            data[data.Count - 1] != 10) { fail TimeError.FileFormat; }
+        text = Vector<int>(); pos = 0;
+        let mut i = at + 1;
+        while (i < data.Count - 1) { text.Add((int)data[i].Copy()); i += 1; }
+    }
+    int Peek() => pos == text.Count ? -1 : text[pos].Copy();
+    mut bool Take(int c) {
+        if (Peek() != c) { return false; }
+        pos += 1;
+        return true;
+    }
+    mut void Require(int c) { if (!Take(c)) { fail TimeError.FileFormat; } }
+    mut void Name() {
+        let quoted = Take(60);
+        let first = pos;
+        while (pos < text.Count) {
+            let c = Peek();
+            if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+                (quoted && ((c >= 48 && c <= 57) || c == 43 || c == 45))) { pos += 1; }
+            else { break; }
+        }
+        if (pos - first < 3) { fail TimeError.FileFormat; }
+        if (quoted) { Require(62); }
+    }
+    mut int Number(int max) {
+        let first = pos;
+        let mut n = 0;
+        while (Peek() >= 48 && Peek() <= 57) {
+            n = n * 10 + Peek() - 48;
+            if (n > max) { fail TimeError.FileFormat; }
+            pos += 1;
+        }
+        if (pos == first) { fail TimeError.FileFormat; }
+        return n;
+    }
+    mut int Clock(int hours) {
+        let minus = Take(45);
+        if (!minus) { Take(43); }
+        let mut n = Number(hours) * 3600;
+        if (Take(58)) {
+            n += Number(59) * 60;
+            if (Take(58)) { n += Number(59); }
+        }
+        return minus ? -n : n;
+    }
+    mut AnnualRule Rule(int offset) {
+        Require(44);
+        let mut m = 0;
+        let mut w = 0;
+        let mut d = 0;
+        if (Take(77)) {
+            m = Number(12); Require(46);
+            w = Number(5); Require(46);
+            d = Number(6);
+            if (m < 1 || w < 1) { fail TimeError.FileFormat; }
+        } else {
+            if (Take(74)) { m = -1; }
+            d = Number(365);
+        }
+        let mut time = 7200;
+        if (Take(47)) { time = Clock(167); }
+        return AnnualRule(m, w, d, time, offset);
+    }
+    public mut void Apply(ref TimeZone zone, int changes) {
+        if (Peek() == -1) { return; }
+        Name();
+        let standard = -Clock(24);
+        if (Peek() == -1) {
+            if (changes == 0) { *zone = TimeZone(standard); }
+            else if (zone.OffsetAt(9223372036854775807) != standard) { fail TimeError.FileFormat; }
+            return;
+        }
+        Name();
+        let daylight = Peek() == 44 ? standard + 3600 : -Clock(24);
+        let on = Rule(daylight);
+        let off = Rule(standard);
+        if (Peek() != -1) { fail TimeError.FileFormat; }
+        zone.Repeat(on, off);
+    }
+}
+
+public TimeZone ParseZone(in Vector<byte> data) {
+    if (data.Count > 16777216) { fail TimeError.FileFormat; }
+    let mut block = Block(in data, 0, 4);
+    let version = block.Version;
+    if (version != 0) {
+        let next = block.End;
+        block = Block(in data, next, 8);
+        if (block.Version != version) { fail TimeError.FileFormat; }
+    } else if (block.End != data.Count) { fail TimeError.FileFormat; }
+    let mut types = Vector<int>();
+    while (types.Count < block.Count) {
+        let index = types.Count;
+        types.Add(block.Offset(in data, index));
+    }
+    let mut zone = types[0] == UnknownOffset ? TimeZone.Unspecified() : TimeZone(types[0].Copy());
+    let mut i = 0;
+    while (i < block.Changes) {
+        let time = Signed(in data, block.Times + i * block.Width, block.Width);
+        let index = (int)data[block.Index + i].Copy();
+        if (index >= types.Count) { fail TimeError.FileFormat; }
+        if (types[index] == UnknownOffset) { zone.MarkUnknown(time); }
+        else { zone.Change(time, types[index].Copy()); }
+        i += 1;
+    }
+    if (version != 0) {
+        let mut tail = Footer(in data, block.End);
+        tail.Apply(ref zone, block.Changes);
+    }
+    return zone;
+}
+
+public TimeZone LoadZone(string name) {
+    if (name.Count < 1 || name.Count > 255 || name.StartsWith("/") ||
+        name.EndsWith("/") || name.Contains("//")) { fail TimeError.ZoneName; }
+    foreach (b in name.Utf8Bytes()) {
+        if (!((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+            b == 47 || b == 95 || b == 43 || b == 45)) { fail TimeError.ZoneName; }
+    }
+    let raw = File.ReadBytes($"/usr/share/zoneinfo/{name}");
+    let mut data = Vector<byte>();
+    data.Reserve(raw.Count);
+    foreach (b in raw) { data.Add(b); }
+    return ParseZone(in data);
+}

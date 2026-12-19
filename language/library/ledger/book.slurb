@@ -1,0 +1,87 @@
+module Ledger;
+import Collections.OrderedMap;
+import Collections.CompareText;
+import Text.TextBuilder;
+import Text.DecodeUtf8;
+import Numerics.Decimal;
+import Numerics.BigInt;
+import Numerics.ParseDecimal;
+import Numerics.Rounding;
+import Calendar.Date;
+import Calendar.ParseDate;
+import Calendar.FromDay;
+import Locales.Locale;
+import Locales.Currency;
+import Locales.FormatDate;
+import Locales.FormatMoney;
+
+enum LedgerError { Row, Size, Input }
+
+// YYYY-MM-DD|account|BRL or USD|signed decimal. Only a partial line
+// and one exact balance per (account, currency) survive a read.
+class Book {
+    OrderedMap<string, Decimal> totals;
+    Vector<byte> line;
+    int earliest;
+    int latest;
+    long rows;
+    public Book() {
+        totals = OrderedMap<string, Decimal>((in string a, in string b) => CompareText(in a, in b));
+        line = Vector<byte>();
+        earliest = 0; latest = 0; rows = 0;
+    }
+    public long Rows() => rows;
+    mut void Post() {
+        let fields = DecodeUtf8(line).Split("|");
+        if (fields.Count != 4) { fail LedgerError.Row; }
+        let date = ParseDate(fields[0].Copy()).DayNumber();
+        let account = fields[1].Copy();
+        let code = fields[2].Copy();
+        if (account.Trim() == "" || (code != "BRL" && code != "USD")) { fail LedgerError.Row; }
+        foreach (ch in account.Scalars()) {
+            if ((int)ch < 32 || (int)ch == 127) { fail LedgerError.Row; }
+        }
+        let key = $"{account}|{code}";
+        let amount = ParseDecimal(fields[3].Copy());
+        if (totals.Has(key)) {
+            let total = totals.Get(key).Add(in amount);
+            totals.Put(key, total);
+        } else { totals.Put(key, amount); }
+        if (rows == 0 || date < earliest) { earliest = date; }
+        if (rows == 0 || date > latest) { latest = date; }
+        rows += 1;
+        line = Vector<byte>();
+    }
+    public mut void Push(byte b) {
+        if (b == 10) {
+            let last = line.Count - 1;
+            if (last >= 0 && line[last] == 13) { _ = line.RemoveAt(last); }
+            Post();
+        } else {
+            if (line.Count == 4096) { fail LedgerError.Size; }
+            line.Add(b);
+        }
+    }
+    public mut void Finish() { if (line.Count != 0) { Post(); } }
+    public string Report(Locale locale) {
+        let mut out = TextBuilder();
+        let name = locale == Locale.PtBR ? "pt-BR" : "en-US";
+        if (rows == 0) { return $"{name} (0)\n"; }
+        let first = FormatDate(FromDay(earliest), locale);
+        let last = FormatDate(FromDay(latest), locale);
+        out.Append($"{name} {first} - {last} ({rows})\n");
+        let mut i = 0;
+        while (i < totals.Count()) {
+            let key = totals.KeyAt(i);
+            let code = key.After("|");
+            let account = key.Before("|");
+            let currency = code == "BRL" ? Currency.BRL : Currency.USD;
+            let amount = totals.ValueAt(i);
+            let money = FormatMoney(in amount, currency, locale, Rounding.HalfEven);
+            out.Append($"{account} | {code} | {money}\n");
+            i += 1;
+        }
+        return out.Text();
+    }
+    public string Reports() => $"{Report(Locale.PtBR)}{Report(Locale.EnUS)}";
+}

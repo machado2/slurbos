@@ -1,0 +1,10 @@
+[package]
+name = "slurb-data"
+version = "0.1.0"
+
+[[target]]
+name = "data"
+kind = "dll"
+sources = ["integer.slurb", "decimal.slurb", "science.slurb",
+    "collections.slurb", "algorithms.slurb", "utf8.slurb", "regex.slurb",
+    "calendar.slurb", "zone.slurb", "tzif.slurb", "locales.slurb"]
